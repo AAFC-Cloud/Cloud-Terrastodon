@@ -55,7 +55,9 @@ impl Operation for AzureEntraApplicationRegistrationRoleListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraApplicationRoleListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraApplicationRoleListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

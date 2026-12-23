@@ -17,8 +17,8 @@ use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
-use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
@@ -102,18 +102,28 @@ impl Operation for AzureDevOpsWorkItemCopyArgs {
         match subspace {
             AzureDevOpsWorkItemCopySubspace::DryRun => ActionSubspaceSpec::new(
                 &[],
-                [action_subspace_ref::<AzureDevOpsWorkItemCopyPlanRequest<'static>,>(SingleActionSubspace::Default)],
+                [action_subspace_ref::<
+                    AzureDevOpsWorkItemCopyPlanRequest<'static>,
+                >(SingleActionSubspace::Default)],
             ),
             AzureDevOpsWorkItemCopySubspace::Copy => ActionSubspaceSpec::new(
                 &[],
                 [
-                    action_subspace_ref::<AzureDevOpsWorkItemCopyPlanRequest<'static>>(SingleActionSubspace::Default),
-                    action_subspace_ref::<AzureDevOpsWorkItemCopyRequest<'static>>(SingleActionSubspace::Default),
+                    action_subspace_ref::<AzureDevOpsWorkItemCopyPlanRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
+                    action_subspace_ref::<AzureDevOpsWorkItemCopyRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
                 ],
             ),
             AzureDevOpsWorkItemCopySubspace::Resume => ActionSubspaceSpec::new(
                 &[Effect::Read],
-                [action_subspace_ref::<AzureDevOpsWorkItemCopyRequest<'static>,>(SingleActionSubspace::Default)],
+                [
+                    action_subspace_ref::<AzureDevOpsWorkItemCopyRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
+                ],
             ),
         }
     }
@@ -153,7 +163,10 @@ impl Operation for AzureDevOpsWorkItemCopyArgs {
                 keep_external_relations: self.keep_external_relations,
                 as_of: self.as_of,
             };
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let plan = if self.resume {
                 let journal = AzureDevOpsWorkItemCopyJournal::load(
                     self.journal

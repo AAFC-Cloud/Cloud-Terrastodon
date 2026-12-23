@@ -94,7 +94,9 @@ impl Operation for AzureDevOpsUserLicenseEntitlementUpdateRequest<'_> {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Write],
-            [action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsUserLicenseEntitlementListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 

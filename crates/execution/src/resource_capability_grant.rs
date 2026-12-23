@@ -1,4 +1,7 @@
-use crate::{LiveHandleId, ResourceCapabilityRight, ResourceDescriptor, ResourceKind};
+use crate::LiveHandleId;
+use crate::ResourceCapabilityRight;
+use crate::ResourceDescriptor;
+use crate::ResourceKind;
 use facet::Facet;
 
 /// Rights scoped to a resource class and optional identity and lease constraints.
@@ -39,7 +42,8 @@ cloud_terrastodon_registry::register_thing!(ResourceCapabilityGrant);
 #[test]
 fn grants_require_every_right_and_the_current_generation() {
     use crate::CallerPrincipal;
-    use ResourceCapabilityRight::{Read, Write};
+    use ResourceCapabilityRight::Read;
+    use ResourceCapabilityRight::Write;
     let id = LiveHandleId::new();
     let grant = ResourceCapabilityGrant {
         kind: ResourceKind::LiveFileHandle,

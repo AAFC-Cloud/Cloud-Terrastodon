@@ -60,7 +60,9 @@ impl Operation for AzureDevOpsWorkItemQueryInvokeArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [action_subspace_ref::<AzureDevOpsWorkItemQueryInvokeRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsWorkItemQueryInvokeRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -80,7 +82,10 @@ impl Operation for AzureDevOpsWorkItemQueryInvokeArgs {
                     bail!("Specify exactly one saved query ID or --wiql");
                 }
             };
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsWorkItemQueryInvokeRequest {
                 org_url: Cow::Owned(self.organization),
                 project: Some(self.project),

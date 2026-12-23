@@ -65,11 +65,15 @@ impl Operation for AzureEntraUserShowArgs {
         match subspace {
             AzureEntraUserShowSubspace::Summary => ActionSubspaceSpec::new(
                 &[],
-                [action_subspace_ref::<EntraUserGetRequest<'static>>(SingleActionSubspace::Default)],
+                [action_subspace_ref::<EntraUserGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                )],
             ),
             AzureEntraUserShowSubspace::Deep => ActionSubspaceSpec::new(
                 &[],
-                [action_subspace_ref::<EntraUserDetailsGetRequest<'static>,>(SingleActionSubspace::Default)],
+                [action_subspace_ref::<EntraUserDetailsGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                )],
             ),
         }
     }
@@ -127,7 +131,4 @@ async fn prepare_azure_entra_user_show(
 
 cloud_terrastodon_registry::register_thing!(AzureEntraUserShowArgs);
 cloud_terrastodon_registry::register_operation!(AzureEntraUserShowArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraUserShowArgs,
-    prepare_azure_entra_user_show
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureEntraUserShowArgs, prepare_azure_entra_user_show);

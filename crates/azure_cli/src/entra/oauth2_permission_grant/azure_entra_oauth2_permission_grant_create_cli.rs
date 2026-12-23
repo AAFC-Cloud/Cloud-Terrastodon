@@ -74,9 +74,13 @@ impl Operation for AzureEntraOAuth2PermissionGrantCreateArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraServicePrincipalListRequest>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<EntraPrincipalListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraOAuth2PermissionGrantCreateRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraOAuth2PermissionGrantCreateRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

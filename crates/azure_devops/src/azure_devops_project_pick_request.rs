@@ -82,9 +82,11 @@ impl Operation for AzureDevOpsProjectPickRequest<'_> {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Solicit],
-            [action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
-                SingleActionSubspace::Default,
-            )],
+            [
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
         )
     }
 

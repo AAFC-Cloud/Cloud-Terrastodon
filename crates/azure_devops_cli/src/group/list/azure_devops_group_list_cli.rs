@@ -58,9 +58,7 @@ impl Operation for AzureDevOpsGroupListArgs {
     fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
-                subspace,
-            )],
+            [action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(subspace)],
         )
     }
 
@@ -69,7 +67,10 @@ impl Operation for AzureDevOpsGroupListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsGroupsListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 auth_selection,

@@ -1,4 +1,5 @@
-use crate::{SemanticActionKind, StaleSemanticAction};
+use crate::SemanticActionKind;
+use crate::StaleSemanticAction;
 use facet::Facet;
 #[derive(Debug, Clone, PartialEq, Facet)]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]

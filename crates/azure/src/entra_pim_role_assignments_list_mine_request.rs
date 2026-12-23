@@ -80,7 +80,9 @@ impl Operation for EntraPimRoleAssignmentsListMineRequest {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [action_subspace_ref::<EntraCurrentUserRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraCurrentUserRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

@@ -65,7 +65,9 @@ impl Operation for AzureDevOpsBuildTimelineArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsBuildTimelineGetRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsBuildTimelineGetRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -74,7 +76,10 @@ impl Operation for AzureDevOpsBuildTimelineArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsBuildTimelineGetRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: self.project,

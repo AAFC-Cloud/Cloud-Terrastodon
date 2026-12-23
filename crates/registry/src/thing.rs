@@ -195,7 +195,7 @@ macro_rules! register_thing {
         const _: () = {
             fn assert_registered_thing<T: $crate::RegisteredThing>() {}
             let _ = assert_registered_thing::<$thing_ty>;
-            $crate::register_thing!(@entry $thing_ty);
+    $crate::register_thing!(@entry $thing_ty);
         };
     };
     (exact $thing_ty:ty) => {
@@ -215,7 +215,7 @@ macro_rules! register_thing {
     ($thing_ty:ty) => {
         const _: () = {
             impl $crate::RegisteredThing for $thing_ty {}
-            $crate::register_thing!(@entry $thing_ty);
+    $crate::register_thing!(@entry $thing_ty);
         };
     };
     (@entry $thing_ty:ty) => {

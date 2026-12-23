@@ -58,7 +58,9 @@ impl Operation for AzureDevOpsWorkItemTypeFormArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsWorkItemTypeFormGetRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsWorkItemTypeFormGetRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 

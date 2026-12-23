@@ -111,9 +111,11 @@ impl Operation for AzureDevOpsGroupsListRequest<'_> {
             AzureDevOpsGroupsListSubspace::ById => ActionSubspaceSpec::leaf(&[Effect::Read]),
             AzureDevOpsGroupsListSubspace::ByName => ActionSubspaceSpec::new(
                 &[Effect::Read],
-                [action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
-                    SingleActionSubspace::Default,
-                )],
+                [
+                    action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
+                ],
             ),
         }
     }

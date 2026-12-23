@@ -1,8 +1,14 @@
-use crate::{
-    ActionCellNode, AreaConstraint, CardViewNode, IconRef, ListViewNode, SplitDirection,
-    StatusViewNode, TableViewNode, TextViewNode,
-};
-use eyre::{Result, ensure};
+use crate::ActionCellNode;
+use crate::AreaConstraint;
+use crate::CardViewNode;
+use crate::IconRef;
+use crate::ListViewNode;
+use crate::SplitDirection;
+use crate::StatusViewNode;
+use crate::TableViewNode;
+use crate::TextViewNode;
+use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
 #[derive(Debug, Clone, PartialEq, Facet)]
 #[repr(u8)]

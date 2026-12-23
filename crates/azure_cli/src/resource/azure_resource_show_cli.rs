@@ -52,7 +52,9 @@ impl Operation for AzureResourceShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureResourceListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzureResourceListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -125,7 +127,4 @@ async fn prepare_resource_show(
 
 cloud_terrastodon_registry::register_thing!(AzureResourceShowArgs);
 cloud_terrastodon_registry::register_operation!(AzureResourceShowArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureResourceShowArgs,
-    prepare_resource_show
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureResourceShowArgs, prepare_resource_show);

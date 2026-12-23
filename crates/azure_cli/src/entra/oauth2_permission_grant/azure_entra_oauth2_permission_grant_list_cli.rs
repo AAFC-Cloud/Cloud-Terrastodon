@@ -75,9 +75,13 @@ impl Operation for AzureEntraOAuth2PermissionGrantListArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraServicePrincipalListRequest>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<EntraPrincipalListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraOAuth2PermissionGrantListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraOAuth2PermissionGrantListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -103,12 +107,13 @@ impl Operation for AzureEntraOAuth2PermissionGrantListArgs {
                     let principals = EntraPrincipalListRequest { authentication }
                         .execute(&executor)
                         .await?;
-                    let principal = principal_argument.resolve(&principals).wrap_err_with(|| {
-                        format!(
-                            "Could not resolve principal '{}' in tenant {tenant_id}",
-                            principal_argument
-                        )
-                    })?;
+                    let principal =
+                        principal_argument.resolve(&principals).wrap_err_with(|| {
+                            format!(
+                                "Could not resolve principal '{}' in tenant {tenant_id}",
+                                principal_argument
+                            )
+                        })?;
                     Some(
                         principal
                             .as_user()

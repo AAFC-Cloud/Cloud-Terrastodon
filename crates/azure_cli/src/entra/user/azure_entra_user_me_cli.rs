@@ -48,7 +48,9 @@ impl Operation for AzureEntraUserMeArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraCurrentUserRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraCurrentUserRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -89,7 +91,4 @@ async fn prepare_entra_user_me(
 
 cloud_terrastodon_registry::register_thing!(AzureEntraUserMeArgs);
 cloud_terrastodon_registry::register_operation!(AzureEntraUserMeArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraUserMeArgs,
-    prepare_entra_user_me
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureEntraUserMeArgs, prepare_entra_user_me);

@@ -62,9 +62,9 @@ impl Operation for AzureDevOpsOrganizationGroupShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsOrganizationGroupsListRequest>(
-                SingleActionSubspace::Default,
-            )],
+            [action_subspace_ref::<
+                AzureDevOpsOrganizationGroupsListRequest,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -73,7 +73,10 @@ impl Operation for AzureDevOpsOrganizationGroupShowArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let authentication = self.authentication.resolve(&self.organization, &executor).await?;
+            let authentication = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let groups = AzureDevOpsOrganizationGroupsListRequest {
                 organization: self.organization,
                 authentication,

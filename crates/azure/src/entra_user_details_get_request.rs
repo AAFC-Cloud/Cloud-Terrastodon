@@ -75,7 +75,10 @@ impl Operation for EntraUserDetailsGetRequest<'_> {
         ActionSubspaceSpec::leaf(&[Effect::Read])
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,

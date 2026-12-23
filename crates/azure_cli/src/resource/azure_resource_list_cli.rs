@@ -46,7 +46,9 @@ impl Operation for AzureResourceListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureResourceListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzureResourceListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -86,7 +88,4 @@ async fn prepare_resource_list(
 
 cloud_terrastodon_registry::register_thing!(AzureResourceListArgs);
 cloud_terrastodon_registry::register_operation!(AzureResourceListArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureResourceListArgs,
-    prepare_resource_list
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureResourceListArgs, prepare_resource_list);

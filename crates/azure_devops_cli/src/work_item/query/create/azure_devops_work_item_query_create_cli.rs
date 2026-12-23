@@ -63,7 +63,9 @@ impl Operation for AzureDevOpsWorkItemQueryCreateArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [action_subspace_ref::<AzureDevOpsWorkItemQueryCreateRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsWorkItemQueryCreateRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -72,7 +74,10 @@ impl Operation for AzureDevOpsWorkItemQueryCreateArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsWorkItemQueryCreateRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: self.project,

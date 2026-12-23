@@ -62,7 +62,11 @@ pub(crate) fn sort_group_members(
                     .to_ascii_lowercase()
                     .cmp(&right.principal_name.to_ascii_lowercase())
             })
-            .then_with(|| left.descriptor.to_string().cmp(&right.descriptor.to_string()))
+            .then_with(|| {
+                left.descriptor
+                    .to_string()
+                    .cmp(&right.descriptor.to_string())
+            })
     });
     rows
 }
@@ -110,7 +114,10 @@ mod tests {
         )
         .unwrap_err();
         let text = format!("{error:#}");
-        assert!(text.contains("[Alpha]\\Contributors (vssgp.alpha)"), "{text}");
+        assert!(
+            text.contains("[Alpha]\\Contributors (vssgp.alpha)"),
+            "{text}"
+        );
         assert!(text.contains("[Beta]\\Contributors (vssgp.beta)"), "{text}");
 
         let resolved = find_matching_group(

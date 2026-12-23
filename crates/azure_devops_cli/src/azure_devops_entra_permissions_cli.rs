@@ -75,11 +75,21 @@ impl Operation for AzureDevOpsEntraPermissionsArgs {
         ActionSubspaceSpec::new(
             &[Effect::Read],
             [
-                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsOrganizationGroupsListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsOrganizationEntraUsersListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsOrganizationServicePrincipalsListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsIdentityPermissionsRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsOrganizationGroupsListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsOrganizationEntraUsersListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsOrganizationServicePrincipalsListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsIdentityPermissionsRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

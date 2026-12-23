@@ -286,7 +286,6 @@ impl ShellShapeType {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

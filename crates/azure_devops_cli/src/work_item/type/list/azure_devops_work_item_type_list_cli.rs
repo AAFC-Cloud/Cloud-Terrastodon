@@ -50,7 +50,9 @@ impl Operation for AzureDevOpsWorkItemTypeListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsWorkItemTypeListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsWorkItemTypeListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 

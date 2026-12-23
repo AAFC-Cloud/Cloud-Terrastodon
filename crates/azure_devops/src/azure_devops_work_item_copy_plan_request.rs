@@ -74,10 +74,18 @@ impl Operation for AzureDevOpsWorkItemCopyPlanRequest<'_> {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsWorkItemsGetRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsWorkItemFieldDefinitionListRequest<'static>,>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsWorkItemRelationTypeListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsWorkItemTypeFieldListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsWorkItemsGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsWorkItemFieldDefinitionListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsWorkItemRelationTypeListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsWorkItemTypeFieldListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

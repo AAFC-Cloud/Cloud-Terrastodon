@@ -44,7 +44,9 @@ impl Operation for AzureApplicationGatewayListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureApplicationGatewayListRequest,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzureApplicationGatewayListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

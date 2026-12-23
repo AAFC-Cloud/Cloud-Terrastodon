@@ -30,10 +30,7 @@ pub(crate) fn has_active_watchers() -> bool {
     ACTIVE_WATCHER_COUNT.load(Ordering::Acquire) > 0
 }
 
-pub(crate) fn register_watcher(
-    pattern: &str,
-    on_match: Arc<dyn Fn(String) + Send + Sync>,
-) -> u64 {
+pub(crate) fn register_watcher(pattern: &str, on_match: Arc<dyn Fn(String) + Send + Sync>) -> u64 {
     let id = NEXT_WATCHER_ID.fetch_add(1, Ordering::Relaxed);
     let watcher = Arc::new(ScopedStopAfterWatcher::new(
         id,
@@ -102,7 +99,8 @@ where
         if let Some(watch_id) = visitor.stop_after_id
             && let Some(span) = ctx.span(id)
         {
-            span.extensions_mut().insert(ScopedStopAfterSpanId(watch_id));
+            span.extensions_mut()
+                .insert(ScopedStopAfterSpanId(watch_id));
         }
     }
 
@@ -164,10 +162,7 @@ where
             if matches {
                 watcher.trigger(format!(
                     "Operation cancelled after --stop-after matched tracing event `{}`",
-                    fields
-                        .message
-                        .as_deref()
-                        .unwrap_or_else(|| metadata.name())
+                    fields.message.as_deref().unwrap_or_else(|| metadata.name())
                 ));
             }
         }

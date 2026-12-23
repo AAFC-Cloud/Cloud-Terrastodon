@@ -68,7 +68,10 @@ impl Operation for EntraApplicationRegistrationOwnerListRequest {
         ActionSubspaceSpec::leaf(&[Effect::Read])
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -91,6 +94,4 @@ impl Operation for EntraApplicationRegistrationOwnerListRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraApplicationRegistrationOwnerListRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraApplicationRegistrationOwnerListRequest);
-cloud_terrastodon_registry::register_operation!(
-    EntraApplicationRegistrationOwnerListRequest
-);
+cloud_terrastodon_registry::register_operation!(EntraApplicationRegistrationOwnerListRequest);

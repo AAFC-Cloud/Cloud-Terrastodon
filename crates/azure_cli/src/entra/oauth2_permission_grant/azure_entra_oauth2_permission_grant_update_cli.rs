@@ -75,11 +75,19 @@ impl Operation for AzureEntraOAuth2PermissionGrantUpdateArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<EntraOAuth2PermissionGrantListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraOAuth2PermissionGrantListRequest>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<EntraPrincipalListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraOAuth2PermissionGrantRemoveRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraOAuth2PermissionGrantUpdateRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraServicePrincipalListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraOAuth2PermissionGrantRemoveRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraOAuth2PermissionGrantUpdateRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -134,7 +142,8 @@ impl Operation for AzureEntraOAuth2PermissionGrantUpdateArgs {
                             )
                         })?;
                     let (client_id, resource_id) =
-                        resolve_preset_service_principals(preset, authentication, &executor).await?;
+                        resolve_preset_service_principals(preset, authentication, &executor)
+                            .await?;
                     grants
                         .into_iter()
                         .find(|grant| {

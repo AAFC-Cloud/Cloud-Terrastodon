@@ -3,8 +3,6 @@ mod entra_devops_permission_organization;
 mod entra_devops_permission_row;
 mod entra_devops_permission_subject;
 
-pub(crate) use entra_devops_permission_organization::EntraDevOpsPermissionOrganization;
-
 use self::entra_devops_permission_subject::EntraDevOpsPermissionSubject;
 use crate::app::MyApp;
 use crate::portal_page::PortalPage;
@@ -27,6 +25,7 @@ use eframe::egui::CollapsingHeader;
 use eframe::egui::Id;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
+pub(crate) use entra_devops_permission_organization::EntraDevOpsPermissionOrganization;
 use eyre::OptionExt;
 use std::collections::HashMap;
 use teamy_tracing::gui::DiagnosticReportView;

@@ -479,8 +479,14 @@ async fn cancelling_work_by_id_stops_only_that_job_and_records_work_id_span() ->
 
                 let active = app.work_tracker.active_work()?;
                 assert_eq!(active.len(), 2);
-                let first = active.iter().find(|job| job.description == "First job").unwrap();
-                let second = active.iter().find(|job| job.description == "Second job").unwrap();
+                let first = active
+                    .iter()
+                    .find(|job| job.description == "First job")
+                    .unwrap();
+                let second = active
+                    .iter()
+                    .find(|job| job.description == "Second job")
+                    .unwrap();
                 assert_ne!(first.work_id, second.work_id);
                 assert!(!first.cancel_requested);
 
@@ -525,10 +531,10 @@ async fn cancelling_work_by_id_stops_only_that_job_and_records_work_id_span() ->
                         record.message.as_ref() == message
                             && record.spans.iter().any(|span| {
                                 span.name.as_ref() == AppWorkTracker::SPAN_NAME
-                                    && span.fields.iter().any(|(name, value)| {
-                                        name == AppWorkTracker::WORK_ID_FIELD
-                                            && matches!(value, LogValue::Text(text) if text == work_id)
-                                    })
+                                && span.fields.iter().any(|(name, value)| {
+                                    name == AppWorkTracker::WORK_ID_FIELD
+                                        && matches!(value, LogValue::Text(text) if text == work_id)
+                                })
                             })
                     })
                 };

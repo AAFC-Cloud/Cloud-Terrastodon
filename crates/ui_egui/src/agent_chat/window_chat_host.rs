@@ -1,18 +1,20 @@
-use super::{
-    agent_chat_account_sign_in::AgentChatAccountSignIn, agent_chat_tool_logs::AgentChatToolLogs,
-    chat_update::ChatUpdate,
-};
+use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
+use super::agent_chat_tool_logs::AgentChatToolLogs;
+use super::chat_update::ChatUpdate;
 use cloud_terrastodon_auth::CredentialAuthenticationProvider;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
-use cloud_terrastodon_execution::{CloudTerrastodonExecutor, ExecutionFuture};
-use cloud_terrastodon_shell::{
-    AgentChatThreadId,
-    agent_chat::{ChatCallId, ChatHost},
-};
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_shell::AgentChatThreadId;
+use cloud_terrastodon_shell::agent_chat::ChatCallId;
+use cloud_terrastodon_shell::agent_chat::ChatHost;
 use eframe::egui::Context;
-use eyre::{Result, eyre};
+use eyre::Result;
+use eyre::eyre;
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::mpsc;
+use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 pub(super) struct WindowChatHost {
     pub id: AgentChatThreadId,

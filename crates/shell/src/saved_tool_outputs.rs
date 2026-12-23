@@ -1,6 +1,7 @@
 use crate::agent_chat::ChatCallId;
 use cloud_terrastodon_app::CliOutput;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// A restarted host may only have a suffix of a chat's numbered results.

@@ -92,7 +92,9 @@ impl RegisteredCliTextFormatter {
 macro_rules! register_cli_text_formatter {
     ($op:ty, $output:ty, $formatter:path $(,)?) => {
         const _: () = {
-            fn render(value: Box<dyn ::std::any::Any + Send + Sync>) -> ::eyre::Result<$crate::CliOutput> {
+            fn render(
+                value: Box<dyn ::std::any::Any + Send + Sync>,
+            ) -> ::eyre::Result<$crate::CliOutput> {
                 match value.downcast::<$output>() {
                     Ok(output) => Ok($crate::CliOutput::facet_with_text(*output, $formatter)),
                     Err(_) => Err(::eyre::eyre!(

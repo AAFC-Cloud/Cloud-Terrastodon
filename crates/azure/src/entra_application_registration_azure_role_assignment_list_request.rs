@@ -51,14 +51,23 @@ impl Operation for EntraApplicationRegistrationAzureRoleAssignmentListRequest {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraServicePrincipalIdByApplicationIdRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraPrincipalAzureRoleAssignmentListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraServicePrincipalIdByApplicationIdRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraPrincipalAzureRoleAssignmentListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {

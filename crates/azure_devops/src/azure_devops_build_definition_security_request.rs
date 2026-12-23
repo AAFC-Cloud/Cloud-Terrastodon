@@ -249,6 +249,4 @@ impl Operation for AzureDevOpsBuildDefinitionSecurityRequest<'_> {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildDefinitionSecurityRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsBuildDefinitionSecurityRequest<'static>);
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsBuildDefinitionSecurityRequest<'static>
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildDefinitionSecurityRequest<'static>);

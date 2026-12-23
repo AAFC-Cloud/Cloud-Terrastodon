@@ -120,7 +120,10 @@ impl Operation for AzurePolicyRemediationCreateRequest {
         ActionSubspaceSpec::leaf(&[Effect::Write])
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {

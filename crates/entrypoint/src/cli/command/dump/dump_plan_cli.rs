@@ -202,8 +202,4 @@ impl Operation for DumpPlanArgs {
 
 cloud_terrastodon_registry::register_operation!(DumpPlanArgs, cli);
 
-cloud_terrastodon_app::register_cli_text_formatter!(
-    DumpPlanArgs,
-    DumpPlanReport,
-    write_dump_plan
-);
+cloud_terrastodon_app::register_cli_text_formatter!(DumpPlanArgs, DumpPlanReport, write_dump_plan);

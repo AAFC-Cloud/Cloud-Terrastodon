@@ -1,10 +1,12 @@
-use super::{
-    agent_chat_account_sign_in::AgentChatAccountSignIn, agent_chat_tool_logs::AgentChatToolLogs,
-    chat_update::ChatUpdate,
-};
-use cloud_terrastodon_shell::{AgentChatThreadId, agent_chat::ChatCallId};
-use std::collections::{HashMap, HashSet};
-use teamy_tracing::{DiagnosticReport, capture::LogBuffer};
+use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
+use super::agent_chat_tool_logs::AgentChatToolLogs;
+use super::chat_update::ChatUpdate;
+use cloud_terrastodon_shell::AgentChatThreadId;
+use cloud_terrastodon_shell::agent_chat::ChatCallId;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use teamy_tracing::DiagnosticReport;
+use teamy_tracing::capture::LogBuffer;
 use tokio::sync::mpsc;
 
 /// The tool spans must be drained before the global capture is acknowledged,

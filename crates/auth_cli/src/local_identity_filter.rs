@@ -58,7 +58,8 @@ pub fn resolve_account_in_catalogue(
     account: &CloudTerrastodonAccountArgument,
     tenant_id: Option<AzureTenantId>,
 ) -> Result<CloudTerrastodonAccountProfile> {
-    let namespace = tenant_id.map(|tenant_id| CloudTerrastodonAccountNamespace::Entra { tenant_id });
+    let namespace =
+        tenant_id.map(|tenant_id| CloudTerrastodonAccountNamespace::Entra { tenant_id });
     catalogue
         .resolve(Some(account), namespace.as_ref())
         .cloned()
@@ -127,8 +128,7 @@ mod tests {
 
         let selector: CloudTerrastodonAccountArgument = "shared".parse()?;
         assert!(resolve_account_in_catalogue(&catalogue, &selector, None).is_err());
-        let resolved =
-            resolve_account_in_catalogue(&catalogue, &selector, Some(second_tenant))?;
+        let resolved = resolve_account_in_catalogue(&catalogue, &selector, Some(second_tenant))?;
         assert_eq!(resolved.id, second_id);
         Ok(())
     }

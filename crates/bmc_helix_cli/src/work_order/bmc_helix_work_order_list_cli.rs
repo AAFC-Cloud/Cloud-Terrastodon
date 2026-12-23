@@ -67,7 +67,9 @@ impl Operation for BmcHelixWorkOrderListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [action_subspace_ref::<BmcHelixWorkOrderListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<BmcHelixWorkOrderListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

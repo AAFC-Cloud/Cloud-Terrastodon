@@ -58,7 +58,9 @@ impl Operation for AzureStorageBlobContainerShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureStorageAccountBlobContainerGetRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureStorageAccountBlobContainerGetRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 

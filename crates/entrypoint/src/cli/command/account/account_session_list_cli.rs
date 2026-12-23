@@ -195,11 +195,7 @@ mod tests {
         };
         let azure_tenant = AzureTenantId::new(Uuid::from_u128(5));
         CancellationToken::new().with_scope(|scope| {
-            let all = AccountSessionListArgs::default().entries(
-                catalogue.clone(),
-                None,
-                &scope,
-            )?;
+            let all = AccountSessionListArgs::default().entries(catalogue.clone(), None, &scope)?;
             assert_eq!(all.len(), 3);
             let azure = all
                 .iter()

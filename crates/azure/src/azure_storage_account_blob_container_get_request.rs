@@ -111,7 +111,10 @@ impl Operation for AzureStorageAccountBlobContainerGetRequest<'_> {
         ActionSubspaceSpec::leaf(&[Effect::Read])
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {
@@ -169,7 +172,9 @@ cloud_terrastodon_registry::register_thing!(AzureStorageAccountBlobContainerGetR
 cloud_terrastodon_registry::register_arbitrary!(
     AzureStorageAccountBlobContainerGetRequest<'static>
 );
-cloud_terrastodon_registry::register_operation!(AzureStorageAccountBlobContainerGetRequest<'static>);
+cloud_terrastodon_registry::register_operation!(
+    AzureStorageAccountBlobContainerGetRequest<'static>
+);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureStorageAccountBlobContainerGetRequest<'static>,
     name = "storage-account-blob-container-get",

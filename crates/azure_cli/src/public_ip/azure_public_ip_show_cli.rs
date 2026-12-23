@@ -52,7 +52,9 @@ impl Operation for AzurePublicIpShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzurePublicIpListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzurePublicIpListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -134,7 +136,4 @@ async fn prepare_public_ip_show(
 
 cloud_terrastodon_registry::register_thing!(AzurePublicIpShowArgs);
 cloud_terrastodon_registry::register_operation!(AzurePublicIpShowArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzurePublicIpShowArgs,
-    prepare_public_ip_show
-);
+cloud_terrastodon_app::register_cli_prepare!(AzurePublicIpShowArgs, prepare_public_ip_show);

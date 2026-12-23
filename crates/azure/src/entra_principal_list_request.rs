@@ -89,12 +89,17 @@ impl Operation for EntraPrincipalListRequest {
             [
                 action_subspace_ref::<EntraUserListRequest>(SingleActionSubspace::Default),
                 action_subspace_ref::<EntraSecurityGroupListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraServicePrincipalListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,

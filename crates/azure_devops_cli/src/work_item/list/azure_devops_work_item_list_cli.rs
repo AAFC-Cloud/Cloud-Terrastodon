@@ -65,7 +65,11 @@ impl Operation for AzureDevOpsWorkItemListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsWorkItemsGetRequest<'static>,>(SingleActionSubspace::Default)],
+            [
+                action_subspace_ref::<AzureDevOpsWorkItemsGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
         )
     }
 
@@ -79,7 +83,10 @@ impl Operation for AzureDevOpsWorkItemListArgs {
                 .split(',')
                 .map(|id| id.trim().parse())
                 .collect::<Result<Vec<_>>>()?;
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsWorkItemsGetRequest {
                 org_url: Cow::Owned(self.organization),
                 project: Some(self.project),

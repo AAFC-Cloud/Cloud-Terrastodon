@@ -44,7 +44,10 @@ impl NotebookCellAddArgs {
     ) -> Result<CliOutput> {
         let id = NotebookShowArgs::resolve_notebook_id(self.notebook, executor)?;
         let current = store.snapshot(id, None)?;
-        let index = self.index.unwrap_or(current.cells.len()).min(current.cells.len());
+        let index = self
+            .index
+            .unwrap_or(current.cells.len())
+            .min(current.cells.len());
         let disclosure = match executor.origin() {
             ExecutionOrigin::User => NotebookCellDisclosure::Private,
             ExecutionOrigin::Agent => NotebookCellDisclosure::SharedWithAgent,

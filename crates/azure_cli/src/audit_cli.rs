@@ -54,11 +54,19 @@ impl Operation for AzureAuditArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureUnknownPrincipalAuditRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureServicePrincipalPasswordAuditRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureUnknownPrincipalAuditRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureServicePrincipalPasswordAuditRequest>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<AzureResourceTagAuditRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureAdminCorrespondenceAuditRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureStorageAccountAuditRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureAdminCorrespondenceAuditRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureStorageAccountAuditRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

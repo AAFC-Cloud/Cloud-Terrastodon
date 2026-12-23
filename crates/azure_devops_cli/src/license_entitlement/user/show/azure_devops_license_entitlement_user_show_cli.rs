@@ -34,7 +34,8 @@ pub struct AzureDevOpsLicenseEntitlementUserShowArgs {
 
 impl Operation for AzureDevOpsLicenseEntitlementUserShowArgs {
     type Subspace = SingleActionSubspace;
-    type Output = <AzureDevOpsUserLicenseEntitlementShowRequest<'static> as ExecutableRequest>::Output;
+    type Output =
+        <AzureDevOpsUserLicenseEntitlementShowRequest<'static> as ExecutableRequest>::Output;
     type Error = eyre::Report;
 
     const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
@@ -53,7 +54,9 @@ impl Operation for AzureDevOpsLicenseEntitlementUserShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsUserLicenseEntitlementShowRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsUserLicenseEntitlementShowRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -62,7 +65,10 @@ impl Operation for AzureDevOpsLicenseEntitlementUserShowArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsUserLicenseEntitlementShowRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 user: (&self.user).into(),

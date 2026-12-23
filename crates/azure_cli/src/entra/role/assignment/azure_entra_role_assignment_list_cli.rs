@@ -46,7 +46,11 @@ impl Operation for AzureEntraRoleAssignmentListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraUnifiedRoleAssignmentListRequest>(SingleActionSubspace::Default)],
+            [
+                action_subspace_ref::<EntraUnifiedRoleAssignmentListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
         )
     }
 

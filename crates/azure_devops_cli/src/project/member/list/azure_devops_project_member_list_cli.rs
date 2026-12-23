@@ -53,7 +53,9 @@ impl Operation for AzureDevOpsProjectMemberListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsProjectMemberListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsProjectMemberListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -62,7 +64,10 @@ impl Operation for AzureDevOpsProjectMemberListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsProjectMemberListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: self.project,

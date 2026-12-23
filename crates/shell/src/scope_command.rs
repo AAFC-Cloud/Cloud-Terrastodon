@@ -1,9 +1,10 @@
-use crate::{
-    AgentShellCommand, scope_pop_command::ScopePopCommand, scope_push_command::ScopePushCommand,
-    shell_variable_access::ShellVariableAccess,
-};
+use crate::AgentShellCommand;
+use crate::scope_pop_command::ScopePopCommand;
+use crate::scope_push_command::ScopePushCommand;
+use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
-use eyre::{Result, eyre};
+use eyre::Result;
+use eyre::eyre;
 use facet::Facet;
 #[derive(Clone, Facet)]
 pub struct ScopeCommand {

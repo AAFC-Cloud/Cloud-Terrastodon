@@ -60,7 +60,9 @@ impl Operation for AzureDevOpsWorkItemBacklogListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsBacklogLevelListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsBacklogLevelListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -69,7 +71,10 @@ impl Operation for AzureDevOpsWorkItemBacklogListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsBacklogLevelListRequest {
                 org_url: Cow::Owned(self.organization),
                 project: self.project,

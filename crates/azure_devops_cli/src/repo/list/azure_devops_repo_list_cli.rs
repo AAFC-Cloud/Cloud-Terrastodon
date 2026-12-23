@@ -62,8 +62,12 @@ impl Operation for AzureDevOpsRepoListArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsRepositoriesListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsRepositoriesListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -73,7 +77,10 @@ impl Operation for AzureDevOpsRepoListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let projects = AzureDevOpsProjectsListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 auth_selection,

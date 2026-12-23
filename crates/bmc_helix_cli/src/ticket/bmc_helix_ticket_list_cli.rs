@@ -68,7 +68,9 @@ impl Operation for BmcHelixTicketListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [action_subspace_ref::<BmcHelixTicketListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<BmcHelixTicketListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

@@ -3,10 +3,13 @@ use crate::portal_tab_group_id::PortalTabGroupId;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_execution::CallerPrincipal;
-use cloud_terrastodon_shell::{
-    PaneSemanticsSnapshot, PortalTabUiState, SemanticActionKind, SemanticNode, SemanticRole,
-};
-use std::sync::atomic::{AtomicU64, Ordering};
+use cloud_terrastodon_shell::PaneSemanticsSnapshot;
+use cloud_terrastodon_shell::PortalTabUiState;
+use cloud_terrastodon_shell::SemanticActionKind;
+use cloud_terrastodon_shell::SemanticNode;
+use cloud_terrastodon_shell::SemanticRole;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 const MAX_VISITS: usize = 64;
 

@@ -83,9 +83,9 @@ impl Operation for AzureDevOpsGroupMemberListArgs {
         match subspace {
             AzureDevOpsGroupMemberListSubspace::ByDescriptor => ActionSubspaceSpec::new(
                 &[],
-                [action_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(
-                    SingleActionSubspace::Default,
-                )],
+                [action_subspace_ref::<
+                    AzureDevOpsGroupMembersListRequest<'static>,
+                >(SingleActionSubspace::Default)],
             ),
             AzureDevOpsGroupMemberListSubspace::ByProjectId => ActionSubspaceSpec::new(
                 &[],
@@ -117,7 +117,10 @@ impl Operation for AzureDevOpsGroupMemberListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let descriptor = match &self.group {
                 AzureDevOpsGroupArgument::Descriptor(descriptor) => descriptor.clone(),
                 AzureDevOpsGroupArgument::Selector(_) => {

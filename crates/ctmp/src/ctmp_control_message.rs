@@ -19,8 +19,12 @@ pub enum CtmpControlMessage {
 }
 cloud_terrastodon_registry::register_thing!(CtmpControlMessage);
 
-use crate::{Command, ModDescriptor, validate_ctmp_payload};
-use eyre::{Result, ensure, eyre};
+use crate::Command;
+use crate::ModDescriptor;
+use crate::validate_ctmp_payload;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 impl CtmpControlMessage {
     pub fn validate(&self) -> Result<()> {
         if let Self::Command { name, .. } = self {

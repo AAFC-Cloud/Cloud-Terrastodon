@@ -1,4 +1,5 @@
-use crate::{SemanticActionKind, SemanticRole};
+use crate::SemanticActionKind;
+use crate::SemanticRole;
 use cloud_terrastodon_execution::DisclosurePolicy;
 use facet::Facet;
 #[derive(Debug, Clone, PartialEq, Facet)]

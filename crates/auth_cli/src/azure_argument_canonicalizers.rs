@@ -563,9 +563,11 @@ mod tests {
             selector: &CloudTerrastodonAccountArgument,
         ) -> Result<Option<CloudTerrastodonAccountProfile>> {
             match selector {
-                CloudTerrastodonAccountArgument::Id(id) => {
-                    Ok(self.profiles.iter().find(|profile| profile.id == *id).cloned())
-                }
+                CloudTerrastodonAccountArgument::Id(id) => Ok(self
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == *id)
+                    .cloned()),
                 CloudTerrastodonAccountArgument::Alias(alias) => {
                     let matches: Vec<_> = self
                         .profiles
@@ -737,11 +739,8 @@ mod tests {
 
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    fixture.provider,
-                    scope,
-                );
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, fixture.provider, scope);
 
                 let by_aliases = NestedAzureCommand {
                     auth: AzureAuthenticationArgs {
@@ -918,14 +917,11 @@ mod tests {
 
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    fixture.provider,
-                    scope,
-                )
-                .with_account_scope(CloudTerrastodonAccountScope::from(
-                    &fixture.personal_profile,
-                ));
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, fixture.provider, scope)
+                        .with_account_scope(CloudTerrastodonAccountScope::from(
+                            &fixture.personal_profile,
+                        ));
 
                 // In-scope aliases resolve to canonical GUIDs normally.
                 let in_scope = AzureAuthenticationArgs {
@@ -1003,11 +999,8 @@ mod tests {
 
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    fixture.provider,
-                    scope,
-                );
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, fixture.provider, scope);
 
                 let omitted_azure = AzureAuthenticationArgs::default();
                 let azure_res =
@@ -1046,11 +1039,8 @@ mod tests {
 
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    fixture.provider,
-                    scope,
-                );
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, fixture.provider, scope);
 
                 let bearer_alias = NestedAzureDevOpsCommand {
                     auth: AzureDevOpsAuthenticationArgs {
@@ -1136,11 +1126,8 @@ mod tests {
         let fixture = build_fixture()?;
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    fixture.provider,
-                    scope,
-                );
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, fixture.provider, scope);
 
                 let by_guid = AccountLoginAzureArgs {
                     account: CloudTerrastodonAccountArgument::Id(fixture.work_account),

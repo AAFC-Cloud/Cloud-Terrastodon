@@ -86,13 +86,20 @@ impl Operation for AzureRoleDefinitionsAndAssignmentsListRequest {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureRoleDefinitionListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureRoleAssignmentListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureRoleDefinitionListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureRoleAssignmentListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {
@@ -140,9 +147,7 @@ impl Operation for AzureRoleDefinitionsAndAssignmentsListRequest {
 }
 cloud_terrastodon_registry::register_thing!(AzureRoleDefinitionsAndAssignmentsListRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureRoleDefinitionsAndAssignmentsListRequest);
-cloud_terrastodon_registry::register_operation!(
-    AzureRoleDefinitionsAndAssignmentsListRequest
-);
+cloud_terrastodon_registry::register_operation!(AzureRoleDefinitionsAndAssignmentsListRequest);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureRoleDefinitionsAndAssignmentsListRequest,

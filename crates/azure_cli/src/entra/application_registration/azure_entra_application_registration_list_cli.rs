@@ -54,7 +54,11 @@ impl Operation for AzureEntraApplicationRegistrationListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraApplicationRegistrationListRequest>(SingleActionSubspace::Default)],
+            [
+                action_subspace_ref::<EntraApplicationRegistrationListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
         )
     }
 

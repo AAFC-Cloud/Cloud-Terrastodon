@@ -26,7 +26,10 @@ pub struct AzureDevOpsLicenseEntitlementUserUpdateTuiArgs {
 
 impl AzureDevOpsLicenseEntitlementUserUpdateTuiArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let auth_selection = self.authentication.resolve(&self.organization, executor).await?;
+        let auth_selection = self
+            .authentication
+            .resolve(&self.organization, executor)
+            .await?;
 
         let chosen_entitlements = PickerTui::<_>::new()
             .set_header("Azure DevOps License Entitlements")

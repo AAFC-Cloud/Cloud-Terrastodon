@@ -61,8 +61,12 @@ impl Operation for AzureDevOpsRepoShowArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsRepositoriesListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsRepositoriesListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -73,7 +77,10 @@ impl Operation for AzureDevOpsRepoShowArgs {
     {
         Box::pin(async move {
             // Find a project matching the provided identifier (id or name).
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let projects = AzureDevOpsProjectsListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 auth_selection,

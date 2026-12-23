@@ -68,7 +68,9 @@ impl Operation for AzureDevOpsTestSuiteCaseShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsTestSuiteCasesListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsTestSuiteCasesListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -78,7 +80,10 @@ impl Operation for AzureDevOpsTestSuiteCaseShowArgs {
     {
         Box::pin(async move {
             let case_id = self.case.parse::<AzureDevOpsWorkItemId>().ok();
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let cases = AzureDevOpsTestSuiteCasesListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: self.project,

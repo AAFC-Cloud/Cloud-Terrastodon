@@ -39,7 +39,9 @@ impl Operation for GiteaTenantDiscoverArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read, Effect::Write],
-            [action_subspace_ref::<GiteaLoginsListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<GiteaLoginsListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

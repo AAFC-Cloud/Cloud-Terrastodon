@@ -61,13 +61,20 @@ impl Operation for EntraUnifiedRoleDefinitionsAndAssignmentsListRequest {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<EntraUnifiedRoleDefinitionListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraUnifiedRoleAssignmentListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraUnifiedRoleDefinitionListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraUnifiedRoleAssignmentListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {

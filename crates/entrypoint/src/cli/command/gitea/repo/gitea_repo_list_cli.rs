@@ -80,13 +80,25 @@ impl Operation for GiteaRepoListArgs {
             &[Effect::Read],
             [
                 action_subspace_ref::<GiteaRepoListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaRepoSearchRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaOrganizationListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaRepoSearchRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<GiteaOrganizationListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<GiteaUserListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaUserRepoListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaRepoScanByIdRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserRepoListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<GiteaRepoScanByIdRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

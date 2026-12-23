@@ -1,8 +1,11 @@
 use crate::WindowAction;
 use cloud_terrastodon_execution::CallerPrincipal;
-use eyre::{Result, ensure, eyre};
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use std::sync::Mutex;
 use uuid::Uuid;
 
 /// A local agent can only target this process. Bind the admitted request and its

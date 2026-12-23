@@ -64,11 +64,16 @@ impl Operation for EntraUnifiedRoleDefinitionGetDeepRequest {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraUnifiedRoleDefinitionRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraUnifiedRoleDefinitionRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,

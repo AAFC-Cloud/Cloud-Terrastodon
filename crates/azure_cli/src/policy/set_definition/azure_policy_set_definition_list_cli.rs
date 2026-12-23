@@ -54,7 +54,9 @@ impl Operation for AzurePolicySetDefinitionListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzurePolicySetDefinitionListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzurePolicySetDefinitionListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -65,10 +67,9 @@ impl Operation for AzurePolicySetDefinitionListArgs {
         Box::pin(async move {
             let authentication = self.authentication.resolve(&executor).await?;
             info!("Fetching Azure policy set definitions...");
-            let mut policy_set_definitions =
-                AzurePolicySetDefinitionListRequest { authentication }
-                    .execute(&executor)
-                    .await?;
+            let mut policy_set_definitions = AzurePolicySetDefinitionListRequest { authentication }
+                .execute(&executor)
+                .await?;
             info!(
                 count = policy_set_definitions.len(),
                 "Fetched Azure policy set definitions",

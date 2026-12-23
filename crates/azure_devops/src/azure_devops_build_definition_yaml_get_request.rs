@@ -77,8 +77,12 @@ impl Operation for AzureDevOpsBuildDefinitionYamlGetRequest<'_> {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsBuildDefinitionGetRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsGitFileContentGetRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsBuildDefinitionGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsGitFileContentGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

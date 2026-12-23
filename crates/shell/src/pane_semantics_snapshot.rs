@@ -1,5 +1,6 @@
 use crate::SemanticNode;
-use cloud_terrastodon_execution::{CallerPrincipal, DisclosurePolicy};
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::DisclosurePolicy;
 use facet::Facet;
 use std::collections::HashSet;
 #[derive(Debug, Clone, PartialEq, Facet)]

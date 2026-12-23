@@ -43,7 +43,12 @@ impl Operation for AzureEntraPrincipalListArgs {
     }
 
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
-        ActionSubspaceSpec::new(&[], [action_subspace_ref::<EntraPrincipalListRequest>(SingleActionSubspace::Default)])
+        ActionSubspaceSpec::new(
+            &[],
+            [action_subspace_ref::<EntraPrincipalListRequest>(
+                SingleActionSubspace::Default,
+            )],
+        )
     }
 
     fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>

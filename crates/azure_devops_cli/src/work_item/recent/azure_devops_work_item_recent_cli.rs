@@ -64,8 +64,12 @@ impl Operation for AzureDevOpsWorkItemRecentArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsProjectWorkItemListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsProjectWorkItemListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -75,7 +79,10 @@ impl Operation for AzureDevOpsWorkItemRecentArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let project_id = match &self.project {
                 AzureDevOpsProjectArgument::Id(id) => **id,
                 AzureDevOpsProjectArgument::Name(_) => {

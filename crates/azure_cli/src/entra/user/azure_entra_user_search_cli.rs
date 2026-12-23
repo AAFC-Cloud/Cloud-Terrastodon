@@ -56,7 +56,9 @@ impl Operation for AzureEntraUserSearchArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraUserSearchRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraUserSearchRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -98,7 +100,4 @@ async fn prepare_entra_user_search(
 
 cloud_terrastodon_registry::register_thing!(AzureEntraUserSearchArgs);
 cloud_terrastodon_registry::register_operation!(AzureEntraUserSearchArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraUserSearchArgs,
-    prepare_entra_user_search
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureEntraUserSearchArgs, prepare_entra_user_search);

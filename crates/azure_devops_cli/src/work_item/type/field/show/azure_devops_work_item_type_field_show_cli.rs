@@ -48,7 +48,9 @@ impl Operation for AzureDevOpsWorkItemTypeFieldShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsWorkItemTypeFieldGetRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsWorkItemTypeFieldGetRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 

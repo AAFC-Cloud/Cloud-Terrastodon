@@ -59,7 +59,10 @@ impl Operation for EntraConditionalAccessNamedLocationListRequest {
         ActionSubspaceSpec::leaf(&[Effect::Read])
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -80,9 +83,7 @@ impl Operation for EntraConditionalAccessNamedLocationListRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraConditionalAccessNamedLocationListRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraConditionalAccessNamedLocationListRequest);
-cloud_terrastodon_registry::register_operation!(
-    EntraConditionalAccessNamedLocationListRequest
-);
+cloud_terrastodon_registry::register_operation!(EntraConditionalAccessNamedLocationListRequest);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     EntraConditionalAccessNamedLocationListRequest,

@@ -1,7 +1,11 @@
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::response_tooltip::ResponseTooltip;
-use eframe::egui::{Button, ComboBox, Id, TextEdit, Ui};
+use eframe::egui::Button;
+use eframe::egui::ComboBox;
+use eframe::egui::Id;
+use eframe::egui::TextEdit;
+use eframe::egui::Ui;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct TableFilter {

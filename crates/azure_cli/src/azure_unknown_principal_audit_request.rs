@@ -86,7 +86,9 @@ impl Operation for AzureUnknownPrincipalAuditRequest {
             &[],
             [
                 action_subspace_ref::<EntraPrincipalListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureRoleDefinitionsAndAssignmentsListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureRoleDefinitionsAndAssignmentsListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

@@ -72,15 +72,18 @@ impl Operation for AzureEligibleChildResourceListRequest {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureEligibleChildResourcesAtScopeRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureResourceGroupListRequest>(
+                action_subspace_ref::<AzureEligibleChildResourcesAtScopeRequest>(
                     SingleActionSubspace::Default,
                 ),
+                action_subspace_ref::<AzureResourceGroupListRequest>(SingleActionSubspace::Default),
             ],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,

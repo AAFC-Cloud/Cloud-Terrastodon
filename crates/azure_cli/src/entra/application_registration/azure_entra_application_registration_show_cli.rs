@@ -64,8 +64,12 @@ impl Operation for AzureEntraApplicationRegistrationShowArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraApplicationRegistrationListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraApplicationRegistrationListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

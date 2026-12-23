@@ -72,7 +72,9 @@ impl ShellStageGlobalArgs {
                     "--stop-after-duration may only be specified once per shell stage"
                 );
                 let Some(value) = args.get(index + 1) else {
-                    bail!("--stop-after-duration requires a duration value such as `2s` or `500ms`");
+                    bail!(
+                        "--stop-after-duration requires a duration value such as `2s` or `500ms`"
+                    );
                 };
                 ensure!(
                     !value.trim().is_empty(),
@@ -101,7 +103,9 @@ impl ShellStageGlobalArgs {
                     "--stop-after may only be specified once per shell stage"
                 );
                 let Some(value) = args.get(index + 1) else {
-                    bail!("--stop-after requires a tracing span name, log message, or `file:line` location");
+                    bail!(
+                        "--stop-after requires a tracing span name, log message, or `file:line` location"
+                    );
                 };
                 ensure!(
                     !value.trim().is_empty(),
@@ -203,7 +207,10 @@ mod tests {
         ];
         let parsed = ShellStageGlobalArgs::extract_from_args(&mut args).unwrap();
         assert_eq!(parsed.stop_after_duration.as_deref(), Some("2s"));
-        assert_eq!(parsed.parsed_duration().unwrap(), Some(Duration::from_secs(2)));
+        assert_eq!(
+            parsed.parsed_duration().unwrap(),
+            Some(Duration::from_secs(2))
+        );
         assert_eq!(parsed.stop_after.as_deref(), Some("checkpoint"));
         assert_eq!(args, ["echo", "--", "--stop-after-duration", "literal"]);
     }

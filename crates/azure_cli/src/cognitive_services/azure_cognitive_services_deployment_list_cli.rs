@@ -61,8 +61,12 @@ impl Operation for AzureCognitiveServicesDeploymentListArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureCognitiveServicesAccountListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureCognitiveServicesAccountDeploymentListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureCognitiveServicesAccountListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureCognitiveServicesAccountDeploymentListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

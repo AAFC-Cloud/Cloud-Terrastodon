@@ -1,6 +1,7 @@
 use crate::provider_session::ProviderSession;
 use cloud_terrastodon_execution::LiveHandle;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+use std::sync::Weak;
 use tokio::time::Instant;
 /// The per-mod mutex serializes transitions, never RPC execution.
 #[derive(Default)]

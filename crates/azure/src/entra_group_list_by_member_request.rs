@@ -84,13 +84,18 @@ impl Operation for EntraGroupListByMemberRequest {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<EntraGroupIdListByMemberRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraGroupIdListByMemberRequest>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<EntraGroupGetBatchRequest>(SingleActionSubspace::Default),
             ],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,

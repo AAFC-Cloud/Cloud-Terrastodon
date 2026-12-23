@@ -65,12 +65,18 @@ impl Operation for AzureDevOpsProjectDumpArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsTeamsForProjectRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsTeamsForProjectRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
                     AzureDevOpsGroupsListSubspace::ById,
                 ),
-                action_subspace_ref::<AzureDevOpsGroupMembersV2Request<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsGroupMembersV2Request<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -83,7 +89,10 @@ impl Operation for AzureDevOpsProjectDumpArgs {
         Box::pin(
             async move {
                 info!("Fetching projects");
-                let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+                let auth_selection = self
+                    .authentication
+                    .resolve(&self.organization, &executor)
+                    .await?;
                 let projects = AzureDevOpsProjectsListRequest {
                     org_url: Cow::Borrowed(&self.organization),
                     auth_selection,

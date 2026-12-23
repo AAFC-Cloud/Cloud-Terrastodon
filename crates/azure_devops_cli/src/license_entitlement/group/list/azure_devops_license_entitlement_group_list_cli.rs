@@ -30,7 +30,8 @@ pub struct AzureDevOpsLicenseEntitlementGroupListArgs {
 
 impl Operation for AzureDevOpsLicenseEntitlementGroupListArgs {
     type Subspace = SingleActionSubspace;
-    type Output = <AzureDevOpsGroupLicenseEntitlementsRequest<'static> as ExecutableRequest>::Output;
+    type Output =
+        <AzureDevOpsGroupLicenseEntitlementsRequest<'static> as ExecutableRequest>::Output;
     type Error = eyre::Report;
 
     const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
@@ -49,7 +50,9 @@ impl Operation for AzureDevOpsLicenseEntitlementGroupListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsGroupLicenseEntitlementsRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsGroupLicenseEntitlementsRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -58,7 +61,10 @@ impl Operation for AzureDevOpsLicenseEntitlementGroupListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsGroupLicenseEntitlementsRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 auth_selection,

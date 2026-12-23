@@ -1,7 +1,6 @@
-pub(crate) use crate::entra_devops_permissions::show_entra_user_devops_permissions;
-
 use crate::app::MyApp;
 use crate::entra_devops_permissions::EntraDevOpsPermissionOrganization;
+pub(crate) use crate::entra_devops_permissions::show_entra_user_devops_permissions;
 use crate::entra_directory_ui::loaded;
 use crate::entra_principal_azure_role_assignments::EntraPrincipalAzureRoleAssignments;
 use cloud_terrastodon_azure::EntraUserAzureRoleAssignmentListRequest;

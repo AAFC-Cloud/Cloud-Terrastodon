@@ -61,7 +61,9 @@ impl Operation for OllamaModelShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [action_subspace_ref::<OllamaModelShowRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<OllamaModelShowRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

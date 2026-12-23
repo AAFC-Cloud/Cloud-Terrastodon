@@ -72,8 +72,12 @@ impl Operation for AzureDevOpsLicenseEntitlementUserUpdateArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementShowRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementUpdateRequest<'static>,>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementShowRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementUpdateRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -84,7 +88,10 @@ impl Operation for AzureDevOpsLicenseEntitlementUserUpdateArgs {
     {
         Box::pin(async move {
             AzureDevOpsLicenseAccessLevelUpdate::try_from(&self.license)?;
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
 
             let mut outcomes = Vec::new();
             for user in self.user {
@@ -107,7 +114,8 @@ impl Operation for AzureDevOpsLicenseEntitlementUserUpdateArgs {
                                     %license,
                                     "User already has desired license, no change needed"
                                 );
-                                outcomes.push(AzureDevOpsLicenseUpdateOutcome::NoChangeNeeded(user));
+                                outcomes
+                                    .push(AzureDevOpsLicenseUpdateOutcome::NoChangeNeeded(user));
                                 continue;
                             }
                             if &license != expected {

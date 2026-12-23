@@ -1,4 +1,6 @@
-use crate::{NavEntryPresentation, NavEntrySource, OperationAddress};
+use crate::NavEntryPresentation;
+use crate::NavEntrySource;
+use crate::OperationAddress;
 use facet::Facet;
 #[derive(Debug, Clone, PartialEq, Facet)]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]

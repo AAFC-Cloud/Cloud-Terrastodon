@@ -72,12 +72,14 @@ impl Operation for AzureDevOpsOrganizationGroupMemberListArgs {
 
     fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
         match subspace {
-            AzureDevOpsOrganizationGroupMemberListSubspace::ByDescriptor => ActionSubspaceSpec::new(
-                &[],
-                [action_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(
-                    SingleActionSubspace::Default,
-                )],
-            ),
+            AzureDevOpsOrganizationGroupMemberListSubspace::ByDescriptor => {
+                ActionSubspaceSpec::new(
+                    &[],
+                    [action_subspace_ref::<
+                        AzureDevOpsGroupMembersListRequest<'static>,
+                    >(SingleActionSubspace::Default)],
+                )
+            }
             AzureDevOpsOrganizationGroupMemberListSubspace::BySelector => ActionSubspaceSpec::new(
                 &[],
                 [
@@ -97,7 +99,10 @@ impl Operation for AzureDevOpsOrganizationGroupMemberListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let descriptor = match &self.group {
                 AzureDevOpsGroupArgument::Descriptor(descriptor) => descriptor.clone(),
                 AzureDevOpsGroupArgument::Selector(_) => {
@@ -195,12 +200,9 @@ mod tests {
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let provider = Arc::new(TestAuthenticationProvider::offline("org-group-members")?);
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    provider.clone(),
-                    scope,
-                )
-                .with_approved_invocation(descriptor_plan)?;
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, provider.clone(), scope)
+                        .with_approved_invocation(descriptor_plan)?;
 
                 // Descriptor-only approval must reject organization group listing.
                 let error = AzureDevOpsOrganizationGroupsListRequest {

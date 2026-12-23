@@ -56,7 +56,9 @@ impl Operation for AzureDevOpsRepoBranchListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsGitBranchListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsGitBranchListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -65,7 +67,10 @@ impl Operation for AzureDevOpsRepoBranchListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsGitBranchListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 repo_id: self.repo_id,

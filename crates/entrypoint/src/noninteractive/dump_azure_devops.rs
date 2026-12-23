@@ -70,12 +70,7 @@ pub async fn dump_azure_devops_payload(
 
     let group_descriptors = project_groups
         .iter()
-        .flat_map(|project| {
-            project
-                .groups
-                .iter()
-                .map(|group| group.descriptor.clone())
-        })
+        .flat_map(|project| project.groups.iter().map(|group| group.descriptor.clone()))
         .collect::<Vec<_>>();
     let remaining = AtomicUsize::new(group_descriptors.len());
     let group_members = group_descriptors

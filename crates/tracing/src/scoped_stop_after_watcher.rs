@@ -12,7 +12,11 @@ pub(crate) struct ScopedStopAfterWatcher {
 }
 
 impl ScopedStopAfterWatcher {
-    pub fn new(id: u64, spec: ScopedStopAfterSpec, on_match: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+    pub fn new(
+        id: u64,
+        spec: ScopedStopAfterSpec,
+        on_match: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Self {
         Self {
             id,
             spec,

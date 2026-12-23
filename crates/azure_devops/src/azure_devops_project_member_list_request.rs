@@ -139,7 +139,9 @@ impl Operation for AzureDevOpsProjectMemberListRequest<'_> {
                 action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
                     AzureDevOpsGroupsListSubspace::ByName,
                 ),
-                action_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

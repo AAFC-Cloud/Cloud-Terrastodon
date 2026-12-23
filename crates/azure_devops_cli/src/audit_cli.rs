@@ -80,12 +80,22 @@ impl Operation for AzureDevOpsAuditArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<EntraUserListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsTestPlanListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsTestSuiteListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsGroupsForMemberRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsTestPlanListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsTestSuiteListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsGroupsForMemberRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
                     AzureDevOpsGroupsListSubspace::ById,
                 ),

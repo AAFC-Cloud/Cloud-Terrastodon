@@ -54,7 +54,9 @@ impl Operation for PerformCodeGenerationFromImportsArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read, Effect::Write],
-            [action_subspace_ref::<EntraDirectoryObjectsByIdsRequest,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraDirectoryObjectsByIdsRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

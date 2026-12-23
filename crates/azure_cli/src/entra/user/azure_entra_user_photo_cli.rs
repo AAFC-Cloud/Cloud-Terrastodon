@@ -63,7 +63,9 @@ impl Operation for AzureEntraUserPhotoArgs {
             &[Effect::Write],
             [
                 action_subspace_ref::<EntraUserThumbnailGetRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraSignedInUserThumbnailGetRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraSignedInUserThumbnailGetRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -101,9 +103,9 @@ impl Operation for AzureEntraUserPhotoArgs {
 
             let saved_file = match photo {
                 Some(photo) => {
-                    executor
-                        .cancellation()
-                        .with_deferral("saving the Entra profile photo", |_| {
+                    executor.cancellation().with_deferral(
+                        "saving the Entra profile photo",
+                        |_| {
                             // Canonicalize the directory for long-path support on Windows.
                             let directory = fs::canonicalize(
                                 destination
@@ -121,7 +123,8 @@ impl Operation for AzureEntraUserPhotoArgs {
                                 .map_err(|error| error.error)
                                 .wrap_err("publishing the profile photo to a new destination")?;
                             eyre::Ok(())
-                        })?;
+                        },
+                    )?;
                     Some(destination)
                 }
                 None => None,
@@ -166,10 +169,7 @@ async fn prepare_entra_user_photo(
 
 cloud_terrastodon_registry::register_thing!(AzureEntraUserPhotoArgs);
 cloud_terrastodon_registry::register_operation!(AzureEntraUserPhotoArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraUserPhotoArgs,
-    prepare_entra_user_photo
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureEntraUserPhotoArgs, prepare_entra_user_photo);
 cloud_terrastodon_app::register_cli_text_formatter!(
     AzureEntraUserPhotoArgs,
     Option<PathBuf>,

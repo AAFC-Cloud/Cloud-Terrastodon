@@ -60,7 +60,9 @@ impl Operation for AzureDevOpsWorkItemAncestorsArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsWorkItemAncestorListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsWorkItemAncestorListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -70,7 +72,10 @@ impl Operation for AzureDevOpsWorkItemAncestorsArgs {
     {
         Box::pin(async move {
             eyre::ensure!(!self.parent.is_empty(), "Specify at least one parent ID");
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsWorkItemAncestorListRequest {
                 org_url: Cow::Owned(self.organization),
                 project: self.project,

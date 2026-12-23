@@ -268,12 +268,7 @@ impl<'a> ReflectedValue<'a> {
         let proxied = value
             .custom_serialization_from_shape_with_format(Some("json"))
             .ok()??;
-        proxied.with_peek(|peek| {
-            peek.shape()
-                .vtable
-                .has_display()
-                .then(|| peek.to_string())
-        })
+        proxied.with_peek(|peek| peek.shape().vtable.has_display().then(|| peek.to_string()))
     }
 
     pub(crate) fn table_value(self) -> Option<Self> {
@@ -704,7 +699,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn tracked_azure_devops_organization_url_renders_actual_url_in_table_text() -> eyre::Result<()> {
+    fn tracked_azure_devops_organization_url_renders_actual_url_in_table_text() -> eyre::Result<()>
+    {
         let org = cloud_terrastodon_azure_devops::TrackedAzureDevOpsOrganization {
             url: "https://dev.azure.com/synthetic".parse()?,
             tenant_id: None,

@@ -69,12 +69,18 @@ impl Operation for AzureDevOpsLicenseEntitlementUserRevokeArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<EntraUserGetRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsGroupLicenseEntitlementsRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsGroupLicenseEntitlementsRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<EntraGroupMembersListRequest>(SingleActionSubspace::Default),
                 action_subspace_ref::<EntraGroupMemberRemoveRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementUpdateRequest<'static>,>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementUpdateRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

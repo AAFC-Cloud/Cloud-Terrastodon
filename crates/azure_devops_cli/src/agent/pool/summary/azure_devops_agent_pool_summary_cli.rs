@@ -60,9 +60,15 @@ impl Operation for AzureDevOpsAgentPoolSummaryArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsAgentPoolListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsAgentPoolEntitlementListForProjectRequest<'static>,>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsAgentPoolListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsAgentPoolEntitlementListForProjectRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -73,7 +79,10 @@ impl Operation for AzureDevOpsAgentPoolSummaryArgs {
     {
         Box::pin(async move {
             // Fetch pools and projects once
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let pools = AzureDevOpsAgentPoolListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 auth_selection,

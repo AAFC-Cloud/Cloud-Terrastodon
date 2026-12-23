@@ -58,7 +58,9 @@ impl Operation for AzureEntraGroupOwnersArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureEntraGroupOwnerListArgs>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzureEntraGroupOwnerListArgs>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -91,7 +93,4 @@ async fn prepare_entra_group_owners(
 
 cloud_terrastodon_registry::register_thing!(AzureEntraGroupOwnersArgs);
 cloud_terrastodon_registry::register_operation!(AzureEntraGroupOwnersArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraGroupOwnersArgs,
-    prepare_entra_group_owners
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureEntraGroupOwnersArgs, prepare_entra_group_owners);

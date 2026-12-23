@@ -1,5 +1,8 @@
-use cloud_terrastodon_execution::{FieldProvenancePath, ProvenanceSource, ValueProvenance};
-use figue::{DriverOutput, Provenance};
+use cloud_terrastodon_execution::FieldProvenancePath;
+use cloud_terrastodon_execution::ProvenanceSource;
+use cloud_terrastodon_execution::ValueProvenance;
+use figue::DriverOutput;
+use figue::Provenance;
 use std::collections::BTreeMap;
 /// Preserve source identity without carrying raw argument values or file contents.
 pub fn figue_provenance_source(source: &Provenance) -> ProvenanceSource {

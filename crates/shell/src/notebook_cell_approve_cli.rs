@@ -1,7 +1,13 @@
-use crate::{NotebookCellId, NotebookHostReply, NotebookHostRequest, NotebookId, NotebookRunId};
+use crate::NotebookCellId;
+use crate::NotebookHostReply;
+use crate::NotebookHostRequest;
+use crate::NotebookId;
+use crate::NotebookRunId;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::{CloudTerrastodonExecutor, ExecutionOrigin};
-use eyre::{Result, ensure};
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
 
 /// Approve just the current cell invocation after checking its scheduled source and run ID.

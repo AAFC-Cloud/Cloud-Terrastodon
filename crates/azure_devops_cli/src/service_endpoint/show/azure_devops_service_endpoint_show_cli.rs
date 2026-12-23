@@ -59,7 +59,9 @@ impl Operation for AzureDevOpsServiceEndpointShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsServiceEndpointsListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsServiceEndpointsListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -68,7 +70,10 @@ impl Operation for AzureDevOpsServiceEndpointShowArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let endpoints = AzureDevOpsServiceEndpointsListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 auth_selection,

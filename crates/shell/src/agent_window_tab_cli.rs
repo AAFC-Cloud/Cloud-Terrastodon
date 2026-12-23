@@ -1,9 +1,13 @@
+use crate::AgentShellCommand;
+use crate::PortalTabUiPatch;
+use crate::SemanticAction;
+use crate::WindowAction;
+use crate::agent_window::request;
 use crate::window_tab_grant::WindowTabGrant;
-use crate::{
-    AgentShellCommand, PortalTabUiPatch, SemanticAction, WindowAction, agent_window::request,
-};
-use cloud_terrastodon_execution::{CallerPrincipal, ExecutionOrigin};
-use eyre::{Result, ensure};
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
 #[derive(Debug, Facet)]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]

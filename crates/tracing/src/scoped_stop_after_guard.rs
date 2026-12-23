@@ -87,7 +87,9 @@ mod tests {
                 let _entered = child.enter();
             });
             assert_eq!(stage_two_reasons.lock().unwrap().len(), 1);
-            assert!(stage_two_reasons.lock().unwrap()[0].contains("tracing span `checkpoint_reached`"));
+            assert!(
+                stage_two_reasons.lock().unwrap()[0].contains("tracing span `checkpoint_reached`")
+            );
         });
     }
 }

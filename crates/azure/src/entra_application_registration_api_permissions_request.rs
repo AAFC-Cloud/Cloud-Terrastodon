@@ -54,13 +54,20 @@ impl Operation for EntraApplicationRegistrationApiPermissionsRequest {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraServicePrincipalApiPermissionCatalogueGetRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraServicePrincipalApiPermissionCatalogueGetRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {

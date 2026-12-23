@@ -60,7 +60,11 @@ impl Operation for AzureDevOpsTestPlanShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsTestPlanListRequest<'static>,>(SingleActionSubspace::Default)],
+            [
+                action_subspace_ref::<AzureDevOpsTestPlanListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
         )
     }
 
@@ -69,7 +73,10 @@ impl Operation for AzureDevOpsTestPlanShowArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let plans = AzureDevOpsTestPlanListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: self.project,
@@ -110,7 +117,4 @@ cloud_terrastodon_registry::register_thing!(AzureDevOpsTestPlanShowArgs);
 
 cloud_terrastodon_registry::register_operation!(AzureDevOpsTestPlanShowArgs, cli);
 
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureDevOpsTestPlanShowArgs,
-    prepare_test_plan_show
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsTestPlanShowArgs, prepare_test_plan_show);

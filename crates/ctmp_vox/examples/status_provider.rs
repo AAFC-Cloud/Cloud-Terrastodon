@@ -1,17 +1,32 @@
 //! Standalone local transport fixture. The harness uses an isolated directory
 //! to observe launches, inject a bad handshake and delay a single request.
-use cloud_terrastodon_ctmp::{CtmpCallRequest, CtmpControlMessage, CtmpStreamEvent};
-use cloud_terrastodon_ctmp::{Manifest, ModDescriptor, Navigation, PROTOCOL};
-use cloud_terrastodon_ctmp_vox::{
-    CtmpService, CtmpServiceDispatcher, Rx, Status, StreamLink, Tx, acceptor_on, dispatch,
-};
-use cloud_terrastodon_registry::{
-    ActionSubspaceSpec, Effect, ExecutionFuture, ProviderOperation, SingleActionSubspace,
-    register_operation, register_thing,
-};
+use cloud_terrastodon_ctmp::CtmpCallRequest;
+use cloud_terrastodon_ctmp::CtmpControlMessage;
+use cloud_terrastodon_ctmp::CtmpStreamEvent;
+use cloud_terrastodon_ctmp::Manifest;
+use cloud_terrastodon_ctmp::ModDescriptor;
+use cloud_terrastodon_ctmp::Navigation;
+use cloud_terrastodon_ctmp::PROTOCOL;
+use cloud_terrastodon_ctmp_vox::CtmpService;
+use cloud_terrastodon_ctmp_vox::CtmpServiceDispatcher;
+use cloud_terrastodon_ctmp_vox::Rx;
+use cloud_terrastodon_ctmp_vox::Status;
+use cloud_terrastodon_ctmp_vox::StreamLink;
+use cloud_terrastodon_ctmp_vox::Tx;
+use cloud_terrastodon_ctmp_vox::acceptor_on;
+use cloud_terrastodon_ctmp_vox::dispatch;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::ExecutionFuture;
+use cloud_terrastodon_registry::ProviderOperation;
+use cloud_terrastodon_registry::SingleActionSubspace;
+use cloud_terrastodon_registry::register_operation;
+use cloud_terrastodon_registry::register_thing;
 use facet::Facet;
-use std::sync::atomic::{AtomicU32, Ordering};
-use teamy_cancellation::{CancellationScope, CancellationToken};
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
+use teamy_cancellation::CancellationScope;
+use teamy_cancellation::CancellationToken;
 
 #[derive(Facet)]
 struct Cli {

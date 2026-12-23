@@ -52,7 +52,9 @@ impl Operation for AzureApplicationGatewayShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureApplicationGatewayListRequest,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzureApplicationGatewayListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -86,7 +88,8 @@ impl Operation for AzureApplicationGatewayShowArgs {
                 }
                 1 => Ok(matches.remove(0)),
                 _ => {
-                    matches.sort_by_key(|application_gateway| application_gateway.id.expanded_form());
+                    matches
+                        .sort_by_key(|application_gateway| application_gateway.id.expanded_form());
                     let ids = matches
                         .iter()
                         .map(|application_gateway| application_gateway.id.expanded_form())

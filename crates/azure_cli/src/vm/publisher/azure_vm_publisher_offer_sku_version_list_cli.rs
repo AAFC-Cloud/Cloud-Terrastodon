@@ -76,7 +76,9 @@ impl Operation for AzureVmPublisherOfferSkuVersionListArgs {
             &[],
             [
                 action_subspace_ref::<AzureSubscriptionListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureComputePublisherImageOfferSkuVersionListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureComputePublisherImageOfferSkuVersionListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

@@ -58,7 +58,9 @@ impl Operation for GiteaRepoShowArgs {
         ActionSubspaceSpec::new(
             &[Effect::Read],
             [
-                action_subspace_ref::<GiteaRepoGetByIdRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaRepoGetByIdRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<GiteaRepoGetRequest<'static>>(SingleActionSubspace::Default),
                 action_subspace_ref::<GiteaRepoListRequest<'static>>(SingleActionSubspace::Default),
             ],

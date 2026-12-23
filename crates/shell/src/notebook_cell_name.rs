@@ -23,7 +23,9 @@ impl NotebookCellName {
             "notebook cell name `{value}` cannot have leading or trailing whitespace"
         );
         ensure!(
-            !value.chars().any(|ch| ch.is_whitespace() || ch.is_control()),
+            !value
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control()),
             "notebook cell name `{value}` cannot contain whitespace or control characters"
         );
         ensure!(

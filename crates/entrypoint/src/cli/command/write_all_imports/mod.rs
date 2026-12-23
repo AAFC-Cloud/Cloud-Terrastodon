@@ -62,7 +62,9 @@ impl Operation for WriteAllImportsArgs {
                 action_subspace_ref::<AzureSubscriptionListRequest>(SingleActionSubspace::Default),
                 action_subspace_ref::<AzureResourceGroupListRequest>(SingleActionSubspace::Default),
                 action_subspace_ref::<EntraSecurityGroupListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureRoleAssignmentListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureRoleAssignmentListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

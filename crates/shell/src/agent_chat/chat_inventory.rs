@@ -1,5 +1,6 @@
+use super::ChatSnapshot;
+use super::ChatStatus;
 use super::ChatStore;
-use super::{ChatSnapshot, ChatStatus};
 use crate::AgentChatThreadId;
 use eyre::Result;
 use std::collections::HashMap;

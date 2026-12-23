@@ -1,9 +1,12 @@
 use crate::AgentShellCommand;
 use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
-use eyre::{Result, ensure, eyre};
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 use facet::Facet;
-use facet_value::{Value, peek_to_value};
+use facet_value::Value;
+use facet_value::peek_to_value;
 use teamy_cancellation::CancellationScope;
 
 #[derive(Clone, Facet)]

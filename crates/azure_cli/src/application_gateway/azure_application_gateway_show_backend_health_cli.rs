@@ -32,7 +32,8 @@ pub struct AzureApplicationGatewayShowBackendHealthArgs {
 
 impl Operation for AzureApplicationGatewayShowBackendHealthArgs {
     type Subspace = SingleActionSubspace;
-    type Output = <AzureApplicationGatewayResourceBackendHealthRequest as ExecutableRequest>::Output;
+    type Output =
+        <AzureApplicationGatewayResourceBackendHealthRequest as ExecutableRequest>::Output;
     type Error = eyre::Report;
 
     const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
@@ -52,8 +53,12 @@ impl Operation for AzureApplicationGatewayShowBackendHealthArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureApplicationGatewayListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureApplicationGatewayResourceBackendHealthRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureApplicationGatewayListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureApplicationGatewayResourceBackendHealthRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -94,7 +99,8 @@ impl Operation for AzureApplicationGatewayShowBackendHealthArgs {
                     Ok(backend_health)
                 }
                 _ => {
-                    matches.sort_by_key(|application_gateway| application_gateway.id.expanded_form());
+                    matches
+                        .sort_by_key(|application_gateway| application_gateway.id.expanded_form());
                     let ids = matches
                         .iter()
                         .map(|application_gateway| application_gateway.id.expanded_form())

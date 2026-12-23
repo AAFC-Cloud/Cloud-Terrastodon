@@ -61,7 +61,9 @@ impl Operation for AzureVmPublisherListArgs {
             &[],
             [
                 action_subspace_ref::<AzureSubscriptionListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureComputePublishersListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureComputePublishersListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

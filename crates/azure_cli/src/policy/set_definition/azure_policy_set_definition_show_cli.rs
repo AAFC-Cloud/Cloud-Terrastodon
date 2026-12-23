@@ -52,7 +52,9 @@ impl Operation for AzurePolicySetDefinitionShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzurePolicySetDefinitionListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzurePolicySetDefinitionListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

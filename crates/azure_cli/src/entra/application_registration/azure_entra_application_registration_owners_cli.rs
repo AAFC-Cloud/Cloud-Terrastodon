@@ -58,7 +58,9 @@ impl Operation for AzureEntraApplicationRegistrationOwnersArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraApplicationRegistrationOwnerListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                EntraApplicationRegistrationOwnerListRequest,
+            >(SingleActionSubspace::Default)],
         )
     }
 

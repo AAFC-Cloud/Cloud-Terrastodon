@@ -493,12 +493,15 @@ mod tests {
             })
         };
         let position = |frame: &FullOutput, label: &str| {
-            frame.shapes.iter().find_map(|clipped| match &clipped.shape {
-                Shape::Text(text) if text.galley.text() == label => {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
+            frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
         };
 
         let initial = draw(vec![]);

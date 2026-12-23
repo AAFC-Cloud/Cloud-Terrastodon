@@ -75,7 +75,9 @@ impl Operation for AzureDevOpsUserLicenseEntitlementShowRequest<'_> {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsUserLicenseEntitlementListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 

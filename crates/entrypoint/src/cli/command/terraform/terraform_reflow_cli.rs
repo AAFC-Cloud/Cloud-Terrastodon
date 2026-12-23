@@ -83,7 +83,9 @@ impl Operation for TerraformReflowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read, Effect::Write],
-            [action_subspace_ref::<EntraDirectoryObjectsByIdsRequest,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraDirectoryObjectsByIdsRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -260,10 +262,7 @@ async fn prepare_terraform_reflow(
 
 cloud_terrastodon_registry::register_thing!(TerraformReflowArgs);
 cloud_terrastodon_registry::register_operation!(TerraformReflowArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    TerraformReflowArgs,
-    prepare_terraform_reflow
-);
+cloud_terrastodon_app::register_cli_prepare!(TerraformReflowArgs, prepare_terraform_reflow);
 
 #[cfg(test)]
 mod tests {

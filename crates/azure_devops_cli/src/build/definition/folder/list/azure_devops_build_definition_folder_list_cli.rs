@@ -77,8 +77,12 @@ impl Operation for AzureDevOpsBuildDefinitionFolderListArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsBuildFolderListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureDevOpsBuildDefinitionListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsBuildFolderListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsBuildDefinitionListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -89,7 +93,10 @@ impl Operation for AzureDevOpsBuildDefinitionFolderListArgs {
     {
         Box::pin(async move {
             let path = self.path.map(AzureDevOpsBuildFolderPathArgument::into_path);
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let folders = AzureDevOpsBuildFolderListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: (self.project.clone()),

@@ -68,7 +68,10 @@ impl Operation for EntraServicePrincipalAppRoleAssignmentListRequest {
         ActionSubspaceSpec::leaf(&[Effect::Read])
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -88,6 +91,4 @@ impl Operation for EntraServicePrincipalAppRoleAssignmentListRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraServicePrincipalAppRoleAssignmentListRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraServicePrincipalAppRoleAssignmentListRequest);
-cloud_terrastodon_registry::register_operation!(
-    EntraServicePrincipalAppRoleAssignmentListRequest
-);
+cloud_terrastodon_registry::register_operation!(EntraServicePrincipalAppRoleAssignmentListRequest);

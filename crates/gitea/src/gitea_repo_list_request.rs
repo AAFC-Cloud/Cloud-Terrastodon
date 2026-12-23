@@ -83,12 +83,22 @@ impl Operation for GiteaRepoListRequest<'_> {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<GiteaRepoSearchRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaOrganizationListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaRepoSearchRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<GiteaOrganizationListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<GiteaUserListRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<GiteaUserRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserRepoListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

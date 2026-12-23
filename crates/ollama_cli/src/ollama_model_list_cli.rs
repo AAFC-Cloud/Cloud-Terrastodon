@@ -50,7 +50,12 @@ impl Operation for OllamaModelListArgs {
     }
 
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
-        ActionSubspaceSpec::new(&[], [action_subspace_ref::<OllamaModelListRequest>(SingleActionSubspace::Default)])
+        ActionSubspaceSpec::new(
+            &[],
+            [action_subspace_ref::<OllamaModelListRequest>(
+                SingleActionSubspace::Default,
+            )],
+        )
     }
 
     fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>

@@ -90,7 +90,9 @@ impl Operation for AzureDevOpsAgentPoolEntitlementListForPoolRequest<'_> {
                 action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
                     SingleActionSubspace::Default,
                 ),
-                action_subspace_ref::<AzureDevOpsAgentPoolEntitlementListForProjectRequest<'static>,>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsAgentPoolEntitlementListForProjectRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

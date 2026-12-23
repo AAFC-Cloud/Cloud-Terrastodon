@@ -1,4 +1,5 @@
-use crate::{LiveHandleId, ResourceKind};
+use crate::LiveHandleId;
+use crate::ResourceKind;
 use facet::Facet;
 
 /// Origin metadata retained without copying the originating value.

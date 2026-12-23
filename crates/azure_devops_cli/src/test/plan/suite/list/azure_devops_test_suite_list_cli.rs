@@ -59,7 +59,9 @@ impl Operation for AzureDevOpsTestSuiteListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsTestSuiteListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsTestSuiteListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -68,7 +70,10 @@ impl Operation for AzureDevOpsTestSuiteListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsTestSuiteListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: self.project,
@@ -102,7 +107,4 @@ cloud_terrastodon_registry::register_thing!(AzureDevOpsTestSuiteListArgs);
 
 cloud_terrastodon_registry::register_operation!(AzureDevOpsTestSuiteListArgs, cli);
 
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureDevOpsTestSuiteListArgs,
-    prepare_test_suite_list
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsTestSuiteListArgs, prepare_test_suite_list);

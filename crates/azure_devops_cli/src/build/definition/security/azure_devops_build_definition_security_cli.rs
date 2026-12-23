@@ -60,7 +60,9 @@ impl Operation for AzureDevOpsBuildDefinitionSecurityArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsBuildDefinitionSecurityRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsBuildDefinitionSecurityRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -69,7 +71,10 @@ impl Operation for AzureDevOpsBuildDefinitionSecurityArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsBuildDefinitionSecurityRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project_id: self.project,

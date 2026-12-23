@@ -113,12 +113,13 @@ impl ArbitraryRegistration {
 
 /// Explicit arbitrary constructor registrations attached via [`crate::ContractRegistration`].
 pub fn explicit_arbitrary_registrations() -> &'static [&'static ArbitraryRegistration] {
-    static EXPLICIT_ARBITRARY: LazyLock<Vec<&'static ArbitraryRegistration>> = LazyLock::new(|| {
-        CONTRACT_REGISTRATION_POINTS
-            .iter()
-            .filter_map(|entry| entry.payload_ref::<ArbitraryRegistration>())
-            .collect()
-    });
+    static EXPLICIT_ARBITRARY: LazyLock<Vec<&'static ArbitraryRegistration>> =
+        LazyLock::new(|| {
+            CONTRACT_REGISTRATION_POINTS
+                .iter()
+                .filter_map(|entry| entry.payload_ref::<ArbitraryRegistration>())
+                .collect()
+        });
     &EXPLICIT_ARBITRARY
 }
 

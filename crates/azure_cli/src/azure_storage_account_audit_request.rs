@@ -168,8 +168,12 @@ impl Operation for AzureStorageAccountAuditRequest {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureStorageAccountListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureStorageAccountBlobContainerListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureStorageAccountListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureStorageAccountBlobContainerListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

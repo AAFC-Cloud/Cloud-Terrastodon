@@ -26,8 +26,8 @@ use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
-use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use color_eyre::owo_colors::OwoColorize;
 use eyre::Context;
 use eyre::ContextCompat;
@@ -100,14 +100,18 @@ impl Operation for OutageInvestigateArgs {
     fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
         let children = [
             action_subspace_ref::<AzurePublicIpListRequest>(SingleActionSubspace::Default),
-            action_subspace_ref::<AzureApplicationGatewayResourceBackendHealthRequest>(SingleActionSubspace::Default),
+            action_subspace_ref::<AzureApplicationGatewayResourceBackendHealthRequest>(
+                SingleActionSubspace::Default,
+            ),
             action_subspace_ref::<AzureNetworkInterfaceListRequest>(SingleActionSubspace::Default),
             action_subspace_ref::<AzureVirtualNetworkListRequest>(SingleActionSubspace::Default),
             action_subspace_ref::<AzureContainerInstanceListRequest>(SingleActionSubspace::Default),
             action_subspace_ref::<AzurePrivateEndpointListRequest>(SingleActionSubspace::Default),
         ];
         match subspace {
-            OutageInvestigateSubspace::ReadOnly => ActionSubspaceSpec::new(&[Effect::Read], children),
+            OutageInvestigateSubspace::ReadOnly => {
+                ActionSubspaceSpec::new(&[Effect::Read], children)
+            }
             OutageInvestigateSubspace::WriteArtifacts => {
                 ActionSubspaceSpec::new(&[Effect::Read, Effect::Write], children)
             }
@@ -152,12 +156,9 @@ impl Operation for OutageInvestigateArgs {
                 &executor,
             )
             .await?;
-            let matches = enrich_matches_with_backend_resource_discovery(
-                authentication,
-                matches,
-                &executor,
-            )
-            .await?;
+            let matches =
+                enrich_matches_with_backend_resource_discovery(authentication, matches, &executor)
+                    .await?;
 
             let report = OutageInvestigationReport {
                 input: self.target,
@@ -191,10 +192,7 @@ cloud_terrastodon_registry::register_thing!(OutageInvestigateArgs);
 
 cloud_terrastodon_registry::register_operation!(OutageInvestigateArgs, cli);
 
-cloud_terrastodon_app::register_cli_prepare!(
-    OutageInvestigateArgs,
-    prepare_outage_investigate
-);
+cloud_terrastodon_app::register_cli_prepare!(OutageInvestigateArgs, prepare_outage_investigate);
 
 #[derive(Debug, Facet)]
 pub struct OutageInvestigationReport {

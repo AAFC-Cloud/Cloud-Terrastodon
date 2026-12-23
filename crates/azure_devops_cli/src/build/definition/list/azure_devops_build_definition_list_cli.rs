@@ -78,7 +78,9 @@ impl Operation for AzureDevOpsBuildDefinitionListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsBuildDefinitionListRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsBuildDefinitionListRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -88,7 +90,10 @@ impl Operation for AzureDevOpsBuildDefinitionListArgs {
     {
         Box::pin(async move {
             let path = self.path.map(AzureDevOpsBuildFolderPathArgument::into_path);
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsBuildDefinitionListRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: (self.project),

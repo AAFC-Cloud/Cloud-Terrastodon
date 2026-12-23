@@ -133,7 +133,9 @@ impl ActionSpace {
             let (child_name, child_index) = child_ref.resolve_variant()?;
             let child_space = lookup(child_ref.operation_shape)?;
             ensure!(
-                child_space.subspace_shape.is_shape(child_ref.subspace_shape),
+                child_space
+                    .subspace_shape
+                    .is_shape(child_ref.subspace_shape),
                 "child reference {}::{} uses subspace enum {}, expected {}",
                 describe_shape(child_ref.operation_shape),
                 child_name,
@@ -193,11 +195,12 @@ mod tests {
         let list_space = ActionSpace::build::<SingleActionSubspace>(ListRequest::SHAPE, |_| {
             ActionSubspaceSpec::leaf(&[Effect::Read])
         })?;
-        let delete_space = ActionSpace::build::<SingleActionSubspace>(DeleteRequest::SHAPE, |_| {
-            ActionSubspaceSpec::leaf(&[Effect::Write])
-        })?;
-        let prune_space = ActionSpace::build::<PruneSubspace>(PruneRequest::SHAPE, |mode| {
-            match mode {
+        let delete_space =
+            ActionSpace::build::<SingleActionSubspace>(DeleteRequest::SHAPE, |_| {
+                ActionSubspaceSpec::leaf(&[Effect::Write])
+            })?;
+        let prune_space =
+            ActionSpace::build::<PruneSubspace>(PruneRequest::SHAPE, |mode| match mode {
                 PruneSubspace::DryRun => ActionSubspaceSpec::new(
                     &[],
                     [ActionSubspaceRef::default_of_shape(ListRequest::SHAPE)],
@@ -209,8 +212,7 @@ mod tests {
                         ActionSubspaceRef::default_of_shape(DeleteRequest::SHAPE),
                     ],
                 ),
-            }
-        })?;
+            })?;
 
         let dry_run_entry = prune_space.subspace("dry-run").unwrap();
         assert!(
@@ -267,11 +269,10 @@ mod tests {
 
     #[test]
     fn non_unit_subspace_variants_are_rejected() {
-        let error =
-            ActionSpace::build::<InvalidPayloadSubspace>(PruneRequest::SHAPE, |_| {
-                ActionSubspaceSpec::leaf(&[])
-            })
-            .unwrap_err();
+        let error = ActionSpace::build::<InvalidPayloadSubspace>(PruneRequest::SHAPE, |_| {
+            ActionSubspaceSpec::leaf(&[])
+        })
+        .unwrap_err();
         assert!(error.to_string().contains("unit variant"), "{error:#}");
     }
 }

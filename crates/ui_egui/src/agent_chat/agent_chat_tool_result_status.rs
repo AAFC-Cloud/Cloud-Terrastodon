@@ -1,4 +1,5 @@
-use cloud_terrastodon_shell::agent_chat::{ChatGate, ChatToolCall};
+use cloud_terrastodon_shell::agent_chat::ChatGate;
+use cloud_terrastodon_shell::agent_chat::ChatToolCall;
 /// Whether a retained result was sent to the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AgentChatToolResultStatus {

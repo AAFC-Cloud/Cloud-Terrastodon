@@ -1,5 +1,9 @@
-use crate::{PaneSemanticsSnapshot, PortalTabUiPatch, ScrollState, TablePresentation};
-use eyre::{Result, ensure};
+use crate::PaneSemanticsSnapshot;
+use crate::PortalTabUiPatch;
+use crate::ScrollState;
+use crate::TablePresentation;
+use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
 #[derive(Debug, Clone, PartialEq, Facet, Default)]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]

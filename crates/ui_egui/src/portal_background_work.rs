@@ -1,7 +1,5 @@
 mod portal_background_work_logs;
 
-pub(crate) use portal_background_work_logs::PortalBackgroundWorkLogs;
-
 use crate::app::MyApp;
 use crate::inventory_table::show_inventory_table;
 use crate::reflected_table_sort::ReflectedTableSort;
@@ -17,6 +15,7 @@ use eframe::egui::RichText;
 use eframe::egui::Sense;
 use eframe::egui::Ui;
 use egui_extras::Column;
+pub(crate) use portal_background_work_logs::PortalBackgroundWorkLogs;
 use std::time::Duration;
 use std::time::Instant;
 use teamy_tracing::gui::escape_display;
@@ -72,8 +71,13 @@ impl MyApp {
             .background_work_logs
             .as_ref()
             .map(PortalBackgroundWorkLogs::work_id);
-        let (clicked_job, cancel_job) =
-            show_active_work_table(ui, work.clone(), demo_mode, selected_work_id, Instant::now());
+        let (clicked_job, cancel_job) = show_active_work_table(
+            ui,
+            work.clone(),
+            demo_mode,
+            selected_work_id,
+            Instant::now(),
+        );
 
         if let Some((work_id, description)) = cancel_job {
             match self
@@ -101,9 +105,7 @@ impl MyApp {
             return;
         };
         let demo_mode = self.egui_config.demo_mode;
-        let active_match = active_work
-            .iter()
-            .find(|job| job.work_id == logs.work_id());
+        let active_match = active_work.iter().find(|job| job.work_id == logs.work_id());
         let status = match active_match {
             Some(job) if job.cancel_requested => "Cancelling…",
             Some(_) => "Running",

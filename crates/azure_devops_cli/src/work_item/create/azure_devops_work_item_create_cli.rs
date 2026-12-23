@@ -78,7 +78,9 @@ impl Operation for AzureDevOpsWorkItemCreateArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [action_subspace_ref::<AzureDevOpsWorkItemCreateRequest<'static>,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                AzureDevOpsWorkItemCreateRequest<'static>,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -115,9 +117,15 @@ impl Operation for AzureDevOpsWorkItemCreateArgs {
                 }
                 None => Vec::new(),
             };
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             if let Some(parent) = self.parent {
-                relations.push(AzureDevOpsWorkItemRelationInput::parent(&self.organization, parent)?);
+                relations.push(AzureDevOpsWorkItemRelationInput::parent(
+                    &self.organization,
+                    parent,
+                )?);
             }
             let patch = AzureDevOpsJsonPatch::work_item_create_patch(fields, &relations)?;
             AzureDevOpsWorkItemCreateRequest {

@@ -55,7 +55,9 @@ impl Operation for AzureEntraSpShowArgs {
             &[],
             [
                 action_subspace_ref::<EntraServicePrincipalRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraServicePrincipalListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -144,10 +146,7 @@ async fn prepare_entra_sp_show(
 
 cloud_terrastodon_registry::register_thing!(AzureEntraSpShowArgs);
 cloud_terrastodon_registry::register_operation!(AzureEntraSpShowArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraSpShowArgs,
-    prepare_entra_sp_show
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureEntraSpShowArgs, prepare_entra_sp_show);
 
 fn matches_service_principal(service_principal: &EntraServicePrincipal, needle: &str) -> bool {
     service_principal.id.to_string() == needle

@@ -1,9 +1,13 @@
-use crate::{LiveHandle, LiveHandleId, ResourceCapabilityRight, ResourceDescriptor};
-use eyre::{Result, ensure};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
-};
+use crate::LiveHandle;
+use crate::LiveHandleId;
+use crate::ResourceCapabilityRight;
+use crate::ResourceDescriptor;
+use eyre::Result;
+use eyre::ensure;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 /// A separately revocable view that keeps its parent lease alive.
 pub struct AttenuatedLiveHandle {

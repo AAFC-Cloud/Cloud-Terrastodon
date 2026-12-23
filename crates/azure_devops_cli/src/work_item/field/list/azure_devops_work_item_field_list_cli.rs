@@ -55,7 +55,11 @@ impl Operation for AzureDevOpsWorkItemFieldListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsWorkItemGetRequest<'static>,>(SingleActionSubspace::Default)],
+            [
+                action_subspace_ref::<AzureDevOpsWorkItemGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
         )
     }
 
@@ -64,7 +68,10 @@ impl Operation for AzureDevOpsWorkItemFieldListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let item = AzureDevOpsWorkItemGetRequest {
                 org_url: Cow::Owned(self.organization),
                 project: Some(self.project),

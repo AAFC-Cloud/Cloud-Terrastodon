@@ -75,7 +75,9 @@ impl Operation for AzureDevOpsWorkItemRelationChangeRequest<'_> {
         ActionSubspaceSpec::new(
             &[],
             [
-                action_subspace_ref::<AzureDevOpsWorkItemGetRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsWorkItemGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<AzureDevOpsWorkItemUpdateRequest<'static>>(
                     SingleActionSubspace::Default,
                 ),

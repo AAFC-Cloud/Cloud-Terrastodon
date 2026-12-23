@@ -1,4 +1,5 @@
-use crate::{PipelineInputAuthorization, ResourceKind};
+use crate::PipelineInputAuthorization;
+use crate::ResourceKind;
 use facet::Facet;
 
 /// Predicate on a present pipeline input. An absent predicate leaves input unconstrained.

@@ -58,11 +58,16 @@ impl Operation for AzureVirtualMachineSkuRequest {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureComputeSkuListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzureComputeSkuListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,

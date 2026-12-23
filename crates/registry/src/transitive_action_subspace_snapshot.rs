@@ -99,9 +99,9 @@ impl TransitiveActionSubspaceSnapshot {
                 return Ok(candidate);
             }
         }
-        Err(first_result.err().unwrap_or_else(|| {
-            format!("Unapproved child call {path}")
-        }))
+        Err(first_result
+            .err()
+            .unwrap_or_else(|| format!("Unapproved child call {path}")))
     }
 
     /// Admit a direct child execution against this approved parent snapshot.
@@ -116,8 +116,7 @@ impl TransitiveActionSubspaceSnapshot {
         path: &str,
     ) -> Result<(), String> {
         let first = first.covers_at(actual, path);
-        if first.is_ok()
-            || alternatives.any(|candidate| candidate.covers_at(actual, path).is_ok())
+        if first.is_ok() || alternatives.any(|candidate| candidate.covers_at(actual, path).is_ok())
         {
             return Ok(());
         }

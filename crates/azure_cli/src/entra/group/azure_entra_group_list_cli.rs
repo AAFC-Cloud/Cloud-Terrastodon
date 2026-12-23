@@ -112,7 +112,4 @@ async fn prepare_entra_group_list(
 
 cloud_terrastodon_registry::register_thing!(AzureEntraGroupListArgs);
 cloud_terrastodon_registry::register_operation!(AzureEntraGroupListArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraGroupListArgs,
-    prepare_entra_group_list
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureEntraGroupListArgs, prepare_entra_group_list);

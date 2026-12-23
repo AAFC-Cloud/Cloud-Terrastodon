@@ -62,7 +62,9 @@ impl Operation for AzureEntraApplicationRegistrationSearchArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraApplicationRegistrationSearchRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                EntraApplicationRegistrationSearchRequest,
+            >(SingleActionSubspace::Default)],
         )
     }
 

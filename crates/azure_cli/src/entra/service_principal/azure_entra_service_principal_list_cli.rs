@@ -48,7 +48,9 @@ impl Operation for AzureEntraSpListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraServicePrincipalListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 
@@ -107,10 +109,7 @@ async fn prepare_entra_sp_list(
 
 cloud_terrastodon_registry::register_thing!(AzureEntraSpListArgs);
 cloud_terrastodon_registry::register_operation!(AzureEntraSpListArgs, cli);
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraSpListArgs,
-    prepare_entra_sp_list
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureEntraSpListArgs, prepare_entra_sp_list);
 cloud_terrastodon_app::register_cli_text_formatter!(
     AzureEntraSpListArgs,
     Arc<Vec<Arc<EntraServicePrincipal>>>,

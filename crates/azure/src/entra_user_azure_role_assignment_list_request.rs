@@ -65,11 +65,16 @@ impl Operation for EntraUserAzureRoleAssignmentListRequest {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraPrincipalAzureRoleAssignmentListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                EntraPrincipalAzureRoleAssignmentListRequest,
+            >(SingleActionSubspace::Default)],
         )
     }
 
-    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {

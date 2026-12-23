@@ -91,7 +91,9 @@ impl Operation for AzureAdminCorrespondenceAuditRequest {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraPrincipalListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<EntraPrincipalListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

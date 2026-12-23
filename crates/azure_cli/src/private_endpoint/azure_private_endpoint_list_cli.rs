@@ -46,7 +46,9 @@ impl Operation for AzurePrivateEndpointListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzurePrivateEndpointListRequest>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<AzurePrivateEndpointListRequest>(
+                SingleActionSubspace::Default,
+            )],
         )
     }
 

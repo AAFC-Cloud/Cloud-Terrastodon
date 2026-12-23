@@ -76,7 +76,10 @@ impl FromStr for AzureDevOpsGroupArgument {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let trimmed = s.trim();
-        ensure!(!trimmed.is_empty(), "Azure DevOps group selector cannot be empty");
+        ensure!(
+            !trimmed.is_empty(),
+            "Azure DevOps group selector cannot be empty"
+        );
         if trimmed
             .strip_prefix("vssgp.")
             .is_some_and(|rest| !rest.is_empty())
@@ -118,9 +121,7 @@ impl<'a> Arbitrary<'a> for AzureDevOpsGroupArgument {
             0 => Self::Descriptor(AzureDevOpsDescriptor::AzureDevOpsGroup(format!(
                 "vssgp.{token}"
             ))),
-            1 => Self::Descriptor(AzureDevOpsDescriptor::EntraGroup(format!(
-                "aadgp.{token}"
-            ))),
+            1 => Self::Descriptor(AzureDevOpsDescriptor::EntraGroup(format!("aadgp.{token}"))),
             _ => Self::Selector(format!("Project Collection Administrators {token}")),
         })
     }
@@ -197,7 +198,11 @@ mod tests {
             let parsed: AzureDevOpsGroupArgument = selector.parse()?;
             assert!(parsed.matches(&group), "expected {selector:?} to match");
         }
-        assert!(!"Contributors".parse::<AzureDevOpsGroupArgument>()?.matches(&group));
+        assert!(
+            !"Contributors"
+                .parse::<AzureDevOpsGroupArgument>()?
+                .matches(&group)
+        );
         Ok(())
     }
 }

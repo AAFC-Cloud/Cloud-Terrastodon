@@ -1,4 +1,5 @@
-use cloud_terrastodon_execution::{StreamEnd, StreamHistory};
+use cloud_terrastodon_execution::StreamEnd;
+use cloud_terrastodon_execution::StreamHistory;
 use teamy_cancellation::CancellationToken;
 
 #[tokio::test]

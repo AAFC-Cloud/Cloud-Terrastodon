@@ -67,8 +67,12 @@ impl Operation for AzureDevOpsBuildDefinitionVariablesArgs {
         ActionSubspaceSpec::new(
             &[Effect::Read],
             [
-                action_subspace_ref::<AzureDevOpsBuildDefinitionGetRequest<'static>>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraDirectoryObjectsByIdsRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsBuildDefinitionGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraDirectoryObjectsByIdsRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -78,7 +82,10 @@ impl Operation for AzureDevOpsBuildDefinitionVariablesArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let definition = AzureDevOpsBuildDefinitionGetRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: self.project,

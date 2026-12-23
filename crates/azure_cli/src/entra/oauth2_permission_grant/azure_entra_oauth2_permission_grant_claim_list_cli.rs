@@ -60,8 +60,12 @@ impl Operation for AzureEntraOAuth2PermissionGrantClaimListArgs {
             &[],
             [
                 action_subspace_ref::<EntraServicePrincipalRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<EntraOAuth2PermissionScopeListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraServicePrincipalListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<EntraOAuth2PermissionScopeListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

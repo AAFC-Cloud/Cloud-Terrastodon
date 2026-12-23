@@ -61,10 +61,7 @@ impl Operation for AzureDevOpsRestArgs {
     }
 
     fn subspace(&self) -> Self::Subspace {
-        if matches!(
-            self.method.0.as_str(),
-            "GET" | "HEAD" | "OPTIONS"
-        ) {
+        if matches!(self.method.0.as_str(), "GET" | "HEAD" | "OPTIONS") {
             AzureDevOpsRestSubspace::ReadOnly
         } else {
             AzureDevOpsRestSubspace::Mutate
@@ -85,7 +82,10 @@ impl Operation for AzureDevOpsRestArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             let mut request =
                 RestRequest::new(self.method.0, &self.url)?.authentication(auth_selection.into());
             request.body = read_optional_body(self.body).await?;

@@ -80,7 +80,10 @@ impl Operation for AzureDevOpsBuildDefinitionFolderPruneArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsBuildFolderPruneRequest {
                 org_url: Cow::Borrowed(&self.organization),
                 project: self.project,

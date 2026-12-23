@@ -64,11 +64,15 @@ impl Operation for DumpAzureDevOpsArgs {
                 action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
                     SingleActionSubspace::Default,
                 ),
-                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
                 action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
                     AzureDevOpsGroupsListSubspace::ById,
                 ),
-                action_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }
@@ -78,7 +82,10 @@ impl Operation for DumpAzureDevOpsArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let authentication = self.authentication.resolve(&self.organization, &executor).await?;
+            let authentication = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             dump_azure_devops_payload(self.organization, authentication, &executor).await
         })
     }

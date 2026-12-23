@@ -66,7 +66,9 @@ impl Operation for AzureVmPublisherOfferListArgs {
             &[],
             [
                 action_subspace_ref::<AzureSubscriptionListRequest>(SingleActionSubspace::Default),
-                action_subspace_ref::<AzureComputePublisherImageOfferListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureComputePublisherImageOfferListRequest>(
+                    SingleActionSubspace::Default,
+                ),
             ],
         )
     }

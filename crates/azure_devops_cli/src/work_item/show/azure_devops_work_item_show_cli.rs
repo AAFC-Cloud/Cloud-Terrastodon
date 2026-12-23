@@ -68,7 +68,11 @@ impl Operation for AzureDevOpsWorkItemShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<AzureDevOpsWorkItemGetRequest<'static>,>(SingleActionSubspace::Default)],
+            [
+                action_subspace_ref::<AzureDevOpsWorkItemGetRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
         )
     }
 
@@ -121,10 +125,7 @@ cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemShowArgs);
 
 cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemShowArgs, cli);
 
-cloud_terrastodon_app::register_cli_prepare!(
-    AzureDevOpsWorkItemShowArgs,
-    prepare_work_item_show
-);
+cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsWorkItemShowArgs, prepare_work_item_show);
 
 #[cfg(test)]
 mod tests {

@@ -96,16 +96,15 @@ async fn resolve_nslookup(target: &str) -> Result<NslookupOutput> {
     let (resolver, resolver_server) = build_system_resolver().await?;
 
     if let Ok(ip) = target.parse::<IpAddr>() {
-        let name = resolver
-            .reverse_lookup(ip)
-            .await
-            .ok()
-            .and_then(|reverse| {
-                reverse.answers().iter().find_map(|record| match &record.data {
+        let name = resolver.reverse_lookup(ip).await.ok().and_then(|reverse| {
+            reverse
+                .answers()
+                .iter()
+                .find_map(|record| match &record.data {
                     RData::PTR(name) => Some(trim_fqdn_dot(name.to_utf8())),
                     _ => None,
                 })
-            });
+        });
         return Ok(NslookupOutput {
             server: resolver_server,
             name,

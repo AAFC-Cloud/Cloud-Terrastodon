@@ -46,7 +46,11 @@ impl Operation for AzureEntraRoleDefinitionListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraUnifiedRoleDefinitionListRequest>(SingleActionSubspace::Default)],
+            [
+                action_subspace_ref::<EntraUnifiedRoleDefinitionListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
         )
     }
 

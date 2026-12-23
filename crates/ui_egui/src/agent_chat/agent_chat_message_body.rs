@@ -409,7 +409,9 @@ mod tests {
                 Shape::Text(text) if text.galley.text().starts_with(needle) => {
                     Some(text.visual_bounding_rect().min.x)
                 }
-                Shape::Vec(shapes) => shapes.iter().find_map(|child| find_x_in_shape(child, needle)),
+                Shape::Vec(shapes) => shapes
+                    .iter()
+                    .find_map(|child| find_x_in_shape(child, needle)),
                 _ => None,
             }
         }
@@ -463,7 +465,9 @@ mod tests {
         use eframe::egui::Rect;
         use eframe::egui::Vec2;
 
-        let mut markdown = String::from("Intro paragraph before the table.\n\n| Column A | Column B |\n| --- | --- |\n");
+        let mut markdown = String::from(
+            "Intro paragraph before the table.\n\n| Column A | Column B |\n| --- | --- |\n",
+        );
         for row in 0..16 {
             markdown.push_str(&format!(
                 "| Row {row} | Value {row} with enough text to wrap onto multiple lines inside a narrow bubble |\n"
