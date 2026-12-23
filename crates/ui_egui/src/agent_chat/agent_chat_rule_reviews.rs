@@ -18,15 +18,18 @@ use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::SafetyRuleReviewDecision;
 use cloud_terrastodon_shell::SafetyRuleTemplate;
 use cloud_terrastodon_shell::ShellRuleExpression;
+use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::ComboBox;
 use eframe::egui::Frame;
 use eframe::egui::Label;
+use eframe::egui::Layout;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
+use eframe::egui::Vec2;
 use egui_extras::Column;
 use teamy_tracing::gui::escape_display;
 
@@ -459,7 +462,8 @@ fn show_rule_editor_field(ui: &mut Ui, expression: &mut String, width: f32) {
 }
 
 fn show_template_preview_pane(ui: &mut Ui, template_text: &str, width: f32) {
-    ui.horizontal(|ui| {
+    let inner_width = (width - 12.0).max(120.0);
+    ui.horizontal_wrapped(|ui| {
         ui.label("Template preview (read-only)");
         if ui
             .small_button("Copy template")
@@ -475,12 +479,14 @@ fn show_template_preview_pane(ui: &mut Ui, template_text: &str, width: f32) {
         .corner_radius(4)
         .inner_margin(6.0)
         .show(ui, |ui| {
-            ui.set_width((width - 12.0).max(120.0));
+            ui.set_min_width(inner_width);
+            ui.set_max_width(inner_width);
             ScrollArea::vertical()
                 .id_salt("rule-template-preview-scroll")
                 .max_height(150.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.set_max_width(inner_width);
                     ui.add(
                         Label::new(rule_highlight(ui, template_text))
                             .wrap()
@@ -488,6 +494,79 @@ fn show_template_preview_pane(ui: &mut Ui, template_text: &str, width: f32) {
                     );
                 });
         });
+}
+
+fn show_expression_and_template_preview(
+    ui: &mut Ui,
+    draft: &mut AgentChatShellRuleDraft,
+    template_text: &str,
+    overwrite_tooltip: &str,
+) {
+    let available = ui.available_width();
+    if available >= 620.0 {
+        let arrow_width = 32.0;
+        let spacing = ui.spacing().item_spacing.x * 2.0;
+        let pane_width = ((available - arrow_width - spacing) * 0.5)
+            .floor()
+            .max(240.0);
+        ui.horizontal_top(|ui| {
+            // Bound each column with `allocate_ui_with_layout`; a bare `vertical_centered`
+            // spans the entire remaining horizontal width and inserts a huge gap before the arrow.
+            ui.allocate_ui_with_layout(
+                Vec2::new(pane_width, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_width(pane_width);
+                    ui.set_max_width(pane_width);
+                    show_rule_editor_field(ui, &mut draft.expression, pane_width);
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(arrow_width, 0.0),
+                Layout::top_down(Align::Center),
+                |ui| {
+                    ui.set_min_width(arrow_width);
+                    ui.set_max_width(arrow_width);
+                    ui.add_space(26.0);
+                    if ui
+                        .add(Button::new("←"))
+                        .tooltip_above(overwrite_tooltip)
+                        .clicked()
+                    {
+                        draft.expression = template_text.to_owned();
+                        if draft.description.is_empty() {
+                            draft.description = draft.builder.template.label().into();
+                        }
+                    }
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(pane_width, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_width(pane_width);
+                    ui.set_max_width(pane_width);
+                    show_template_preview_pane(ui, template_text, pane_width);
+                },
+            );
+        });
+    } else {
+        show_rule_editor_field(ui, &mut draft.expression, f32::INFINITY);
+        ui.horizontal(|ui| {
+            if ui
+                .add(Button::new("←"))
+                .tooltip_above(overwrite_tooltip)
+                .clicked()
+            {
+                draft.expression = template_text.to_owned();
+                if draft.description.is_empty() {
+                    draft.description = draft.builder.template.label().into();
+                }
+            }
+            ui.weak("Copy template into editor (overwrites current text)");
+        });
+        show_template_preview_pane(ui, template_text, available);
+    }
 }
 
 fn show_shell_rule_authoring(
@@ -533,52 +612,7 @@ fn show_shell_rule_authoring(
                 } else {
                     "Overwrite the editor expression with this template (or select and copy snippets manually from the preview on the right)"
                 };
-                let available = ui.available_width();
-                if available >= 620.0 {
-                    let arrow_width = 44.0;
-                    let spacing = ui.spacing().item_spacing.x * 2.0;
-                    let pane_width = ((available - arrow_width - spacing) * 0.5).max(240.0);
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(pane_width);
-                            show_rule_editor_field(ui, &mut draft.expression, pane_width);
-                        });
-                        ui.vertical_centered(|ui| {
-                            ui.set_width(arrow_width);
-                            ui.add_space(26.0);
-                            if ui
-                                .add(Button::new("←"))
-                                .tooltip_above(overwrite_tooltip)
-                                .clicked()
-                            {
-                                draft.expression = template_text.clone();
-                                if draft.description.is_empty() {
-                                    draft.description = draft.builder.template.label().into();
-                                }
-                            }
-                        });
-                        ui.vertical(|ui| {
-                            ui.set_width(pane_width);
-                            show_template_preview_pane(ui, &template_text, pane_width);
-                        });
-                    });
-                } else {
-                    show_rule_editor_field(ui, &mut draft.expression, f32::INFINITY);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(Button::new("←"))
-                            .tooltip_above(overwrite_tooltip)
-                            .clicked()
-                        {
-                            draft.expression = template_text.clone();
-                            if draft.description.is_empty() {
-                                draft.description = draft.builder.template.label().into();
-                            }
-                        }
-                        ui.weak("Copy template into editor (overwrites current text)");
-                    });
-                    show_template_preview_pane(ui, &template_text, available);
-                }
+                show_expression_and_template_preview(ui, draft, &template_text, overwrite_tooltip);
             } else {
                 show_rule_editor_field(ui, &mut draft.expression, f32::INFINITY);
             }
@@ -892,5 +926,56 @@ mod tests {
         store.delete_profile_rule(&profile, &selected.id, selected.current.revision)?;
         assert!(!store.load()?.rule_records().iter().any(|r| r.id == id));
         Ok(())
+    }
+
+    #[test]
+    fn rule_editor_and_template_preview_stay_adjacent_within_viewport() {
+        let ctx = Context::default();
+        let mut draft = AgentChatShellRuleDraft::default();
+        let template_text = "if { $request | is Execution } {\n    if { $request.origin | is ExecutionOrigin::Human } {\n        permit\n    }\n}";
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_expression_and_template_preview(ui, &mut draft, template_text, "Copy");
+            },
+        );
+        output.textures_delta.clear();
+
+        let text_rect = |needle: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text().contains(needle) => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("expected rendered text containing {needle:?}"))
+        };
+
+        let editor_label = text_rect("Shell rule expression");
+        let arrow = text_rect("←");
+        let preview_label = text_rect("Template preview (read-only)");
+        let preview_code = text_rect("ExecutionOrigin::Human");
+
+        // The arrow sits right around the horizontal midpoint (~550 px), never pushed far right
+        // by an unbounded `vertical_centered` column, and the preview stays inside the viewport.
+        assert!(editor_label.left() < 20.0, "editor_label={editor_label:?}");
+        assert!(
+            arrow.center().x > 500.0 && arrow.center().x < 600.0,
+            "arrow should sit near center between panes, got {arrow:?}"
+        );
+        assert!(
+            preview_label.left() - arrow.right() < 40.0,
+            "excessive gap between arrow {arrow:?} and preview {preview_label:?}"
+        );
+        assert!(
+            preview_code.right() <= 1100.0,
+            "preview code clipped past right edge: {preview_code:?}"
+        );
     }
 }
