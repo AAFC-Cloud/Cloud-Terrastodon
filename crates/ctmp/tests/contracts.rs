@@ -324,3 +324,179 @@ fn call_request_validation_permits_omitted_defaulted_cli_arguments() -> Result<(
     assert!(missing_required.validate(&descriptor).is_err());
     Ok(())
 }
+
+#[test]
+fn model_backend_contract_binds_validates_and_discovers_routes() -> Result<()> {
+    use cloud_terrastodon_ctmp::Command;
+    use cloud_terrastodon_ctmp::Contract;
+    use cloud_terrastodon_ctmp::MODEL_BACKEND_CHAT_FRAME_TYPE_ID;
+    use cloud_terrastodon_ctmp::MODEL_BACKEND_CHAT_REQUEST_TYPE_ID;
+    use cloud_terrastodon_ctmp::MODEL_BACKEND_LIST_TYPE_ID;
+    use cloud_terrastodon_ctmp::ModelBackendChatFrame;
+    use cloud_terrastodon_ctmp::ModelBackendChatRequest;
+    use cloud_terrastodon_ctmp::ModelBackendInfo;
+    use cloud_terrastodon_ctmp::ModelBackendListResponse;
+    use cloud_terrastodon_ctmp::ModelBackendMessage;
+    use cloud_terrastodon_ctmp::ModelBackendRole;
+    use cloud_terrastodon_ctmp::ModelBackendToolCall;
+    use cloud_terrastodon_ctmp::ModelBackendToolDefinition;
+    use cloud_terrastodon_ctmp::ModelBackendUsage;
+    use cloud_terrastodon_ctmp::Output;
+    use cloud_terrastodon_ctmp::validate_ctmp_payload;
+    use cloud_terrastodon_registry::Effect;
+
+    #[derive(Facet)]
+    struct EmptyArgs {}
+
+    let mut types = TypeGraph::new("zerogrep");
+    types.bind_model_backend()?;
+    let empty_input = types.export(EmptyArgs::SHAPE)?;
+    let list_output = types.export(ModelBackendListResponse::SHAPE)?;
+    let chat_input = types.export(ModelBackendChatRequest::SHAPE)?;
+    let chat_output = types.export(ModelBackendChatFrame::SHAPE)?;
+    assert_eq!(list_output, MODEL_BACKEND_LIST_TYPE_ID);
+    assert_eq!(chat_input, MODEL_BACKEND_CHAT_REQUEST_TYPE_ID);
+    assert_eq!(chat_output, MODEL_BACKEND_CHAT_FRAME_TYPE_ID);
+
+    let mut list_cmd = Command::new("models", &[]);
+    list_cmd.contract = Some(Contract {
+        input: empty_input,
+        output: Output::Value(list_output),
+        effects: vec![Effect::Read],
+    });
+    let mut chat_cmd = Command::new("chat", &[]);
+    chat_cmd.contract = Some(Contract {
+        input: chat_input,
+        output: Output::Stream(chat_output),
+        effects: vec![Effect::Read],
+    });
+    let mut root = Command::new("teamy-zerogrep", &["zerogrep"]);
+    root.children = vec![list_cmd, chat_cmd];
+    let descriptor = ModDescriptor {
+        id: "teamy-zerogrep".into(),
+        commands: vec![root],
+        things: types.finish(),
+    };
+    // Verify a second independent model-backend mod produces identical shared
+    // ctmp::* Thing graphs so both can be active simultaneously without collision.
+    let mut second_types = TypeGraph::new("teamy-llm");
+    second_types.bind_model_backend()?;
+    let second_empty = second_types.export(EmptyArgs::SHAPE)?;
+    let second_list = second_types.export(ModelBackendListResponse::SHAPE)?;
+    let second_chat_in = second_types.export(ModelBackendChatRequest::SHAPE)?;
+    let second_chat_out = second_types.export(ModelBackendChatFrame::SHAPE)?;
+    let mut second_list_cmd = Command::new("models", &[]);
+    second_list_cmd.contract = Some(Contract {
+        input: second_empty,
+        output: Output::Value(second_list),
+        effects: vec![Effect::Read],
+    });
+    let mut second_chat_cmd = Command::new("chat", &[]);
+    second_chat_cmd.contract = Some(Contract {
+        input: second_chat_in,
+        output: Output::Stream(second_chat_out),
+        effects: vec![Effect::Read],
+    });
+    let mut second_root = Command::new("teamy-llm", &[]);
+    second_root.children = vec![second_list_cmd, second_chat_cmd];
+    let second_descriptor = ModDescriptor {
+        id: "teamy-llm".into(),
+        commands: vec![second_root],
+        things: second_types.finish(),
+    };
+    let manifest = Manifest {
+        protocol: PROTOCOL,
+        provider: "multi-model".into(),
+        version: "0.1.0".into(),
+        mods: vec![descriptor.clone(), second_descriptor],
+        dependencies: BTreeMap::new(),
+    };
+    manifest.validate()?;
+
+    let routes = descriptor
+        .model_backend_routes()
+        .expect("model backend routes should be discovered");
+    assert_eq!(routes.list_command_path, ["teamy-zerogrep", "models"]);
+    assert_eq!(routes.chat_command_path, ["teamy-zerogrep", "chat"]);
+
+    let list_payload = ModelBackendListResponse {
+        models: vec![ModelBackendInfo {
+            id: "savant-1.4".into(),
+            display_name: Some("SubQ Savant 1.4".into()),
+            provider_label: "ZeroGrep".into(),
+            context_window_tokens: Some(4_000_000),
+            loaded_context_tokens: Some(4_000_000),
+            supports_tools: true,
+            supports_thinking: true,
+            supports_vision: false,
+            family: Some("subq".into()),
+            parameter_size: None,
+        }],
+    };
+    validate_ctmp_payload(
+        &descriptor,
+        MODEL_BACKEND_LIST_TYPE_ID,
+        &facet_json::to_string(&list_payload)?,
+    )?;
+
+    let chat_req = ModelBackendChatRequest {
+        model: "savant-1.4".into(),
+        messages: vec![ModelBackendMessage {
+            role: ModelBackendRole::User,
+            content: "Locate the CLI parser".into(),
+            thinking: None,
+            tool_calls: vec![],
+            tool_call_id: None,
+            tool_name: None,
+            images_base64: vec![],
+        }],
+        tools: vec![ModelBackendToolDefinition {
+            name: "cloud_terrastodon_shell".into(),
+            description: "Run one CT shell pipeline".into(),
+            parameters_json: r#"{"type":"object"}"#.into(),
+        }],
+        context_tokens: Some(4_000_000),
+    };
+    validate_ctmp_payload(
+        &descriptor,
+        MODEL_BACKEND_CHAT_REQUEST_TYPE_ID,
+        &facet_json::to_string(&chat_req)?,
+    )?;
+
+    for frame in [
+        ModelBackendChatFrame::Delta {
+            content: "Checking...".into(),
+            thinking: None,
+        },
+        ModelBackendChatFrame::Done {
+            message: Box::new(ModelBackendMessage {
+                role: ModelBackendRole::Assistant,
+                content: String::new(),
+                thinking: None,
+                tool_calls: vec![ModelBackendToolCall {
+                    id: Some("call_1".into()),
+                    name: "cloud_terrastodon_shell".into(),
+                    arguments_json: r#"{"command":"help list --short"}"#.into(),
+                }],
+                tool_call_id: None,
+                tool_name: None,
+                images_base64: vec![],
+            }),
+            done_reason: Some("tool_calls".into()),
+            usage: Some(ModelBackendUsage {
+                prompt_tokens: Some(120),
+                generated_tokens: Some(18),
+                eval_nanos: Some(250_000_000),
+                model_maximum_context: Some(4_000_000),
+                loaded_context: Some(4_000_000),
+            }),
+        },
+    ] {
+        validate_ctmp_payload(
+            &descriptor,
+            MODEL_BACKEND_CHAT_FRAME_TYPE_ID,
+            &facet_json::to_string(&frame)?,
+        )?;
+    }
+    Ok(())
+}

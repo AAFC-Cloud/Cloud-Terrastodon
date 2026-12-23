@@ -39,14 +39,29 @@ pub(super) fn show_model_status(ui: &mut Ui, app: &mut MyApp) {
     }
 
     if offline {
-        ui.label("Ollama is offline");
+        if catalogue.models.is_empty() {
+            ui.label("Ollama is offline");
+        } else {
+            ui.weak("Ollama is offline · showing active CTMP model providers");
+        }
     }
     if let Some((action, error)) = &catalogue.error {
         ui.colored_label(ui.visuals().error_fg_color, action.failure());
         ui.collapsing("Error details", |ui| {
             DiagnosticReportView::new(error).show(ui)
         });
-    } else if !offline && catalogue.models.is_empty() {
-        ui.label("No models installed on this Ollama server.");
+    } else if !offline && catalogue.models.is_empty() && catalogue.ctmp_errors.is_empty() {
+        ui.label("No models installed on Ollama or active CTMP model providers.");
+    }
+    for (mod_id, error) in &catalogue.ctmp_errors {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("Could not load models from CTMP provider `{mod_id}`"),
+        );
+        ui.push_id(("ctmp-model-error", mod_id), |ui| {
+            ui.collapsing("Error details", |ui| {
+                DiagnosticReportView::new(error).show(ui)
+            });
+        });
     }
 }

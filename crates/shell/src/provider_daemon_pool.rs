@@ -30,6 +30,23 @@ pub(super) struct ProviderDaemonPool {
 }
 pub(super) static POOL: LazyLock<ProviderDaemonPool> = LazyLock::new(ProviderDaemonPool::default);
 const IDLE: Duration = Duration::from_secs(30);
+/// Model-backend mods keep warm credentials (e.g., broker sessions) or local
+/// model weights in memory, so hold their resident daemon longer while still
+/// revoking immediately on catalogue or activation changes.
+const MODEL_BACKEND_IDLE: Duration = Duration::from_secs(15 * 60);
+
+fn idle_timeout(build: &Build) -> Duration {
+    if build
+        .manifest
+        .mods
+        .iter()
+        .any(|descriptor| descriptor.model_backend_routes().is_some())
+    {
+        MODEL_BACKEND_IDLE
+    } else {
+        IDLE
+    }
+}
 
 pub(super) async fn check_catalogue(epoch: u64, stamp: Stamp) -> Result<()> {
     let current = tokio::task::spawn_blocking(|| crate::mod_store()?.catalogue_stamp())
@@ -78,15 +95,59 @@ impl ProviderDaemonPool {
         build: Build,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<Arc<ProviderSession>> {
+        self.acquire_inner(key, epoch, stamp, build, executor, true)
+            .await
+    }
+
+    /// Acquire a warm daemon for a host-level CTMP model-backend call (model
+    /// discovery or inference for an active, permitted model-backend mod).
+    pub(super) async fn acquire_model_backend(
+        &'static self,
+        key: &str,
+        epoch: u64,
+        stamp: Stamp,
+        build: Build,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<Arc<ProviderSession>> {
+        ensure!(
+            build
+                .manifest
+                .mods
+                .iter()
+                .any(|descriptor| descriptor.model_backend_routes().is_some()),
+            "mod `{key}` does not implement the CTMP model backend contract"
+        );
+        self.acquire_inner(key, epoch, stamp, build, executor, false)
+            .await
+    }
+
+    async fn acquire_inner(
+        &'static self,
+        key: &str,
+        epoch: u64,
+        stamp: Stamp,
+        build: Build,
+        executor: &CloudTerrastodonExecutor,
+        require_shell_permit: bool,
+    ) -> Result<Arc<ProviderSession>> {
+        let idle = idle_timeout(&build);
         let mut changes = Store::subscribe_generation();
         let (generation, slot, mut state) = loop {
-            ProviderSession::authorize(executor, epoch)?;
+            if require_shell_permit {
+                ProviderSession::authorize(executor, epoch)?;
+            } else {
+                ensure!(Store::generation() == epoch, "provider activation changed");
+            }
             let (generation, slot) = self.slot(key).await;
             let mut state = slot.clone().lock_owned().await;
             // A queued caller can outlive the activation it reviewed.
             // Check before reusing or retiring the session in this slot.
             check_catalogue(epoch, stamp).await?;
-            ProviderSession::authorize(executor, epoch)?;
+            if require_shell_permit {
+                ProviderSession::authorize(executor, epoch)?;
+            } else {
+                ensure!(Store::generation() == epoch, "provider activation changed");
+            }
             match &*state {
                 State::Ready(session, _) if session.valid(epoch, stamp) => {
                     let session = session.clone();
@@ -127,7 +188,7 @@ impl ProviderDaemonPool {
         let monitor = slot;
         let process = Arc::downgrade(&session);
         tokio::spawn(async move {
-            let mut deadline = started + IDLE;
+            let mut deadline = started + idle;
             while let Some(running) = process.upgrade() {
                 let idle_check = tokio::select! {
                     error = invalidation(&mut changes, epoch, stamp) => {
@@ -147,7 +208,7 @@ impl ProviderDaemonPool {
                     if Arc::strong_count(s) > 1 || s.has_handles() {
                         *last = Instant::now();
                     }
-                    deadline = *last + IDLE;
+                    deadline = *last + idle;
                     if deadline > Instant::now() {
                         continue;
                     }

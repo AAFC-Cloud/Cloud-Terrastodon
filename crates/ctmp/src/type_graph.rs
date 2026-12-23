@@ -63,6 +63,20 @@ impl TypeGraph {
         Ok(())
     }
 
+    /// Bind the shared CTMP chat model-backend contract types before exporting the command tree.
+    pub fn bind_model_backend(&mut self) -> Result<()> {
+        self.bind::<crate::ModelBackendListResponse>("ctmp", "ModelBackendList")?;
+        self.bind::<crate::ModelBackendInfo>("ctmp", "ModelBackendInfo")?;
+        self.bind::<crate::ModelBackendChatRequest>("ctmp", "ModelBackendChatRequest")?;
+        self.bind::<crate::ModelBackendChatFrame>("ctmp", "ModelBackendChatFrame")?;
+        self.bind::<crate::ModelBackendMessage>("ctmp", "ModelBackendMessage")?;
+        self.bind::<crate::ModelBackendRole>("ctmp", "ModelBackendRole")?;
+        self.bind::<crate::ModelBackendToolCall>("ctmp", "ModelBackendToolCall")?;
+        self.bind::<crate::ModelBackendToolDefinition>("ctmp", "ModelBackendToolDefinition")?;
+        self.bind::<crate::ModelBackendUsage>("ctmp", "ModelBackendUsage")?;
+        Ok(())
+    }
+
     pub fn finish(self) -> BTreeMap<String, Thing> {
         self.things
     }
@@ -99,8 +113,78 @@ impl TypeGraph {
     }
 
     pub fn export(&mut self, shape: &'static Shape) -> Result<String> {
+        let has_custom_proxy = shape.effective_proxy(Some("json")).is_some()
+            && !matches!(shape.type_identifier, "ArbitraryJson" | "OpaqueBytes")
+            && !shape.is_type::<Timestamp>()
+            && !shape.is_type::<Url>()
+            && !shape.is_type::<Uuid>()
+            && !shape.is_type::<PathBuf>();
+        // Structural containers derive their Thing ID from their exported element
+        // IDs so shared CTMP contracts stay identical across multiple active mods
+        // without colliding when two mods wrap distinct local types.
+        if !self.bindings.contains_key(shape) && !has_custom_proxy {
+            let structural = match shape.def {
+                Def::List(list) => {
+                    let inner = self.export(list.t())?;
+                    Some((format!("core::List<{inner}>"), Thing::List(inner)))
+                }
+                Def::Set(set) => {
+                    let inner = self.export(set.t())?;
+                    Some((format!("core::List<{inner}>"), Thing::List(inner)))
+                }
+                Def::Array(array) => {
+                    let inner = self.export(array.t())?;
+                    Some((format!("core::List<{inner}>"), Thing::List(inner)))
+                }
+                Def::Slice(slice) => {
+                    let inner = self.export(slice.t())?;
+                    Some((format!("core::List<{inner}>"), Thing::List(inner)))
+                }
+                Def::NdArray(array) => {
+                    let inner = self.export(array.t())?;
+                    Some((format!("core::List<{inner}>"), Thing::List(inner)))
+                }
+                Def::Option(option) => {
+                    let inner = self.export(option.t())?;
+                    Some((format!("core::Option<{inner}>"), Thing::Optional(inner)))
+                }
+                Def::Pointer(pointer) => match pointer.pointee() {
+                    Some(target) => {
+                        let inner = self.export(target)?;
+                        Some((format!("core::Pointer<{inner}>"), Thing::Pointer(inner)))
+                    }
+                    None => None,
+                },
+                Def::Map(map) => {
+                    let key = self.export(map.k())?;
+                    let value = self.export(map.v())?;
+                    Some((
+                        format!("core::Map<{key},{value}>"),
+                        Thing::Map { key, value },
+                    ))
+                }
+                Def::Result(result) => {
+                    let ok = self.export(result.t())?;
+                    let error = self.export(result.e())?;
+                    Some((
+                        format!("core::Result<{ok},{error}>"),
+                        Thing::Result { ok, error },
+                    ))
+                }
+                _ => None,
+            };
+            if let Some((id, thing)) = structural {
+                self.things.insert(id.clone(), thing);
+                return Ok(id);
+            }
+        }
+
         let id = self.bindings.get(shape).cloned().unwrap_or_else(|| {
             let owner = if shape.is_type::<String>()
+                || shape.is_type::<Timestamp>()
+                || shape.is_type::<Uuid>()
+                || shape.is_type::<Url>()
+                || shape.is_type::<PathBuf>()
                 || shape.scalar_type().is_some() && !matches!(shape.ty, Type::User(_))
             {
                 "core"
@@ -118,11 +202,7 @@ impl TypeGraph {
         }
         self.seen.insert(id.clone(), shape);
         let thing = if let Some(proxy) = shape.effective_proxy(Some("json"))
-            && !matches!(shape.type_identifier, "ArbitraryJson" | "OpaqueBytes")
-            && !shape.is_type::<Timestamp>()
-            && !shape.is_type::<Url>()
-            && !shape.is_type::<Uuid>()
-            && !shape.is_type::<PathBuf>()
+            && has_custom_proxy
         {
             Thing::Pointer(self.export(proxy.shape)?)
         } else {

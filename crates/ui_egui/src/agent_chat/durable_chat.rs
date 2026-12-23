@@ -28,7 +28,6 @@ use cloud_terrastodon_execution::ExecutionOrigin::User;
 use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
-use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatThreadId;
@@ -588,8 +587,8 @@ pub(super) fn render(
                     .models
                     .models
                     .iter()
-                    .find(|m| m.name == status.model)
-                    .is_some_and(|m| m.capabilities.contains(&OllamaModelCapability::Vision));
+                    .find(|m| m.selector == status.model)
+                    .is_some_and(|m| m.supports_vision);
                 egui::Panel::bottom(ui.make_persistent_id(("composer-profile", id)))
                     .resizable(false)
                     .show_separator_line(false)
@@ -929,24 +928,35 @@ pub(super) fn render(
                 }
             });
             ui.add_enabled_ui(!writing && status.state.terminal(), |ui| {
+                let selected_label = app
+                    .agent_chat
+                    .models
+                    .models
+                    .iter()
+                    .find(|m| m.selector == status.model)
+                    .map_or_else(
+                        || status.model.as_str().to_owned(),
+                        |m| match &m.source {
+                            ChatModelSource::Ollama => m.display_name.clone(),
+                            source => format!("{} ({})", m.display_name, source.label()),
+                        },
+                    );
                 egui::ComboBox::from_id_salt(("chat-model", id))
-                    .selected_text(status.model.as_str())
+                    .selected_text(selected_label)
                     .show_ui(ui, |ui| {
                         for model in &app.agent_chat.models.models {
-                            if model.remote_model.is_some()
-                                || model.remote_host.is_some()
-                                || (!model.capabilities.is_empty()
-                                    && !model
-                                        .capabilities
-                                        .contains(&OllamaModelCapability::Completion))
-                            {
+                            if model.remote || !model.supports_completion {
                                 continue;
                             }
+                            let label = match &model.source {
+                                ChatModelSource::Ollama => model.display_name.clone(),
+                                source => format!("{} ({})", model.display_name, source.label()),
+                            };
                             if ui
-                                .selectable_label(status.model == model.name, model.name.as_str())
+                                .selectable_label(status.model == model.selector, label)
                                 .clicked()
                             {
-                                edit = Some(ChatChange::Model(model.name.clone()));
+                                edit = Some(ChatChange::Model(model.selector.clone()));
                             }
                         }
                     });

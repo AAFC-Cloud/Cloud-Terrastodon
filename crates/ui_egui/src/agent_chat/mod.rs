@@ -9,6 +9,7 @@ mod agent_chat_model_catalogue;
 mod agent_chat_model_load;
 mod agent_chat_model_load_outcome;
 mod agent_chat_model_status;
+mod agent_chat_ollama_load_status;
 mod agent_chat_output_buffer;
 #[path = "agent_chat.rs"]
 mod agent_chat_state;

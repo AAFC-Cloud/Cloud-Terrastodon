@@ -149,6 +149,11 @@ impl ProviderSession {
             "TMP",
             "ProgramData",
             "HOME",
+            // Local model-backend runtimes resolve GPU toolkits and model caches via these paths.
+            "CUDA_PATH",
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "HUGGINGFACE_HUB_CACHE",
         ] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
@@ -340,6 +345,137 @@ impl ProviderSession {
         self.receive(executor, d, request, lineage)
             .await
             .map_err(|error| self.diagnostics.report(error))
+    }
+
+    /// Execute one declared CTMP model-backend route (`models` or `chat`),
+    /// streaming validated items to `on_item` as they arrive.
+    pub(super) async fn call_model_backend(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+        d: &ModDescriptor,
+        request: CtmpCallRequest,
+        on_item: impl FnMut(Value) -> Result<()>,
+    ) -> Result<Vec<Result<Value, String>>> {
+        let lineage = ValueProvenance::new();
+        self.diagnostics.begin_call(executor.caller(), &lineage);
+        self.receive_model_backend(executor, d, request, on_item)
+            .await
+            .map_err(|error| self.diagnostics.report(error))
+    }
+
+    async fn receive_model_backend(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+        d: &ModDescriptor,
+        request: CtmpCallRequest,
+        mut on_item: impl FnMut(Value) -> Result<()>,
+    ) -> Result<Vec<Result<Value, String>>> {
+        let routes = d.model_backend_routes().ok_or_else(|| {
+            eyre!(
+                "mod `{}` does not implement the CTMP model backend contract",
+                d.id
+            )
+        })?;
+        ensure!(
+            request.command_path == routes.list_command_path
+                || request.command_path == routes.chat_command_path,
+            "command `{}` is not a declared CTMP model backend route",
+            request.command_path.join(" ")
+        );
+        let node = request.validate(d)?;
+        let contract = node
+            .contract
+            .as_ref()
+            .ok_or_else(|| eyre!("missing contract"))?;
+        let many = request.streaming;
+        ensure!(
+            Store::generation() == self.epoch,
+            "provider activation changed"
+        );
+        ensure!(
+            facet_json::to_string(&request)?.len() <= 8 * 1024 * 1024,
+            "oversized CTMP request"
+        );
+        let client = self
+            .client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| eyre!("provider stopped"))?;
+        let (events, mut rx) = channel::<Event>();
+        let (tx, control) = channel::<Control>();
+        let invoke = client.invoke(request, events, control);
+        tokio::pin!(invoke);
+        let mut acknowledged = false;
+        let mut ended = false;
+        let mut cancelling = false;
+        let mut results = Vec::new();
+        let mut drain = None;
+        while !ended || !acknowledged {
+            tokio::select! {
+                biased;
+                _ = self.revoked.cancelled() => {
+                    let reason = self.revoked.cancellation_reason()
+                        .unwrap_or_else(|| "Provider revoked".to_owned());
+                    return Err(eyre!("{reason}"));
+                }
+                _ = executor.cancellation().cancelled(), if !cancelling => {
+                    cancelling = true;
+                    drain = Some(Instant::now() + LivePlaybackHandle::DRAIN);
+                    timeout(LivePlaybackHandle::DRAIN, tx.send(Control::Cancel { reason: None }))
+                        .await
+                        .wrap_err("Provider cancellation timed out")?
+                        .wrap_err("Sending provider cancellation")?;
+                }
+                _ = async {
+                    if let Some(end) = drain {
+                        sleep_until(end).await;
+                    }
+                }, if drain.is_some() => {
+                    return Err(eyre!("provider cancellation timed out"));
+                }
+                result = &mut invoke, if !acknowledged => {
+                    ensure!(result.wrap_err("Vox call failed")?, "provider delivery failed");
+                    acknowledged = true;
+                }
+                packet = rx.recv(), if !ended => {
+                    let frame = packet.wrap_err("Receiving Vox event")?
+                        .ok_or_else(|| eyre!("missing terminal event"))?;
+                    let mut event = None;
+                    frame.map(|v| event = Some(v));
+                    ensure!(Store::generation() == self.epoch, "provider activation changed");
+                    match event.ok_or_else(|| eyre!("missing event"))? {
+                        Event::Item(item) => {
+                            ensure!(many || results.is_empty(), "extra scalar");
+                            let (Output::Value(id) | Output::Stream(id)) = &contract.output else {
+                                eyre::bail!("unexpected item");
+                            };
+                            let value = match item {
+                                Ok(json) => {
+                                    let validated = validate_ctmp_payload(d, id, &json)?;
+                                    on_item(validated.clone())?;
+                                    Ok(validated)
+                                }
+                                Err(e) => Err(format!("{}: {}", e.code, e.message)),
+                            };
+                            results.push(value);
+                        }
+                        Event::StateUpdate { .. } | Event::Progress { .. } => {}
+                        Event::Diagnostic(message) => {
+                            tracing::info!(provider = %d.id, "{message}");
+                        }
+                        Event::Failed(reason) => return Err(eyre!("provider failed: {reason}")),
+                        terminal @ (Event::Completed { .. } | Event::Cancelled { .. }) => {
+                            let cancelled = matches!(terminal, Event::Cancelled { .. });
+                            ensure!(!cancelled || cancelling, "unexpected provider cancellation");
+                            ended = true;
+                        }
+                    }
+                }
+            }
+        }
+        executor.cancellation().bail_if_cancelled()?;
+        Ok(results)
     }
 
     async fn receive(

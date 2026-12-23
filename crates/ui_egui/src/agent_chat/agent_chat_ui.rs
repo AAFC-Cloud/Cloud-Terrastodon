@@ -15,10 +15,10 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::response_tooltip::ResponseTooltip;
-use cloud_terrastodon_ollama_types::OllamaModel;
-use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentModelDefaults;
+use cloud_terrastodon_shell::agent_chat::ChatModelEntry;
+use cloud_terrastodon_shell::agent_chat::ChatModelSource;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
 use eframe::egui::DragValue;
@@ -95,10 +95,10 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                         .iter()
                         .map(|path| AgentChatAttachment::from_file(path).map(|(image, _)| image))
                         .collect::<eyre::Result<Vec<_>>>()?;
-                    let vision = model.capabilities.contains(&OllamaModelCapability::Vision);
+                    let vision = model.supports_vision;
                     let target = super::durable_chat::create(
                         &rules,
-                        model.name,
+                        model.selector,
                         "New chat".into(),
                         attachments,
                     )?;
@@ -204,7 +204,7 @@ fn show_chat_model_picker(
     ui: &mut Ui,
     app: &mut MyApp,
     pending_images: &mut Vec<PathBuf>,
-) -> Option<OllamaModel> {
+) -> Option<ChatModelEntry> {
     ui.horizontal(|ui| {
         ui.strong("Choose a model to start a new chat");
         if app.agent_chat.creating.is_some() {
@@ -257,33 +257,35 @@ fn show_chat_model_picker(
         .inner
 }
 
-fn show_model_card(ui: &mut Ui, model: &OllamaModel, width: f32, needs_vision: bool) -> bool {
-    let unavailable = if model.remote_model.is_some() || model.remote_host.is_some() {
+fn show_model_card(ui: &mut Ui, model: &ChatModelEntry, width: f32, needs_vision: bool) -> bool {
+    let unavailable = if model.remote {
         Some("Remote model")
-    } else if !model.capabilities.is_empty()
-        && !model
-            .capabilities
-            .contains(&OllamaModelCapability::Completion)
-    {
+    } else if !model.supports_completion {
         Some("Chat unavailable")
-    } else if needs_vision
-        && !model.capabilities.is_empty()
-        && !model.capabilities.contains(&OllamaModelCapability::Vision)
-    {
+    } else if needs_vision && !model.supports_vision {
         Some("Image input unavailable")
     } else {
         None
     };
-    let info = unavailable.map_or_else(|| capabilities(model), str::to_owned);
+    let info = unavailable.map_or_else(|| model.capabilities_summary(), str::to_owned);
+    let footer = match (&model.source, model.size_bytes, model.model_maximum_context) {
+        (ChatModelSource::Ollama, Some(size), _) => {
+            format!("Ollama · {:.1} GiB", size as f64 / 1_073_741_824.0)
+        }
+        (source, _, Some(ctx)) => {
+            format!("{} · {} ctx", source.label(), format_token_count(ctx))
+        }
+        (source, _, None) => source.label().to_owned(),
+    };
     let mut text = LayoutJob::default();
     text.wrap.max_width = (width - 24.0).max(1.0);
     text.append(
-        model.name.as_str(),
+        &model.display_name,
         0.0,
         TextFormat::simple(FontId::proportional(16.0), ui.visuals().text_color()),
     );
     text.append(
-        &format!("\n{info}\n{:.1} GiB", model.size as f64 / 1_073_741_824.0),
+        &format!("\n{info}\n{footer}"),
         0.0,
         TextFormat::simple(FontId::proportional(12.0), ui.visuals().weak_text_color()),
     );
@@ -292,17 +294,19 @@ fn show_model_card(ui: &mut Ui, model: &OllamaModel, width: f32, needs_vision: b
         .corner_radius(8)
         .stroke(ui.visuals().widgets.inactive.bg_stroke);
     ui.add_enabled(unavailable.is_none(), card)
-        .tooltip_above(model.name.as_str())
+        .tooltip_above(model.selector.as_str())
         .clicked()
 }
 
 fn show_models(ui: &mut Ui, app: &mut MyApp) {
     ui.horizontal(|ui| {
-        ui.heading("Installed models");
+        ui.heading("Available models");
         app.agent_chat.show_rules_status(ui);
     });
     if let Some(server) = &app.agent_chat.models.server {
-        ui.weak(server.to_string());
+        ui.weak(format!(
+            "Ollama: {server} · plus active CTMP model providers"
+        ));
     }
     show_model_status(ui, app);
     ui.collapsing("Global tool result limits", |ui| {
@@ -320,29 +324,40 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
         .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
         .unwrap_or(ReflectedTableSort::UNSORTED);
     let mut models: Vec<_> = catalogue.models.iter().collect();
-    let size_label = |model: &OllamaModel| format!("{:.1} MiB", model.size as f64 / 1_048_576.0);
-    let runner_context = |model: &OllamaModel| {
+    let size_label = |model: &ChatModelEntry| {
+        model.size_bytes.map_or_else(
+            || {
+                model
+                    .parameter_size
+                    .clone()
+                    .unwrap_or_else(|| "—".to_owned())
+            },
+            |size| format!("{:.1} MiB", size as f64 / 1_048_576.0),
+        )
+    };
+    let runner_context = |model: &ChatModelEntry| {
         catalogue
-            .loaded_context_length(&model.name)
+            .loaded_context_length(model)
             .or_else(|| catalogue.configured_context_length(model))
     };
     let context_key =
         |length: Option<u64>| sort.text_key(&length.map(format_token_count).unwrap_or_default());
     match sort.column {
-        0 => models.sort_by_cached_key(|model| sort.text_key(model.name.as_str())),
-        1 if sort.from_right => {
+        0 => models.sort_by_cached_key(|model| sort.text_key(&model.display_name)),
+        1 => models.sort_by_cached_key(|model| sort.text_key(model.source.label())),
+        2 if sort.from_right => {
             models.sort_by_cached_key(|model| sort.text_key(&size_label(model)));
         }
-        1 => models.sort_by_key(|model| model.size),
-        2 if sort.from_right => {
+        2 => models.sort_by_key(|model| model.size_bytes),
+        3 if sort.from_right => {
             models.sort_by_cached_key(|model| context_key(catalogue.model_maximum_context(model)));
         }
-        2 => models.sort_by_key(|model| catalogue.model_maximum_context(model)),
-        3 if sort.from_right => {
+        3 => models.sort_by_key(|model| catalogue.model_maximum_context(model)),
+        4 if sort.from_right => {
             models.sort_by_cached_key(|model| context_key(runner_context(model)));
         }
-        3 => models.sort_by_key(|model| runner_context(model)),
-        6 => models.sort_by_cached_key(|model| sort.text_key(&capabilities_label(model))),
+        4 => models.sort_by_key(|model| runner_context(model)),
+        7 => models.sort_by_cached_key(|model| sort.text_key(&model.capabilities_summary())),
         _ => {}
     }
     if sort.descending {
@@ -354,7 +369,7 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
             (
                 model.clone(),
                 catalogue.model_maximum_context(model),
-                catalogue.loaded_context_length(&model.name),
+                catalogue.loaded_context_length(model),
                 catalogue.configured_context_length(model),
             )
         })
@@ -363,6 +378,7 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
         table
             .id_salt("agent-installed-models")
             .column(Column::initial(180.0).clip(true))
+            .column(Column::initial(104.0).clip(true))
             .column(Column::initial(96.0).clip(true))
             .column(Column::initial(104.0).clip(true))
             .column(Column::initial(126.0).clip(true))
@@ -372,6 +388,7 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
             .header(28.0, |mut header| {
                 for (column, label) in [
                     "Model",
+                    "Provider",
                     "Size",
                     "Model maximum",
                     "Runner context",
@@ -383,7 +400,7 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                 .enumerate()
                 {
                     header.col(|ui| {
-                        if column == 4 || column == 5 {
+                        if column == 5 || column == 6 {
                             ui.label(label);
                         } else {
                             sort.show_column_header(ui, label, column, sort_id);
@@ -395,7 +412,11 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                 body.rows(34.0, rows.len(), |mut row| {
                     let (model, maximum, runner, configured) = &rows[row.index()];
                     row.col(|ui| {
-                        ui.add(Label::new(model.name.as_str()).truncate());
+                        ui.add(Label::new(&model.display_name).truncate())
+                            .tooltip_above(model.selector.as_str());
+                    });
+                    row.col(|ui| {
+                        ui.add(Label::new(model.source.label()).truncate());
                     });
                     row.col(|ui| {
                         ui.label(size_label(model));
@@ -411,13 +432,13 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                     row.col(|ui| {
                         if let Some(loaded) = runner {
                             ui.label(format_token_count(*loaded))
-                                .tooltip_above("Runner context last reported by Ollama");
+                                .tooltip_above("Active runner context reported by the provider");
                         } else if let Some(configured) = configured {
                             ui.add(Label::new(format!("{} configured", format_token_count(*configured))).truncate())
                                 .tooltip_above("Saved Modelfile num_ctx. Actual allocation becomes available when the model runs.");
                         } else {
                             ui.weak("—")
-                                .tooltip_above("No loaded context or saved Modelfile override reported by Ollama");
+                                .tooltip_above("No loaded context override reported by the provider");
                         }
                     });
                     let mut edited = None;
@@ -429,8 +450,13 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                         if !editable {
                             ui.disable();
                         }
-                        let defaults = rules.model_defaults(model.name.as_str());
-                        edited = edit_model_context_default(ui, model.name.as_str(), *maximum, defaults);
+                        let defaults = rules.model_defaults(model.selector.as_str());
+                        edited = edit_model_context_default(
+                            ui,
+                            model.selector.as_str(),
+                            *maximum,
+                            defaults,
+                        );
                     });
                     row.col(|ui| {
                         let Some(rules) = &app.agent_chat.rules else {
@@ -440,22 +466,24 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                         if !editable {
                             ui.disable();
                         }
-                        let defaults = edited.unwrap_or_else(|| rules.model_defaults(model.name.as_str()));
+                        let defaults = edited
+                            .unwrap_or_else(|| rules.model_defaults(model.selector.as_str()));
                         let edited = edit_model_result_default(
                             ui,
-                            model.name.as_str(),
+                            model.selector.as_str(),
                             rules.settings.max_result_tokens,
                             defaults,
-                        ).or(edited);
+                        )
+                        .or(edited);
                         if editable && let Some(defaults) = edited {
-                            let model = model.name.clone();
+                            let selector = model.selector.clone();
                             app.agent_chat.update_rules(ui, move |store| {
-                                store.set_model_defaults(model.as_str(), defaults)
+                                store.set_model_defaults(selector.as_str(), defaults)
                             });
                         }
                     });
                     row.col(|ui| {
-                        let description = capabilities_label(model);
+                        let description = model.capabilities_summary();
                         ui.add(Label::new(&description).truncate())
                             .tooltip_above(description);
                     });
@@ -478,7 +506,7 @@ fn edit_model_context_default(
     } else if maximum.is_some() {
         "Model maximum"
     } else {
-        "Ollama default"
+        "Provider default"
     };
     if ui.checkbox(&mut custom, label).changed() {
         let context_tokens = if custom {
@@ -573,26 +601,6 @@ fn edit_model_result_default(
         }
     }
     save
-}
-
-fn capabilities_label(model: &OllamaModel) -> String {
-    let mut description = capabilities(model);
-    if model.remote_model.is_some() || model.remote_host.is_some() {
-        description.push_str(" · Remote");
-    }
-    description
-}
-
-fn capabilities(model: &OllamaModel) -> String {
-    if model.capabilities.is_empty() {
-        return "Capabilities unavailable".to_owned();
-    }
-    model
-        .capabilities
-        .iter()
-        .map(OllamaModelCapability::as_str)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn show_global_limits(ui: &mut Ui, chat: &mut AgentChat) {

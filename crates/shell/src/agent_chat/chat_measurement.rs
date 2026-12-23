@@ -1,3 +1,4 @@
+use cloud_terrastodon_ctmp::ModelBackendUsage;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_ollama::OllamaModelShowRequest;
@@ -18,6 +19,16 @@ pub struct ChatMeasurement {
 }
 
 impl ChatMeasurement {
+    pub(super) fn from_backend_usage(usage: &ModelBackendUsage) -> Self {
+        Self {
+            model_maximum: usage.model_maximum_context,
+            loaded_context: usage.loaded_context,
+            prompt_tokens: usage.prompt_tokens,
+            eval_nanos: usage.eval_nanos,
+            generated_tokens: usage.generated_tokens,
+        }
+    }
+
     pub(super) async fn capture(
         response: &OllamaChatResponse,
         executor: &CloudTerrastodonExecutor,
