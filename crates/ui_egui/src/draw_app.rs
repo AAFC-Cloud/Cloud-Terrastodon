@@ -27,6 +27,7 @@ use crate::scope_detail::scope_detail_ui;
 use crate::shell_command_details::ShellCommandDetails;
 use crate::shell_navigation::show_shell_navigation;
 use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
+use crate::status_bar_presentation::StatusBarPresentation;
 use crate::storage_explorer_ui::storage_container_ui;
 use crate::windows::azure_devops_organizations_window::azure_devops_organizations_ui;
 use crate::windows::dir_window::local_path_ui;
@@ -44,6 +45,7 @@ use eframe::egui::Frame;
 use eframe::egui::Margin;
 use eframe::egui::RichText;
 use eframe::egui::Ui;
+use std::time::Instant;
 
 impl MyApp {
     pub fn draw_app(&mut self, ui: &mut Ui) {
@@ -56,19 +58,22 @@ impl MyApp {
         // Keep placement consistent across all panes for this frame, even
         // when a menu changes the preference midway through rendering.
         self.tabs.navigation = PortalNavigationPreferences::load(ui.ctx());
+        let activity_now = Instant::now();
+        self.prepare_activity_frame(activity_now);
         if !self.tabs.navigation.toolbar_per_pane {
             self.portal_browser_toolbar(ui, true);
         }
         if !self.tabs.navigation.main_per_pane {
             self.portal_navigation(ui);
         }
-        let dock_activity = self.tabs.chat_visible();
-        if dock_activity {
-            self.show_toasts(ui, true);
+        let status_bar = self.tabs.navigation.status_bar;
+        let status_bar_per_pane = self.tabs.navigation.status_bar_per_pane;
+        if status_bar == StatusBarPresentation::Docked && !status_bar_per_pane {
+            self.show_status_bar(ui, activity_now);
         }
         CentralPanel::default()
             .frame(Frame::new().fill(Color32::WHITE))
-            .show(ui, |ui| self.show_portal_workspace(ui));
+            .show(ui, |ui| self.show_portal_workspace(ui, activity_now));
         ui_file_drag_and_drop(self, ui.ctx());
         self.show_portal_tab_drag_preview(ui);
         self.agent_chat.retain_visible_editors(&self.tabs);
@@ -77,9 +82,10 @@ impl MyApp {
                 .tab(*tab)
                 .is_some_and(|t| t.ui.generation == page.generation)
         });
-        if !dock_activity {
-            self.show_toasts(ui, false);
+        if status_bar == StatusBarPresentation::Floating {
+            self.show_floating_toasts(ui, activity_now);
         }
+        self.finish_activity_frame(ui.ctx(), activity_now);
     }
 
     pub(crate) fn show_portal_tab(&mut self, ui: &mut Ui, target: PortalTabTarget) {

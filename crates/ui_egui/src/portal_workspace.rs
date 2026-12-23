@@ -10,6 +10,7 @@ use crate::portal_tab_drag::PortalTabDrag;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::scope_tags_browser::refresh_tagged_inventories;
+use crate::status_bar_presentation::StatusBarPresentation;
 use eframe::egui::Align;
 use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
@@ -27,12 +28,13 @@ use eframe::egui::StrokeKind;
 use eframe::egui::Ui;
 use eframe::egui::UiBuilder;
 use std::sync::Arc;
+use std::time::Instant;
 
 impl MyApp {
-    pub(crate) fn show_portal_workspace(&mut self, ui: &mut Ui) {
+    pub(crate) fn show_portal_workspace(&mut self, ui: &mut Ui, activity_now: Instant) {
         let bounds = ui.available_rect_before_wrap();
         ui.set_min_size(bounds.size());
-        self.show_workspace_node(ui, &self.tabs.layout().clone(), bounds);
+        self.show_workspace_node(ui, &self.tabs.layout().clone(), bounds, activity_now);
         let mut handles = Vec::new();
         self.tabs.layout().split_handles(bounds, &mut handles);
         show_split_junctions(ui, &handles, |marker, bounds, center| {
@@ -40,12 +42,18 @@ impl MyApp {
         });
     }
 
-    fn show_workspace_node(&mut self, ui: &mut Ui, layout: &PortalPaneLayout, bounds: Rect) {
+    fn show_workspace_node(
+        &mut self,
+        ui: &mut Ui,
+        layout: &PortalPaneLayout,
+        bounds: Rect,
+        activity_now: Instant,
+    ) {
         if !bounds.is_positive() {
             return;
         }
         match layout {
-            PortalPaneLayout::Pane(id) => self.show_workspace_pane(ui, *id, bounds),
+            PortalPaneLayout::Pane(id) => self.show_workspace_pane(ui, *id, bounds, activity_now),
             PortalPaneLayout::Split {
                 marker,
                 divider,
@@ -80,13 +88,19 @@ impl MyApp {
                         Color32::from_gray(224)
                     },
                 );
-                self.show_workspace_node(ui, &children[0], first);
-                self.show_workspace_node(ui, &children[1], second);
+                self.show_workspace_node(ui, &children[0], first, activity_now);
+                self.show_workspace_node(ui, &children[1], second, activity_now);
             }
         }
     }
 
-    fn show_workspace_pane(&mut self, ui: &mut Ui, id: PortalPaneId, bounds: Rect) {
+    fn show_workspace_pane(
+        &mut self,
+        ui: &mut Ui,
+        id: PortalPaneId,
+        bounds: Rect,
+        activity_now: Instant,
+    ) {
         let Some(initial_tab) = self.tabs.pane_active(id) else {
             return;
         };
@@ -132,6 +146,11 @@ impl MyApp {
         });
         if self.tabs.navigation.main_per_pane {
             self.portal_navigation(&mut pane);
+        }
+        if self.tabs.navigation.status_bar == StatusBarPresentation::Docked
+            && self.tabs.navigation.status_bar_per_pane
+        {
+            self.show_status_bar(&mut pane, activity_now);
         }
         let content_bounds = pane.available_rect_before_wrap();
         // A navigation item can change the active tab while laying out the rail.

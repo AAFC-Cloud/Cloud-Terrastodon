@@ -2,23 +2,28 @@ use crate::app::MyApp;
 use crate::icons::page_icon;
 use crate::portal_background_work::format_elapsed_duration;
 use crate::portal_log_toast::PortalLogToast;
+use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
+use crate::status_bar_presentation::StatusBarPresentation;
 use cloud_terrastodon_command::app_work::ActiveAppWork;
 use cloud_terrastodon_command::app_work::AppWorkId;
 use eframe::egui::Align;
 use eframe::egui::Align2;
 use eframe::egui::Area;
 use eframe::egui::Color32;
+use eframe::egui::Context;
 use eframe::egui::CursorIcon;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Image;
 use eframe::egui::Label;
 use eframe::egui::Layout;
+use eframe::egui::Margin;
 use eframe::egui::Order;
+use eframe::egui::Panel;
 use eframe::egui::Response;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
@@ -40,22 +45,74 @@ const TOAST_MARGIN: f32 = 10.0;
 const TOAST_WIDTH: f32 = 360.0;
 
 impl MyApp {
-    pub(crate) fn show_toasts(&mut self, ui: &mut Ui, docked: bool) {
-        let now = Instant::now();
+    /// Collect new log notices and snapshot active work once per frame so
+    /// per-pane status bars share the same state and hover countdowns.
+    pub(crate) fn prepare_activity_frame(&mut self, now: Instant) {
         self.collect_log_toasts(now);
-        let work = self.work_tracker.active_work().unwrap_or_default();
-        let render = if docked {
-            show_activity_bar
+        for toast in &mut self.log_toasts {
+            toast.begin_frame();
+        }
+        self.active_work_snapshot = self.work_tracker.active_work().unwrap_or_default();
+    }
+
+    pub(crate) fn show_status_bar(&mut self, ui: &mut Ui, now: Instant) {
+        let prefs = self.tabs.navigation;
+        let work = if prefs.status_bar_work {
+            self.active_work_snapshot.as_slice()
         } else {
-            show_toast_stack
+            &[]
         };
-        if let Some((open, record, work_job)) = render(
+        let click = show_activity_bar(
             ui,
             &mut self.log_toasts,
-            &work,
+            work,
+            prefs.status_bar_logs,
             self.egui_config.demo_mode,
             now,
-        ) {
+        );
+        self.apply_activity_click(ui, click);
+    }
+
+    pub(crate) fn show_floating_toasts(&mut self, ui: &mut Ui, now: Instant) {
+        let prefs = self.tabs.navigation;
+        let work = if prefs.status_bar_work {
+            self.active_work_snapshot.as_slice()
+        } else {
+            &[]
+        };
+        let click = show_toast_stack(
+            ui,
+            &mut self.log_toasts,
+            work,
+            prefs.status_bar_logs,
+            self.egui_config.demo_mode,
+            now,
+        );
+        self.apply_activity_click(ui, click);
+    }
+
+    pub(crate) fn finish_activity_frame(&mut self, ctx: &Context, now: Instant) {
+        let mode = self.tabs.navigation.status_bar;
+        let previous = self.log_toasts.len();
+        if mode == StatusBarPresentation::Hidden || !self.tabs.navigation.status_bar_logs {
+            self.log_toasts.clear();
+        } else {
+            for toast in &mut self.log_toasts {
+                toast.finish_frame(now);
+            }
+            self.log_toasts.retain(PortalLogToast::is_visible);
+        }
+        if self.log_toasts.len() != previous {
+            ctx.request_repaint();
+        }
+        if mode != StatusBarPresentation::Hidden {
+            // Capture is independent of the window and does not wake egui.
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn apply_activity_click(&mut self, ui: &Ui, click: Option<ToastClick>) {
+        if let Some((open, record, work_job)) = click {
             open.open_with(self, move |app, tab| {
                 if let Some(record) = record {
                     app.pending_log_jumps.insert(tab, record);
@@ -66,13 +123,14 @@ impl MyApp {
             });
             ui.ctx().request_repaint();
         }
-        // Capture is independent of the window and does not wake egui.
-        ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
     fn collect_log_toasts(&mut self, now: Instant) {
         let records = self.log_capture.records_since(&mut self.log_toast_cursor);
-        if self.egui_config.demo_mode {
+        if self.egui_config.demo_mode
+            || self.tabs.navigation.status_bar == StatusBarPresentation::Hidden
+            || !self.tabs.navigation.status_bar_logs
+        {
             self.log_toasts.clear();
             return;
         }
@@ -129,50 +187,70 @@ fn work_link(response: &Response, job: &ActiveAppWork) -> Option<PortalTabOpen> 
     )
 }
 
-/// Reserve real space below the workspace while a chat is visible. The
-/// transcript and composer can both extend all the way to the pane edge.
+/// Reserve a docked status bar below the window or split pane so work and
+/// notices stay visible without covering page content.
 fn show_activity_bar(
     ui: &mut Ui,
-    logs: &mut Vec<PortalLogToast>,
+    logs: &mut [PortalLogToast],
     work: &[ActiveAppWork],
+    show_logs: bool,
     demo_mode: bool,
     now: Instant,
 ) -> Option<ToastClick> {
-    // Reserve the same dock height even between jobs so the editor stays anchored.
     let mut open = None;
-    eframe::egui::Panel::bottom("chat-activity")
+    let bar_height = ui.text_style_height(&TextStyle::Body).max(18.0) + 10.0;
+    let panel = Panel::bottom(ui.make_persistent_id("portal_status_bar"))
         .resizable(false)
-        .exact_size(ui.text_style_height(&TextStyle::Body).max(18.) + 18.)
+        .exact_size(bar_height)
+        .frame(
+            Frame::new()
+                .fill(Color32::from_rgb(245, 248, 251))
+                .inner_margin(Margin::symmetric(8, 3)),
+        )
         .show(ui, |ui| {
             ScrollArea::horizontal()
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for toast in logs.iter_mut().rev() {
-                            let color = if toast.level == LogLevel::Error {
-                                ui.visuals().error_fg_color
-                            } else {
-                                ui.visuals().warn_fg_color
-                            };
-                            let response = ui
-                                .push_id(toast.record_index, |ui| {
-                                    ui.add_sized(
-                                        [TOAST_WIDTH, ui.spacing().interact_size.y],
-                                        Label::new(RichText::new(&toast.text).color(color))
-                                            .truncate()
-                                            .sense(Sense::click()),
-                                    )
-                                    .tooltip_above(&toast.text)
-                                })
-                                .inner;
-                            toast.tick(now, response.contains_pointer());
-                            if let Some(destination) = log_link(&response, toast.record_index) {
-                                open = Some((destination, Some(toast.record_index), None));
-                                toast.dismiss();
+                    ui.horizontal_centered(|ui| {
+                        let mut shown_any = false;
+                        if show_logs {
+                            for toast in logs.iter_mut().rev() {
+                                if shown_any {
+                                    ui.separator();
+                                }
+                                shown_any = true;
+                                let color = if toast.level == LogLevel::Error {
+                                    ui.visuals().error_fg_color
+                                } else {
+                                    ui.visuals().text_color()
+                                };
+                                let response = ui
+                                    .push_id(toast.record_index, |ui| {
+                                        ui.scope(|ui| {
+                                            ui.set_max_width(TOAST_WIDTH);
+                                            ui.add(
+                                                Label::new(RichText::new(&toast.text).color(color))
+                                                    .truncate()
+                                                    .sense(Sense::click()),
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .tooltip_above(&toast.text)
+                                        })
+                                        .inner
+                                    })
+                                    .inner;
+                                toast.mark_hovered(response.contains_pointer());
+                                if let Some(destination) = log_link(&response, toast.record_index) {
+                                    open = Some((destination, Some(toast.record_index), None));
+                                    toast.dismiss();
+                                }
                             }
-                            ui.separator();
                         }
                         for job in work {
+                            if shown_any {
+                                ui.separator();
+                            }
+                            shown_any = true;
                             let description = if demo_mode {
                                 "Background work".to_owned()
                             } else {
@@ -190,10 +268,8 @@ fn show_activity_bar(
                             let response = ui
                                 .push_id(job.id, |ui| {
                                     ui.link(
-                                        RichText::new(format!(
-                                            "{elapsed:>16} · {state}{description}"
-                                        ))
-                                        .monospace(),
+                                        RichText::new(format!("{elapsed} · {state}{description}"))
+                                            .monospace(),
                                     )
                                 })
                                 .inner;
@@ -204,19 +280,25 @@ fn show_activity_bar(
                                     Some((job.work_id, job.description.clone())),
                                 ));
                             }
-                            ui.separator();
                         }
                     });
                 });
         });
-    logs.retain(PortalLogToast::is_visible);
+    let rect = panel.response.rect;
+    ui.painter().hline(
+        rect.x_range(),
+        rect.top(),
+        Stroke::new(1.0, Color32::from_gray(224)),
+    );
+    PortalNavigationPreferences::status_bar_context_menu(ui, &panel.response);
     open
 }
 
 fn show_toast_stack(
     ui: &mut Ui,
-    logs: &mut Vec<PortalLogToast>,
+    logs: &mut [PortalLogToast],
     work: &[ActiveAppWork],
+    show_logs: bool,
     demo_mode: bool,
     now: Instant,
 ) -> Option<ToastClick> {
@@ -229,45 +311,42 @@ fn show_toast_stack(
         show_background_work_toasts(ui, work, demo_mode, now, width, viewport.height() * 0.5);
     let mut open = work_open.map(|(open, job)| (open, None, Some(job)));
     let mut bottom = TOAST_MARGIN + reserved_height;
-    let count = logs.len();
-    for toast in logs.iter_mut() {
-        let area = Area::new(Id::new(("portal-log-toast", toast.record_index)))
-            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-TOAST_MARGIN, -bottom))
-            .default_width(width)
-            .order(Order::Foreground)
-            .show(ui, |ui| {
-                ui.set_width(width);
-                let text = if toast.level == LogLevel::Error {
-                    RichText::new(&toast.text).color(ui.visuals().error_fg_color)
-                } else {
-                    RichText::new(&toast.text)
-                };
-                let response = toast_frame(ui, PortalPage::Logs, text);
-                let hovered = response.contains_pointer();
-                toast.tick(now, hovered);
-                if !hovered && toast.is_visible() {
-                    ui.ctx().request_repaint_after(Duration::from_millis(33));
-                }
-                let bar = response.rect.shrink2(Vec2::new(5.0, 0.0));
-                let start = bar.left_bottom() - Vec2::new(0.0, 2.0);
-                ui.painter().line_segment(
-                    [
-                        start,
-                        start + Vec2::new(bar.width() * toast.progress(), 0.0),
-                    ],
-                    Stroke::new(2.0, ui.visuals().weak_text_color()),
-                );
-                log_link(&response, toast.record_index)
-            });
-        bottom += area.response.rect.height() + TOAST_MARGIN;
-        if let Some(destination) = area.inner {
-            open = Some((destination, Some(toast.record_index), None));
-            toast.dismiss();
+    if show_logs {
+        for toast in logs.iter_mut() {
+            let area = Area::new(Id::new(("portal-log-toast", toast.record_index)))
+                .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-TOAST_MARGIN, -bottom))
+                .default_width(width)
+                .order(Order::Foreground)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    let text = if toast.level == LogLevel::Error {
+                        RichText::new(&toast.text).color(ui.visuals().error_fg_color)
+                    } else {
+                        RichText::new(&toast.text)
+                    };
+                    let response = toast_frame(ui, PortalPage::Logs, text);
+                    let hovered = response.contains_pointer();
+                    toast.mark_hovered(hovered);
+                    if !hovered && toast.is_visible() {
+                        ui.ctx().request_repaint_after(Duration::from_millis(33));
+                    }
+                    let bar = response.rect.shrink2(Vec2::new(5.0, 0.0));
+                    let start = bar.left_bottom() - Vec2::new(0.0, 2.0);
+                    ui.painter().line_segment(
+                        [
+                            start,
+                            start + Vec2::new(bar.width() * toast.progress(), 0.0),
+                        ],
+                        Stroke::new(2.0, ui.visuals().weak_text_color()),
+                    );
+                    log_link(&response, toast.record_index)
+                });
+            bottom += area.response.rect.height() + TOAST_MARGIN;
+            if let Some(destination) = area.inner {
+                open = Some((destination, Some(toast.record_index), None));
+                toast.dismiss();
+            }
         }
-    }
-    logs.retain(PortalLogToast::is_visible);
-    if logs.len() != count {
-        ui.ctx().request_repaint();
     }
     open
 }
@@ -474,7 +553,9 @@ mod tests {
                 },
                 |ui| {
                     let before = ui.available_rect_before_wrap();
-                    assert!(show_activity_bar(ui, &mut dock_logs, &work, false, now).is_none());
+                    assert!(
+                        show_activity_bar(ui, &mut dock_logs, &work, true, false, now).is_none()
+                    );
                     let after = ui.available_rect_before_wrap();
                     assert!(after.bottom() < before.bottom() - 16.);
                     assert!(after.bottom() > before.bottom() - 70.);
@@ -482,15 +563,40 @@ mod tests {
                 },
             );
             frame.textures_delta.clear();
+            let texts: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text == "1m 12s · Inspect resource inventory"),
+                "status bar work item should omit padded leading whitespace: {texts:?}"
+            );
+            assert!(
+                !texts.iter().any(|text| text.starts_with("   ")),
+                "status bar should not pad elapsed timestamps with spaces: {texts:?}"
+            );
         }
         let mut draw = |work: &[ActiveAppWork], demo_mode, width| {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 550.0))),
                 ..Default::default()
             };
+            for toast in &mut logs {
+                toast.begin_frame();
+            }
             let mut output = context.run_ui(input, |ui| {
-                assert!(show_toast_stack(ui, &mut logs, work, demo_mode, now).is_none());
+                assert!(show_toast_stack(ui, &mut logs, work, true, demo_mode, now).is_none());
             });
+            for toast in &mut logs {
+                toast.finish_frame(now);
+            }
+            logs.retain(PortalLogToast::is_visible);
             output.textures_delta.clear();
             output
                 .shapes
@@ -597,6 +703,9 @@ mod tests {
         let draw = |logs: &mut Vec<PortalLogToast>, now, modifiers, mut events: Vec<Event>| {
             events.insert(0, Event::ModifiersChanged(modifiers));
             let mut open = None;
+            for toast in logs.iter_mut() {
+                toast.begin_frame();
+            }
             let mut output = context.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 550.0))),
@@ -604,9 +713,13 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    open = show_toast_stack(ui, logs, &work, false, now).or(open.take());
+                    open = show_toast_stack(ui, logs, &work, true, false, now).or(open.take());
                 },
             );
+            for toast in logs.iter_mut() {
+                toast.finish_frame(now);
+            }
+            logs.retain(PortalLogToast::is_visible);
             output.textures_delta.clear();
             (open, output.shapes)
         };
@@ -676,5 +789,91 @@ mod tests {
         }
         assert!(logs.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn right_clicking_the_status_bar_customizes_items_and_split_placement() {
+        use eframe::egui::UiBuilder;
+        use eframe::egui::pos2;
+        use eframe::egui::vec2;
+
+        let ctx = Context::default();
+        ctx.options_mut(|options| options.warn_on_id_clash = true);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let now = Instant::now();
+        let mut logs = vec![log_notice(7, now)];
+        let mut run = |events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(720.0, 420.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    // Render two per-pane status bars simultaneously to verify
+                    // pane-scoped panel IDs do not clash.
+                    for (pane, left) in [(0_u8, 0.0), (1_u8, 360.0)] {
+                        let bounds = Rect::from_min_size(pos2(left, 0.0), vec2(360.0, 420.0));
+                        let mut child = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt(("status-bar-pane", pane))
+                                .max_rect(bounds),
+                        );
+                        child.shrink_clip_rect(bounds);
+                        let _ = show_activity_bar(&mut child, &mut logs, &[], true, false, now);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let initial = run(vec![]);
+        let initial_texts: Vec<_> = initial
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !initial_texts
+                .iter()
+                .any(|text| text.contains("use of Panel ID")),
+            "per-pane status bars must not clash on Panel IDs: {initial_texts:?}"
+        );
+
+        let mut click = |pos, button| {
+            let event = |pressed| Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run(vec![Event::PointerMoved(pos), event(true)]);
+            run(vec![event(false)]);
+            run(vec![])
+        };
+
+        let mut output = click(pos2(120.0, 405.0), PointerButton::Secondary);
+        for label in ["Log notices", "Status bar per split", "Floating toasts"] {
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing status bar menu item {label}"));
+            output = click(pos, PointerButton::Primary);
+        }
+
+        let prefs = PortalNavigationPreferences::load(&ctx);
+        assert!(!prefs.status_bar_logs);
+        assert!(prefs.status_bar_work);
+        assert!(prefs.status_bar_per_pane);
+        assert_eq!(prefs.status_bar, StatusBarPresentation::Floating);
     }
 }

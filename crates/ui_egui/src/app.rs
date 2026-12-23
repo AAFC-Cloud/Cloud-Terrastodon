@@ -42,6 +42,7 @@ use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
+use cloud_terrastodon_command::app_work::ActiveAppWork;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_command::app_work::AppboundWorkFinishedMessage;
 use cloud_terrastodon_command::app_work::Loadable;
@@ -113,6 +114,7 @@ pub struct MyApp {
     pub(crate) background_work_logs: Option<PortalBackgroundWorkLogs>,
     pub(crate) log_toast_cursor: usize,
     pub(crate) log_toasts: Vec<PortalLogToast>,
+    pub(crate) active_work_snapshot: Vec<ActiveAppWork>,
     pub(crate) pending_log_jumps: HashMap<PortalTabId, usize>,
     pub(crate) tabs: PortalTabs,
     pub(crate) portal_addresses: HashMap<PortalTabId, PortalAddress>,
@@ -224,6 +226,7 @@ impl MyApp {
             background_work_logs: None,
             log_toast_cursor,
             log_toasts: Vec::new(),
+            active_work_snapshot: Vec::new(),
             pending_log_jumps: HashMap::new(),
             tabs,
             portal_addresses: HashMap::new(),

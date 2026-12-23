@@ -1,6 +1,8 @@
 use crate::portal_pane::PortalPane;
 use crate::portal_tab_id::PortalTabId;
 use crate::sidebar_presentation::SidebarPresentation;
+use crate::status_bar_presentation::StatusBarPresentation;
+use eframe::egui::Checkbox;
 use eframe::egui::Context;
 use eframe::egui::Grid;
 use eframe::egui::Id;
@@ -10,8 +12,8 @@ use eframe::egui::Response;
 use eframe::egui::Ui;
 use facet::Facet;
 
-/// Window preferences shared by the split menus, dock targets and browser
-/// controls. A change to the split defaults never rewrites existing panes.
+/// Window preferences shared by the split menus, dock targets, status bar and
+/// browser controls. A change to the split defaults never rewrites existing panes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Facet)]
 pub(crate) struct PortalNavigationPreferences {
     pub browser_tabs: SidebarPresentation,
@@ -19,6 +21,14 @@ pub(crate) struct PortalNavigationPreferences {
     pub resource_navigation: SidebarPresentation,
     pub toolbar_per_pane: bool,
     pub main_per_pane: bool,
+    #[facet(default)]
+    pub status_bar: StatusBarPresentation,
+    #[facet(default)]
+    pub status_bar_per_pane: bool,
+    #[facet(default = true)]
+    pub status_bar_work: bool,
+    #[facet(default = true)]
+    pub status_bar_logs: bool,
     pub back: bool,
     pub forward: bool,
     pub refresh: bool,
@@ -38,6 +48,10 @@ impl Default for PortalNavigationPreferences {
             resource_navigation: SidebarPresentation::Folded,
             toolbar_per_pane: true,
             main_per_pane: true,
+            status_bar: StatusBarPresentation::Docked,
+            status_bar_per_pane: false,
+            status_bar_work: true,
+            status_bar_logs: true,
             back: true,
             forward: true,
             refresh: true,
@@ -108,6 +122,10 @@ impl PortalNavigationPreferences {
     fn placement(&mut self, ui: &mut Ui) {
         ui.checkbox(&mut self.toolbar_per_pane, "Browser toolbar per split");
         ui.checkbox(&mut self.main_per_pane, "Main navigation per split");
+        ui.add_enabled(
+            self.status_bar == StatusBarPresentation::Docked,
+            Checkbox::new(&mut self.status_bar_per_pane, "Status bar per split"),
+        );
     }
 
     pub(crate) fn split_menu(ui: &mut Ui) {
@@ -117,6 +135,10 @@ impl PortalNavigationPreferences {
     pub(crate) fn split_settings(ui: &mut Ui) {
         Self::edit(ui, |prefs, ui| {
             prefs.placement(ui);
+            ui.separator();
+            Grid::new("status-bar-presentation").show(ui, |ui| {
+                prefs.status_bar.picker(ui, "Status bar");
+            });
             ui.separator();
             ui.strong("New split panes");
             Grid::new("new-pane-navigation").show(ui, |ui| {
@@ -155,6 +177,34 @@ impl PortalNavigationPreferences {
                 });
             });
     }
+
+    /// Configure status bar items, docked vs. floating presentation, and
+    /// window vs. per-split placement from any secondary click on the bar.
+    pub(crate) fn status_bar_context_menu(ui: &Ui, response: &Response) {
+        let open = ui.rect_contains_pointer(response.rect)
+            && ui.input(|input| input.pointer.secondary_clicked());
+        Popup::menu(response)
+            .at_pointer_fixed()
+            .open_memory(open.then_some(true.into()))
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                Self::edit(ui, |prefs, ui| {
+                    ui.strong("Status bar");
+                    ui.checkbox(&mut prefs.status_bar_work, "Background work");
+                    ui.checkbox(&mut prefs.status_bar_logs, "Log notices");
+                    ui.separator();
+                    for mode in [
+                        StatusBarPresentation::Docked,
+                        StatusBarPresentation::Floating,
+                        StatusBarPresentation::Hidden,
+                    ] {
+                        ui.radio_value(&mut prefs.status_bar, mode, mode.label());
+                    }
+                    ui.separator();
+                    prefs.placement(ui);
+                });
+            });
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +218,29 @@ mod tests {
     use eframe::egui::Rect;
     use eframe::egui::Shape;
     use eframe::egui::vec2;
+
+    #[test]
+    fn legacy_persisted_preferences_default_status_bar_fields() -> eyre::Result<()> {
+        let legacy_json = r#"{
+            "browser_tabs":"Folded",
+            "main_navigation":"Folded",
+            "resource_navigation":"Folded",
+            "toolbar_per_pane":true,
+            "main_per_pane":true,
+            "back":true,
+            "forward":true,
+            "refresh":true,
+            "home":false,
+            "studio":true,
+            "address":true,
+            "address_format":true,
+            "open_in_browser":true,
+            "history":true
+        }"#;
+        let decoded: PortalNavigationPreferences = facet_json::from_str(legacy_json)?;
+        assert_eq!(decoded, PortalNavigationPreferences::default());
+        Ok(())
+    }
 
     #[test]
     fn changing_the_main_navigation_dropdown_persists_only_that_split_default() {

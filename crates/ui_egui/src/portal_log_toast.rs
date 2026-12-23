@@ -12,6 +12,7 @@ pub(crate) struct PortalLogToast {
     remaining: Duration,
     last_update: Instant,
     hovered: bool,
+    hovered_this_frame: bool,
 }
 
 impl PortalLogToast {
@@ -35,7 +36,21 @@ impl PortalLogToast {
             remaining: Self::LIFETIME,
             last_update: now,
             hovered: false,
+            hovered_this_frame: false,
         })
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.hovered_this_frame = false;
+    }
+
+    pub fn mark_hovered(&mut self, hovered: bool) {
+        self.hovered_this_frame |= hovered;
+    }
+
+    pub fn finish_frame(&mut self, now: Instant) {
+        let hovered = self.hovered_this_frame;
+        self.tick(now, hovered);
     }
 
     pub fn tick(&mut self, now: Instant, hovered: bool) {

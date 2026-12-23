@@ -311,6 +311,7 @@ mod sidebar_presentation;
 mod sidebar_state;
 #[cfg(windows)]
 mod sta_apartment;
+mod status_bar_presentation;
 mod storage_account_browser;
 mod storage_account_inspection;
 mod storage_account_show_command;
