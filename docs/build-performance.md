@@ -355,3 +355,135 @@ EXEs/PDBs, Cargo timing HTML/JSON, build/test logs, the PE scanner, and initial
 LLVM IR. PDB files are separate from the measured EXEs. No installed executable
 was replaced. These generated files are not required to build the project and
 can be removed by `cargo clean` after review.
+
+## Release build speed optimization and binary size analysis (2026-12-23)
+
+Measurements on 2026-12-23 started from `ac49da28ff7f808676146a6796902f0fa1bbee6d`
+on Windows x64 MSVC (`rustc 1.100.0`, 32 logical processors, `rust-lld.exe`),
+using the default feature set and existing lockfile.
+
+### Why `cloud_terrastodon.exe` reached ~349–352 MiB
+
+Before profile changes, the installed binary (`a74eab1c`) was `365,771,776` bytes
+(`348.83 MiB`) and the `ac49da28` release binary was `369,181,696` bytes
+(`352.08 MiB`), accompanied by a separate `224,169,984`-byte (`213.79 MiB`) PDB.
+
+PE section inspection of the `348.83 MiB` binary shows zero embedded debuginfo
+(only a 28-byte CodeView PDB directory entry) and minimal static assets:
+
+| PE section | Raw bytes | Raw MiB | Share | Notes |
+| --- | ---: | ---: | ---: | --- |
+| `.text` | 187,858,432 | 179.16 | 51.4% | Compiled code (mostly workspace async requests, CLI, GUI, `Arbitrary`, `Facet`) |
+| `.rdata` | 160,005,632 | 152.59 | 43.7% | Facet reflection tables, merged `.xdata` unwind tables (~49 MiB), vtables, strings |
+| `.pdata` | 11,581,952 | 11.05 | 3.2% | x64 SEH unwind index tables (`panic = "unwind"` is required for `catch_unwind` in `run_app`) |
+| `.reloc` | 5,677,568 | 5.41 | 1.6% | Base relocation table |
+| `.linkme_*` / `.linkm2_*` | 270,336 | 0.26 | 0.1% | Distributed slice registries retaining all registered types, operations, commands, and generators |
+| `.rsrc` | 244,736 | 0.23 | 0.1% | Windows icon (`logo.ico`) and manifest |
+| `.data` / `.tls` | 130,048 | 0.12 | <0.1% | Mutable globals and thread-local storage |
+
+Inspecting all 571 release `.rlib` archives (46 workspace crates, 525 external
+crates) confirms that **workspace crates account for >90% of final code and
+read-only data** (workspace sum: `.text` 192.1 MiB, `.rdata` 108.0 MiB,
+`.xdata` 49.4 MiB, `.pdata` 13.6 MiB; external sum: `.text` 42.5 MiB, `.rdata`
+10.6 MiB, `.xdata` 6.5 MiB, `.pdata` 2.4 MiB). Embedded fonts, icons, and SVGs
+total under 4 MiB (`epaint` default fonts ~1.4 MiB, `JetBrainsMono` 1.2 MiB,
+`iconography_azure` 0.86 MiB, `logo.ico` 0.23 MiB).
+
+Top workspace contributors in release `.rlib`s (before link-time GC/ICF):
+
+| Crate | `.text` (MiB) | `.rdata` (MiB) | `.xdata` (MiB) | `.pdata` (MiB) | Total `.rlib` (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cloud_terrastodon_azure` | 31.4 | 11.6 | 8.5 | 2.3 | 363.7 |
+| `cloud_terrastodon_azure_cli` | 22.0 | 17.1 | 5.8 | 1.6 | 304.3 |
+| `cloud_terrastodon_ui_egui` | 27.1 | 4.5 | 6.2 | 1.5 | 217.9 |
+| `cloud_terrastodon_azure_types` | 14.2 | 16.9 | 3.5 | 1.1 | 276.1 |
+| `cloud_terrastodon_entrypoint` | 21.1 | 7.4 | 5.4 | 1.5 | 227.0 |
+| `cloud_terrastodon_shell` | 13.0 | 10.5 | 3.4 | 1.0 | 195.2 |
+| `cloud_terrastodon_azure_devops_cli` | 12.4 | 9.8 | 3.4 | 0.9 | 179.2 |
+| `cloud_terrastodon_azure_devops` | 15.4 | 5.0 | 4.3 | 1.2 | 178.0 |
+| `cloud_terrastodon_azure_devops_types` | 7.7 | 10.4 | 1.9 | 0.6 | 138.6 |
+
+Growth since the 2026-11-16 `155.11 MiB` checkpoint comes primarily from newly
+added workspace subsystems (`shell`, `ollama*`, `bmc_helix*`, `ctmp*`, `mods`,
+expanded `ui_egui`, `azure*`, and `azure_devops*`) together with `linkme`
+registrations that intentionally keep every reflected `Facet` shape, `Arbitrary`
+generator, CLI schema, and SDK operation reachable.
+
+### Bottlenecks identified in release builds and `cargo install`
+
+Four bottlenecks dominated edit-to-install turnaround (originally ~170 s for a
+`ui_egui` edit):
+
+1. **Incremental compilation was restricted to `cloud_terrastodon_entrypoint`:**
+   Large workspace crates such as `cloud_terrastodon_ui_egui` (144.00 s rebuild),
+   `cloud_terrastodon_azure`, `cloud_terrastodon_azure_cli`, and
+   `cloud_terrastodon_shell` rebuilt non-incrementally at 16 CGUs.
+2. **Cargo's default `lto = false` still runs `ThinLocal` LTO:** Even with
+   `incremental = true` and 256 CGUs, a 1-line string literal edit in
+   `crates/ui_egui/src/draw_app.rs` generated 1 `.pre-lto.bc` unit yet triggered
+   ThinLocal re-optimization of 46 `.o` files (34.51 s for `ui_egui`).
+3. **Unboxed `egui_main` async boundary leaked GUI types into `entrypoint`:**
+   Because `egui_main` and `egui_main_with_shared_cache` returned opaque
+   `impl Future` types referencing `run_app_with_work_cache` and `MyApp`,
+   `cloud_terrastodon_entrypoint` instantiated 151 `ui_egui` unwind/drop/poll
+   symbols inside its single 25.4 MiB shared generic CGU. Any `ui_egui` edit
+   invalidated that CGU and cost 43.1 s of single-threaded LLVM optimization
+   inside `entrypoint` (60.78 s total for `entrypoint`).
+4. **Release links always generated a ~214 MiB PDB:** Even with `debug = 0`,
+   `rustc` passed `/DEBUG` to `rust-lld.exe` on Windows MSVC. `cargo install`
+   only installs `.exe` files, never `.pdb` files. Passing `/DEBUG:NONE` cuts
+   link time nearly in half while retaining `/OPT:REF,ICF` (which saves 38.3 MiB
+   of EXE size at a cost of only ~0.21 s when `/DEBUG:NONE` is set).
+
+### Applied changes
+
+- **`Cargo.toml` (`[profile.release]`):**
+  - Set `opt-level = 2`, `lto = "off"`, and `incremental = true` on
+    `[profile.release]` (Cargo only applies `incremental = true` and its
+    automatic 256 CGUs to workspace/path crates, leaving external dependencies
+    non-incremental at 16 CGUs).
+  - Set `[profile.release.package."*"] opt-level = 3` so external graphics,
+    crypto, HTTP, regex, and async runtime dependencies keep full `-O3`
+    optimization.
+  - Removed the narrower `[profile.release.package.cloud_terrastodon_entrypoint]`
+    override that pinned `codegen-units = 16`.
+- **`build.rs`:**
+  - On `windows` + `msvc` `release` builds without the `tracy` feature, emit
+    `cargo:rustc-link-arg-bin=cloud_terrastodon=/DEBUG:NONE` so normal release
+    builds and `update.ps1` (`cargo install --path . --locked`) skip PDB
+    generation while debug builds and `run-profiler.ps1` (`--feature tracy-alloc`)
+    retain full PDB symbols.
+- **`crates/ui_egui/src/lib.rs` and `crates/ui_egui/src/run_app.rs`:**
+  - Erase the concrete GUI future behind `Pin<Box<dyn Future<Output = eyre::Result<()>> + 'a>>`
+    with `#[inline(never)]` at `egui_main` / `egui_main_with_shared_cache` so
+    `cloud_terrastodon_entrypoint` does not instantiate GUI futures or drop glue
+    into its shared CGU.
+
+### Measured before/after results
+
+Linker-only benchmarks on `ac49da28` (same `.rlib` inputs):
+
+| Linker configuration | Cargo wall time | EXE bytes | EXE MiB | PDB emitted |
+| --- | ---: | ---: | ---: | --- |
+| Baseline (`/OPT:REF,ICF` + `/DEBUG`) | 15.96 s (14.01 s link unit) | 369,181,696 | 352.08 | 213.79 MiB |
+| `/OPT:NOICF` + `/DEBUG` | 9.95 s | 409,330,176 | 390.37 | 224.82 MiB |
+| `/DEBUG:NONE` (keeps `/OPT:REF,ICF`) | 8.56 s | 369,181,184 | 352.08 | None |
+| `/DEBUG:NONE` + `/OPT:NOICF` | 8.35 s | 409,330,176 | 390.37 | None |
+
+End-to-end release rebuild after a `ui_egui` edit (`crates/ui_egui/src/draw_app.rs`
+1-line string literal change and restore):
+
+| Configuration | `ui_egui` | `entrypoint` (pipelined) | `cloud_terrastodon` link | Total wall time | EXE MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline (`ac49da28`, `ui_egui` non-inc, `entrypoint` inc 16 CGU, `ThinLocal`, `/DEBUG`) | 144.00 s | 67.88 s | 14.01 s | ~170 s | 352.08 |
+| Intermediate (`ui_egui`+`entrypoint` inc 256 CGU, `opt=3`, `ThinLocal`, `/DEBUG:NONE`, unboxed `egui_main`) | 34.51 s | 60.78 s | 8.48 s | 76.91 s | 369.24 |
+| **Final (`opt=2` workspace / `opt=3` deps, `lto="off"`, `inc=true`, boxed `egui_main`, `/DEBUG:NONE`)** | **10.23 s** | **8.43 s** | **7.20 s** | **23.45 s** | **396.24** |
+| **Final warm `cargo install --path . --locked --offline` after UI edit (isolated `--root`)** | — | — | — | **21.95 s** | **396.24** |
+
+Final PE breakdown (`415,489,024` bytes / `396.24 MiB`, `DebugDir` size `0`):
+`.rdata` `206.21 MiB`, `.text` `171.09 MiB` (-8.07 MiB vs baseline), `.pdata`
+`11.38 MiB`, `.reloc` `6.94 MiB`, `.linkme_*` `0.25 MiB`, `.rsrc` `0.23 MiB`,
+`.data` `0.12 MiB`. Trade-off: disabling `ThinLocal` LTO and splitting workspace
+crates into 256 incremental CGUs increases `.rdata` by ~53.6 MiB (total binary
+remains well under 500 MiB) and expands `target/release/incremental` on disk,
+while cutting warm UI-edit release build and install turnaround by ~7.2×.

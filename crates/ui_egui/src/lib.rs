@@ -359,6 +359,8 @@ use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_cache::WorkCacheActivity;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use teamy_tracing::capture::LogBuffer;
 use tracing::info;
@@ -366,42 +368,43 @@ use tracing::info;
 /// Run the desktop UI with the supplied local account catalogue. The window owns
 /// a dedicated credential provider so an explicit reload can adopt new sessions.
 /// Cache access uses the caller's executor owner.
-pub async fn egui_main(
+#[inline(never)]
+pub fn egui_main<'a>(
     app_info: String,
     azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
     authentication: eyre::Result<Option<AzureBearerAuthenticationSelection>>,
     account_store: CloudTerrastodonAccountStore,
     log_capture: LogBuffer,
-    executor: &CloudTerrastodonExecutor,
-) -> eyre::Result<()> {
+    executor: &'a CloudTerrastodonExecutor,
+) -> Pin<Box<dyn Future<Output = eyre::Result<()>> + 'a>> {
     info!("Hello from egui!");
-    run_app::run_app(
+    run_app::run_app_with_work_cache_boxed(
         app_info,
         azure_devops_organization,
         authentication,
         account_store,
         log_capture,
         executor,
+        GuiWorkCache::CallerOwned,
     )
-    .await?;
-    Ok(())
 }
 
 /// Run the standalone desktop UI with cache ownership scoped to active jobs.
 ///
 /// The supplied executor anchors cancellation and authentication. Its cache
 /// must remain unacquired when it points at the same root as `activity`.
-pub async fn egui_main_with_shared_cache(
+#[inline(never)]
+pub fn egui_main_with_shared_cache<'a>(
     app_info: String,
     azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
     authentication: eyre::Result<Option<AzureBearerAuthenticationSelection>>,
     account_store: CloudTerrastodonAccountStore,
     log_capture: LogBuffer,
-    executor: &CloudTerrastodonExecutor,
+    executor: &'a CloudTerrastodonExecutor,
     activity: WorkCacheActivity,
-) -> eyre::Result<()> {
+) -> Pin<Box<dyn Future<Output = eyre::Result<()>> + 'a>> {
     info!("Hello from egui!");
-    run_app::run_app_with_work_cache(
+    run_app::run_app_with_work_cache_boxed(
         app_info,
         azure_devops_organization,
         authentication,
@@ -410,7 +413,6 @@ pub async fn egui_main_with_shared_cache(
         executor,
         GuiWorkCache::ActivityScoped(Arc::new(activity)),
     )
-    .await
 }
 
 mod nav_snapshot_worker;

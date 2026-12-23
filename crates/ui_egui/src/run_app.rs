@@ -19,9 +19,11 @@ use eframe::egui::ViewportId;
 use eframe::egui::Visuals;
 use eyre::WrapErr;
 use eyre::eyre;
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::panic::resume_unwind;
+use std::pin::Pin;
 use std::sync::mpsc::sync_channel;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::capture::LogBuffer;
@@ -37,7 +39,7 @@ pub async fn run_app(
     log_capture: LogBuffer,
     executor: &CloudTerrastodonExecutor,
 ) -> eyre::Result<()> {
-    run_app_with_work_cache(
+    run_app_with_work_cache_boxed(
         app_info,
         azure_devops_organization,
         authentication,
@@ -47,6 +49,30 @@ pub async fn run_app(
         GuiWorkCache::CallerOwned,
     )
     .await
+}
+
+/// Erase the concrete GUI future type at the crate boundary so downstream crates
+/// (notably `cloud_terrastodon_entrypoint`) do not monomorphize `MyApp` drop glue
+/// or `CancellableScopeFuture` state machines into their shared codegen unit.
+#[inline(never)]
+pub(crate) fn run_app_with_work_cache_boxed<'a>(
+    app_info: String,
+    azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
+    authentication: eyre::Result<Option<AzureBearerAuthenticationSelection>>,
+    account_store: CloudTerrastodonAccountStore,
+    log_capture: LogBuffer,
+    executor: &'a CloudTerrastodonExecutor,
+    work_cache: GuiWorkCache,
+) -> Pin<Box<dyn Future<Output = eyre::Result<()>> + 'a>> {
+    Box::pin(run_app_with_work_cache(
+        app_info,
+        azure_devops_organization,
+        authentication,
+        account_store,
+        log_capture,
+        executor,
+        work_cache,
+    ))
 }
 
 pub(crate) async fn run_app_with_work_cache(

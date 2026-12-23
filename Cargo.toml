@@ -494,11 +494,19 @@ debug = 1
 [profile.dev.package."sha2:0.10.9"]
 opt-level = 3
 
-# Reuse the expensive CLI crate's release code generation across local edits.
-# Limit the cache to this crate and retain normal release optimization.
-[profile.release.package.cloud_terrastodon_entrypoint]
+# Optimize release builds for fast local iteration and `cargo install` turnaround:
+# - Workspace crates use incremental compilation (automatic 256 CGUs), `opt-level = 2`,
+#   and `lto = "off"` (disabling Cargo's default ThinLocal LTO pass, which otherwise
+#   invalidates dozens of CGUs on small edits).
+# - External dependencies stay at `opt-level = 3` (and non-incremental) so hot
+#   graphics, crypto, HTTP, and search libraries retain full optimization.
+[profile.release]
+opt-level = 2
+lto = "off"
 incremental = true
-codegen-units = 16
+
+[profile.release.package."*"]
+opt-level = 3
 
 [[bin]]
 name = "cloud_terrastodon"

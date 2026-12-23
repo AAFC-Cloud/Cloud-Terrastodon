@@ -13,6 +13,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let target = std::env::var("TARGET")?;
     if target.contains("windows") {
         add_exe_resources()?;
+        // Normal release links do not need the ~214 MiB PDB (`cargo install` only
+        // installs the `.exe`). Skipping `/DEBUG` roughly halves `rust-lld` link time.
+        // Keep `/DEBUG` for debug builds and Tracy profiling builds so symbols resolve.
+        if target.contains("msvc")
+            && std::env::var("PROFILE").as_deref() == Ok("release")
+            && std::env::var_os("CARGO_FEATURE_TRACY").is_none()
+        {
+            println!("cargo:rustc-link-arg-bin=cloud_terrastodon=/DEBUG:NONE");
+        }
     }
     Ok(())
 }
