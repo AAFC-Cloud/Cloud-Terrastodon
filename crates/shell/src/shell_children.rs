@@ -165,6 +165,7 @@ impl ShellChildren {
             | ShellCommand::ToolResult(_)
             | ShellCommand::Trace(_)
             | ShellCommand::Tutor(_)
+            | ShellCommand::Ui(_)
             | ShellCommand::Value(_)
             | ShellCommand::Warn(_) => return Ok(Self::Leaf),
         };

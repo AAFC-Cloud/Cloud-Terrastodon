@@ -133,6 +133,7 @@ impl<'a> PipelineBehavior<'a> {
             | Cmd::ToolResult(_)
             | Cmd::Trace(_)
             | Cmd::Tutor(_)
+            | Cmd::Ui(_)
             | Cmd::Value(_)
             | Cmd::Warn(_) => Self::Invoke,
         }

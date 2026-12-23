@@ -105,11 +105,10 @@ impl MyApp {
                 ui.painter().rect_filled(
                     handle,
                     0.0,
-                    if response.hovered() || response.dragged() {
-                        Color32::from_rgb(0, 120, 212)
-                    } else {
-                        Color32::from_gray(224)
-                    },
+                    crate::ui_theme_colors::UiThemeColors::split_divider_fill(
+                        ui.visuals(),
+                        response.hovered() || response.dragged(),
+                    ),
                 );
                 self.show_workspace_node(ui, window_id, &children[0], first, activity_now);
                 self.show_workspace_node(ui, window_id, &children[1], second, activity_now);

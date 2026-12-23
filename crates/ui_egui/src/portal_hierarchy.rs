@@ -140,7 +140,11 @@ fn hierarchy_from_ancestors(
 ) -> Vec<PortalTabTarget> {
     if matches!(
         target.page(),
-        PortalPage::Accounts | PortalPage::AzureTenants | PortalPage::DemoMode
+        PortalPage::Accounts
+            | PortalPage::AzureTenants
+            | PortalPage::DemoMode
+            | PortalPage::Theme
+            | PortalPage::ChatTheme
     ) {
         let mut hierarchy = vec![
             PortalTabTarget::Page(PortalPage::Home),
@@ -148,6 +152,9 @@ fn hierarchy_from_ancestors(
         ];
         if matches!(target, PortalTabTarget::AzureTenant(_)) {
             hierarchy.push(PortalTabTarget::Page(PortalPage::AzureTenants));
+        }
+        if matches!(target, PortalTabTarget::Page(PortalPage::ChatTheme)) {
+            hierarchy.push(PortalTabTarget::Page(PortalPage::Theme));
         }
         hierarchy.push(target.clone());
         return hierarchy;

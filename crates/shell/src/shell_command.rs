@@ -24,6 +24,7 @@ use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::TimeCommand;
 use crate::TutorCommand;
+use crate::UiArgs;
 use crate::WriteCommand;
 use crate::as_command::AsCommand;
 use crate::assert_command::AssertCommand;
@@ -233,6 +234,8 @@ pub enum ShellCommand {
     /// Pass through Ok or Some payloads, stopping at the first Err or None.
     #[facet(figue::alias = "unwrap")]
     Try(TryCommand),
+    /// Inspect and customize Cloud Terrastodon's UI theme, locale, and action surfaces.
+    Ui(UiArgs),
     /// Keep the first occurrence of each distinct row.
     #[facet(figue::alias = "distinct")]
     Unique(UniqueCommand),
@@ -309,6 +312,9 @@ impl ShellCommandArgs {
                 OperationAuthorizationDecisionRequest::SHAPE,
             )),
             ShellCommand::Time(args) => Some(args.static_source_shape()),
+            ShellCommand::Ui(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
             _ => None,
         }
     }
@@ -451,6 +457,10 @@ impl ShellCommandArgs {
             ShellCommand::ToolResult(args) => args.prepare(tool_results),
             ShellCommand::Trace(args) => args.log.prepare(args),
             ShellCommand::Try(args) => args.prepare(),
+            ShellCommand::Ui(args) => {
+                let command = args.prepare()?;
+                Ok((command, command.name.clone(), false))
+            }
             ShellCommand::Unique(args) => args.prepare(),
             ShellCommand::Value(args) => args.prepare(),
             ShellCommand::Scope(args) => args.prepare(),
@@ -600,6 +610,9 @@ impl ShellCommandArgs {
             ShellCommand::Lines(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Chars(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Repo(a) => a.invoke(rule_store.repos()),
+            ShellCommand::Ui(args) => {
+                Box::pin(args.invoke_with_origin(executor.origin(), executor.cancellation())).await
+            }
             ShellCommand::Path(a) => a.join().invoke(input),
             ShellCommand::Tutor(a) => Ok(a.invoke()),
             ShellCommand::Open(_) => {
@@ -770,6 +783,7 @@ impl ShellCommandArgs {
                 | ShellCommand::Assert(_)
                 | ShellCommand::RunAs(_)
                 | ShellCommand::Repo(_)
+                | ShellCommand::Ui(_)
                 | ShellCommand::Open(_)
                 | ShellCommand::Read(_)
                 | ShellCommand::Write(_)

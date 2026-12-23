@@ -7,6 +7,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
 use crate::sidebar_state::SidebarState;
+use crate::ui_theme_colors::UiThemeColors;
 use eframe::egui::Align2;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -91,6 +92,7 @@ impl MyApp {
     pub fn portal_navigation(&mut self, ui: &mut Ui) {
         let pane = self.tabs.active_pane();
         let mut sidebar = self.main_navigation_state(pane);
+        let sidebar_fill = UiThemeColors::sidebar_fill(ui.visuals());
         sidebar.show(
             ui,
             Id::new((
@@ -99,7 +101,7 @@ impl MyApp {
             )),
             "main navigation",
             200.0,
-            Frame::new().fill(Color32::from_rgb(250, 250, 250)),
+            Frame::new().fill(sidebar_fill),
             |ui, expanded| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.spacing_mut().button_padding = Vec2::new(12.0, 8.0);
@@ -246,11 +248,7 @@ impl MyApp {
             ui.painter().rect_filled(
                 response.rect,
                 0.0,
-                if active {
-                    Color32::from_rgb(229, 241, 251)
-                } else {
-                    Color32::from_rgb(237, 235, 233)
-                },
+                UiThemeColors::nav_item_fill(ui.visuals(), active),
             );
         }
         let icon_rect = Rect::from_center_size(
@@ -278,7 +276,7 @@ impl MyApp {
                     page.main_navigation_title().to_owned()
                 },
                 FontId::proportional(13.0),
-                Color32::from_rgb(50, 49, 48),
+                ui.visuals().text_color(),
             );
         }
         if active {

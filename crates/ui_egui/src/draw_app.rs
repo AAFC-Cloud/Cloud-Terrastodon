@@ -33,6 +33,8 @@ use crate::shell_navigation::show_shell_navigation;
 use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
 use crate::status_bar_presentation::StatusBarPresentation;
 use crate::storage_explorer_ui::storage_container_ui;
+use crate::ui_appearance_preferences::UiAppearancePreferences;
+use crate::ui_theme_colors::UiThemeColors;
 use crate::windows::azure_devops_organizations_window::azure_devops_organizations_ui;
 use crate::windows::dir_window::local_path_ui;
 use crate::windows::management_groups_window::management_groups_ui;
@@ -44,7 +46,6 @@ use crate::windows::starting_points_window::starting_points_ui;
 use crate::windows::work_dirs_window::DNDResponse;
 use crate::windows::work_dirs_window::work_dirs_ui;
 use eframe::egui::CentralPanel;
-use eframe::egui::Color32;
 use eframe::egui::Context;
 use eframe::egui::DragAndDrop;
 use eframe::egui::Frame;
@@ -62,6 +63,9 @@ impl MyApp {
         // Keep placement consistent across all panes and windows for this frame, even
         // when a menu changes the preference midway through rendering.
         self.tabs.navigation = PortalNavigationPreferences::load(ui.ctx());
+        let appearance = UiAppearancePreferences::load(ui.ctx());
+        let system_dark = matches!(ui.ctx().system_theme(), Some(eframe::egui::Theme::Dark));
+        ui.ctx().set_visuals(appearance.theme.visuals(system_dark));
         let activity_now = Instant::now();
         self.prepare_activity_frame(activity_now);
 
@@ -141,7 +145,12 @@ impl MyApp {
         }
         let status_bar = self.tabs.navigation.status_bar;
         let status_bar_per_pane = self.tabs.navigation.status_bar_per_pane;
+        let appearance = UiAppearancePreferences::load(ui.ctx());
+        let system_dark = matches!(ui.ctx().system_theme(), Some(eframe::egui::Theme::Dark));
+        let window_visuals = appearance.effective_theme(window_id).visuals(system_dark);
+        let central_fill = UiThemeColors::central_panel_fill(&window_visuals);
         ui.push_id(("portal-window", window_id), |ui| {
+            ui.style_mut().visuals = window_visuals;
             if !self.tabs.navigation.toolbar_per_pane {
                 self.portal_browser_toolbar(ui, focused);
             }
@@ -151,11 +160,23 @@ impl MyApp {
             if status_bar == StatusBarPresentation::Docked && !status_bar_per_pane {
                 self.show_status_bar(ui, activity_now);
             }
-            CentralPanel::default()
-                .frame(Frame::new().fill(Color32::WHITE))
+            let central = CentralPanel::default()
+                .frame(Frame::new().fill(central_fill))
                 .show(ui, |ui| {
                     self.show_portal_workspace(ui, window_id, activity_now)
                 });
+            let mut background_open = None;
+            central.response.context_menu(|ui| {
+                background_open = crate::portal_theme_ui::show_appearance_menu_links(
+                    ui,
+                    window_id,
+                    Some(self.tabs.active_id()),
+                    false,
+                );
+            });
+            if let Some(open) = background_open {
+                open.apply(self);
+            }
             self.show_portal_tab_drag_preview(ui);
             if status_bar == StatusBarPresentation::Floating && window_id.is_root() {
                 self.show_floating_toasts(ui, activity_now);
@@ -496,6 +517,8 @@ impl MyApp {
             ) => show_portal_pim(self, ui, page),
             PortalTabTarget::Page(
                 PortalPage::About
+                | PortalPage::Theme
+                | PortalPage::ChatTheme
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
                 | PortalPage::Accounts

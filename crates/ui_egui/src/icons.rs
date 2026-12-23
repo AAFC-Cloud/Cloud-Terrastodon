@@ -157,6 +157,8 @@ pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
         PortalPage::Logs => i!("../assets/logs.svg"),
         PortalPage::BackgroundWork => i!("../assets/selected-items.svg"),
         PortalPage::About => ABOUT_ICON,
+        PortalPage::Theme => ABOUT_ICON,
+        PortalPage::ChatTheme => AGENT_CHAT_ICON,
         PortalPage::History => i!("../assets/history.svg"),
         PortalPage::Tags => TAGS_ICON,
         PortalPage::Auditing => i!("../assets/auditing.svg"),

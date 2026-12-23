@@ -45,4 +45,9 @@ pub enum WindowAction {
         tab_id: u64,
         action_json: String,
     },
+    /// Inspect or patch declarative UI appearance preferences (theme, locale,
+    /// bubble colors, and action-surface visibility across Global/Window/Tab scopes).
+    UiPreferences {
+        patch_json: Option<String>,
+    },
 }

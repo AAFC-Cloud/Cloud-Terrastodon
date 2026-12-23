@@ -1,4 +1,6 @@
+use super::agent_chat_bubble_action::AgentChatBubbleAction;
 use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+use super::agent_chat_bubble_role::AgentChatBubbleRole;
 use super::agent_chat_bubble_style::AgentChatBubbleStyle;
 use super::agent_chat_composer::show_thumbnail;
 use super::agent_chat_message_body::plain_message_text;
@@ -9,7 +11,17 @@ use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_logs::AgentChatToolLogs;
 use super::estimate_text_tokens::estimate_text_tokens;
 use crate::format_token_count::format_token_count;
+use crate::inheritance::Inheritance;
+use crate::portal_tab_id::PortalTabId;
+use crate::portal_theme_ui::show_appearance_menu_links;
+use crate::portal_theme_ui::show_bubble_color_submenu;
+use crate::portal_window_id::PortalWindowId;
 use crate::response_tooltip::ResponseTooltip;
+use crate::ui_action_id::UiActionId;
+use crate::ui_action_surface::UiActionSurface;
+use crate::ui_appearance_preferences::UiAppearancePreferences;
+use crate::ui_appearance_scope::UiAppearanceScope;
+use crate::ui_element_visibility::UiElementVisibility;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -18,7 +30,10 @@ use eframe::egui::Frame;
 use eframe::egui::Label;
 use eframe::egui::Layout;
 use eframe::egui::Margin;
+use eframe::egui::Popup;
+use eframe::egui::PopupCloseBehavior;
 use eframe::egui::Rect;
+use eframe::egui::Response;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
@@ -105,61 +120,73 @@ pub(super) fn show_system_prompt_bubble(
     let (preview, truncated) = system_prompt_preview_snippet(prompt);
     let tokens = estimate_text_tokens(prompt);
 
-    show_aligned_bubble(ui, Align::Center, width, palette.system, |ui| {
-        let mut action_labels = vec!["Copy"];
-        if truncated {
-            action_labels.push(if expanded { "Hide" } else { "Show full" });
-        }
-        let actions_width = bubble_header_actions_width(ui, &action_labels);
-        show_bubble_header_with_actions(
-            ui,
-            actions_width,
-            true,
-            |ui| {
-                ui.label(
-                    RichText::new("System prompt")
-                        .strong()
-                        .color(palette.system.label),
-                );
-                ui.weak(format!("≈{} text tokens", format_token_count(tokens)))
-                    .tooltip_above("Estimate for the system prompt text sent for this thread.");
-            },
-            |ui| {
-                if ui
-                    .add(Button::new("Copy").frame_when_inactive(false))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(prompt.to_owned());
-                }
-                if truncated
-                    && ui
-                        .add(
-                            Button::new(if expanded { "Hide" } else { "Show full" })
-                                .frame_when_inactive(false),
-                        )
-                        .clicked()
-                {
-                    expanded = !expanded;
-                    ui.data_mut(|data| data.insert_temp(expanded_id, expanded));
-                }
-            },
-        );
-        if expanded || !truncated {
-            ui.add(Label::new(prompt).wrap().selectable(true));
-        } else {
-            let response = ui
-                .add(
-                    Label::new(RichText::new(preview).weak())
-                        .wrap()
-                        .sense(Sense::click()),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .tooltip_above("Click to show the full system prompt");
-            if response.clicked() {
-                ui.data_mut(|data| data.insert_temp(expanded_id, true));
+    let appearance = UiAppearancePreferences::load(ui.ctx());
+    let strings = appearance.strings(PortalWindowId::ROOT, None);
+    let show_tokens = appearance
+        .effective_visibility(UiActionId::ChatTokenBadge, PortalWindowId::ROOT, None, None)
+        .is_inline(true);
+
+    let (bubble_response, ()) =
+        show_aligned_bubble(ui, Align::Center, width, palette.system, |ui| {
+            let mut action_labels = vec![strings.copy];
+            if truncated {
+                action_labels.push(if expanded { "Hide" } else { "Show full" });
             }
-        }
-    });
+            let actions_width = bubble_header_actions_width(ui, &action_labels);
+            show_bubble_header_with_actions(
+                ui,
+                actions_width,
+                true,
+                |ui| {
+                    ui.label(
+                        RichText::new(strings.system_prompt_heading)
+                            .strong()
+                            .color(palette.system.label),
+                    );
+                    if show_tokens {
+                        ui.weak(strings.text_tokens_estimate(&format_token_count(tokens), tokens))
+                            .tooltip_above(
+                                "Estimate for the system prompt text sent for this thread.",
+                            );
+                    }
+                },
+                |ui| {
+                    if ui
+                        .add(Button::new(strings.copy).frame_when_inactive(false))
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(prompt.to_owned());
+                    }
+                    if truncated
+                        && ui
+                            .add(
+                                Button::new(if expanded { "Hide" } else { "Show full" })
+                                    .frame_when_inactive(false),
+                            )
+                            .clicked()
+                    {
+                        expanded = !expanded;
+                        ui.data_mut(|data| data.insert_temp(expanded_id, expanded));
+                    }
+                },
+            );
+            if expanded || !truncated {
+                ui.add(Label::new(prompt).wrap().selectable(true));
+            } else {
+                let response = ui
+                    .add(
+                        Label::new(RichText::new(preview).weak())
+                            .wrap()
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .tooltip_above("Click to show the full system prompt");
+                if response.clicked() {
+                    ui.data_mut(|data| data.insert_temp(expanded_id, true));
+                }
+            }
+        });
+    let _ = bubble_response;
 }
 
 fn system_prompt_preview_snippet(prompt: &str) -> (String, bool) {
@@ -211,7 +238,7 @@ pub(super) fn show_message(
     palette: &AgentChatBubblePalette,
     streaming: bool,
 ) {
-    show_message_with_pairing(
+    let _ = show_message_with_actions(
         ui,
         label,
         text,
@@ -226,6 +253,9 @@ pub(super) fn show_message(
         None,
         palette,
         streaming,
+        false,
+        PortalWindowId::ROOT,
+        None,
     );
 }
 
@@ -249,6 +279,50 @@ pub(super) fn show_message_with_pairing(
     palette: &AgentChatBubblePalette,
     streaming: bool,
 ) {
+    let _ = show_message_with_actions(
+        ui,
+        label,
+        text,
+        model_text,
+        call,
+        diagnostic,
+        tool_logs,
+        thumbnails,
+        estimated_text_tokens,
+        token_rate,
+        preceding_command,
+        paired_error,
+        palette,
+        streaming,
+        false,
+        PortalWindowId::ROOT,
+        None,
+    );
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Bubble rendering receives explicit message fields, scope identifiers, and resend capability without a parameter bag."
+)]
+pub(super) fn show_message_with_actions(
+    ui: &mut Ui,
+    label: &str,
+    text: &str,
+    model_text: Option<&str>,
+    call: Option<&cloud_terrastodon_shell::agent_chat::ChatToolCall>,
+    diagnostic: Option<&DiagnosticReport>,
+    tool_logs: Option<&mut AgentChatToolLogs>,
+    thumbnails: &[TextureHandle],
+    estimated_text_tokens: Option<u64>,
+    token_rate: Option<AgentChatTokenRate>,
+    preceding_command: Option<&str>,
+    paired_error: Option<&str>,
+    palette: &AgentChatBubblePalette,
+    streaming: bool,
+    can_resend: bool,
+    window_id: PortalWindowId,
+    tab_id: Option<PortalTabId>,
+) -> Option<AgentChatBubbleAction> {
     let rect_id = ui.make_persistent_id("message-rect");
     let plain_id = ui.make_persistent_id("plain-message");
     let model_view_id = ui.make_persistent_id("model-sent-message");
@@ -267,12 +341,33 @@ pub(super) fn show_message_with_pairing(
     let local_only =
         matches!(label, "Error" | "Stopped") || (label == "Tool" && model_text.is_none());
 
+    let appearance = UiAppearancePreferences::load(ui.ctx());
+    let strings = appearance.strings(window_id, tab_id);
+    let vis = |action: UiActionId| appearance.effective_visibility(action, window_id, tab_id, None);
+    let copy_vis = vis(UiActionId::ChatCopy);
+    let copy_paired_vis = vis(UiActionId::ChatCopyPaired);
+    let plain_vis = vis(UiActionId::ChatPlainToggle);
+    let model_text_vis = vis(UiActionId::ChatModelTextToggle);
+    let token_badge_vis = vis(UiActionId::ChatTokenBadge);
+    let resend_vis = vis(UiActionId::ChatResend);
+    let edit_resend_vis = vis(UiActionId::ChatEditAndResend);
+
+    let role = AgentChatBubbleRole::from_label(label);
     let (alignment, style, width_fraction, width_cap) = match label {
         "You" => (Align::Max, palette.user, 0.78, 740.0),
         "Tool" | "Tool command" => (Align::Min, palette.tool, 0.88, 880.0),
         "Stopped" => (Align::Center, palette.system, 0.72, 560.0),
         "Error" => (Align::Min, palette.error, 0.84, 820.0),
         _ => (Align::Min, palette.agent, 0.84, 820.0),
+    };
+    let display_sender = match label {
+        "You" => strings.you_sender,
+        "Assistant" => strings.assistant_sender,
+        "Tool" => strings.tool_sender,
+        "Tool command" => strings.tool_command_sender,
+        "Error" => strings.error_sender,
+        "Stopped" => strings.stopped_sender,
+        other => other,
     };
     let bubble_width = preferred_bubble_width(
         ui,
@@ -288,40 +383,87 @@ pub(super) fn show_message_with_pairing(
         style.stroke.width,
     );
 
-    let (bubble_rect, ()) = show_aligned_bubble(ui, alignment, bubble_width, style, |ui| {
-        let copy_body = |use_model_text: bool| {
-            if use_model_text && let Some(sent) = model_text {
-                sent.to_owned()
-            } else {
-                plain_message_text(text)
-            }
-        };
-        let show_paired_copy = preceding_command.is_some() || paired_error.is_some();
-        let any_action_visible = hovered || show_paired_copy || model_text_differs;
-        let formatted_label = if matches!(label, "Tool" | "Tool command" | "Error") {
-            "Formatted"
+    let copy_body = |use_model_text: bool| {
+        if use_model_text && let Some(sent) = model_text {
+            sent.to_owned()
         } else {
-            "Markdown"
-        };
-        let model_view_label = if showing_model_text {
-            "Full view"
-        } else {
-            "Sent to model"
-        };
-        let plain_toggle_label = if plain { formatted_label } else { "Plain text" };
-        let mut action_labels = vec!["Copy"];
-        if show_paired_copy {
-            action_labels.push(if preceding_command.is_some() {
-                "Copy with command"
-            } else {
-                "Copy with error"
-            });
+            plain_message_text(text)
         }
-        if model_text_differs {
+    };
+    let show_paired_copy = preceding_command.is_some() || paired_error.is_some();
+    let formatted_label = if matches!(label, "Tool" | "Tool command" | "Error") {
+        strings.formatted
+    } else {
+        strings.markdown
+    };
+    let model_view_label = if showing_model_text {
+        strings.full_view
+    } else {
+        strings.sent_to_model
+    };
+    let plain_toggle_label = if plain {
+        formatted_label
+    } else {
+        strings.plain_text
+    };
+    let paired_copy_label = if preceding_command.is_some() {
+        strings.copy_with_command
+    } else {
+        strings.copy_with_error
+    };
+
+    let inline_copy = copy_vis.is_inline(hovered)
+        || (copy_vis != UiElementVisibility::Hidden
+            && copy_vis != UiElementVisibility::MenuOnly
+            && (show_paired_copy || showing_model_text));
+    let inline_paired = show_paired_copy && copy_paired_vis.is_inline(hovered);
+    let inline_model = model_text_differs && model_text_vis.is_inline(hovered);
+    let inline_plain = !showing_model_text && plain_vis.is_inline(hovered);
+    let inline_resend = can_resend && resend_vis.is_inline(hovered);
+    let inline_edit_resend = can_resend && edit_resend_vis.is_inline(hovered);
+    let any_action_visible = inline_copy
+        || inline_paired
+        || inline_model
+        || inline_plain
+        || inline_resend
+        || inline_edit_resend;
+
+    let mut triggered_action: Option<AgentChatBubbleAction> = None;
+
+    let (bubble_response, ()) = show_aligned_bubble(ui, alignment, bubble_width, style, |ui| {
+        let mut action_labels = Vec::new();
+        if copy_vis != UiElementVisibility::Hidden && copy_vis != UiElementVisibility::MenuOnly {
+            action_labels.push(strings.copy);
+        }
+        if show_paired_copy
+            && copy_paired_vis != UiElementVisibility::Hidden
+            && copy_paired_vis != UiElementVisibility::MenuOnly
+        {
+            action_labels.push(paired_copy_label);
+        }
+        if model_text_differs
+            && model_text_vis != UiElementVisibility::Hidden
+            && model_text_vis != UiElementVisibility::MenuOnly
+        {
             action_labels.push(model_view_label);
         }
-        if !showing_model_text {
+        if !showing_model_text
+            && plain_vis != UiElementVisibility::Hidden
+            && plain_vis != UiElementVisibility::MenuOnly
+        {
             action_labels.push(plain_toggle_label);
+        }
+        if can_resend
+            && resend_vis != UiElementVisibility::Hidden
+            && resend_vis != UiElementVisibility::MenuOnly
+        {
+            action_labels.push(strings.resend);
+        }
+        if can_resend
+            && edit_resend_vis != UiElementVisibility::Hidden
+            && edit_resend_vis != UiElementVisibility::MenuOnly
+        {
+            action_labels.push(strings.edit_and_resend);
         }
         let actions_width = bubble_header_actions_width(ui, &action_labels);
         show_bubble_header_with_actions(
@@ -329,9 +471,12 @@ pub(super) fn show_message_with_pairing(
             actions_width,
             any_action_visible,
             |ui| {
-                ui.label(RichText::new(label).strong().color(style.label));
-                if let Some(tokens) = estimated_text_tokens {
-                    let mut metric = format!("≈{} text tokens", format_token_count(tokens));
+                ui.label(RichText::new(display_sender).strong().color(style.label));
+                if let Some(tokens) = estimated_text_tokens
+                    && token_badge_vis.is_inline(hovered)
+                {
+                    let mut metric =
+                        strings.text_tokens_estimate(&format_token_count(tokens), tokens);
                     if let Some(rate) = token_rate {
                         metric.push_str(" · ");
                         metric.push_str(&rate.format_rate());
@@ -340,7 +485,7 @@ pub(super) fn show_message_with_pairing(
                     ui.weak(metric).tooltip_above(tooltip);
                 }
                 if local_only {
-                    ui.weak("· Local only")
+                    ui.weak(strings.local_only)
                         .tooltip_above("Shown in this transcript only; not sent to Ollama.");
                 } else if label == "Tool"
                     && let Some(sent) = model_text
@@ -357,31 +502,35 @@ pub(super) fn show_message_with_pairing(
             },
             |ui| {
                 ui.set_min_height(24.0);
-                if ui
-                    .add_visible(
-                        hovered || show_paired_copy || showing_model_text,
-                        Button::new("Copy").frame_when_inactive(false),
-                    )
-                    .clicked()
+                if copy_vis != UiElementVisibility::Hidden
+                    && copy_vis != UiElementVisibility::MenuOnly
+                    && ui
+                        .add_visible(
+                            inline_copy,
+                            Button::new(strings.copy).frame_when_inactive(false),
+                        )
+                        .clicked()
                 {
                     ui.ctx().copy_text(copy_body(showing_model_text));
                 }
-                if let Some(command) = preceding_command
-                    && ui
-                        .add(Button::new("Copy with command").frame_when_inactive(false))
-                        .clicked()
-                {
-                    ui.ctx()
-                        .copy_text(format!("{command}\n\n{}", copy_body(showing_model_text)));
-                } else if let Some(error) = paired_error
-                    && ui
-                        .add(Button::new("Copy with error").frame_when_inactive(false))
-                        .clicked()
-                {
-                    ui.ctx()
-                        .copy_text(format!("{text}\n\n{}", plain_message_text(error)));
+                if inline_paired {
+                    if let Some(command) = preceding_command
+                        && ui
+                            .add(Button::new(strings.copy_with_command).frame_when_inactive(false))
+                            .clicked()
+                    {
+                        ui.ctx()
+                            .copy_text(format!("{command}\n\n{}", copy_body(showing_model_text)));
+                    } else if let Some(error) = paired_error
+                        && ui
+                            .add(Button::new(strings.copy_with_error).frame_when_inactive(false))
+                            .clicked()
+                    {
+                        ui.ctx()
+                            .copy_text(format!("{text}\n\n{}", plain_message_text(error)));
+                    }
                 }
-                if model_text_differs
+                if inline_model
                     && ui
                         .add(Button::new(model_view_label).frame_when_inactive(false))
                         .clicked()
@@ -390,15 +539,41 @@ pub(super) fn show_message_with_pairing(
                     ui.data_mut(|data| data.insert_temp(model_view_id, showing_model_text));
                 }
                 if !showing_model_text
+                    && plain_vis != UiElementVisibility::Hidden
+                    && plain_vis != UiElementVisibility::MenuOnly
                     && ui
                         .add_visible(
-                            hovered,
+                            inline_plain,
                             Button::new(plain_toggle_label).frame_when_inactive(false),
                         )
                         .clicked()
                 {
                     plain = !plain;
                     ui.data_mut(|data| data.insert_temp(plain_id, plain));
+                }
+                if can_resend
+                    && resend_vis != UiElementVisibility::Hidden
+                    && resend_vis != UiElementVisibility::MenuOnly
+                    && ui
+                        .add_visible(
+                            inline_resend,
+                            Button::new(strings.resend).frame_when_inactive(false),
+                        )
+                        .clicked()
+                {
+                    triggered_action = Some(AgentChatBubbleAction::Resend);
+                }
+                if can_resend
+                    && edit_resend_vis != UiElementVisibility::Hidden
+                    && edit_resend_vis != UiElementVisibility::MenuOnly
+                    && ui
+                        .add_visible(
+                            inline_edit_resend,
+                            Button::new(strings.edit_and_resend).frame_when_inactive(false),
+                        )
+                        .clicked()
+                {
+                    triggered_action = Some(AgentChatBubbleAction::EditAndResend);
                 }
             },
         );
@@ -470,7 +645,116 @@ pub(super) fn show_message_with_pairing(
             });
         }
     });
+    let bubble_rect = bubble_response.rect;
     ui.data_mut(|data| data.insert_temp(rect_id, bubble_rect));
+
+    let open_menu = ui.rect_contains_pointer(bubble_rect)
+        && ui.input(|input| input.pointer.secondary_clicked());
+    Popup::menu(&bubble_response)
+        .at_pointer_fixed()
+        .open_memory(open_menu.then_some(true.into()))
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.strong(strings.message_actions);
+            if copy_vis.in_context_menu()
+                && ui
+                    .add(Button::new(strings.copy).frame_when_inactive(false))
+                    .clicked()
+            {
+                ui.ctx().copy_text(copy_body(showing_model_text));
+                ui.close();
+            }
+            if show_paired_copy && copy_paired_vis.in_context_menu() {
+                if let Some(command) = preceding_command
+                    && ui
+                        .add(Button::new(strings.copy_with_command).frame_when_inactive(false))
+                        .clicked()
+                {
+                    ui.ctx()
+                        .copy_text(format!("{command}\n\n{}", copy_body(showing_model_text)));
+                    ui.close();
+                } else if let Some(error) = paired_error
+                    && ui
+                        .add(Button::new(strings.copy_with_error).frame_when_inactive(false))
+                        .clicked()
+                {
+                    ui.ctx()
+                        .copy_text(format!("{text}\n\n{}", plain_message_text(error)));
+                    ui.close();
+                }
+            }
+            if !showing_model_text
+                && plain_vis.in_context_menu()
+                && ui
+                    .add(Button::new(plain_toggle_label).frame_when_inactive(false))
+                    .clicked()
+            {
+                plain = !plain;
+                ui.data_mut(|data| data.insert_temp(plain_id, plain));
+                ui.close();
+            }
+            if model_text_differs
+                && model_text_vis.in_context_menu()
+                && ui
+                    .add(Button::new(model_view_label).frame_when_inactive(false))
+                    .clicked()
+            {
+                showing_model_text = !showing_model_text;
+                ui.data_mut(|data| data.insert_temp(model_view_id, showing_model_text));
+                ui.close();
+            }
+            if can_resend {
+                if resend_vis.in_context_menu()
+                    && ui
+                        .add(Button::new(strings.resend).frame_when_inactive(false))
+                        .clicked()
+                {
+                    triggered_action = Some(AgentChatBubbleAction::Resend);
+                    ui.close();
+                }
+                if edit_resend_vis.in_context_menu()
+                    && ui
+                        .add(Button::new(strings.edit_and_resend).frame_when_inactive(false))
+                        .clicked()
+                {
+                    triggered_action = Some(AgentChatBubbleAction::EditAndResend);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            show_bubble_color_submenu(ui, role, palette, strings);
+            ui.menu_button(strings.customize_actions, |ui| {
+                UiAppearancePreferences::edit(ui, |prefs, ui| {
+                    let strings = prefs.strings(window_id, tab_id);
+                    for descriptor in UiActionSurface::ChatMessageBubble.actions() {
+                        let action = descriptor.id;
+                        ui.menu_button(action.label(strings), |ui| {
+                            let current =
+                                prefs.effective_visibility(action, window_id, tab_id, None);
+                            for mode in UiElementVisibility::ALL {
+                                if ui
+                                    .selectable_label(current == mode, mode.label(strings))
+                                    .clicked()
+                                {
+                                    prefs.set_visibility(
+                                        action,
+                                        UiAppearanceScope::Global,
+                                        Inheritance::Override(mode),
+                                    );
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+            ui.separator();
+            if let Some(open) = show_appearance_menu_links(ui, window_id, tab_id, true) {
+                triggered_action = Some(AgentChatBubbleAction::Navigate(open));
+            }
+        });
+
+    triggered_action
 }
 
 fn tool_lines(text: &str) -> Vec<&str> {
@@ -586,7 +870,7 @@ pub(super) fn show_aligned_bubble<R>(
     bubble_width: f32,
     style: AgentChatBubbleStyle,
     content: impl FnOnce(&mut Ui) -> R,
-) -> (Rect, R) {
+) -> (Response, R) {
     let available = ui.available_width().max(1.0);
     let width = bubble_width.min(available).max(1.0);
     let gutter = match alignment {
@@ -606,7 +890,7 @@ pub(super) fn show_aligned_bubble<R>(
             ui.set_max_width(inner_width);
             ui.with_layout(Layout::top_down(Align::Min), content).inner
         });
-        (response.response.rect, response.inner)
+        (response.response, response.inner)
     };
     if gutter > 0.0 {
         ui.horizontal_top(|ui| {
@@ -627,5 +911,153 @@ pub(super) fn show_aligned_bubble<R>(
             draw_bubble,
         )
         .inner
+    }
+}
+
+#[cfg(test)]
+mod bubble_surface_tests {
+    use super::*;
+    use crate::locale::Locale;
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::Modifiers;
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Shape;
+    use eframe::egui::Visuals;
+    use eframe::egui::pos2;
+    use eframe::egui::vec2;
+
+    #[test]
+    fn bubble_context_menu_exposes_resend_edit_and_theme_actions_and_respects_locale() {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let palette = AgentChatBubblePalette::from_user_accent(
+            Color32::from_rgb(0, 120, 212),
+            &Visuals::light(),
+        );
+        let run = |events| {
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(720.0, 480.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    action = show_message_with_actions(
+                        ui,
+                        "You",
+                        "list resource groups",
+                        None,
+                        None,
+                        None,
+                        None,
+                        &[],
+                        Some(4),
+                        None,
+                        None,
+                        None,
+                        &palette,
+                        false,
+                        true,
+                        PortalWindowId::ROOT,
+                        Some(PortalTabId(1)),
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            (output, action)
+        };
+
+        let (initial, _) = run(vec![]);
+        let body_pos = initial
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "list resource groups" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("rendered user bubble text");
+
+        let click = |pos: Pos2, button: PointerButton| {
+            let event = |pressed| Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let _ = run(vec![Event::PointerMoved(pos), event(true)]);
+            let (_, action) = run(vec![event(false)]);
+            let (after, later_action) = run(vec![]);
+            (after, action.or(later_action))
+        };
+
+        // Right-click bubble to open declarative context menu.
+        let (menu_frame, _) = click(body_pos, PointerButton::Secondary);
+        let labels: Vec<_> = menu_frame
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "Resend",
+            "Edit & Resend",
+            "Customize bubble color",
+            "Customize chat theme",
+            "Change theme",
+            "Language",
+        ] {
+            assert!(
+                labels.iter().any(|text| text == expected),
+                "missing menu item {expected:?} in {labels:?}"
+            );
+        }
+
+        // Click "Edit & Resend" and verify typed action returns.
+        let edit_pos = menu_frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "Edit & Resend" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("Edit & Resend button");
+        let (_, action) = click(edit_pos, PointerButton::Primary);
+        assert_eq!(action, Some(AgentChatBubbleAction::EditAndResend));
+
+        // Switch tab locale to French and verify localized bubble chrome updates immediately.
+        UiAppearancePreferences::mutate(&ctx, |prefs| {
+            prefs.set_locale(
+                UiAppearanceScope::Tab(PortalTabId(1)),
+                Inheritance::Override(Locale::Fr),
+            );
+        });
+        let (fr_frame, _) = run(vec![]);
+        let fr_texts: Vec<_> = fr_frame
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            fr_texts.iter().any(|text| text == "Vous"),
+            "expected French sender label 'Vous' in {fr_texts:?}"
+        );
+        assert!(
+            fr_texts.iter().any(|text| text.contains("jetons texte")),
+            "expected French token estimate in {fr_texts:?}"
+        );
+        let _ = pos2(0.0, 0.0);
     }
 }

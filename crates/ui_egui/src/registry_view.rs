@@ -10,7 +10,6 @@ use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::FunctionTraitContract;
 use cloud_terrastodon_registry::PureFunction;
@@ -535,6 +534,7 @@ pub(crate) mod tests {
     use crate::portal_tab_id::PortalTabId;
     use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
     use cloud_terrastodon_auth_types::AuthSource;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
     use eframe::egui::Context;
     use eframe::egui::DragAndDrop;
     use eframe::egui::Event;

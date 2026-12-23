@@ -18,11 +18,15 @@ use crate::portal_pim::PIM_PORTAL_URL;
 use crate::portal_resource_output_target::PortalResourceOutputTarget;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_scope_view::PortalScopeView;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_window_id::PortalWindowId;
 use crate::registry_view::RegistryView;
 use crate::resource_group_list_command::resource_group_list_command;
 use crate::response_tooltip::ResponseTooltip;
 use crate::storage_account_show_command::storage_account_show_command;
+use crate::ui_action_id::UiActionId;
+use crate::ui_appearance_preferences::UiAppearancePreferences;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
@@ -256,6 +260,9 @@ impl PortalAddress {
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => {
                 return Ok(Some("ct safety profile list".into()));
+            }
+            PortalTabTarget::Page(PortalPage::Theme | PortalPage::ChatTheme) => {
+                return Ok(Some("ct ui show".into()));
             }
             PortalTabTarget::TabHistory => return Ok(None),
             PortalTabTarget::AuthorizationRequest { check, .. } => {
@@ -841,8 +848,21 @@ impl PortalAddress {
             .find(|&format| self.value(format).is_some())
     }
 
+    #[cfg(test)]
     fn show(&self, ui: &mut Ui, search: &str, omnibox: &mut PortalOmnibox) -> bool {
-        let preferences = PortalNavigationPreferences::load(ui.ctx());
+        self.show_in_scope(ui, search, omnibox, PortalWindowId(0), None, None)
+    }
+
+    fn show_in_scope(
+        &self,
+        ui: &mut Ui,
+        search: &str,
+        omnibox: &mut PortalOmnibox,
+        window_id: PortalWindowId,
+        tab_id: Option<PortalTabId>,
+        navigation: Option<&PortalNavigationPreferences>,
+    ) -> bool {
+        let appearance = UiAppearancePreferences::load(ui.ctx());
         let format_id = ui.make_persistent_id("portal-address-format");
         let selected = ui.data(|data| data.get_temp::<PortalAddressFormat>(format_id));
         let mut format = selected
@@ -852,6 +872,23 @@ impl PortalAddress {
         let height = OMNIBOX_CONTENT_HEIGHT + 2.0 * border.width;
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let hovered = ui.rect_contains_pointer(rect);
+        let show_open_in_browser = appearance
+            .effective_visibility(
+                UiActionId::ToolbarOpenInBrowser,
+                window_id,
+                tab_id,
+                navigation,
+            )
+            .is_inline(hovered);
+        let show_address_format = appearance
+            .effective_visibility(
+                UiActionId::ToolbarAddressFormat,
+                window_id,
+                tab_id,
+                navigation,
+            )
+            .is_inline(hovered);
         let radius = (rect.height() * 0.5).round() as u8;
         ui.painter()
             .rect_filled(rect, radius, ui.visuals().faint_bg_color);
@@ -866,7 +903,7 @@ impl PortalAddress {
         content.spacing_mut().item_spacing.x = 0.0;
         content.spacing_mut().interact_size.y = OMNIBOX_CONTENT_HEIGHT;
         content.add_space(6.0);
-        if preferences.open_in_browser
+        if show_open_in_browser
             && content.available_width() >= 100.0
             && let Some(url) = &self.azure_portal_url
         {
@@ -877,7 +914,7 @@ impl PortalAddress {
         let mut leading_segment = None;
         let changed = content
             .with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if preferences.address_format
+                if show_address_format
                     && ui.available_width() >= 84.0
                     && let Some(current) = format
                 {
@@ -1273,6 +1310,9 @@ impl MyApp {
             _ => Cow::Borrowed(target),
         };
         let target = resolved_target.as_ref();
+        let window_id = self.tabs.active_window();
+        let active_tab = self.tabs.active_id();
+        let navigation = self.tabs.navigation;
         if target.page() == PortalPage::HelixServers {
             return PortalAddress {
                 target: target.clone(),
@@ -1285,7 +1325,14 @@ impl MyApp {
                 identifier: PortalAddress::identifier(target),
                 azure_portal_url: None,
             }
-            .show(ui, &self.azure.resource_search, omnibox);
+            .show_in_scope(
+                ui,
+                &self.azure.resource_search,
+                omnibox,
+                window_id,
+                Some(active_tab),
+                Some(&navigation),
+            );
         }
         if *target == PortalTabTarget::Page(PortalPage::Accounts) {
             return PortalAddress {
@@ -1299,7 +1346,14 @@ impl MyApp {
                 identifier: None,
                 azure_portal_url: None,
             }
-            .show(ui, &self.azure.resource_search, omnibox);
+            .show_in_scope(
+                ui,
+                &self.azure.resource_search,
+                omnibox,
+                window_id,
+                Some(active_tab),
+                Some(&navigation),
+            );
         }
         let authentication = self.ready_azure_authentication();
         if *target == PortalTabTarget::Page(PortalPage::AzureDevOpsAudit) {
@@ -1332,7 +1386,14 @@ impl MyApp {
                 identifier: None,
                 azure_portal_url: None,
             }
-            .show(ui, &self.azure.resource_search, omnibox);
+            .show_in_scope(
+                ui,
+                &self.azure.resource_search,
+                omnibox,
+                window_id,
+                Some(active_tab),
+                Some(&navigation),
+            );
         }
         let (devops_authentication, devops_project_name) = match target {
             PortalTabTarget::AzureDevOpsOrganization { organization, view }
@@ -1419,9 +1480,16 @@ impl MyApp {
             };
             self.portal_addresses.insert(tab, address);
         }
-        self.portal_addresses
-            .get(&tab)
-            .is_some_and(|address| address.show(ui, &self.azure.resource_search, omnibox))
+        self.portal_addresses.get(&tab).is_some_and(|address| {
+            address.show_in_scope(
+                ui,
+                &self.azure.resource_search,
+                omnibox,
+                window_id,
+                Some(active_tab),
+                Some(&navigation),
+            )
+        })
     }
 }
 

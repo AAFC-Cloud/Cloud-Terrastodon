@@ -18,8 +18,9 @@ pub(crate) fn portal_section_tabs<T: Copy + PartialEq>(
     label: impl Fn(T) -> &'static str,
 ) {
     ui.scope(|ui| {
+        let hover_fill = crate::ui_theme_colors::UiThemeColors::subtle_card_fill(ui.visuals());
         let hovered = &mut ui.visuals_mut().widgets.hovered;
-        hovered.weak_bg_fill = Color32::from_rgb(240, 244, 248);
+        hovered.weak_bg_fill = hover_fill;
         hovered.bg_stroke = Stroke::NONE;
         for choice in choices {
             let active = choice == *selected;

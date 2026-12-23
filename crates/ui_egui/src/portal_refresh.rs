@@ -356,6 +356,8 @@ impl MyApp {
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
                 | PortalPage::About
+                | PortalPage::Theme
+                | PortalPage::ChatTheme
                 | PortalPage::DemoMode
                 | PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit
@@ -652,6 +654,8 @@ impl MyApp {
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
                 | PortalPage::About
+                | PortalPage::Theme
+                | PortalPage::ChatTheme
                 | PortalPage::DemoMode
                 | PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit

@@ -7,8 +7,11 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
+use crate::portal_window_id::PortalWindowId;
+use crate::ui_action_id::UiActionId;
+use crate::ui_appearance_preferences::UiAppearancePreferences;
+use crate::ui_theme_colors::UiThemeColors;
 use eframe::egui::Align;
-use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Key;
@@ -103,10 +106,16 @@ impl MyApp {
     }
 
     pub(crate) fn portal_browser_toolbar(&mut self, ui: &mut Ui, focused: bool) -> Rect {
-        toolbar_panel(ui, |ui| {
+        let window_id = self.tabs.active_window();
+        let tab_id = self.tabs.active_id();
+        let (rect, menu_open) = toolbar_panel(ui, window_id, Some(tab_id), |ui| {
             let target = self.tabs.active().clone();
             self.show_portal_browser_toolbar(ui, &target, focused);
-        })
+        });
+        if let Some(open) = menu_open {
+            open.apply(self);
+        }
+        rect
     }
 
     fn show_portal_browser_toolbar(
@@ -196,17 +205,24 @@ impl MyApp {
     }
 }
 
-fn toolbar_panel(ui: &mut Ui, controls: impl FnOnce(&mut Ui)) -> Rect {
+fn toolbar_panel(
+    ui: &mut Ui,
+    window_id: PortalWindowId,
+    tab_id: Option<PortalTabId>,
+    controls: impl FnOnce(&mut Ui),
+) -> (Rect, Option<PortalTabOpen>) {
+    let fill = UiThemeColors::chrome_bar_fill(ui.visuals());
     let toolbar = Panel::top(ui.make_persistent_id("portal_browser_toolbar"))
         .resizable(false)
         .frame(
             Frame::new()
-                .fill(Color32::from_rgb(245, 248, 251))
+                .fill(fill)
                 .inner_margin(Margin::symmetric(6, 2)),
         )
         .show(ui, controls);
-    PortalNavigationPreferences::toolbar_context_menu(ui, &toolbar.response);
-    toolbar.response.rect
+    let menu_open =
+        PortalNavigationPreferences::toolbar_context_menu(ui, &toolbar.response, window_id, tab_id);
+    (toolbar.response.rect, menu_open)
 }
 
 /// Fit the address editor to the space after the visible controls. When
@@ -218,6 +234,16 @@ fn browser_toolbar_row(
     can_refresh: bool,
 ) -> (Option<(PortalBrowserControl, Response)>, Option<Rect>) {
     let prefs = tabs.navigation;
+    let appearance = UiAppearancePreferences::load(ui.ctx());
+    let window_id = tabs.active_window();
+    let tab_id = Some(tabs.active_id());
+    let hovered = ui.rect_contains_pointer(ui.max_rect());
+    let show = |action: UiActionId| {
+        appearance
+            .effective_visibility(action, window_id, tab_id, Some(&prefs))
+            .is_inline(hovered)
+    };
+    let strings = appearance.strings(window_id, tab_id);
     let (visits, current) = tabs.history();
     let target = tabs.active();
     let mut action = None;
@@ -228,16 +254,24 @@ fn browser_toolbar_row(
         ui.spacing_mut().item_spacing = Vec2::splat(2.0);
         ui.spacing_mut().interact_size.y = height;
         for (control, visible, enabled) in [
-            (PortalBrowserControl::Back, prefs.back, current > 0),
+            (
+                PortalBrowserControl::Back,
+                show(UiActionId::ToolbarBack),
+                current > 0,
+            ),
             (
                 PortalBrowserControl::Forward,
-                prefs.forward,
+                show(UiActionId::ToolbarForward),
                 current + 1 < visits.len(),
             ),
-            (PortalBrowserControl::Refresh, prefs.refresh, can_refresh),
+            (
+                PortalBrowserControl::Refresh,
+                show(UiActionId::ToolbarRefresh),
+                can_refresh,
+            ),
             (
                 PortalBrowserControl::Home,
-                prefs.home,
+                show(UiActionId::ToolbarHome),
                 *target != PortalTabTarget::Page(PortalPage::Home),
             ),
         ] {
@@ -248,8 +282,10 @@ fn browser_toolbar_row(
                 }
             }
         }
-        if (prefs.studio || omnibox.studio)
-            && ui.selectable_label(omnibox.studio, "Studio").clicked()
+        if (show(UiActionId::ToolbarStudio) || omnibox.studio)
+            && ui
+                .selectable_label(omnibox.studio, strings.studio)
+                .clicked()
         {
             let expression = match target {
                 PortalTabTarget::Operation { address, .. } => Some(address.to_string()),
@@ -258,10 +294,12 @@ fn browser_toolbar_row(
             omnibox.toggle_studio(expression);
             ui.ctx().request_repaint();
         }
-        let show_address = !omnibox.studio && (prefs.address || omnibox.editing());
-        if show_address || prefs.history {
+        let show_address =
+            !omnibox.studio && (show(UiActionId::ToolbarAddress) || omnibox.editing());
+        let show_history = show(UiActionId::ToolbarHistory);
+        if show_address || show_history {
             let remaining = ui.available_size_before_wrap().x;
-            let history_width = if prefs.history {
+            let history_width = if show_history {
                 height + ui.spacing().item_spacing.x
             } else {
                 0.0
@@ -276,7 +314,7 @@ fn browser_toolbar_row(
                 Vec2::new(width, height),
                 Layout::right_to_left(Align::Center),
                 |ui| {
-                    if prefs.history {
+                    if show_history {
                         let response = PortalBrowserControl::History.show(
                             ui,
                             *target != PortalTabTarget::Page(PortalPage::History),
@@ -339,29 +377,30 @@ mod tests {
                     let bounds = Rect::from_min_size(pos2(x, 0.), vec2(width, 420.));
                     let mut pane = ui.new_child(UiBuilder::new().id_salt(tab).max_rect(bounds));
                     pane.shrink_clip_rect(bounds);
-                    let rect = toolbar_panel(&mut pane, |ui| {
-                        let (_, address) =
-                            browser_toolbar_row(ui, &tabs, &mut PortalOmnibox::default(), true);
-                        let address = address.unwrap();
-                        assert!(
-                            bounds.contains_rect(address),
-                            "address {address:?} outside {bounds:?}"
-                        );
-                        assert!(address.width() > 150.0, "address {address:?}");
-                        if tab == left {
-                            assert_eq!(
-                                PortalBrowserControl::Back.destination(&tabs),
-                                Some(PortalTabTarget::Page(PortalPage::Home))
+                    let (rect, _) =
+                        toolbar_panel(&mut pane, PortalWindowId::ROOT, Some(tab), |ui| {
+                            let (_, address) =
+                                browser_toolbar_row(ui, &tabs, &mut PortalOmnibox::default(), true);
+                            let address = address.unwrap();
+                            assert!(
+                                bounds.contains_rect(address),
+                                "address {address:?} outside {bounds:?}"
                             );
-                            assert_eq!(PortalBrowserControl::Forward.destination(&tabs), None);
-                        } else {
-                            assert_eq!(PortalBrowserControl::Back.destination(&tabs), None);
-                            assert_eq!(
-                                PortalBrowserControl::Forward.destination(&tabs),
-                                Some(PortalTabTarget::Page(PortalPage::BackgroundWork))
-                            );
-                        }
-                    });
+                            assert!(address.width() > 150.0, "address {address:?}");
+                            if tab == left {
+                                assert_eq!(
+                                    PortalBrowserControl::Back.destination(&tabs),
+                                    Some(PortalTabTarget::Page(PortalPage::Home))
+                                );
+                                assert_eq!(PortalBrowserControl::Forward.destination(&tabs), None);
+                            } else {
+                                assert_eq!(PortalBrowserControl::Back.destination(&tabs), None);
+                                assert_eq!(
+                                    PortalBrowserControl::Forward.destination(&tabs),
+                                    Some(PortalTabTarget::Page(PortalPage::BackgroundWork))
+                                );
+                            }
+                        });
                     assert!(bounds.contains_rect(rect));
                     assert_eq!(rect.height() > 50., tab == right, "panel {rect:?}");
                 }
@@ -382,7 +421,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    toolbar_panel(ui, |ui| {
+                    let _ = toolbar_panel(ui, PortalWindowId::ROOT, None, |ui| {
                         let mut address = "ct example".to_owned();
                         ui.add(TextEdit::singleline(&mut address).desired_width(f32::INFINITY));
                     });

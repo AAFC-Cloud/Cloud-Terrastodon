@@ -23,7 +23,6 @@ use eframe::egui::Align;
 use eframe::egui::Area;
 use eframe::egui::Atom;
 use eframe::egui::Button;
-use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
 use eframe::egui::DragAndDrop;
 use eframe::egui::Frame;
@@ -75,14 +74,13 @@ impl MyApp {
     pub(crate) fn portal_tabs_bar(&mut self, ui: &mut Ui, pane: PortalPaneId) {
         let mut sidebar = self.tabs.pane_tabs_rail(pane);
         let mut action = None;
+        let rail_fill = crate::ui_theme_colors::UiThemeColors::chrome_bar_fill(ui.visuals());
         sidebar.show(
             ui,
             Id::new(("portal_vertical_tabs", pane)),
             "browser tabs",
             188.0,
-            Frame::new()
-                .fill(Color32::from_rgb(242, 246, 249))
-                .inner_margin(Margin::same(6)),
+            Frame::new().fill(rail_fill).inner_margin(Margin::same(6)),
             |ui, expanded| {
                 ui.spacing_mut().item_spacing = Vec2::splat(3.0);
                 self.show_pinned_tabs(ui, pane, &mut action);

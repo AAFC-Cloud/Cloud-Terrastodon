@@ -4,9 +4,12 @@ use crate::portal_demo_mode::show_demo_mode;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_theme_ui::show_portal_chat_theme;
+use crate::portal_theme_ui::show_portal_theme;
 use crate::portal_typography;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_state::SidebarState;
+use crate::ui_appearance_preferences::UiAppearancePreferences;
 use eframe::egui::CentralPanel;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
@@ -35,13 +38,17 @@ pub(crate) fn show_portal_about(app: &mut MyApp, ui: &mut Ui, target: &PortalTab
     CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(app.portal_tab_title(target).as_ref())
-                    .strong()
-                    .size(22.0),
-            );
+            let appearance = UiAppearancePreferences::load(ui.ctx());
+            let strings = appearance.strings(app.tabs.active_window(), Some(app.tabs.active_id()));
+            let heading = match target {
+                PortalTabTarget::Page(page) => strings.page_title(*page).to_owned(),
+                _ => app.portal_tab_title(target).into_owned(),
+            };
+            ui.label(RichText::new(heading).strong().size(22.0));
             ui.add_space(12.0);
             match target {
+                PortalTabTarget::Page(PortalPage::Theme) => show_portal_theme(app, ui),
+                PortalTabTarget::Page(PortalPage::ChatTheme) => show_portal_chat_theme(app, ui),
                 PortalTabTarget::Page(PortalPage::Logs) => app.show_portal_logs(ui),
                 PortalTabTarget::Page(PortalPage::BackgroundWork) => app.show_background_work(ui),
                 PortalTabTarget::Page(PortalPage::Accounts) => app.show_accounts_page(ui),
@@ -83,6 +90,8 @@ fn about_navigation(
                 PortalPage::BackgroundWork,
                 PortalPage::Accounts,
                 PortalPage::AzureTenants,
+                PortalPage::Theme,
+                PortalPage::ChatTheme,
                 PortalPage::DemoMode,
             ] {
                 if let Some(open) = navigation_tile(

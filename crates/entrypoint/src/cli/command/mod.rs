@@ -67,6 +67,7 @@ use cloud_terrastodon_shell::EchoCommand;
 use cloud_terrastodon_shell::ModArgs;
 use cloud_terrastodon_shell::NotebookArgs;
 use cloud_terrastodon_shell::SafetyArgs;
+use cloud_terrastodon_shell::UiArgs;
 use eyre::Result;
 
 /// Top-level commands defined by the host.
@@ -126,6 +127,8 @@ pub enum CloudTerrastodonCommand {
     /// Inspect, curate, and run event-sourced Notebooks.
     #[facet(figue::alias = "nb")]
     Notebook(NotebookArgs),
+    /// Inspect and customize Cloud Terrastodon's UI theme, locale, and action surfaces.
+    Ui(UiArgs),
     /// Run a typed shell expression.
     Shell(ShellArgs),
     /// Decode or inspect JWTs.
@@ -215,6 +218,9 @@ impl CloudTerrastodonCommand {
                 return Box::pin(args.invoke(executor, &store)).await;
             }
             CloudTerrastodonCommand::Notebook(args) => {
+                return Box::pin(args.invoke(executor)).await;
+            }
+            CloudTerrastodonCommand::Ui(args) => {
                 return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Shell(args) => {

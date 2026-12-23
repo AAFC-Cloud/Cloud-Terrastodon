@@ -4,10 +4,15 @@ use crate::portal_background_work::format_elapsed_duration;
 use crate::portal_log_toast::PortalLogToast;
 use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_page::PortalPage;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_window_id::PortalWindowId;
 use crate::response_tooltip::ResponseTooltip;
 use crate::status_bar_presentation::StatusBarPresentation;
+use crate::ui_action_id::UiActionId;
+use crate::ui_appearance_preferences::UiAppearancePreferences;
+use crate::ui_theme_colors::UiThemeColors;
 use cloud_terrastodon_command::app_work::ActiveAppWork;
 use cloud_terrastodon_command::app_work::AppWorkId;
 use eframe::egui::Align;
@@ -57,20 +62,34 @@ impl MyApp {
 
     pub(crate) fn show_status_bar(&mut self, ui: &mut Ui, now: Instant) {
         let prefs = self.tabs.navigation;
-        let work = if prefs.status_bar_work {
+        let appearance = UiAppearancePreferences::load(ui.ctx());
+        let window_id = self.tabs.active_window();
+        let tab_id = Some(self.tabs.active_id());
+        let show_work = appearance
+            .effective_visibility(UiActionId::StatusBarWork, window_id, tab_id, Some(&prefs))
+            .is_inline(true);
+        let show_logs = appearance
+            .effective_visibility(UiActionId::StatusBarLogs, window_id, tab_id, Some(&prefs))
+            .is_inline(true);
+        let work = if show_work {
             self.active_work_snapshot.as_slice()
         } else {
             &[]
         };
-        let click = show_activity_bar(
+        let (click, menu_open) = show_activity_bar(
             ui,
             &mut self.log_toasts,
             work,
-            prefs.status_bar_logs,
+            show_logs,
             self.egui_config.demo_mode,
             now,
+            window_id,
+            tab_id,
         );
         self.apply_activity_click(ui, click);
+        if let Some(open) = menu_open {
+            open.apply(self);
+        }
     }
 
     pub(crate) fn show_floating_toasts(&mut self, ui: &mut Ui, now: Instant) {
@@ -189,6 +208,10 @@ fn work_link(response: &Response, job: &ActiveAppWork) -> Option<PortalTabOpen> 
 
 /// Reserve a docked status bar below the window or split pane so work and
 /// notices stay visible without covering page content.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Explicitly passes status bar slices, scope identifiers, and timestamp without a parameter bag."
+)]
 fn show_activity_bar(
     ui: &mut Ui,
     logs: &mut [PortalLogToast],
@@ -196,15 +219,18 @@ fn show_activity_bar(
     show_logs: bool,
     demo_mode: bool,
     now: Instant,
-) -> Option<ToastClick> {
+    window_id: PortalWindowId,
+    tab_id: Option<PortalTabId>,
+) -> (Option<ToastClick>, Option<PortalTabOpen>) {
     let mut open = None;
     let bar_height = ui.text_style_height(&TextStyle::Body).max(18.0) + 10.0;
+    let fill = UiThemeColors::chrome_bar_fill(ui.visuals());
     let panel = Panel::bottom(ui.make_persistent_id("portal_status_bar"))
         .resizable(false)
         .exact_size(bar_height)
         .frame(
             Frame::new()
-                .fill(Color32::from_rgb(245, 248, 251))
+                .fill(fill)
                 .inner_margin(Margin::symmetric(8, 3)),
         )
         .show(ui, |ui| {
@@ -288,10 +314,15 @@ fn show_activity_bar(
     ui.painter().hline(
         rect.x_range(),
         rect.top(),
-        Stroke::new(1.0, Color32::from_gray(224)),
+        Stroke::new(1.0, UiThemeColors::split_divider_fill(ui.visuals(), false)),
     );
-    PortalNavigationPreferences::status_bar_context_menu(ui, &panel.response);
-    open
+    let menu_open = PortalNavigationPreferences::status_bar_context_menu(
+        ui,
+        &panel.response,
+        window_id,
+        tab_id,
+    );
+    (open, menu_open)
 }
 
 fn show_toast_stack(
@@ -554,7 +585,18 @@ mod tests {
                 |ui| {
                     let before = ui.available_rect_before_wrap();
                     assert!(
-                        show_activity_bar(ui, &mut dock_logs, &work, true, false, now).is_none()
+                        show_activity_bar(
+                            ui,
+                            &mut dock_logs,
+                            &work,
+                            true,
+                            false,
+                            now,
+                            PortalWindowId::ROOT,
+                            None,
+                        )
+                        .0
+                        .is_none()
                     );
                     let after = ui.available_rect_before_wrap();
                     assert!(after.bottom() < before.bottom() - 16.);
@@ -820,7 +862,16 @@ mod tests {
                                 .max_rect(bounds),
                         );
                         child.shrink_clip_rect(bounds);
-                        let _ = show_activity_bar(&mut child, &mut logs, &[], true, false, now);
+                        let _ = show_activity_bar(
+                            &mut child,
+                            &mut logs,
+                            &[],
+                            true,
+                            false,
+                            now,
+                            PortalWindowId::ROOT,
+                            None,
+                        );
                     }
                 },
             );

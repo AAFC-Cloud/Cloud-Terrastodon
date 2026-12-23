@@ -29,6 +29,8 @@ pub enum PortalPage {
     FileDrop,
     Logs,
     About,
+    Theme,
+    ChatTheme,
     History,
     Tags,
     EntraAppRegistrations,
@@ -80,6 +82,8 @@ impl PortalPage {
             Self::Logs => "Logs",
             Self::BackgroundWork => "Background work",
             Self::About => "About",
+            Self::Theme => "Theme",
+            Self::ChatTheme => "Chat theme",
             Self::History => "History",
             Self::Tags => "Tags",
             Self::Auditing => "Auditing",
@@ -116,6 +120,8 @@ impl PortalPage {
         matches!(
             self,
             Self::About
+                | Self::Theme
+                | Self::ChatTheme
                 | Self::Logs
                 | Self::BackgroundWork
                 | Self::Accounts

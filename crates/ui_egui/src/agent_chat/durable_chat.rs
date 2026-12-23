@@ -1,9 +1,11 @@
 use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_bubble_action::AgentChatBubbleAction;
 use super::agent_chat_bubble_palette::AgentChatBubblePalette;
 use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_transcript::show_message;
+use super::agent_chat_transcript::show_message_with_actions;
 use super::chat_row::ChatRow;
 use super::chat_write_guard::ChatWriteGuard;
 use super::durable_page::DurablePage;
@@ -19,6 +21,7 @@ use crate::load_state::LoadState;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_window_id::PortalWindowId;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::response_tooltip::ResponseTooltip;
@@ -663,12 +666,28 @@ pub(super) fn render(
                     }
                 }
                 let mut copy = TranscriptCopy::toolbar(ui, app, &chat, false)?;
-                ScrollArea::vertical()
+                let mut resend_message: Option<OllamaMessage> = None;
+                let submitted = ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
                     .id_salt(("transcript", id))
-                    .show(ui, |ui| show_transcript(ui, &chat, Some(app), &mut copy))
-                    .inner?
+                    .show(ui, |ui| {
+                        show_transcript(ui, &chat, Some(app), &mut copy, &mut resend_message)
+                    })
+                    .inner?;
+                if let Some(msg) = resend_message
+                    && !writing
+                    && ready
+                {
+                    edit = Some(ChatChange::Enqueued(QueuedMessage {
+                        delivery: ChatDelivery::Queue,
+                        message: ChatMessage::new(User, msg),
+                    }));
+                    if !status.paused {
+                        run = Some(false);
+                    }
+                }
+                submitted
             };
             if submitted {
                 // Only the successful background write may resume the driver.
@@ -729,11 +748,14 @@ pub(super) fn render(
                     },
                 );
             } else {
+                let mut unused_resend = None;
                 ScrollArea::vertical()
                     .id_salt(("rich", id))
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| show_transcript(ui, &snapshot, None, &mut copy))
+                    .show(ui, |ui| {
+                        show_transcript(ui, &snapshot, None, &mut copy, &mut unused_resend)
+                    })
                     .inner?;
             }
         }
@@ -1278,10 +1300,12 @@ fn show_transcript(
     chat: &ChatSnapshot,
     mut app: Option<&mut DurablePage<'_>>,
     copy: &mut TranscriptCopy,
+    resend_message: &mut Option<OllamaMessage>,
 ) -> Result<bool> {
     let palette = AgentChatBubblePalette::for_ui(ui);
     let mut submitted = false;
     let live = app.is_some();
+    let active_tab = app.as_deref().map(|page| page.tab);
     let key = egui::Id::new(("transcript-index", chat.status.chat_id, live));
     let projection = if let Some((rev, index)) =
         ui.data(|d| d.get_temp::<(u64, std::sync::Arc<ChatTranscript>)>(key))
@@ -1335,7 +1359,7 @@ fn show_transcript(
                     .filter(|_| live)
                     .and_then(ChatToolCall::local_text)
                     .unwrap_or(&m.message.content);
-                super::agent_chat_transcript::show_message_with_pairing(
+                if let Some(AgentChatBubbleAction::Navigate(open)) = show_message_with_actions(
                     ui,
                     label,
                     local,
@@ -1356,7 +1380,13 @@ fn show_transcript(
                     None,
                     &palette,
                     false,
-                );
+                    false,
+                    PortalWindowId::ROOT,
+                    active_tab,
+                ) && let Some(page) = app.as_deref_mut()
+                {
+                    page.navigation = Some(open);
+                }
             } else if !m.message.content.is_empty() || !m.message.images.is_empty() {
                 let thumbnails = AgentChatAttachment::thumbnails(ui, m);
                 let rate = chat.measurements.get(&m.id).and_then(|stats| {
@@ -1365,16 +1395,62 @@ fn show_transcript(
                         Duration::from_nanos(stats.eval_nanos?),
                     )
                 });
-                show_message(
+                let can_resend = live && m.message.role == OllamaMessageRole::User;
+                let bubble_action = show_message_with_actions(
                     ui,
                     label,
                     &m.message.content,
+                    None,
+                    None,
+                    None,
+                    None,
                     &thumbnails,
                     Some(estimate_text_tokens(&m.message.content)),
                     rate,
+                    None,
+                    None,
                     &palette,
                     false,
+                    can_resend,
+                    PortalWindowId::ROOT,
+                    active_tab,
                 );
+                if let Some(action) = bubble_action {
+                    match action {
+                        AgentChatBubbleAction::Resend => {
+                            *resend_message = Some(m.message.clone());
+                        }
+                        AgentChatBubbleAction::EditAndResend => {
+                            if let Some(page) = app.as_deref_mut() {
+                                let composer = page
+                                    .agent_chat
+                                    .composers
+                                    .entry(chat.status.chat_id)
+                                    .or_default();
+                                composer.draft = m.message.content.clone();
+                                composer.attachments = m
+                                    .message
+                                    .images
+                                    .iter()
+                                    .cloned()
+                                    .zip(thumbnails.iter().cloned())
+                                    .map(|(image, thumbnail)| AgentChatAttachment {
+                                        image,
+                                        thumbnail,
+                                    })
+                                    .collect();
+                                composer.draft_started_at = Some(std::time::Instant::now());
+                                composer.error = None;
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        AgentChatBubbleAction::Navigate(open) => {
+                            if let Some(page) = app.as_deref_mut() {
+                                page.navigation = Some(open);
+                            }
+                        }
+                    }
+                }
                 if label == "Assistant" {
                     for index in cloud_terrastodon_shell::tool_result_embeds(&m.message.content) {
                         let visible = chat.calls.get(index).and_then(|call| {

@@ -1,6 +1,8 @@
 mod agent_chat_account_sign_in;
 mod agent_chat_attachment;
+mod agent_chat_bubble_action;
 mod agent_chat_bubble_palette;
+mod agent_chat_bubble_role;
 mod agent_chat_bubble_style;
 mod agent_chat_command_view_mode;
 mod agent_chat_composer;
@@ -52,6 +54,8 @@ mod shell_rule_check;
 mod shell_rule_template_draft;
 
 pub(crate) use agent_chat_attachment::AgentChatAttachment;
+pub(crate) use agent_chat_bubble_palette::AgentChatBubblePalette;
+pub(crate) use agent_chat_bubble_role::AgentChatBubbleRole;
 pub(crate) use agent_chat_message_body::show_markdown;
 pub(crate) use agent_chat_state::AgentChat;
 pub(crate) use agent_chat_ui::show_agent_chat;

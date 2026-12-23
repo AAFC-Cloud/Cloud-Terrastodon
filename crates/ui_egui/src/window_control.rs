@@ -4,13 +4,17 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::registry_view::RegistryView;
+use crate::ui_appearance_patch::UiAppearancePatch;
+use crate::ui_appearance_preferences::UiAppearancePreferences;
 use crate::window_capture::WindowCapture;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_shell::NotebookHostRequest;
+use cloud_terrastodon_shell::PortalTabUiPatch;
+use cloud_terrastodon_shell::SemanticAction;
+use cloud_terrastodon_shell::SemanticActionKind;
 use cloud_terrastodon_shell::WindowAction;
 use cloud_terrastodon_shell::WindowReply;
 use cloud_terrastodon_shell::WindowRequest;
-use cloud_terrastodon_shell::{PortalTabUiPatch, SemanticAction, SemanticActionKind};
 use eframe::egui::Context;
 use eframe::egui::ViewportCommand;
 use eyre::Result;
@@ -345,6 +349,8 @@ impl MyApp {
                         "registry" => PortalPage::Registry,
                         "mods" => PortalPage::Mods,
                         "notebooks" => PortalPage::Notebooks,
+                        "theme" => PortalPage::Theme,
+                        "chat-theme" => PortalPage::ChatTheme,
                         _ => {
                             bail!("Unknown destination {page}");
                         }
@@ -366,6 +372,16 @@ impl MyApp {
                     x as f32, y as f32,
                 )));
                 Ok(format!("Requested position {x}, {y}"))
+            }
+            WindowAction::UiPreferences { patch_json } => {
+                let mut prefs = UiAppearancePreferences::load(ctx);
+                if let Some(patch_json) = patch_json {
+                    let patch: UiAppearancePatch = facet_json::from_str(&patch_json)?;
+                    prefs.apply_patch(patch)?;
+                    UiAppearancePreferences::save(ctx, &prefs);
+                    prefs.sync_legacy_navigation(ctx);
+                }
+                Ok(facet_json::to_string_pretty(&prefs)?)
             }
             WindowAction::Chats
             | WindowAction::History { .. }
