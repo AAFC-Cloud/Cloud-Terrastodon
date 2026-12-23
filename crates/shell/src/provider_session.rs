@@ -211,8 +211,13 @@ impl ProviderSession {
             .describe()
             .await
             .wrap_err("Describing CTMP provider")?;
+        // Post-build `ctmp-package` appends runtime DLL digests to the PE resource
+        // manifest after `--ctmp-export`. Accept either the packaged manifest
+        // verbatim or the exact compiled-in export before dependency digests.
+        let mut expected_export = build.manifest.clone();
+        expected_export.dependencies.clear();
         ensure!(
-            described == build.manifest.encode()?,
+            described == build.manifest.encode()? || described == expected_export.encode()?,
             "CTMP registration mismatch"
         );
         check_catalogue(epoch, stamp).await?;

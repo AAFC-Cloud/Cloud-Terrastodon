@@ -17,6 +17,23 @@ pub fn validate_ctmp_payload(d: &ModDescriptor, id: &str, json: &str) -> Result<
     check(d, id, &value, 0)?;
     Ok(value)
 }
+
+/// Validate command arguments against the command's input record, permitting
+/// omitted top-level fields whose reflected CLI argument declares a default.
+pub(crate) fn validate_ctmp_arguments(
+    d: &ModDescriptor,
+    id: &str,
+    arguments: &[crate::Argument],
+    json: &str,
+) -> Result<Value> {
+    let value = facet_json::from_str::<Value>(json)?;
+    if let Some(Thing::Record(fields)) = d.things.get(id) {
+        record(d, fields, &value, 0, Some(arguments))?;
+        return Ok(value);
+    }
+    check(d, id, &value, 0)?;
+    Ok(value)
+}
 fn scalar(name: &str, v: &Value) -> bool {
     let number = v.as_number();
     macro_rules! integer {
@@ -68,6 +85,7 @@ fn record(
     fields: &BTreeMap<String, String>,
     v: &Value,
     depth: usize,
+    command_arguments: Option<&[crate::Argument]>,
 ) -> Result<()> {
     let object = v.as_object().ok_or_else(|| eyre!("expected record"))?;
     for (key, _) in object.iter() {
@@ -77,8 +95,10 @@ fn record(
         if let Some(value) = object.get(field) {
             check(d, ty, value, depth)?;
         } else {
+            let has_cli_default = command_arguments
+                .is_some_and(|args| args.iter().any(|arg| arg.name == *field && arg.has_default));
             ensure!(
-                matches!(d.things.get(ty), Some(Thing::Optional(_))),
+                matches!(d.things.get(ty), Some(Thing::Optional(_))) || has_cli_default,
                 "missing field {field}"
             );
         }
@@ -115,7 +135,7 @@ fn variant_payload(
             )?;
         }
     } else {
-        record(d, fields, payload, next)?;
+        record(d, fields, payload, next, None)?;
     }
     Ok(())
 }
@@ -210,7 +230,7 @@ fn check(d: &ModDescriptor, id: &str, v: &Value, depth: usize) -> Result<()> {
                 variant_payload(d, fields, &Value::from(payload), next)?;
             }
         }
-        Thing::Record(fields) => record(d, fields, v, next)?,
+        Thing::Record(fields) => record(d, fields, v, next, None)?,
         Thing::Enum(variants) if v.is_string() => ensure!(
             v.as_string()
                 .is_some_and(|s| variants.get(s.as_str()).is_some_and(BTreeMap::is_empty)),

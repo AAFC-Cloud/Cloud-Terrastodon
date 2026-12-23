@@ -274,3 +274,53 @@ fn page_labels_count_unicode_scalars_and_accept_family_icons() -> Result<()> {
     assert!(manifest.validate().is_err());
     Ok(())
 }
+
+#[test]
+fn call_request_validation_permits_omitted_defaulted_cli_arguments() -> Result<()> {
+    use cloud_terrastodon_ctmp::Command;
+    use cloud_terrastodon_ctmp::Contract;
+    use cloud_terrastodon_ctmp::CtmpCallRequest;
+    use cloud_terrastodon_ctmp::Output;
+    use cloud_terrastodon_ctmp::TypeGraph;
+    use cloud_terrastodon_registry::Effect;
+
+    #[derive(Facet)]
+    struct QueryArgs {
+        #[facet(figue::positional)]
+        query: String,
+        #[facet(figue::named, default)]
+        include_uncertain: bool,
+    }
+
+    let config = figue::builder::<QueryArgs>()?.build();
+    let mut types = TypeGraph::new("query");
+    let mut command = Command::new("query", &[]);
+    command.reflect::<QueryArgs>(&config.schema, &mut types)?;
+    let input = types.export(QueryArgs::SHAPE)?;
+    command.contract = Some(Contract {
+        input,
+        output: Output::Unit,
+        effects: vec![Effect::Read],
+    });
+    let descriptor = ModDescriptor {
+        id: "query".into(),
+        commands: vec![command],
+        things: types.finish(),
+    };
+    let omitted_default = CtmpCallRequest {
+        command_path: vec!["query".into()],
+        arguments_json: r#"{"query":"hello"}"#.into(),
+        pipeline_input_json: None,
+        streaming: false,
+    };
+    omitted_default.validate(&descriptor)?;
+
+    let missing_required = CtmpCallRequest {
+        command_path: vec!["query".into()],
+        arguments_json: r#"{}"#.into(),
+        pipeline_input_json: None,
+        streaming: false,
+    };
+    assert!(missing_required.validate(&descriptor).is_err());
+    Ok(())
+}

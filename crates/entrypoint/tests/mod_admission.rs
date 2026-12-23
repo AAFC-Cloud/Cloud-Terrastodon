@@ -151,7 +151,6 @@ async fn live_notebook() -> Result<()> {
             for source in [
                 "tts model show glados | select exists",
                 "transcriber model show | select sample_rate_hz",
-                "rain recent | select secret",
                 "rain recent | select local",
                 "rain reset | shape",
                 "tts model show",

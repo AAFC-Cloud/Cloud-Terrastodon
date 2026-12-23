@@ -117,15 +117,21 @@ impl ForeignInvocation {
             let mut ty = fields
                 .get(name)
                 .ok_or_else(|| eyre!("undeclared argument {name}"))?;
-            if let Some(Thing::Optional(inner)) = d.things.get(ty) {
+            while let Some(Thing::Optional(inner) | Thing::Pointer(inner)) = d.things.get(ty) {
                 ty = inner;
             }
             let list = matches!(d.things.get(ty), Some(Thing::List(_)));
             if let Some(Thing::List(inner)) = d.things.get(ty) {
                 ty = inner;
             }
+            while let Some(Thing::Pointer(inner)) = d.things.get(ty) {
+                ty = inner;
+            }
             let textual = match d.things.get(ty) {
-                Some(Thing::Scalar(name)) => matches!(name.as_str(), "String" | "str" | "char"),
+                Some(Thing::Scalar(name)) => matches!(
+                    name.as_str(),
+                    "String" | "str" | "char" | "PathBuf" | "Timestamp" | "Uuid" | "Url"
+                ),
                 Some(Thing::Enum(_)) => true,
                 _ => false,
             };

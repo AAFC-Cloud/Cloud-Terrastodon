@@ -11,8 +11,14 @@ pub struct CtmpCallRequest {
 }
 cloud_terrastodon_registry::register_thing!(CtmpCallRequest);
 
-use crate::{Command, ModDescriptor, Output, validate_ctmp_payload};
-use eyre::{Result, ensure, eyre};
+use crate::Command;
+use crate::ModDescriptor;
+use crate::Output;
+use crate::type_graph_validator;
+use crate::validate_ctmp_payload;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 impl CtmpCallRequest {
     pub fn validate<'a>(&self, d: &'a ModDescriptor) -> Result<&'a Command> {
         let mut commands = &d.commands;
@@ -35,7 +41,12 @@ impl CtmpCallRequest {
                 && self.streaming == matches!(contract.output, Output::Stream(_)),
             "invalid CTMP output mode"
         );
-        validate_ctmp_payload(d, &contract.input, &self.arguments_json)?;
+        type_graph_validator::validate_ctmp_arguments(
+            d,
+            &contract.input,
+            &node.arguments,
+            &self.arguments_json,
+        )?;
         if let Some(json) = &self.pipeline_input_json {
             ensure!(node.pipeline_text.is_some(), "unexpected pipeline input");
             validate_ctmp_payload(d, "core::String", json)?;
