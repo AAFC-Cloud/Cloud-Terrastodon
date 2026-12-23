@@ -197,10 +197,20 @@ impl RestRequest {
     }
 
     fn context(&self) -> String {
-        if self.artifact_retention == ArtifactRetention::Disabled {
-            "REST request with suppressed sensitive diagnostics".to_owned()
+        if self.artifact_retention.redacts_payloads() {
+            "REST request with redacted sensitive diagnostics".to_owned()
         } else {
             format!("rest {} {}", self.method, self.url)
+        }
+    }
+
+    fn redact_transport_error(&self, error: Report) -> Report {
+        if !self.artifact_retention.redacts_payloads() || error.is_cancellation() {
+            return error;
+        }
+        match error.downcast::<reqwest::Error>() {
+            Ok(reqwest_error) => Report::new(reqwest_error.without_url()),
+            Err(error) => error,
         }
     }
     fn validate(&self) -> Result<()> {
@@ -298,7 +308,7 @@ impl RestRequest {
     }
     fn inputs(&self) -> Result<BTreeMap<ArtifactFilePath, Vec<u8>>> {
         let mut inputs = BTreeMap::new();
-        if self.artifact_retention == ArtifactRetention::Disabled {
+        if !self.artifact_retention.retains_artifacts() {
             return Ok(inputs);
         }
         if let Some(body) = &self.body {
@@ -321,7 +331,7 @@ impl RestRequest {
         error: Option<&Report>,
     ) -> Result<BTreeMap<ArtifactFilePath, Vec<u8>>> {
         let mut files = BTreeMap::new();
-        if self.artifact_retention == ArtifactRetention::Disabled {
+        if !self.artifact_retention.retains_artifacts() {
             return Ok(files);
         }
         files.insert(
@@ -391,9 +401,7 @@ impl RestRequest {
                 // No HTTP exchange has started while another cache owner holds
                 // the root. Wait before introducing this request's deferral so
                 // cancellation can stop it; existing caller deferrals still apply.
-                if reuse == WorkReuse::ReusableRead
-                    || self.artifact_retention != ArtifactRetention::Disabled
-                {
+                if reuse == WorkReuse::ReusableRead || self.artifact_retention.retains_artifacts() {
                     executor.cache()?.acquire(executor.cancellation()).await?;
                 }
                 if self.complete_on_cancellation {
@@ -415,7 +423,10 @@ impl RestRequest {
         &self,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<SerializableRestResponse> {
-        SerializableRestResponse::from_response(self.execute_http(executor).await?).await
+        let response = self.execute_http(executor).await?;
+        SerializableRestResponse::from_response(response)
+            .await
+            .map_err(|error| self.redact_transport_error(error))
     }
     async fn execute_http(&self, executor: &CloudTerrastodonExecutor) -> Result<Response> {
         execute_rest_request(
@@ -429,6 +440,7 @@ impl RestRequest {
             executor,
         )
         .await
+        .map_err(|error| self.redact_transport_error(error))
     }
     fn decode_owned<T: Facet<'static>>(
         response: &SerializableRestResponse,
@@ -456,16 +468,25 @@ impl RestRequest {
     ) -> Result<(SerializableRestResponse, Result<T>)> {
         let span = Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let sensitive = self.artifact_retention == ArtifactRetention::Disabled;
+        let redacted = self.artifact_retention.redacts_payloads();
         tokio::task::spawn_blocking(move || {
             tracing::dispatcher::with_default(&dispatch, || {
                 span.in_scope(|| {
                     let decoded = decoder(&response).map_err(|mut error| {
-                        if sensitive {
+                        if redacted {
+                            if let Some(http_error) = error.downcast_ref::<RestHttpError>() {
+                                let mut sanitized = Report::new(RestHttpError {
+                                    status: http_error.status,
+                                    reason_phrase: http_error.reason_phrase.clone(),
+                                    headers: Default::default(),
+                                });
+                                sanitized.handler_mut().track_caller(caller);
+                                return sanitized;
+                            }
                             // Decoder errors may include response data. Do not
                             // retain their source across this redaction boundary.
                             return eyre::eyre!(
-                                "sensitive REST response could not be decoded as {}",
+                                "redacted REST response could not be decoded as {}",
                                 std::any::type_name::<T>()
                             );
                         }
@@ -552,13 +573,21 @@ impl RestRequest {
                     if reusable && let Some(stored) = &stored { entry.publish(stored, &scope).await?; }
                     Ok(WorkOutput::new(value, observed))
                 }
-                Err(error) => {
-                    let error = if self.artifact_retention == ArtifactRetention::Disabled && !error.is_cancellation() { eyre::eyre!("sensitive REST execution failed") } else { error };
-                    match stored {
-                        Ok(stored) => Err(error).wrap_err_with(|| format!("REST execution or decoding failed; called from {}; artifacts: {:?}", RelativeLocation::from(caller), stored.as_ref().map(|value| value.directory()))),
-                        Err(retention) => Err(error).wrap_err_with(|| format!("REST execution or decoding failed; called from {}; retaining its artifacts also failed: {retention:#}", RelativeLocation::from(caller))),
-                    }
-                }
+                Err(error) => match stored {
+                    Ok(stored) => Err(error).wrap_err_with(|| {
+                        format!(
+                            "REST execution or decoding failed; called from {}; artifacts: {:?}",
+                            RelativeLocation::from(caller),
+                            stored.as_ref().map(|value| value.directory())
+                        )
+                    }),
+                    Err(retention) => Err(error).wrap_err_with(|| {
+                        format!(
+                            "REST execution or decoding failed; called from {}; retaining its artifacts also failed: {retention:#}",
+                            RelativeLocation::from(caller)
+                        )
+                    }),
+                },
             }
         }).await
     }
@@ -787,7 +816,7 @@ impl RestRequest {
                     && self.cache_key.is_none(),
                 "bounded REST byte reads require an uncached, cancellable GET"
             );
-            self.artifact_retention(ArtifactRetention::Disabled)
+            self.artifact_retention(ArtifactRetention::Redacted)
                 .with_policy(
                     executor,
                     WorkReuse::ExecuteEveryTime,
@@ -795,14 +824,7 @@ impl RestRequest {
                         let selection = request.authentication;
                         child
                             .uncached_work(&selection, |attempt| async move {
-                                let response =
-                                    request.execute_http(&attempt).await.map_err(|error| {
-                                        if error.is_cancellation() {
-                                            error
-                                        } else {
-                                            eyre::eyre!("private REST exchange failed")
-                                        }
-                                    })?;
+                                let response = request.execute_http(&attempt).await?;
                                 let status = response.status();
                                 if !status.is_success() {
                                     return Err(RestHttpError {
@@ -831,11 +853,9 @@ impl RestRequest {
             "{TOO_LARGE}"
         );
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| eyre::eyre!("private REST response body could not be read"))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            Report::new(error.without_url()).wrap_err("reading REST response body")
+        })? {
             ensure!(chunk.len() <= limit - bytes.len(), "{TOO_LARGE}");
             bytes.extend_from_slice(&chunk);
         }
@@ -959,8 +979,11 @@ impl RestRequest {
         if error.is_cancellation() {
             return error;
         }
-        if self.artifact_retention == ArtifactRetention::Disabled {
-            return eyre::eyre!("sensitive REST caller policy rejected its result");
+        if self.artifact_retention.redacts_payloads() {
+            return eyre::eyre!("redacted REST caller policy rejected its result");
+        }
+        if !self.artifact_retention.retains_artifacts() {
+            return error;
         }
         let retained = async {
             let mut key = self.artifact_key(caller)?;

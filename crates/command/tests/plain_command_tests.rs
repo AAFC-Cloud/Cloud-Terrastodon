@@ -201,13 +201,24 @@ async fn plain_decoding_keeps_the_parent_trace_and_caller_policy_error() -> Resu
 async fn plain_sensitive_decode_failures_suppress_the_captured_payload() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(|scope| async move {
-            let error = CommandBuilder::new(CommandKind::Echo)
+            let redacted = CommandBuilder::new(CommandKind::Echo)
                 .args(["synthetic-sensitive-plain-output"])
+                .artifact_retention(ArtifactRetention::Redacted)
+                .run::<u64>(&scope)
+                .await
+                .unwrap_err();
+            assert!(!format!("{redacted:?}").contains("synthetic-sensitive-plain-output"));
+
+            let disabled = CommandBuilder::new(CommandKind::Echo)
+                .args(["synthetic-nonsecret-plain-output"])
                 .artifact_retention(ArtifactRetention::Disabled)
                 .run::<u64>(&scope)
                 .await
                 .unwrap_err();
-            assert!(!format!("{error:?}").contains("synthetic-sensitive-plain-output"));
+            assert!(
+                !format!("{disabled:#}").contains("sensitive command"),
+                "{disabled:#}"
+            );
             Ok(())
         })
         .await

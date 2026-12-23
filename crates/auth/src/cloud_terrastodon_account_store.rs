@@ -968,7 +968,7 @@ impl CloudTerrastodonAccountStore {
                 let session = GiteaCommandSession::new(login.clone(), &content)?;
                 let output = CommandBuilder::new(CommandKind::Gitea)
                     .cancellation_safe()
-                    .artifact_retention(ArtifactRetention::Disabled)
+                    .artifact_retention(ArtifactRetention::Redacted)
                     .env(
                         "XDG_CONFIG_HOME",
                         session

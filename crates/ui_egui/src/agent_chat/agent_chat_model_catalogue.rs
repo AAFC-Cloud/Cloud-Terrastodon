@@ -1,4 +1,5 @@
 use super::agent_chat_model_load::AgentChatModelLoad;
+use super::agent_chat_model_load_outcome::AgentChatModelLoadOutcome;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
@@ -24,7 +25,6 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tracing::debug;
 
-type ModelInventory = (Vec<OllamaModel>, OllamaRunningModelListResponse);
 type ModelContextByRunner = HashMap<(OllamaModelName, Option<String>), (Option<u64>, Option<u64>)>;
 
 /// Window-local installed models with at most one refresh in progress.
@@ -42,7 +42,7 @@ pub(super) struct AgentChatModelCatalogue {
     )>,
     pending: Option<(
         AgentChatModelLoad,
-        oneshot::Receiver<Result<ModelInventory>>,
+        oneshot::Receiver<AgentChatModelLoadOutcome>,
     )>,
     requested: bool,
     refresh_contexts: bool,
@@ -225,6 +225,25 @@ impl AgentChatModelCatalogue {
                         .await
                 }
                 .await;
+                let outcome = match outcome {
+                    Ok((models, running_models)) => {
+                        AgentChatModelLoadOutcome::Loaded(models, running_models)
+                    }
+                    Err(error)
+                        if action != AgentChatModelLoad::StartServer
+                            && ollama_connection_refused(&error) =>
+                    {
+                        AgentChatModelLoadOutcome::Offline
+                    }
+                    Err(error) => {
+                        // Capture inside the `background_work` span so the error
+                        // is correlated with this job's logs as well as the main Logs view.
+                        AgentChatModelLoadOutcome::Failed(capture_gui_failure(
+                            error,
+                            action.failure(),
+                        ))
+                    }
+                };
                 let _ = send.send(outcome);
                 ctx.request_repaint();
                 Ok(())
@@ -262,21 +281,31 @@ impl AgentChatModelCatalogue {
         let outcome = match pending.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Closed) => {
-                Err(eyre::eyre!("model inventory loading was interrupted"))
-            }
+            Err(TryRecvError::Closed) => AgentChatModelLoadOutcome::Failed(capture_gui_failure(
+                eyre::eyre!("model inventory loading was interrupted"),
+                action.failure(),
+            )),
         };
         let action = *action;
         self.pending = None;
         match outcome {
-            Ok((mut models, running_models)) => {
+            AgentChatModelLoadOutcome::Loaded(mut models, running_models) => {
                 models.sort_by(|left, right| left.name.cmp(&right.name));
                 self.models = models;
                 self.running_models = running_models;
                 self.error = None;
                 self.offline = false;
             }
-            Err(error) => self.record_failure(action, error),
+            AgentChatModelLoadOutcome::Offline => {
+                self.offline = true;
+                self.models.clear();
+                self.running_models = OllamaRunningModelListResponse::default();
+                self.error = None;
+            }
+            AgentChatModelLoadOutcome::Failed(report) => {
+                self.offline &= action == AgentChatModelLoad::StartServer;
+                self.error = Some((action, report));
+            }
         }
     }
 }

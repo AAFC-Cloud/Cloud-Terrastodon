@@ -406,7 +406,7 @@ async fn sensitive_commands_retain_no_raw_files_and_suppress_failed_output() -> 
                 scope,
             );
             let mut command = command(directory.path(), "synthetic-secret-output");
-            command.artifact_retention(ArtifactRetention::Disabled);
+            command.artifact_retention(ArtifactRetention::Redacted);
             let error = command
                 .run_with_artifacts::<u64>(&executor)
                 .await

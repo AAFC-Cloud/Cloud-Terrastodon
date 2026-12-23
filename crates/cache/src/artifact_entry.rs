@@ -106,7 +106,7 @@ impl ArtifactEntry {
         inputs: BTreeMap<ArtifactFilePath, Vec<u8>>,
         cancellation: &CancellationScope,
     ) -> Result<Option<ArtifactAttempt>> {
-        if self.retention == ArtifactRetention::Disabled {
+        if !self.retention.retains_artifacts() {
             return Ok(None);
         }
         self.cache.acquire(cancellation).await?;
@@ -148,7 +148,7 @@ impl ArtifactEntry {
     /// [`Self::for_work`] before loading to import its decoded value into that
     /// initializer. An unbound load is only a raw inspection snapshot.
     pub async fn load(&self, cancellation: &CancellationScope) -> Result<Option<LoadedArtifact>> {
-        if self.retention == ArtifactRetention::Disabled {
+        if !self.retention.retains_artifacts() {
             debug!("Disk cache bypassed: artifact retention is disabled");
             return Ok(None);
         }
@@ -273,7 +273,7 @@ impl ArtifactEntry {
         stored: &StoredArtifact,
         cancellation: &CancellationScope,
     ) -> Result<bool> {
-        if self.retention == ArtifactRetention::Disabled || self.validity.is_zero() {
+        if !self.retention.retains_artifacts() || self.validity.is_zero() {
             return Ok(false);
         }
         ensure!(

@@ -173,9 +173,7 @@ impl CommandBuilder {
                 // Waiting for another cache owner precedes this command's effects.
                 // Keep it cancellable before introducing our completion deferral;
                 // an already-protected caller still retains its existing policy.
-                if reuse == WorkReuse::ReusableRead
-                    || self.artifact_retention != ArtifactRetention::Disabled
-                {
+                if reuse == WorkReuse::ReusableRead || self.artifact_retention.retains_artifacts() {
                     executor.cache()?.acquire(executor.cancellation()).await?;
                 }
                 if self.cancellation_safe {
@@ -192,8 +190,12 @@ impl CommandBuilder {
             .await
     }
 
-    /// Suppress every raw input, output, and error artifact for sensitive commands.
-    /// Sensitive failures do not include captured stdout, stderr, or decoder text.
+    /// Control raw artifact persistence and sensitive payload redaction.
+    ///
+    /// [`ArtifactRetention::Disabled`] skips disk artifacts while keeping full
+    /// process and decoder diagnostics. [`ArtifactRetention::Redacted`] also
+    /// suppresses captured arguments, stdout, stderr, and decoder text from
+    /// failures.
     pub fn artifact_retention(&mut self, retention: ArtifactRetention) -> &mut Self {
         self.artifact_retention = retention;
         self
@@ -531,7 +533,7 @@ impl CommandBuilder {
     }
 
     async fn diagnostic_summary(&self) -> Result<String> {
-        if self.artifact_retention == ArtifactRetention::Disabled {
+        if self.artifact_retention.redacts_payloads() {
             Ok("sensitive command (arguments and output suppressed)".to_owned())
         } else {
             self.summarize().await
@@ -545,12 +547,12 @@ impl CommandBuilder {
     ) -> Result<(CommandOutput, Result<T>)> {
         let span = Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
-        let sensitive = self.artifact_retention == ArtifactRetention::Disabled;
+        let redacted = self.artifact_retention.redacts_payloads();
         spawn_blocking(move || {
             tracing::dispatcher::with_default(&dispatch, || {
                 let _entered = span.enter();
                 let decoded = if !output.success() {
-                    if sensitive {
+                    if redacted {
                         Err(eyre::eyre!(
                             "sensitive command failed with status {}",
                             output.status
@@ -560,7 +562,7 @@ impl CommandBuilder {
                     }
                 } else {
                     decoder(&output).map_err(|error| {
-                        if sensitive {
+                        if redacted {
                             // Decoder errors may include command output. Do not
                             // retain their source across this redaction boundary.
                             eyre::eyre!(
@@ -793,7 +795,7 @@ impl CommandBuilder {
     fn local_policy_failure(&self, error: Report, caller: &'static Location<'static>) -> Report {
         if error.is_cancellation() {
             error
-        } else if self.artifact_retention == ArtifactRetention::Disabled {
+        } else if self.artifact_retention.redacts_payloads() {
             eyre::eyre!(
                 "sensitive command output policy rejected its result; called from {}",
                 RelativeLocation::from(caller)
@@ -1056,8 +1058,11 @@ impl CommandBuilder {
         caller: &'static Location<'static>,
         error: Report,
     ) -> Report {
-        if self.artifact_retention == ArtifactRetention::Disabled {
+        if self.artifact_retention.redacts_payloads() {
             return eyre::eyre!("sensitive command output policy rejected its result");
+        }
+        if !self.artifact_retention.retains_artifacts() {
+            return error;
         }
         let retained = async {
             let summary = self.diagnostic_summary().await?;

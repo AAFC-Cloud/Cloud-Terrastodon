@@ -1436,7 +1436,7 @@ impl CloudTerrastodonExecutor {
         )?;
         Ok(self.await_account_work(selection, move |child| async move {
             let work = child.cancellable_scope(async move |child| {
-                if retention != ArtifactRetention::Disabled {
+                if retention.retains_artifacts() {
                     child.cache.acquire(child.cancellation()).await?;
                 }
                 execute(child, entry).await

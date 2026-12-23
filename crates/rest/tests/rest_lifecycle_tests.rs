@@ -980,6 +980,76 @@ async fn bounded_private_body_reads_enforce_limits_and_leave_no_artifacts() -> R
 }
 
 #[tokio::test]
+async fn disabled_artifact_retention_preserves_transport_http_and_decode_errors() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(|scope| async move {
+            let authentication = Arc::new(TestAuthenticationProvider::new(
+                "synthetic-test-session",
+                Authorization::bearer("synthetic-test-credential")?,
+            )?);
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                authentication.clone(),
+                scope,
+            );
+
+            let server = LocalServer::start(200, "not-a-u64", None).await?;
+            let decode_error = server
+                .request(Method::GET)?
+                .artifact_retention(ArtifactRetention::Disabled)
+                .receive::<u64>(&executor)
+                .await
+                .unwrap_err();
+            let decode_report = format!("{decode_error:#}");
+            assert!(
+                decode_report.contains("Deserializing REST response into u64"),
+                "{decode_report}"
+            );
+            assert!(!decode_report.contains("sensitive REST execution failed"));
+
+            let error_server = LocalServer::start(503, "unavailable", None).await?;
+            let http_error = error_server
+                .request(Method::GET)?
+                .artifact_retention(ArtifactRetention::Disabled)
+                .receive::<u64>(&executor)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                http_error.downcast_ref::<RestHttpError>().unwrap().status,
+                http::StatusCode::SERVICE_UNAVAILABLE
+            );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let closed_addr = listener.local_addr()?;
+            drop(listener);
+            let refused = RestRequest::from_method_and_url_for_service(
+                Method::GET,
+                format!("http://{closed_addr}/api/tags").parse()?,
+                RestService::Ollama,
+            )?
+            .artifact_retention(ArtifactRetention::Disabled)
+            .receive::<u64>(&executor)
+            .await
+            .unwrap_err();
+            assert!(
+                refused.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == std::io::ErrorKind::ConnectionRefused)
+                }),
+                "{refused:?}"
+            );
+            assert!(
+                std::fs::read_dir(executor.cache()?.root())?
+                    .next()
+                    .is_none()
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn sensitive_failures_and_credential_header_rejection_leave_no_artifacts() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(|scope| async move {
@@ -995,11 +1065,31 @@ async fn sensitive_failures_and_credential_header_rejection_leave_no_artifacts()
             );
             let error = server
                 .request(Method::GET)?
-                .artifact_retention(ArtifactRetention::Disabled)
+                .artifact_retention(ArtifactRetention::Redacted)
                 .receive::<u64>(&executor)
                 .await
                 .unwrap_err();
-            assert!(!format!("{error:?}").contains("synthetic-private-body"));
+            let report = format!("{error:?}");
+            assert!(!report.contains("synthetic-private-body"));
+            assert!(
+                report.contains("redacted REST response could not be decoded")
+                    && report.contains("u64"),
+                "{report}"
+            );
+
+            let error_server = LocalServer::start(403, "synthetic-private-forbidden", None).await?;
+            let http_error = error_server
+                .request(Method::GET)?
+                .artifact_retention(ArtifactRetention::Redacted)
+                .receive::<u64>(&executor)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                http_error.downcast_ref::<RestHttpError>().unwrap().status,
+                http::StatusCode::FORBIDDEN
+            );
+            assert!(!format!("{http_error:?}").contains("synthetic-private-forbidden"));
+
             assert!(
                 std::fs::read_dir(executor.cache()?.root())?
                     .next()
@@ -1015,7 +1105,7 @@ async fn sensitive_failures_and_credential_header_rejection_leave_no_artifacts()
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("executor"));
-            assert_eq!(authentication.authorizations.load(Ordering::SeqCst), 1);
+            assert_eq!(authentication.authorizations.load(Ordering::SeqCst), 2);
             assert_eq!(server.requests.load(Ordering::SeqCst), 1);
             assert!(
                 std::fs::read_dir(executor.cache()?.root())?

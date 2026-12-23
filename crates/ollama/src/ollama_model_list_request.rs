@@ -147,3 +147,47 @@ impl Operation for OllamaModelListRequest {
 cloud_terrastodon_registry::register_thing!(OllamaModelListRequest);
 cloud_terrastodon_registry::register_arbitrary!(OllamaModelListRequest);
 cloud_terrastodon_registry::register_operation!(OllamaModelListRequest);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ollama_connection_refused;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use teamy_cancellation::CancellationToken;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn resolve_local_model_preserves_connection_refused_without_retaining_artifacts()
+    -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        drop(listener);
+        let server: OllamaServerUrl = format!("http://{address}").parse()?;
+        let model: OllamaModelName = "demo:latest".parse()?;
+        CancellationToken::new()
+            .with_async_scope(|scope| async move {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let error = OllamaModelListRequest { server }
+                    .resolve_local_model(&model, &executor)
+                    .await
+                    .expect_err("unbound loopback port should fail with connection refused");
+                assert!(ollama_connection_refused(&error), "{error:?}");
+                assert!(
+                    !format!("{error:#}").contains("sensitive REST execution failed"),
+                    "{error:#}"
+                );
+                assert!(
+                    std::fs::read_dir(executor.cache()?.root())?
+                        .next()
+                        .is_none()
+                );
+                eyre::Ok(())
+            })
+            .await
+    }
+}
