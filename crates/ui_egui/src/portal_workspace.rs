@@ -9,6 +9,8 @@ use crate::portal_split_side::PortalSplitSide;
 use crate::portal_tab_drag::PortalTabDrag;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_window_id::PortalWindowId;
+use crate::portal_window_pane_geometry::PortalWindowPaneGeometry;
 use crate::scope_tags_browser::refresh_tagged_inventories;
 use crate::status_bar_presentation::StatusBarPresentation;
 use eframe::egui::Align;
@@ -31,20 +33,39 @@ use std::sync::Arc;
 use std::time::Instant;
 
 impl MyApp {
-    pub(crate) fn show_portal_workspace(&mut self, ui: &mut Ui, activity_now: Instant) {
+    pub(crate) fn show_portal_workspace(
+        &mut self,
+        ui: &mut Ui,
+        window_id: PortalWindowId,
+        activity_now: Instant,
+    ) {
         let bounds = ui.available_rect_before_wrap();
         ui.set_min_size(bounds.size());
-        self.show_workspace_node(ui, &self.tabs.layout().clone(), bounds, activity_now);
+        if let Some(window) = self.tabs.window_mut(window_id) {
+            window.pane_geometries.clear();
+        }
+        let layout = self.tabs.window_layout(window_id).clone();
+        self.show_workspace_node(ui, window_id, &layout, bounds, activity_now);
         let mut handles = Vec::new();
-        self.tabs.layout().split_handles(bounds, &mut handles);
+        self.tabs
+            .window_layout(window_id)
+            .split_handles(bounds, &mut handles);
         show_split_junctions(ui, &handles, |marker, bounds, center| {
             self.tabs.resize_split(marker, bounds, center);
         });
+        if let Some(drag) = &self.cross_window_drag
+            && let Some(target) = drag.hovered_target
+            && target.window == window_id
+            && let Some(pane_bounds) = drag.hovered_pane_bounds
+        {
+            paint_workspace_drop_preview(ui, pane_bounds, target.side, target.join);
+        }
     }
 
     fn show_workspace_node(
         &mut self,
         ui: &mut Ui,
+        window_id: PortalWindowId,
         layout: &PortalPaneLayout,
         bounds: Rect,
         activity_now: Instant,
@@ -53,7 +74,9 @@ impl MyApp {
             return;
         }
         match layout {
-            PortalPaneLayout::Pane(id) => self.show_workspace_pane(ui, *id, bounds, activity_now),
+            PortalPaneLayout::Pane(id) => {
+                self.show_workspace_pane(ui, window_id, *id, bounds, activity_now)
+            }
             PortalPaneLayout::Split {
                 marker,
                 divider,
@@ -88,8 +111,8 @@ impl MyApp {
                         Color32::from_gray(224)
                     },
                 );
-                self.show_workspace_node(ui, &children[0], first, activity_now);
-                self.show_workspace_node(ui, &children[1], second, activity_now);
+                self.show_workspace_node(ui, window_id, &children[0], first, activity_now);
+                self.show_workspace_node(ui, window_id, &children[1], second, activity_now);
             }
         }
     }
@@ -97,6 +120,7 @@ impl MyApp {
     fn show_workspace_pane(
         &mut self,
         ui: &mut Ui,
+        window_id: PortalWindowId,
         id: PortalPaneId,
         bounds: Rect,
         activity_now: Instant,
@@ -153,6 +177,13 @@ impl MyApp {
             self.show_status_bar(&mut pane, activity_now);
         }
         let content_bounds = pane.available_rect_before_wrap();
+        if let Some(window) = self.tabs.window_mut(window_id) {
+            window.pane_geometries.push(PortalWindowPaneGeometry {
+                pane: id,
+                bounds,
+                content: content_bounds,
+            });
+        }
         // A navigation item can change the active tab while laying out the rail.
         if content_bounds.is_positive()
             && self.tabs.active_id() == tab
@@ -299,7 +330,12 @@ fn navigation_drop(
     None
 }
 
-fn paint_workspace_drop_preview(ui: &Ui, bounds: Rect, side: PortalSplitSide, join: bool) {
+pub(crate) fn paint_workspace_drop_preview(
+    ui: &Ui,
+    bounds: Rect,
+    side: PortalSplitSide,
+    join: bool,
+) {
     let preview = if join {
         bounds
     } else {

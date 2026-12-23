@@ -83,6 +83,54 @@ impl MyApp {
         if self.tabs.is_split() && menu_item(ui, "Exit split view", None) {
             *action = Some(PortalTabAction::ExitSplit(id));
         }
+        let moving = self.tabs.dragged_tabs(id);
+        let source_window = self.tabs.tab_window(id);
+        ui.add_enabled_ui(self.tabs.can_tear_off(&moving), |ui| {
+            if menu_item(ui, "Move to new window", None) {
+                *action = Some(PortalTabAction::MoveToNewWindow(id));
+            }
+        });
+        if self.tabs.windows().len() > 1
+            && let Some(source) = source_window
+        {
+            let other_windows: Vec<_> = self
+                .tabs
+                .windows()
+                .iter()
+                .map(|window| window.id)
+                .filter(|&other| other != source)
+                .collect();
+            if !other_windows.is_empty() {
+                ui.menu_button("Move to window", |ui| {
+                    for &destination in &other_windows {
+                        if menu_item(ui, &destination.label(), None) {
+                            *action = Some(PortalTabAction::MoveToWindow(id, destination));
+                        }
+                    }
+                });
+                if !source.is_root() {
+                    if other_windows.len() == 1 {
+                        let destination = other_windows[0];
+                        if menu_item(
+                            ui,
+                            &format!("Merge window into {}", destination.label()),
+                            None,
+                        ) {
+                            *action = Some(PortalTabAction::MergeWindowInto(source, destination));
+                        }
+                    } else {
+                        ui.menu_button("Merge window into", |ui| {
+                            for &destination in &other_windows {
+                                if menu_item(ui, &destination.label(), None) {
+                                    *action =
+                                        Some(PortalTabAction::MergeWindowInto(source, destination));
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
         ui.separator();
         PortalNavigationPreferences::split_menu(ui);
         ui.separator();

@@ -17,6 +17,22 @@ pub(crate) enum PortalPaneLayout {
 }
 
 impl PortalPaneLayout {
+    pub fn contains_pane(&self, target: PortalPaneId) -> bool {
+        match self {
+            Self::Pane(id) => *id == target,
+            Self::Split { children, .. } => {
+                children.iter().any(|child| child.contains_pane(target))
+            }
+        }
+    }
+
+    pub fn first_pane(&self) -> PortalPaneId {
+        match self {
+            Self::Pane(id) => *id,
+            Self::Split { children, .. } => children[0].first_pane(),
+        }
+    }
+
     pub fn split_handles(&self, bounds: Rect, handles: &mut Vec<PortalSplitHandle>) {
         if let Self::Split {
             marker,

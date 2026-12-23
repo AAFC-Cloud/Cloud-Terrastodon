@@ -11,12 +11,15 @@ use crate::portal_tab_group::PortalTabGroup;
 use crate::portal_tab_group_id::PortalTabGroupId;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_window::PortalWindow;
+use crate::portal_window_id::PortalWindowId;
 use crate::sidebar_state::SidebarState;
 use cloud_terrastodon_azure::AzureStorageAccountId;
 use eframe::egui::Color32;
 use eframe::egui::Modifiers;
 use eframe::egui::Pos2;
 use eframe::egui::Rect;
+use eframe::egui::Vec2;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::mem;
@@ -25,11 +28,12 @@ use std::path::Path;
 
 const MAX_CLOSED_TABS: usize = 32;
 
-/// Owns the open tabs and selection. Closing the last tab opens a fresh Home preview.
+/// Owns the open tabs, OS windows, and selection. Closing the last tab opens a fresh Home preview.
 pub(crate) struct PortalTabs {
     tabs: Vec<PortalTab>,
     active: usize,
-    layout: PortalPaneLayout,
+    windows: Vec<PortalWindow>,
+    active_window: PortalWindowId,
     panes: HashMap<PortalPaneId, PortalPane>,
     pub navigation: PortalNavigationPreferences,
     selected: HashSet<PortalTabId>,
@@ -39,6 +43,7 @@ pub(crate) struct PortalTabs {
     next_tab_id: u64,
     next_pane_id: u64,
     next_group_id: u64,
+    next_window_id: u64,
 }
 
 impl Default for PortalTabs {
@@ -50,7 +55,8 @@ impl Default for PortalTabs {
                 true,
             )],
             active: 0,
-            layout: PortalPaneLayout::Pane(PortalPaneId::default()),
+            windows: vec![PortalWindow::root(PortalTabId(0))],
+            active_window: PortalWindowId::ROOT,
             panes: HashMap::from([(PortalPaneId::default(), PortalPane::new(PortalTabId(0)))]),
             navigation: PortalNavigationPreferences::default(),
             selected: HashSet::new(),
@@ -59,6 +65,7 @@ impl Default for PortalTabs {
             next_tab_id: 1,
             next_pane_id: 1,
             next_group_id: 0,
+            next_window_id: 1,
         }
     }
 }
@@ -115,12 +122,173 @@ impl PortalTabs {
         self.tab(id).is_some() || self.closed.iter().any(|(_, tab)| tab.id == id)
     }
 
-    pub fn layout(&self) -> &PortalPaneLayout {
-        &self.layout
+    pub fn window_layout(&self, window: PortalWindowId) -> &PortalPaneLayout {
+        self.window(window)
+            .map_or(&self.windows[0].layout, |entry| &entry.layout)
     }
 
     pub fn is_split(&self) -> bool {
-        matches!(self.layout, PortalPaneLayout::Split { .. })
+        self.window_is_split(self.active_window)
+    }
+
+    pub fn window_is_split(&self, window: PortalWindowId) -> bool {
+        self.window(window).is_some_and(PortalWindow::is_split)
+    }
+
+    pub fn active_window(&self) -> PortalWindowId {
+        self.active_window
+    }
+
+    pub fn windows(&self) -> &[PortalWindow] {
+        &self.windows
+    }
+
+    pub fn window(&self, id: PortalWindowId) -> Option<&PortalWindow> {
+        self.windows.iter().find(|window| window.id == id)
+    }
+
+    pub fn window_mut(&mut self, id: PortalWindowId) -> Option<&mut PortalWindow> {
+        self.windows.iter_mut().find(|window| window.id == id)
+    }
+
+    pub fn secondary_window_ids(&self) -> Vec<PortalWindowId> {
+        self.windows
+            .iter()
+            .filter(|window| !window.id.is_root())
+            .map(|window| window.id)
+            .collect()
+    }
+
+    pub fn pane_window(&self, pane: PortalPaneId) -> Option<PortalWindowId> {
+        self.windows
+            .iter()
+            .find(|window| window.layout.contains_pane(pane))
+            .map(|window| window.id)
+    }
+
+    pub fn tab_window(&self, tab: PortalTabId) -> Option<PortalWindowId> {
+        self.tab(tab).and_then(|tab| self.pane_window(tab.pane))
+    }
+
+    pub fn tabs_in_window(&self, window: PortalWindowId) -> Vec<PortalTabId> {
+        let Some(entry) = self.window(window) else {
+            return Vec::new();
+        };
+        self.tabs
+            .iter()
+            .filter(|tab| entry.layout.contains_pane(tab.pane))
+            .map(|tab| tab.id)
+            .collect()
+    }
+
+    pub fn set_active_window_for_render(&mut self, window: PortalWindowId) {
+        if let Some(active_tab) = self.window(window).map(|entry| entry.active) {
+            self.active_window = window;
+            if let Some(index) = self.index_of(active_tab) {
+                self.active = index;
+            }
+        }
+    }
+
+    pub fn window_navigation(&self, window: PortalWindowId) -> SidebarState {
+        self.window(window)
+            .map_or(SidebarState::icons_only(), |entry| entry.navigation)
+    }
+
+    pub fn set_window_navigation(&mut self, window: PortalWindowId, state: SidebarState) {
+        if let Some(entry) = self.window_mut(window) {
+            entry.navigation = state;
+        }
+    }
+
+    /// True when detaching `tabs` creates a meaningful separate OS window instead of
+    /// detaching the sole remaining tab of a window that already owns only that tab.
+    pub fn can_tear_off(&self, tabs: &[PortalTabId]) -> bool {
+        let valid: Vec<_> = tabs
+            .iter()
+            .copied()
+            .filter(|&id| self.index_of(id).is_some())
+            .collect();
+        if valid.is_empty() {
+            return false;
+        }
+        let Some(source_window) = self.tab_window(valid[0]) else {
+            return false;
+        };
+        let window_tabs = self.tabs_in_window(source_window);
+        // Never tear off the only tab(s) of a single-window session or an already-isolated secondary window.
+        window_tabs.len() > valid.len()
+            || (source_window.is_root() && self.windows.len() > 1 && !window_tabs.is_empty())
+    }
+
+    /// Move `tabs` into a newly created secondary OS window anchored at `initial_position`.
+    pub fn tear_off_tabs(
+        &mut self,
+        tabs: &[PortalTabId],
+        initial_position: Option<Pos2>,
+        initial_size: Vec2,
+    ) -> Option<PortalWindowId> {
+        if !self.can_tear_off(tabs) {
+            return None;
+        }
+        let first = tabs
+            .iter()
+            .copied()
+            .find(|&id| self.index_of(id).is_some())?;
+        let new_pane = PortalPaneId(self.next_pane_id);
+        self.next_pane_id += 1;
+        let new_window = PortalWindowId(self.next_window_id);
+        self.next_window_id += 1;
+        self.panes.insert(new_pane, PortalPane::new(first));
+        self.windows.push(PortalWindow::secondary(
+            new_window,
+            new_pane,
+            first,
+            initial_position,
+            initial_size,
+        ));
+        self.move_tabs_to_pane(tabs, new_pane);
+        self.active_window = new_window;
+        if let Some(index) = self.index_of(first) {
+            self.select_index(index);
+        }
+        Some(new_window)
+    }
+
+    /// Move `tabs` into the active pane of `target_window`.
+    pub fn move_tabs_to_window(&mut self, tabs: &[PortalTabId], target_window: PortalWindowId) {
+        let Some(destination) = self.window(target_window).and_then(|window| {
+            self.tab(window.active)
+                .map(|tab| tab.pane)
+                .filter(|&pane| window.layout.contains_pane(pane))
+                .or_else(|| Some(window.layout.first_pane()))
+        }) else {
+            return;
+        };
+        self.move_tabs_to_pane(tabs, destination);
+    }
+
+    /// Move every tab from `source` window into `target` window and retire `source`.
+    pub fn merge_window_into(&mut self, source: PortalWindowId, target: PortalWindowId) {
+        if source == target {
+            return;
+        }
+        let tabs = self.tabs_in_window(source);
+        if tabs.is_empty() {
+            return;
+        }
+        self.move_tabs_to_window(&tabs, target);
+    }
+
+    /// Close a secondary OS window and move all of its tabs to the recently-closed stack.
+    pub fn close_window(&mut self, window: PortalWindowId) -> Vec<PortalTabTarget> {
+        if window.is_root() {
+            return Vec::new();
+        }
+        let tabs = self.tabs_in_window(window);
+        let closed = self.close_tabs(&tabs);
+        self.repair_panes();
+        closed
     }
 
     pub fn active_pane(&self) -> PortalPaneId {
@@ -249,7 +417,11 @@ impl PortalTabs {
         side: PortalSplitSide,
     ) -> Option<PortalPaneId> {
         let new = PortalPaneId(self.next_pane_id);
-        if !self.layout.split(destination, new, side) {
+        let split_ok = self
+            .windows
+            .iter_mut()
+            .any(|window| window.layout.split(destination, new, side));
+        if !split_ok {
             return None;
         }
         self.next_pane_id += 1;
@@ -313,19 +485,32 @@ impl PortalTabs {
     }
 
     pub fn resize_split(&mut self, marker: PortalPaneId, bounds: Rect, pointer: Pos2) {
-        if let Some(split) = self.layout.divider_mut(marker) {
-            split.resize(bounds, pointer);
+        for window in &mut self.windows {
+            if let Some(split) = window.layout.divider_mut(marker) {
+                split.resize(bounds, pointer);
+                return;
+            }
         }
     }
 
     pub fn exit_split(&mut self, focus: PortalTabId) {
         if let Some(index) = self.index_of(focus) {
             let pane = self.tabs[index].pane;
+            let Some(window_id) = self.pane_window(pane) else {
+                return;
+            };
+            let Some(window_layout) = self.window(window_id).map(|w| w.layout.clone()) else {
+                return;
+            };
             for tab in &mut self.tabs {
-                tab.pane = pane;
+                if window_layout.contains_pane(tab.pane) {
+                    tab.pane = pane;
+                }
             }
             self.repair_panes();
-            self.select(index);
+            if let Some(index) = self.index_of(focus) {
+                self.select(index);
+            }
         }
     }
 
@@ -525,11 +710,22 @@ impl PortalTabs {
 
     fn select_index(&mut self, index: usize) {
         if let Some(tab) = self.tabs.get(index) {
-            if let Some(pane) = self.panes.get_mut(&tab.pane) {
-                pane.active = tab.id;
+            let tab_id = tab.id;
+            let tab_pane = tab.pane;
+            let tab_group = tab.group;
+            if let Some(pane) = self.panes.get_mut(&tab_pane) {
+                pane.active = tab_id;
+            }
+            if let Some(window) = self
+                .windows
+                .iter_mut()
+                .find(|window| window.layout.contains_pane(tab_pane))
+            {
+                window.active = tab_id;
+                self.active_window = window.id;
             }
             self.active = index;
-            if let Some(group) = tab.group.and_then(|id| self.group_mut(id)) {
+            if let Some(group) = tab_group.and_then(|id| self.group_mut(id)) {
                 group.collapsed = false;
             }
         }
@@ -954,12 +1150,77 @@ impl PortalTabs {
             }
             true
         });
-        let layout = mem::replace(
-            &mut self.layout,
-            PortalPaneLayout::Pane(PortalPaneId::default()),
-        );
-        if let Some(layout) = layout.retain(|id| self.panes.contains_key(&id)) {
-            self.layout = layout;
+
+        let mut kept_windows = Vec::with_capacity(self.windows.len());
+        for mut window in mem::take(&mut self.windows) {
+            let layout = mem::replace(
+                &mut window.layout,
+                PortalPaneLayout::Pane(PortalPaneId::default()),
+            );
+            if let Some(retained) = layout.retain(|id| self.panes.contains_key(&id)) {
+                window.layout = retained;
+                let active_valid = self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.id == window.active && window.layout.contains_pane(tab.pane));
+                if !active_valid {
+                    let first_pane = window.layout.first_pane();
+                    if let Some(active_id) = self.panes.get(&first_pane).map(|pane| pane.active) {
+                        window.active = active_id;
+                    }
+                }
+                kept_windows.push(window);
+            } else if window.id.is_root() {
+                // Root OS window always stays alive; seed a fresh Home preview tab if emptied.
+                let pane_id = if self.panes.contains_key(&PortalPaneId::default()) {
+                    let next = PortalPaneId(self.next_pane_id);
+                    self.next_pane_id += 1;
+                    next
+                } else {
+                    PortalPaneId::default()
+                };
+                let mut home = PortalTab::new(
+                    self.next_tab_id(),
+                    PortalTabTarget::Page(PortalPage::Home),
+                    true,
+                );
+                home.pane = pane_id;
+                let home_id = home.id;
+                self.panes.insert(pane_id, PortalPane::new(home_id));
+                self.tabs.push(home);
+                window.layout = PortalPaneLayout::Pane(pane_id);
+                window.active = home_id;
+                kept_windows.push(window);
+            }
+        }
+        if kept_windows.is_empty() {
+            let pane_id = PortalPaneId::default();
+            let mut home = PortalTab::new(
+                self.next_tab_id(),
+                PortalTabTarget::Page(PortalPage::Home),
+                true,
+            );
+            home.pane = pane_id;
+            let home_id = home.id;
+            self.panes.insert(pane_id, PortalPane::new(home_id));
+            self.tabs.push(home);
+            kept_windows.push(PortalWindow::root(home_id));
+        }
+        self.windows = kept_windows;
+        if self.window(self.active_window).is_none() {
+            self.active_window = self.windows[0].id;
+        }
+        if let Some(active_tab) = self.tabs.get(self.active) {
+            if let Some(win_id) = self.pane_window(active_tab.pane) {
+                self.active_window = win_id;
+            }
+        } else if let Some(index) = self
+            .window(self.active_window)
+            .and_then(|window| self.index_of(window.active))
+        {
+            self.active = index;
+        } else {
+            self.active = 0;
         }
     }
 }
@@ -993,6 +1254,72 @@ mod tests {
         assert_eq!(tabs.adjacent_tab(false), Some(home));
         assert_eq!(tabs.adjacent_tab(true), Some(resources));
         assert_eq!(tabs.pane_active(right), Some(logs));
+    }
+
+    #[test]
+    fn tear_off_move_merge_and_close_secondary_windows_maintain_invariants() {
+        let mut tabs = PortalTabs::default();
+        let home = tabs.active_id();
+        // Cannot tear off the sole tab of the only window.
+        assert!(!tabs.can_tear_off(&[home]));
+        assert!(
+            tabs.tear_off_tabs(&[home], None, PortalWindow::DEFAULT_SECONDARY_SIZE)
+                .is_none()
+        );
+
+        let logs = tabs.open_background(PortalTabTarget::Page(PortalPage::Logs));
+        let about = tabs.open_background(PortalTabTarget::Page(PortalPage::About));
+        assert!(tabs.can_tear_off(&[logs]));
+
+        let win2 = tabs
+            .tear_off_tabs(
+                &[logs],
+                Some(Pos2::new(200.0, 120.0)),
+                PortalWindow::DEFAULT_SECONDARY_SIZE,
+            )
+            .expect("should spawn secondary window");
+        assert_eq!(tabs.windows().len(), 2);
+        assert_eq!(tabs.tab_window(logs), Some(win2));
+        assert_eq!(tabs.tab_window(home), Some(PortalWindowId::ROOT));
+        assert_eq!(
+            tabs.window(win2).and_then(|w| w.initial_position),
+            Some(Pos2::new(200.0, 120.0))
+        );
+        // Sole tab of a secondary window cannot be torn off again.
+        assert!(!tabs.can_tear_off(&[logs]));
+
+        // Move a second tab into win2 and split inside win2 without affecting ROOT.
+        tabs.move_tabs_to_window(&[about], win2);
+        assert_eq!(tabs.tab_window(about), Some(win2));
+        let win2_pane = tabs.tab(logs).unwrap().pane;
+        tabs.split_tabs(&[about], win2_pane, PortalSplitSide::Right);
+        assert!(tabs.window_is_split(win2));
+        assert!(!tabs.window_is_split(PortalWindowId::ROOT));
+
+        // Exiting split in win2 only collapses win2 and never moves ROOT tabs.
+        tabs.exit_split(logs);
+        assert!(!tabs.window_is_split(win2));
+        assert_eq!(tabs.tab_window(home), Some(PortalWindowId::ROOT));
+        assert_eq!(tabs.tab_window(logs), Some(win2));
+        assert_eq!(tabs.tab_window(about), Some(win2));
+
+        // Merge win2 back into ROOT -> win2 disappears cleanly.
+        tabs.merge_window_into(win2, PortalWindowId::ROOT);
+        assert_eq!(tabs.windows().len(), 1);
+        assert_eq!(tabs.tab_window(logs), Some(PortalWindowId::ROOT));
+        assert_eq!(tabs.tab_window(about), Some(PortalWindowId::ROOT));
+
+        // Tear off again and close secondary window -> tabs go to closed stack for reopen.
+        let win3 = tabs
+            .tear_off_tabs(&[logs], None, PortalWindow::DEFAULT_SECONDARY_SIZE)
+            .expect("should spawn third window");
+        assert_eq!(tabs.windows().len(), 2);
+        let closed = tabs.close_window(win3);
+        assert_eq!(closed, vec![PortalTabTarget::Page(PortalPage::Logs)]);
+        assert_eq!(tabs.windows().len(), 1);
+        assert!(tabs.can_reopen_closed());
+        assert!(tabs.reopen_closed());
+        assert_eq!(tabs.active(), &PortalTabTarget::Page(PortalPage::Logs));
     }
 
     #[test]

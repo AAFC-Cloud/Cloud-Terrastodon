@@ -66,7 +66,12 @@ impl MyApp {
         if self.tabs.navigation.main_per_pane {
             self.tabs.pane_main_navigation(pane)
         } else {
-            self.navigation
+            let window = self.tabs.active_window();
+            if window.is_root() {
+                self.navigation
+            } else {
+                self.tabs.window_navigation(window)
+            }
         }
     }
 
@@ -74,7 +79,12 @@ impl MyApp {
         if self.tabs.navigation.main_per_pane {
             self.tabs.set_pane_main_navigation(pane, state);
         } else {
-            self.navigation = state;
+            let window = self.tabs.active_window();
+            if window.is_root() {
+                self.navigation = state;
+            } else {
+                self.tabs.set_window_navigation(window, state);
+            }
         }
     }
 

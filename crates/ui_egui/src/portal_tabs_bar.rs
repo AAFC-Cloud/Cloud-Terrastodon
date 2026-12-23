@@ -338,6 +338,15 @@ impl MyApp {
                             if dragging.len() > 1 {
                                 ui.label(format!("{} tabs", dragging.len()));
                             }
+                            if let Some(cross) = &self.cross_window_drag {
+                                if let Some(target) = cross.hovered_target {
+                                    ui.weak(format!("→ {}", target.window.label()));
+                                } else if cross.outside_all_windows
+                                    && self.tabs.can_tear_off(&dragging)
+                                {
+                                    ui.weak("→ New window");
+                                }
+                            }
                         });
                     });
                 });

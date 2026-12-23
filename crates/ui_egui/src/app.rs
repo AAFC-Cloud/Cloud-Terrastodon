@@ -8,6 +8,7 @@ use crate::azure_account_profiles::AzureAccountProfiles;
 use crate::azure_devops_organization_picker::AzureDevOpsOrganizationPicker;
 use crate::azure_tenant_manager::AzureTenantManager;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::cross_window_tab_drag::CrossWindowTabDrag;
 #[cfg(windows)]
 use crate::file_drag_and_drop::track_file_drop_position;
 use crate::gui_work_cache::GuiWorkCache;
@@ -117,6 +118,7 @@ pub struct MyApp {
     pub(crate) active_work_snapshot: Vec<ActiveAppWork>,
     pub(crate) pending_log_jumps: HashMap<PortalTabId, usize>,
     pub(crate) tabs: PortalTabs,
+    pub(crate) cross_window_drag: Option<CrossWindowTabDrag>,
     pub(crate) portal_addresses: HashMap<PortalTabId, PortalAddress>,
     pub(crate) work_item_leave: Option<PortalWorkItemLeave>,
     pub(crate) portal_history: PortalHistory,
@@ -229,6 +231,7 @@ impl MyApp {
             active_work_snapshot: Vec::new(),
             pending_log_jumps: HashMap::new(),
             tabs,
+            cross_window_drag: None,
             portal_addresses: HashMap::new(),
             work_item_leave: None,
             portal_history: PortalHistory::default(),

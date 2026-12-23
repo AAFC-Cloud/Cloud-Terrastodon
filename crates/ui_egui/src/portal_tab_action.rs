@@ -6,6 +6,8 @@ use crate::portal_tab_drag::PortalTabDrag;
 use crate::portal_tab_group_id::PortalTabGroupId;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_window::PortalWindow;
+use crate::portal_window_id::PortalWindowId;
 use eframe::egui::Color32;
 use eframe::egui::Modifiers;
 use eframe::egui::Rect;
@@ -21,6 +23,9 @@ pub(crate) enum PortalTabAction {
     KeepOpen(PortalTabId),
     ExitSplit(PortalTabId),
     Split(PortalTabId, PortalSplitSide),
+    MoveToNewWindow(PortalTabId),
+    MoveToWindow(PortalTabId, PortalWindowId),
+    MergeWindowInto(PortalWindowId, PortalWindowId),
     Refresh(PortalTabId),
     Duplicate(PortalTabId),
     Close(PortalTabId),
@@ -99,6 +104,39 @@ impl MyApp {
                 if let Some(pane) = self.tabs.tab(tab).map(|tab| tab.pane) {
                     self.tabs.split_tabs(&[tab], pane, side);
                 }
+            }
+            PortalTabAction::MoveToNewWindow(tab) => {
+                let moving = self.tabs.dragged_tabs(tab);
+                let size = self
+                    .tabs
+                    .tab_window(tab)
+                    .and_then(|win| self.tabs.window(win))
+                    .and_then(|win| win.inner_rect.map(|rect| rect.size()))
+                    .unwrap_or(PortalWindow::DEFAULT_SECONDARY_SIZE);
+                let position = self
+                    .tabs
+                    .tab_window(tab)
+                    .and_then(|win| self.tabs.window(win))
+                    .and_then(|win| {
+                        win.outer_rect
+                            .map(|rect| rect.min + eframe::egui::Vec2::splat(32.0))
+                    });
+                let _ = self.tabs.tear_off_tabs(&moving, position, size);
+            }
+            PortalTabAction::MoveToWindow(tab, destination) => {
+                let moving = self.tabs.dragged_tabs(tab);
+                self.tabs.move_tabs_to_window(&moving, destination);
+                ui.ctx().send_viewport_cmd_to(
+                    destination.viewport_id(),
+                    eframe::egui::ViewportCommand::Focus,
+                );
+            }
+            PortalTabAction::MergeWindowInto(source, destination) => {
+                self.tabs.merge_window_into(source, destination);
+                ui.ctx().send_viewport_cmd_to(
+                    destination.viewport_id(),
+                    eframe::egui::ViewportCommand::Focus,
+                );
             }
             PortalTabAction::Refresh(tab) => {
                 let target = self
