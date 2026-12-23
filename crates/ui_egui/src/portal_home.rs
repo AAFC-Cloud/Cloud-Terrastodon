@@ -4,9 +4,9 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
+use crate::ui_theme_colors::UiThemeColors;
 use crate::windows::resources_window::resources_ui;
 use eframe::egui::Align;
-use eframe::egui::Color32;
 use eframe::egui::FontId;
 use eframe::egui::Image;
 use eframe::egui::Layout;
@@ -93,7 +93,7 @@ fn service_tile(ui: &mut Ui, page: PortalPage, size: Vec2) -> Response {
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), page.title()));
     if response.hovered() || response.has_focus() {
         ui.painter()
-            .rect_filled(rect, 2.0, Color32::from_rgb(243, 248, 252));
+            .rect_filled(rect, 2.0, UiThemeColors::subtle_hover_fill(ui.visuals()));
     }
     Image::new(page_icon(page)).paint_at(
         ui,
@@ -102,16 +102,17 @@ fn service_tile(ui: &mut Ui, page: PortalPage, size: Vec2) -> Response {
             Vec2::splat(34.0),
         ),
     );
+    let link_color = UiThemeColors::link_text_color(ui.visuals());
     let title = ui.painter().layout(
         page.title().to_owned(),
         FontId::proportional(13.0),
-        Color32::from_rgb(0, 95, 184),
+        link_color,
         (size.x - 8.0).max(1.0),
     );
     ui.painter().galley(
         Pos2::new(rect.center().x - title.size().x / 2.0, rect.top() + 52.0),
         title,
-        Color32::from_rgb(0, 95, 184),
+        link_color,
     );
     response.tooltip_above(format!("Browse {}", page.title().to_lowercase()))
 }

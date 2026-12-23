@@ -1,7 +1,7 @@
 use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::response_tooltip::ResponseTooltip;
+use crate::ui_theme_colors::UiThemeColors;
 use eframe::egui::Button;
-use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
 use eframe::egui::Frame;
 use eframe::egui::Painter;
@@ -102,7 +102,7 @@ pub(crate) fn sidebar_vertical_expand_button(
     let fill = if response.hovered() || response.is_pointer_button_down_on() {
         Some(visuals.weak_bg_fill)
     } else if tinted {
-        Some(Color32::from_rgb(242, 246, 249))
+        Some(UiThemeColors::subtle_hover_fill(ui.visuals()))
     } else {
         None
     };

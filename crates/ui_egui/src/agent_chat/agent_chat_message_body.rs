@@ -28,7 +28,11 @@ pub(super) fn plain_message_text(text: &str) -> String {
 
 pub(super) fn show_terminal_text(ui: &mut Ui, text: &str) {
     if !text.contains('\x1b') {
-        ui.add(Label::new(escape_display(text)).selectable(true).wrap());
+        ui.add(
+            Label::new(RichText::new(escape_display(text)).monospace())
+                .selectable(true)
+                .wrap(),
+        );
         return;
     }
     Frame::new()

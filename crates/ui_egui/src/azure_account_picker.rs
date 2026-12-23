@@ -8,6 +8,7 @@ use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
 use crate::response_tooltip::ResponseTooltip;
+use crate::ui_theme_colors::UiThemeColors;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
@@ -312,8 +313,11 @@ impl AzureAccountPicker {
                     .find_map(|(_, selection)| profiles.get(selection))
             });
         Frame::new()
-            .fill(Color32::from_rgb(246, 249, 252))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(218, 228, 238)))
+            .fill(UiThemeColors::subtle_card_fill(ui.visuals()))
+            .stroke(Stroke::new(
+                1.0,
+                UiThemeColors::subtle_border_color(ui.visuals()),
+            ))
             .corner_radius(8_u8)
             .inner_margin(10.0)
             .show(ui, |ui| {

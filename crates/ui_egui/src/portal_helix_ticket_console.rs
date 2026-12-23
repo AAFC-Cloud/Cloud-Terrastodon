@@ -4,10 +4,10 @@ use crate::portal_helix_ticket_row::PortalHelixTicketRow;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::ui_theme_colors::UiThemeColors;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicket;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
-use eframe::egui::Color32;
 use eframe::egui::ComboBox;
 use eframe::egui::Frame;
 use eframe::egui::Grid;
@@ -31,7 +31,7 @@ pub(crate) fn show_ticket_console_criteria(
     ui.horizontal_wrapped(|ui| {
         for criterion in ["All open", "My support groups"] {
             Frame::new()
-                .fill(Color32::from_rgb(225, 239, 248))
+                .fill(UiThemeColors::chip_fills(ui.visuals()).0)
                 .corner_radius(10)
                 .inner_margin(Margin::symmetric(10, 4))
                 .show(ui, |ui| {

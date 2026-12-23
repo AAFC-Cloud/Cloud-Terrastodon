@@ -8,11 +8,11 @@ use crate::portal_azure_devops_work_items::show_azure_devops_work_items;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::resource_detail_header::resource_detail_header;
 use crate::scope_navigation::navigation_tile;
+use crate::ui_theme_colors::UiThemeColors;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::CentralPanel;
-use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
 use eframe::egui::ScrollArea;
@@ -50,7 +50,7 @@ pub(crate) fn show_azure_devops_project(
         ui,
         "project navigation",
         174.0,
-        Frame::new().fill(Color32::WHITE),
+        Frame::new().fill(UiThemeColors::central_panel_fill(ui.visuals())),
         |ui, expanded| {
             ScrollArea::vertical()
                 .show(ui, |ui| {

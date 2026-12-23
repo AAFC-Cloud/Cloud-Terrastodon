@@ -1,5 +1,5 @@
+use crate::ui_theme_colors::UiThemeColors;
 use eframe::egui::Button;
-use eframe::egui::Color32;
 use eframe::egui::CornerRadius;
 use eframe::egui::PopupCloseBehavior;
 use eframe::egui::Stroke;
@@ -19,21 +19,14 @@ pub(crate) fn portal_filter_chip(
     let menu_style = Arc::clone(ui.style());
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = Vec2::new(12.0, 5.0);
+        let ink = UiThemeColors::primary_ink(ui.visuals());
+        let (inactive_fill, hovered_fill, active_fill) = UiThemeColors::chip_fills(ui.visuals());
         let visuals = ui.visuals_mut();
-        visuals.override_text_color = Some(Color32::from_rgb(41, 40, 39));
+        visuals.override_text_color = Some(ink);
         for (style, fill) in [
-            (
-                &mut visuals.widgets.inactive,
-                Color32::from_rgb(225, 239, 248),
-            ),
-            (
-                &mut visuals.widgets.hovered,
-                Color32::from_rgb(205, 228, 245),
-            ),
-            (
-                &mut visuals.widgets.active,
-                Color32::from_rgb(190, 219, 239),
-            ),
+            (&mut visuals.widgets.inactive, inactive_fill),
+            (&mut visuals.widgets.hovered, hovered_fill),
+            (&mut visuals.widgets.active, active_fill),
         ] {
             style.bg_fill = fill;
             style.weak_bg_fill = fill;

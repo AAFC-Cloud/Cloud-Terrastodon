@@ -35,8 +35,15 @@ const REQUIRED_IPA_PROBES: [char; 12] = [
     '\u{0361}', // combining double inverted breve (affricate tie bar t͡ʃ)
 ];
 
+/// Probe characters required for a host fallback font to qualify for Unicode
+/// box-drawing coverage (used by CLI diagnostics such as `figue`/`ariadne`).
+const REQUIRED_BOX_DRAWING_PROBES: [char; 17] = [
+    '╭', '╮', '╯', '╰', '─', '│', '├', '┤', '┬', '┴', '┼', '═', '║', '╔', '╗', '╚', '╝',
+];
+
 static HOST_PROPORTIONAL_IPA_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
 static HOST_MONOSPACE_IPA_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
+static HOST_BOX_DRAWING_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
 
 /// Build the portal [`FontDefinitions`] with bundled Allo Variable, verified host
 /// IPA fallbacks, and egui's default emoji/icon fallbacks.
@@ -99,6 +106,25 @@ pub fn build_font_definitions() -> FontDefinitions {
         family.insert(insert_index, name.clone());
     }
 
+    // Ensure both Proportional and Monospace chains can render Unicode box-drawing
+    // glyphs (such as `╭─│╰┬` from CLI diagnostics) without tofu boxes.
+    if let Some((name, data)) = host_box_drawing_font() {
+        definitions
+            .font_data
+            .entry(name.clone())
+            .or_insert_with(|| Arc::clone(data));
+        for family_key in [FontFamily::Proportional, FontFamily::Monospace] {
+            let family = definitions.families.entry(family_key).or_default();
+            if !family.iter().any(|existing| existing == name) {
+                let emoji_index = family
+                    .iter()
+                    .position(|existing| existing.contains("Emoji") || existing.contains("emoji"))
+                    .unwrap_or(family.len());
+                family.insert(emoji_index, name.clone());
+            }
+        }
+    }
+
     definitions
 }
 
@@ -119,17 +145,35 @@ pub fn install(context: &Context) {
 
 fn host_proportional_ipa_font() -> Option<&'static (String, Arc<FontData>)> {
     HOST_PROPORTIONAL_IPA_FONT
-        .get_or_init(|| load_verified_host_font(&proportional_ipa_candidates()))
+        .get_or_init(|| {
+            load_verified_host_font(&proportional_ipa_candidates(), &REQUIRED_IPA_PROBES)
+        })
         .as_ref()
 }
 
 fn host_monospace_ipa_font() -> Option<&'static (String, Arc<FontData>)> {
     HOST_MONOSPACE_IPA_FONT
-        .get_or_init(|| load_verified_host_font(&monospace_ipa_candidates()))
+        .get_or_init(|| load_verified_host_font(&monospace_ipa_candidates(), &REQUIRED_IPA_PROBES))
         .as_ref()
 }
 
-fn load_verified_host_font(candidates: &[(String, PathBuf)]) -> Option<(String, Arc<FontData>)> {
+fn host_box_drawing_font() -> Option<&'static (String, Arc<FontData>)> {
+    HOST_BOX_DRAWING_FONT
+        .get_or_init(|| {
+            if let Some((name, data)) = host_monospace_ipa_font()
+                && font_covers_probes(data, &REQUIRED_BOX_DRAWING_PROBES)
+            {
+                return Some((name.clone(), Arc::clone(data)));
+            }
+            load_verified_host_font(&box_drawing_candidates(), &REQUIRED_BOX_DRAWING_PROBES)
+        })
+        .as_ref()
+}
+
+fn load_verified_host_font(
+    candidates: &[(String, PathBuf)],
+    probes: &[char],
+) -> Option<(String, Arc<FontData>)> {
     for (name, path) in candidates {
         let Ok(bytes) = fs::read(path) else {
             continue;
@@ -138,16 +182,16 @@ fn load_verified_host_font(candidates: &[(String, PathBuf)]) -> Option<(String, 
             continue;
         }
         let font_data = Arc::new(FontData::from_owned(bytes));
-        if font_covers_probes(&font_data, &REQUIRED_IPA_PROBES) {
+        if font_covers_probes(&font_data, probes) {
             debug!(
                 font = %name,
                 path = %path.display(),
-                "Registered host IPA fallback font"
+                "Registered verified host fallback font"
             );
             return Some((name.clone(), font_data));
         }
     }
-    debug!("No host IPA fallback font candidate found; using bundled fonts only");
+    debug!("No matching host fallback font candidate found; using bundled fonts only");
     None
 }
 
@@ -213,6 +257,22 @@ fn monospace_ipa_candidates() -> Vec<(String, PathBuf)> {
     .collect()
 }
 
+#[cfg(windows)]
+fn box_drawing_candidates() -> Vec<(String, PathBuf)> {
+    let dir = windows_fonts_dir();
+    [
+        ("cascadia-mono", "CascadiaMono.ttf"),
+        ("cascadia-code", "CascadiaCode.ttf"),
+        ("consolas", "consola.ttf"),
+        ("segoe-ui-symbol", "seguisym.ttf"),
+        ("lucida-console", "lucon.ttf"),
+        ("courier-new", "cour.ttf"),
+    ]
+    .into_iter()
+    .map(|(name, file)| (name.to_owned(), dir.join(file)))
+    .collect()
+}
+
 #[cfg(not(windows))]
 fn proportional_ipa_candidates() -> Vec<(String, PathBuf)> {
     [
@@ -253,6 +313,11 @@ fn monospace_ipa_candidates() -> Vec<(String, PathBuf)> {
     .into_iter()
     .map(|(name, path)| (name.to_owned(), PathBuf::from(path)))
     .collect()
+}
+
+#[cfg(not(windows))]
+fn box_drawing_candidates() -> Vec<(String, PathBuf)> {
+    monospace_ipa_candidates()
 }
 
 #[cfg(test)]
@@ -402,6 +467,30 @@ mod tests {
                                     glyph.chr as u32
                                 );
                             }
+                        }
+                    }
+                }
+
+                // Verify Unicode box-drawing glyphs (used by figue/ariadne diagnostics)
+                // shape to real glyphs rather than missing-glyph boxes in both families.
+                let box_sample = "╭╮╯╰─│├┤┬┴┼═║╔╗╚╝";
+                let box_galley = ui.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(box_sample.to_owned(), font_id.clone(), Color32::WHITE)
+                });
+                for placed_row in &box_galley.rows {
+                    for glyph in &placed_row.row.glyphs {
+                        assert_ne!(
+                            glyph.chr, '\u{FFFD}',
+                            "box-drawing sample produced replacement char"
+                        );
+                        if cfg!(windows) {
+                            assert_ne!(
+                                (glyph.uv_rect.min, glyph.uv_rect.max),
+                                replacement_uv,
+                                "box-drawing glyph {:?} (U+{:04X}) rendered missing-glyph box in {family:?}",
+                                glyph.chr,
+                                glyph.chr as u32
+                            );
                         }
                     }
                 }

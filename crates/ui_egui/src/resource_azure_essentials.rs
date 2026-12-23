@@ -6,11 +6,11 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::resource_inventory_row::ResourceInventoryRow;
 use crate::resource_snapshot::ResourceSnapshot;
 use crate::response_tooltip::ResponseTooltip;
+use crate::ui_theme_colors::UiThemeColors;
 use cloud_terrastodon_azure::Scope;
 use eframe::egui::Align2;
 use eframe::egui::Atom;
 use eframe::egui::AtomLayout;
-use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Grid;
 use eframe::egui::Margin;
@@ -169,6 +169,7 @@ fn show_tags(ui: &mut Ui, tags: &HashMap<String, String>) {
     tags.sort_unstable_by_key(|(key, _)| *key);
     ui.label("Tags");
     let segment_width = (ui.available_width() * 0.5).clamp(12.0, 252.0);
+    let (key_fill, value_fill) = UiThemeColors::tag_segment_fills(ui.visuals());
     ui.horizontal_wrapped(|ui| {
         for (key, value) in tags {
             let segment = |text: &str, color| {
@@ -184,18 +185,15 @@ fn show_tags(ui: &mut Ui, tags: &HashMap<String, String>) {
                         .wrap_mode(TextWrapMode::Truncate),
                 )
             };
-            AtomLayout::new((
-                segment(key, Color32::from_rgb(225, 239, 248)),
-                segment(value, Color32::from_rgb(242, 246, 249)),
-            ))
-            .gap(0.0)
-            .allocate(ui)
-            .paint(ui)
-            .response
-            .tooltip_ui_above(|ui| {
-                ui.label(key);
-                ui.label(value);
-            });
+            AtomLayout::new((segment(key, key_fill), segment(value, value_fill)))
+                .gap(0.0)
+                .allocate(ui)
+                .paint(ui)
+                .response
+                .tooltip_ui_above(|ui| {
+                    ui.label(key);
+                    ui.label(value);
+                });
         }
     });
     ui.end_row();

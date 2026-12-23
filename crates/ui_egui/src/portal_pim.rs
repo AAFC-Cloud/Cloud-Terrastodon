@@ -12,10 +12,10 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::scope_navigation::navigation_tile;
+use crate::ui_theme_colors::UiThemeColors;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::CentralPanel;
-use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Image;
@@ -46,7 +46,7 @@ pub(crate) fn show_portal_pim(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
         ui,
         "PIM navigation",
         186.0,
-        Frame::new().fill(Color32::WHITE),
+        Frame::new().fill(UiThemeColors::central_panel_fill(ui.visuals())),
         |ui, expanded| {
             [
                 (PortalPage::Pim, "Quick start"),

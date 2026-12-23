@@ -21,13 +21,13 @@ use crate::scope_tags_ui::scope_tags_ui;
 use crate::storage_explorer_ui::storage_explorer_ui;
 use crate::storage_networking::storage_networking_ui;
 use crate::subscription_inventory_section::SubscriptionInventorySection;
+use crate::ui_theme_colors::UiThemeColors;
 use crate::windows::resource_groups_window::resource_groups_for_subscription_ui;
 use crate::windows::resources_window::load_resources;
 use crate::windows::resources_window::scoped_resources_ui;
 use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::CentralPanel;
-use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
 use eframe::egui::ScrollArea;
@@ -226,6 +226,6 @@ fn overview_separator(ui: &mut Ui) {
     ui.painter().hline(
         rect.x_range(),
         rect.center().y,
-        Stroke::new(1.0, Color32::from_rgb(214, 214, 214)),
+        Stroke::new(1.0, UiThemeColors::subtle_border_color(ui.visuals())),
     );
 }

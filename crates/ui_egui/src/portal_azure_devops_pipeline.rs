@@ -11,6 +11,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::resource_detail_header::resource_detail_header;
 use crate::scope_navigation::navigation_tile;
+use crate::ui_theme_colors::UiThemeColors;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinition;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinitionId;
@@ -21,7 +22,6 @@ use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::CentralPanel;
-use eframe::egui::Color32;
 use eframe::egui::ComboBox;
 use eframe::egui::Frame;
 use eframe::egui::Grid;
@@ -74,7 +74,7 @@ pub(crate) fn show_azure_devops_pipeline(
         ui,
         "pipeline navigation",
         174.0,
-        Frame::new().fill(Color32::WHITE),
+        Frame::new().fill(UiThemeColors::central_panel_fill(ui.visuals())),
         |ui, expanded| {
             ScrollArea::vertical()
                 .show(ui, |ui| {

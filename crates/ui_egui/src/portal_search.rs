@@ -1,3 +1,4 @@
+use crate::ui_theme_colors::UiThemeColors;
 use eframe::egui::Align;
 use eframe::egui::Atom;
 use eframe::egui::Color32;
@@ -26,16 +27,15 @@ pub(crate) fn portal_search_with_id(
     width: f32,
 ) -> Response {
     ui.scope(|ui| {
-        let ink = Color32::from_rgb(41, 40, 39);
+        let ink = UiThemeColors::primary_ink(ui.visuals());
+        let bg = UiThemeColors::input_bg_fill(ui.visuals());
+        let border_inactive = UiThemeColors::input_border_color(ui.visuals());
         let visuals = ui.visuals_mut();
-        visuals.text_edit_bg_color = Some(Color32::WHITE);
+        visuals.text_edit_bg_color = Some(bg);
         visuals.override_text_color = Some(ink);
         visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(0, 120, 212));
         for (widget, border) in [
-            (
-                &mut visuals.widgets.inactive,
-                Color32::from_rgb(138, 136, 134),
-            ),
+            (&mut visuals.widgets.inactive, border_inactive),
             (&mut visuals.widgets.hovered, ink),
             (&mut visuals.widgets.active, ink),
         ] {

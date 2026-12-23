@@ -10,6 +10,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
 use crate::scope_tags_browser::supports_tags;
 use crate::sidebar_state::SidebarState;
+use crate::ui_theme_colors::UiThemeColors;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
@@ -38,7 +39,7 @@ pub(crate) fn scope_navigation(
         ui,
         "resource navigation",
         174.0,
-        Frame::new().fill(Color32::WHITE),
+        Frame::new().fill(UiThemeColors::central_panel_fill(ui.visuals())),
         |ui, show_labels| {
             let mut destination = navigation_tile(
                 ui,
@@ -106,17 +107,9 @@ pub(crate) fn navigation_tile(
     });
 
     let painter = ui.painter().with_clip_rect(rect);
-    let background = match (
-        selected,
-        response.hovered() || response.is_pointer_button_down_on(),
-    ) {
-        (false, false) => None,
-        (false, true) => Some(240),
-        (true, false) => Some(228),
-        (true, true) => Some(218),
-    };
-    if let Some(gray) = background {
-        painter.rect_filled(rect, 0.0, Color32::from_gray(gray));
+    let hovered = response.hovered() || response.is_pointer_button_down_on();
+    if let Some(fill) = UiThemeColors::navigation_tile_fill(ui.visuals(), selected, hovered) {
+        painter.rect_filled(rect, 0.0, fill);
     }
     let accent = Color32::from_rgb(0, 120, 212);
     if selected {
