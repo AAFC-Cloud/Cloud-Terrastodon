@@ -5,7 +5,7 @@ use eframe::egui::Ui;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 
-pub(super) fn rule_highlight(ui: &Ui, source: &str) -> LayoutJob {
+pub(crate) fn rule_highlight(ui: &Ui, source: &str) -> LayoutJob {
     let font = TextStyle::Monospace.resolve(ui.style());
     let mut job = LayoutJob::default();
     let dark = ui.visuals().dark_mode;

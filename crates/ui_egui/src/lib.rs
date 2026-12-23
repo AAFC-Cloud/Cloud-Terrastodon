@@ -153,6 +153,7 @@ pub mod notebook_view;
 mod notebook_workspace;
 mod notebook_write_grants;
 mod operation_page;
+mod operation_review_card;
 mod path_executable;
 mod pim_activation;
 mod pim_activation_assignment;

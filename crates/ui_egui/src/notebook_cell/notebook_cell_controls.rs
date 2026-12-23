@@ -151,6 +151,11 @@ impl NotebookCell {
             ("✎", "Edit Markdown")
         } else if self.markdown {
             ("▶", "Preview Markdown · Shift+Enter advances")
+        } else if self.can_retry_approval() {
+            (
+                "▶",
+                "Retry cell · Cancel pending approval and run again · Ctrl+Enter",
+            )
         } else if self.needs_review() {
             (
                 "▶",
@@ -169,6 +174,7 @@ impl NotebookCell {
             .add_enabled(
                 self.has_task()
                     || self.markdown
+                    || self.can_retry_approval()
                     || (!self.needs_response() && !self.source.trim().is_empty()),
                 button,
             )
@@ -234,8 +240,18 @@ impl NotebookCell {
                 .tooltip_above("Run all code cells above this cell").clicked() {
                 action = Some(NotebookCellAction::RunAbove);
             }
-            let playable = self.pending.is_none() && !self.needs_response() && !self.source.trim().is_empty();
-            if ui.add_enabled(playable, icon("▶")).tooltip_above("Run this cell · Ctrl+Enter").clicked() {
+            let playable = self.pending.is_none()
+                && (self.can_retry_approval()
+                    || (!self.needs_response() && !self.source.trim().is_empty()));
+            if ui
+                .add_enabled(playable, icon("▶"))
+                .tooltip_above(if self.can_retry_approval() {
+                    "Retry cell · Cancel pending approval and run again · Ctrl+Enter"
+                } else {
+                    "Run this cell · Ctrl+Enter"
+                })
+                .clicked()
+            {
                 *run = true;
             }
             if ui.add_enabled(!batch_running, icon("▶↓"))

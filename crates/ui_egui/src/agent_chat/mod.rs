@@ -59,3 +59,4 @@ pub(crate) use agent_chat_bubble_role::AgentChatBubbleRole;
 pub(crate) use agent_chat_message_body::show_markdown;
 pub(crate) use agent_chat_state::AgentChat;
 pub(crate) use agent_chat_ui::show_agent_chat;
+pub(crate) use rule_highlight::rule_highlight;

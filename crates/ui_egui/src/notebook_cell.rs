@@ -577,10 +577,20 @@ impl NotebookCell {
         };
         self.last_layout = None;
         ui.separator();
-        ui.strong("Waiting for permission");
-        if approval.show_review(ui, executor, profile, demo_mode, navigation)
-            && let Some((approval, sender)) = self.runtime_approval.take()
-        {
+        let (submitted, cancelled) = ui
+            .indent(("cell-runtime-approval", self.output_revision), |ui| {
+                let heading = if approval.stages.len() == 1 {
+                    "Waiting for permission".to_owned()
+                } else {
+                    format!("Waiting for {} permissions", approval.stages.len())
+                };
+                ui.strong(heading);
+                let submitted = approval.show_review(ui, executor, profile, demo_mode, navigation);
+                let cancelled = ui.button("Cancel").clicked();
+                (submitted, cancelled)
+            })
+            .inner;
+        if submitted && let Some((approval, sender)) = self.runtime_approval.take() {
             let log = log.clone();
             self.runtime_grant = Some(crate::background_load::launch(ui, move || {
                 if !sender.is_closed() {
@@ -588,7 +598,7 @@ impl NotebookCell {
                 }
                 Ok(())
             }));
-        } else if ui.button("Cancel").clicked() {
+        } else if cancelled {
             // Dropping the reply cancels this wait without recording a decision.
             self.runtime_approval = None;
         }
@@ -654,6 +664,14 @@ impl NotebookCell {
             false,
         ));
         cancellation
+    }
+
+    pub(crate) fn can_retry_approval(&self) -> bool {
+        !self.has_task()
+            && self.checking.is_none()
+            && self.granting.is_none()
+            && (self.pending_approval.is_some() || self.review.is_some())
+            && !self.source.trim().is_empty()
     }
 
     pub(crate) fn needs_response(&self) -> bool {
@@ -800,6 +818,13 @@ impl NotebookCell {
                 );
             }
             let mut advance_cell = false;
+            if run && self.can_retry_approval() && !remove {
+                self.pending_approval = None;
+                self.review = None;
+                self.review_caller = None;
+                self.advance_after_review = false;
+                self.last_layout = None;
+            }
             if run && self.pending.is_none() && !self.needs_response() && !remove {
                 if self.markdown {
                     self.editing = false;
@@ -908,9 +933,25 @@ impl NotebookCell {
             self.show_runtime_approval(ui, decision_log, executor, &human_profile.id, demo_mode, &mut review_navigation);
             if let Some(approval) = &mut self.pending_approval {
                 ui.separator();
-                ui.strong("Review operation");
-                let submission = approval.show_review(ui, executor, &human_profile.id, demo_mode, &mut review_navigation);
-                let cancel = ui.button("Cancel").clicked();
+                let (submission, cancel) = ui
+                    .indent(("cell-approval", self.output_revision), |ui| {
+                        let heading = if approval.stages.len() == 1 {
+                            "Review operation".to_owned()
+                        } else {
+                            format!("Review {} operations", approval.stages.len())
+                        };
+                        ui.strong(heading);
+                        let submission = approval.show_review(
+                            ui,
+                            executor,
+                            &human_profile.id,
+                            demo_mode,
+                            &mut review_navigation,
+                        );
+                        let cancel = ui.button("Cancel").clicked();
+                        (submission, cancel)
+                    })
+                    .inner;
                 if submission && let Some(approval) = self.pending_approval.take() {
                     self.last_layout = None;
                     let log = decision_log.clone();
@@ -1196,23 +1237,31 @@ impl NotebookCell {
         } else {
             &mut self.source
         };
-        let response = ui.add(
-            TextEdit::multiline(source)
-                .id(editor_id)
-                .font(if self.markdown {
-                    TextStyle::Body
-                } else {
-                    TextStyle::Monospace
-                })
-                .hint_text(if self.markdown {
-                    "Write Markdown"
-                } else {
-                    "Enter a shell expression"
-                })
-                .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(10, 9))
-                .desired_rows(1),
-        );
+        let mut layouter =
+            |ui: &eframe::egui::Ui, text: &dyn eframe::egui::TextBuffer, wrap_width: f32| {
+                let mut job = crate::agent_chat::rule_highlight(ui, text.as_str());
+                job.wrap.max_width = wrap_width;
+                ui.painter().layout_job(job)
+            };
+        let mut editor = TextEdit::multiline(source)
+            .id(editor_id)
+            .font(if self.markdown {
+                TextStyle::Body
+            } else {
+                TextStyle::Monospace
+            })
+            .hint_text(if self.markdown {
+                "Write Markdown"
+            } else {
+                "Enter a shell expression"
+            })
+            .desired_width(f32::INFINITY)
+            .margin(Margin::symmetric(10, 9))
+            .desired_rows(1);
+        if !self.markdown {
+            editor = editor.layouter(&mut layouter);
+        }
+        let response = ui.add(editor);
         if !read_only && response.changed() {
             self.stop_automatic_run("shell cell source changed");
             self.review_caller = None;
@@ -3117,6 +3166,162 @@ mod tests {
                     decision_log.evaluate_at(&human_req, now_ts)?,
                     OperationAuthorizationDecision::Permit(_)
                 ));
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn play_button_retries_cell_while_awaiting_approval() -> Result<()> {
+        use eframe::egui::PointerButton;
+        use eframe::egui::Pos2;
+        use eframe::egui::Rect;
+        use eframe::egui::Shape;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+                let tracker = AppWorkTracker::new();
+                let mut variables = ShellVariables::default();
+                let decision_log = OperationAuthorizationDecisionLog::in_memory();
+                let human_profile = CommandProfile::default();
+                let notebook_id = "nb-retry-test";
+
+                let mut cell = NotebookCell::new(
+                    1,
+                    false,
+                    "agent prompt set \"hello from retry\"".to_owned(),
+                    NotebookCellTrust::Trusted,
+                );
+
+                // First manual run pauses on approval.
+                assert!(!cell.authorize_and_start(
+                    &Context::default(),
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    notebook_id,
+                    &human_profile,
+                    &decision_log,
+                    false,
+                )?);
+                let (checked, _, _) = cell.checking.take().unwrap().recv()??;
+                cell.pending_approval = Some(checked);
+                assert!(cell.can_retry_approval());
+                assert!(cell.needs_response());
+
+                // First render locates the gutter Play button and verifies shell syntax highlighting.
+                let ctx = Context::default();
+                let render_cell = |cell: &mut NotebookCell,
+                                   variables: &mut ShellVariables,
+                                   events: Vec<Event>| {
+                    let mut output = ctx.run_ui(
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            cell.show(
+                                ui,
+                                variables,
+                                &executor,
+                                &GuiWorkCache::CallerOwned,
+                                &tracker,
+                                notebook_id,
+                                &human_profile,
+                                &decision_log,
+                                false,
+                                false,
+                                0,
+                                false,
+                                false,
+                                |_, _| {},
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                    output.shapes
+                };
+
+                let shapes = render_cell(&mut cell, &mut variables, vec![]);
+                let play_candidates: Vec<_> = shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        Shape::Text(text) if text.galley.text() == "▶" => {
+                            Some((text.pos, text.visual_bounding_rect(), shape.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let play_pos = play_candidates
+                    .first()
+                    .map(|(_, rect, _)| rect.center())
+                    .expect("expected enabled Play icon while awaiting approval");
+                let highlighted_source = shapes.iter().any(|shape| match &shape.shape {
+                    Shape::Text(text)
+                        if text.galley.text().contains("agent prompt set")
+                            && text.galley.job.sections.len() > 1 =>
+                    {
+                        true
+                    }
+                    _ => false,
+                });
+                assert!(
+                    highlighted_source,
+                    "code cell editor should render syntax-highlighted shell tokens"
+                );
+
+                // Clicking Play cancels pending_approval and starts a fresh authorization check.
+                render_cell(
+                    &mut cell,
+                    &mut variables,
+                    vec![Event::PointerMoved(play_pos)],
+                );
+                render_cell(
+                    &mut cell,
+                    &mut variables,
+                    vec![
+                        Event::PointerMoved(play_pos),
+                        Event::PointerButton {
+                            pos: play_pos,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+                render_cell(
+                    &mut cell,
+                    &mut variables,
+                    vec![
+                        Event::PointerMoved(play_pos),
+                        Event::PointerButton {
+                            pos: play_pos,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+                assert!(
+                    cell.pending_approval.is_none(),
+                    "Play click while awaiting approval should clear pending approval (play_candidates={play_candidates:?}, can_retry={}, error={:?})",
+                    cell.can_retry_approval(),
+                    cell.error.as_ref().map(|e| e.to_string()),
+                );
+                assert!(
+                    cell.checking.is_some(),
+                    "Play click while awaiting approval should restart cell authorization"
+                );
+                let (rechecked, _, _) = cell.checking.take().unwrap().recv()??;
+                assert_eq!(rechecked.stages.len(), 1);
+                tracker.finish(executor.cancellation()).await?;
                 eyre::Ok(())
             })
             .await

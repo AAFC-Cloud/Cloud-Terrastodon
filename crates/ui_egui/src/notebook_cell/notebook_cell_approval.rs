@@ -2,6 +2,7 @@ use super::notebook_review_outcome::NotebookReviewOutcome;
 use crate::action_subspace_view::show_action_subspace;
 use crate::authorization_draft::AuthorizationDraft;
 use crate::authorization_review::AuthorizationReview;
+use crate::operation_review_card::show_operation_review_card;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::CallerPrincipal;
@@ -139,42 +140,51 @@ impl NotebookCellApproval {
         if let Some(reason) = &self.reason {
             ui.weak(reason);
         }
+        let stage_count = self.stages.len();
         for (index, (request, invocation, draft)) in self.stages.iter_mut().enumerate() {
+            if index > 0 {
+                ui.add_space(6.0);
+            }
             ui.push_id(("permit", &self.scope_context.cell_run_id, index), |ui| {
-                if request.origin == ExecutionOrigin::Agent {
-                    ui.strong("Run as agent");
-                }
-                ui.monospace(if request.has_hidden_inputs() {
-                    &request.operation
+                let command = if request.has_hidden_inputs() {
+                    request.operation.as_str()
                 } else {
                     invocation.as_str()
+                };
+                let badge = match (stage_count > 1, request.origin == ExecutionOrigin::Agent) {
+                    (true, true) => Some(format!("{} of {stage_count} · Run as agent", index + 1)),
+                    (true, false) => Some(format!("{} of {stage_count}", index + 1)),
+                    (false, true) => Some("Run as agent".to_owned()),
+                    (false, false) => None,
+                };
+                show_operation_review_card(ui, command, badge.as_deref(), |ui| {
+                    if let Some(snapshot) = &request.subspace_snapshot
+                        && !snapshot.children.is_empty()
+                    {
+                        show_action_subspace(ui, snapshot);
+                    }
+                    if !request.has_hidden_inputs()
+                        && let Some(arguments) = &request.canonical_arguments
+                    {
+                        ui.collapsing("Resolved arguments", |ui| {
+                            ui.monospace(
+                                facet_json::to_string_pretty(arguments.as_value()).unwrap_or_else(
+                                    |error| format!("Cannot display arguments · {error}"),
+                                ),
+                            );
+                        });
+                    }
+                    match draft {
+                        Ok(editor) => {
+                            valid &= editor.show(ui, request, self.force_ask);
+                            inspect(ui, request, editor);
+                        }
+                        Err(error) => {
+                            valid = false;
+                            ui.label(format!("{error:#}"));
+                        }
+                    }
                 });
-                if let Some(snapshot) = &request.subspace_snapshot
-                    && !snapshot.children.is_empty()
-                {
-                    show_action_subspace(ui, snapshot);
-                }
-                if !request.has_hidden_inputs()
-                    && let Some(arguments) = &request.canonical_arguments
-                {
-                    ui.collapsing("Resolved arguments", |ui| {
-                        ui.monospace(
-                            facet_json::to_string_pretty(arguments.as_value()).unwrap_or_else(
-                                |error| format!("Cannot display arguments · {error}"),
-                            ),
-                        );
-                    });
-                }
-                match draft {
-                    Ok(editor) => {
-                        valid &= editor.show(ui, request, self.force_ask);
-                        inspect(ui, request, editor);
-                    }
-                    Err(error) => {
-                        valid = false;
-                        ui.label(format!("{error:#}"));
-                    }
-                }
             });
         }
         if self.stages.iter().all(|(_, _, d)| {

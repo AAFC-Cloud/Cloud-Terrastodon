@@ -6,8 +6,10 @@ use super::durable_chat::typed_result;
 use super::durable_grant_promotion::DurableGrantPromotion;
 use super::durable_page::DurablePage;
 use super::review_stage_details::show_stage_details;
+use super::rule_highlight::rule_highlight;
 use crate::authorization_draft::AuthorizationDraft;
 use crate::authorization_review::AuthorizationReview;
+use crate::operation_review_card::show_operation_review_card;
 use crate::response_tooltip::ResponseTooltip;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
@@ -33,6 +35,7 @@ use cloud_terrastodon_shell::agent_chat::ChatState;
 use cloud_terrastodon_shell::agent_chat::ChatToolCall;
 use cloud_terrastodon_shell::agent_chat::QueuedMessage;
 use eframe::egui::Id;
+use eframe::egui::Label;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eyre::Result;
@@ -341,33 +344,54 @@ impl DurableReview {
     ) -> Result<Option<ChatReviewChoice>> {
         match self {
             Self::Execution { editors, output } => {
-                ui.monospace(call.expression()?);
+                ui.add(
+                    Label::new(rule_highlight(ui, &call.expression()?))
+                        .wrap()
+                        .selectable(true),
+                );
                 let mut valid = !editors.is_empty();
-                for (index, request, editor) in editors.iter_mut() {
+                let stage_count = editors.len();
+                for (position, (index, request, editor)) in editors.iter_mut().enumerate() {
+                    if position > 0 {
+                        ui.add_space(6.0);
+                    }
                     let stage = &call.stages[*index];
                     let once = stage.review.evaluation.requires_confirmation
                         || DurableGrantPromotion::requires_confirmation(&stage.review.stage)?;
+                    let badge =
+                        (stage_count > 1).then(|| format!("{} of {stage_count}", position + 1));
+                    let command = if request.has_hidden_inputs() {
+                        request.operation.as_str()
+                    } else {
+                        stage.review.stage.invocation.as_str()
+                    };
                     ui.push_id((call.id, *index), |ui| -> Result<()> {
-                        ui.strong(&request.operation);
-                        show_stage_details(ui, stage);
-                        valid &= editor.show(ui, request, once);
-                        if !app.demo_mode {
-                            app.navigation = AuthorizationReview::inline(
-                                ui,
-                                app.rules,
-                                &chat.status.profile,
-                                &AuthorizationDecisionRequest::execution(request.clone()),
-                                AuthorizationDraft::Execution(Box::new(editor.draft())),
-                                app.scope,
-                            )
-                            .or(app.navigation.take());
-                        }
-                        if let Some(refinement) =
-                            AgentChatRuleRefinement::button(ui, &stage.review.stage)
-                        {
-                            Self::refine(app, ui, chat, refinement)?;
-                        }
-                        Ok(())
+                        show_operation_review_card(
+                            ui,
+                            command,
+                            badge.as_deref(),
+                            |ui| -> Result<()> {
+                                show_stage_details(ui, stage);
+                                valid &= editor.show(ui, request, once);
+                                if !app.demo_mode {
+                                    app.navigation = AuthorizationReview::inline(
+                                        ui,
+                                        app.rules,
+                                        &chat.status.profile,
+                                        &AuthorizationDecisionRequest::execution(request.clone()),
+                                        AuthorizationDraft::Execution(Box::new(editor.draft())),
+                                        app.scope,
+                                    )
+                                    .or(app.navigation.take());
+                                }
+                                if let Some(refinement) =
+                                    AgentChatRuleRefinement::button(ui, &stage.review.stage)
+                                {
+                                    Self::refine(app, ui, chat, refinement)?;
+                                }
+                                Ok(())
+                            },
+                        )
                     })
                     .inner?;
                 }
