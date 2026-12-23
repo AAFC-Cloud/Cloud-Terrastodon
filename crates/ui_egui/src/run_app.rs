@@ -75,6 +75,26 @@ pub(crate) fn run_app_with_work_cache_boxed<'a>(
     ))
 }
 
+/// Default opening inner window size in logical points.
+pub(crate) const DEFAULT_WINDOW_INNER_SIZE: [f32; 2] = [1280.0, 800.0];
+/// Minimum inner window size in logical points across all monitor DPIs.
+pub(crate) const MIN_WINDOW_INNER_SIZE: [f32; 2] = [320.0, 240.0];
+
+/// Strip legacy window geometry loaded from `eframe`'s persisted `.ron` file.
+///
+/// `eframe 0.36.2` still loads any persisted `"window"` entry even when `persist_window`
+/// is `false`, and `egui-winit` passes that position as `LogicalPosition` which `winit 0.30.13`
+/// scales by the primary monitor's DPI (pushing secondary-monitor windows offscreen in mixed-DPI
+/// setups). Clearing those fields lets Win32 create the hidden window cleanly before
+/// [`crate::window_placement::WindowPlacement`] restores exact physical-pixel coordinates.
+fn clear_eframe_persisted_window_geometry(mut builder: ViewportBuilder) -> ViewportBuilder {
+    builder.position = None;
+    builder.inner_size = Some(DEFAULT_WINDOW_INNER_SIZE.into());
+    builder.maximized = None;
+    builder.fullscreen = None;
+    builder
+}
+
 pub(crate) async fn run_app_with_work_cache(
     app_info: String,
     azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
@@ -86,16 +106,17 @@ pub(crate) async fn run_app_with_work_cache(
 ) -> eyre::Result<()> {
     let (_shutdown, run) = executor.with_async_child_scope(move |executor| async move {
         let viewport = ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([320.0, 240.0]);
+            .with_inner_size(DEFAULT_WINDOW_INNER_SIZE)
+            .with_min_inner_size(MIN_WINDOW_INNER_SIZE);
         // Eframe installs its default icon again on the first frame unless an
         // explicit icon is supplied. Windows uses the executable resource below.
         #[cfg(windows)]
         let viewport = viewport.with_icon(IconData::default());
         let native_options = NativeOptions {
             viewport,
-            persist_window: true,
+            persist_window: false,
             persistence_path: Some(AppDir::Config.join("egui_window_state.ron")),
+            window_builder: Some(Box::new(clear_eframe_persisted_window_geometry)),
             run_and_return: true,
             ..Default::default()
         };
@@ -157,6 +178,7 @@ pub(crate) async fn run_app_with_work_cache(
                                 app.windows_focus_sync =
                                     WindowsFocusSync::from_creation_context(cc);
                             }
+                            app.initialize_window_placement(cc);
                             app.restore_portal_history(cc.storage);
                             app.record_portal_visit();
                             Ok(Box::new(app))
@@ -252,4 +274,28 @@ pub(crate) async fn run_app_with_work_cache(
             async move |_lifetime| run.await,
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_eframe_persisted_window_geometry_strips_stale_position_and_state() {
+        let polluted = ViewportBuilder::default()
+            .with_title("Cloud Terrastodon")
+            .with_min_inner_size(MIN_WINDOW_INNER_SIZE)
+            .with_position([7986.0, 1676.0])
+            .with_inner_size([878.0, 1048.0])
+            .with_maximized(true)
+            .with_fullscreen(true);
+
+        let cleaned = clear_eframe_persisted_window_geometry(polluted);
+        assert_eq!(cleaned.position, None);
+        assert_eq!(cleaned.inner_size, Some(DEFAULT_WINDOW_INNER_SIZE.into()));
+        assert_eq!(cleaned.maximized, None);
+        assert_eq!(cleaned.fullscreen, None);
+        assert_eq!(cleaned.title.as_deref(), Some("Cloud Terrastodon"));
+        assert_eq!(cleaned.min_inner_size, Some(MIN_WINDOW_INNER_SIZE.into()));
+    }
 }
