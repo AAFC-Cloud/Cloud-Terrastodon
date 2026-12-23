@@ -52,6 +52,15 @@ fn write_facet_output(
     pretty: impl Fn(&PrettyPrinter, &mut fmt::Formatter<'_>) -> fmt::Result,
 ) -> eyre::Result<()> {
     match format {
+        OutputFormat::Ansi => {
+            let colored = fmt::from_fn(|formatter| {
+                pretty(
+                    &PrettyPrinter::new().with_colors(ColorMode::Always),
+                    formatter,
+                )
+            });
+            write!(writer, "{colored}").wrap_err("failed to write Facet command output")
+        }
         OutputFormat::Text | OutputFormat::FacetPretty => {
             let plain = fmt::from_fn(|formatter| {
                 pretty(

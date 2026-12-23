@@ -223,7 +223,6 @@ async fn nested_notebook_tests_use_the_saved_selection_and_restore_the_caller() 
     use crate::CommandProfileId;
     use crate::NotebookCellDisclosure;
     use crate::NotebookCellId;
-    use crate::RuleTarget;
     use crate::RuleTestResult;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
@@ -235,13 +234,7 @@ async fn nested_notebook_tests_use_the_saved_selection_and_restore_the_caller() 
     let rules = AgentApprovalStore::new(dir.path().into());
     let profile = CommandProfileId::new("private")?;
     rules.create_profile(profile.clone(), None)?;
-    let deny = rules.propose_rule(
-        &profile,
-        None,
-        RuleTarget::Both,
-        "deny --reason private".parse()?,
-        None,
-    )?;
+    let deny = rules.propose_rule(&profile, None, "deny --reason private".parse()?, None)?;
     rules.review_profile_rule(&profile, &deny.id, 1, true)?;
     let store = rules.notebook_store();
     let id = NotebookId::new();

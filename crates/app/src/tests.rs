@@ -98,7 +98,7 @@ fn help_inherits_shared_flags_and_complete_prose() {
 
 #[test]
 fn output_format_parses_before_and_after_consumer_subcommands() {
-    for format in ["text", "json", "facet-pretty", "auto"] {
+    for format in ["text", "ansi", "json", "facet-pretty", "auto"] {
         for flag in ["--output-format", "--output"] {
             for args in [
                 vec![flag, format, "inspect", "hello"],
@@ -113,6 +113,7 @@ fn output_format_parses_before_and_after_consumer_subcommands() {
                     cli.global.output_format,
                     Some(match format {
                         "text" => OutputFormat::Text,
+                        "ansi" => OutputFormat::Ansi,
                         "json" => OutputFormat::Json,
                         "facet-pretty" => OutputFormat::FacetPretty,
                         "auto" => OutputFormat::Auto,

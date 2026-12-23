@@ -1,3 +1,4 @@
+use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::durable_chat::background;
@@ -9,6 +10,7 @@ use crate::authorization_draft::AuthorizationDraft;
 use crate::authorization_review::AuthorizationReview;
 use crate::response_tooltip::ResponseTooltip;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
@@ -31,8 +33,6 @@ use cloud_terrastodon_shell::agent_chat::ChatState;
 use cloud_terrastodon_shell::agent_chat::ChatToolCall;
 use cloud_terrastodon_shell::agent_chat::QueuedMessage;
 use eframe::egui::Id;
-use eframe::egui::Label;
-use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eyre::Result;
@@ -356,7 +356,7 @@ impl DurableReview {
                                 ui,
                                 app.rules,
                                 &chat.status.profile,
-                                request,
+                                &AuthorizationDecisionRequest::execution(request.clone()),
                                 AuthorizationDraft::Execution(Box::new(editor.draft())),
                                 app.scope,
                             )
@@ -431,7 +431,7 @@ impl DurableReview {
                         .id_salt("persisted-output")
                         .max_height(220.)
                         .show(ui, |ui| {
-                            ui.add(Label::new(RichText::new(output).monospace()).wrap());
+                            show_terminal_text(ui, output);
                         });
                     true
                 } else {
@@ -454,19 +454,12 @@ impl DurableReview {
                 }
                 let draft = AuthorizationDraft::disclosure(*share, reason, *stop);
                 if !app.demo_mode {
-                    for (index, item) in call
-                        .stages
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, item)| item.review.stage.will_execute)
-                    {
-                        let request = item.restored().stage.to_decision_request(
-                            ExecutionOrigin::Agent,
-                            chat.review_scope(call.id),
-                        );
+                    let requests = chat.disclosure_requests(call);
+                    let multiple = requests.len() > 1;
+                    for (index, (request, _)) in requests.into_iter().enumerate() {
                         ui.push_id(("disclosure-review", call.id, index), |ui| {
-                            if call.stages.len() > 1 {
-                                ui.strong(&request.operation);
+                            if multiple {
+                                ui.strong(request.operation());
                             }
                             app.navigation = AuthorizationReview::inline(
                                 ui,

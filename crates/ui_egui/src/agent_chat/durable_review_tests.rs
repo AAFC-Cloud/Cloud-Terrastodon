@@ -23,7 +23,6 @@ use cloud_terrastodon_shell::AgentApprovalRule as Rule;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::CommandProfileId;
-use cloud_terrastodon_shell::RuleTarget;
 use cloud_terrastodon_shell::agent_chat::ChatCallId;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
 use cloud_terrastodon_shell::agent_chat::ChatDelivery;
@@ -326,14 +325,21 @@ async fn execution_review_uses_the_pinned_disclosure_rule() -> Result<()> {
     let rules = AgentApprovalStore::new(dir.path().into());
     for (id, expression, expected) in [
         ("review", None, Rule::Ask),
-        ("share", Some("permit"), Rule::Allow),
-        ("withhold", Some("deny --reason restricted"), Rule::Deny),
+        (
+            "share",
+            Some("if { $request | is ResultDisclosure } { permit }"),
+            Rule::Allow,
+        ),
+        (
+            "withhold",
+            Some("if { $request | is ResultDisclosure } { deny --reason restricted }"),
+            Rule::Deny,
+        ),
     ] {
         let profile = CommandProfileId::new(id)?;
         rules.create_profile(profile.clone(), None)?;
         if let Some(source) = expression {
-            let rule =
-                rules.propose_rule(&profile, None, RuleTarget::Disclose, source.parse()?, None)?;
+            let rule = rules.propose_rule(&profile, None, source.parse()?, None)?;
             rules.review_profile_rule(&profile, &rule.id, rule.current.revision, true)?;
         }
         let chat = pending_chat_with_profile(&rules, "echo sample", profile)?;
@@ -572,5 +578,93 @@ async fn stage_identity_and_drift_remain_visible_while_refining_a_pending_call()
     let approved = page.submit(&chat).await?;
     assert_eq!(approved.calls[0].execution, ChatGate::Approved);
     assert_eq!(future_permits(&rules, &chat)?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_stage_prepare_rejection_shows_full_disclosure_review_tabs_and_preserves_ansi()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Rejected".into(), String::new(), User)?
+        .chat_id;
+    let user = ChatMessage::new(User, OllamaMessage::new(OllamaMessageRole::User, "help"));
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Enqueued(QueuedMessage {
+            delivery: ChatDelivery::Queue,
+            message: user.clone(),
+        }),
+    )?;
+    store.append(id, None, User, ChatChange::Delivered(user.id))?;
+    let advance = |p| store.append(id, None, Agent, ChatChange::Progress(p));
+    advance(ChatProgress::Requested(OllamaChatBody {
+        model: "local".parse()?,
+        messages: vec![user.message],
+        tools: vec![],
+        stream: true,
+        options: None,
+    }))?;
+    let call_id = ChatCallId::default();
+    let mut assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+    assistant.tool_calls.push(OllamaToolCall {
+        id: Some("tool-0".into()),
+        kind: None,
+        function: OllamaToolCallFunction {
+            index: 0,
+            name: "shell_execute".into(),
+            arguments: [(
+                "command".into(),
+                ArbitraryJson::from_text("tutor shell --help 2>&1 | head -50"),
+            )]
+            .into(),
+        },
+    });
+    advance(ChatProgress::Generated {
+        measurement: None,
+        assistant: ChatMessage::new(Agent, assistant),
+        ids: vec![call_id],
+    })?;
+    let styled_rejection =
+        "Command could not be prepared: \x1b[31mError: unknown flag: --help\x1b[0m".to_owned();
+    let rejected = advance(ChatProgress::Rejected(styled_rejection))?;
+    let awaiting = advance(ChatProgress::Disclosure(ChatGate::Pending {
+        revision: rejected.status.revision + 1,
+    }))?;
+    assert!(awaiting.calls[0].stages.is_empty());
+
+    let requests = awaiting.disclosure_requests(&awaiting.calls[0]);
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].0.is_result_disclosure());
+    assert!(requests[0].0.read_only());
+    assert_eq!(
+        requests[0].0.as_result_disclosure().unwrap().outcome_kind,
+        cloud_terrastodon_execution::ResultDisclosureOutcomeKind::PrepareError
+    );
+
+    let mut page = ReviewPage::new(&rules, 860.0)?;
+    let labels = page.labels(&awaiting);
+    for expected in [
+        "Share the rejection with the model?",
+        "Summary",
+        "Request",
+        "Response draft",
+        "Rules",
+    ] {
+        assert!(
+            labels.iter().any(|text| text == expected),
+            "Missing {expected:?} in {labels:?}"
+        );
+    }
+    assert!(
+        labels
+            .iter()
+            .any(|text| text.contains("unknown flag: --help")),
+        "Missing diagnostic text in {labels:?}"
+    );
     Ok(())
 }

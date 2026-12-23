@@ -13,7 +13,7 @@ pub(super) struct ShellRuleTemplateDraft {
 
 impl ShellRuleTemplateDraft {
     pub fn expression(&self) -> Result<ShellRuleExpression> {
-        let needs_pair = self.template != SafetyRuleTemplate::HumanReads;
+        let needs_pair = self.template.requires_account_and_tenant();
         SafetyRuleTemplateArgs {
             template: self.template,
             account: needs_pair

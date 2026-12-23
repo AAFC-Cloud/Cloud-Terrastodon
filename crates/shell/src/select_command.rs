@@ -408,20 +408,107 @@ impl SelectCommand {
         if let Ok(dynamic) = value.get::<Value>() {
             return dynamic.as_object()?.get(key).map(Peek::new);
         }
-        value
-            .into_struct()
-            .ok()?
-            .fields()
-            .find(|(field, _)| Self::is_selectable(field) && field.effective_name() == key)
-            .map(|(_, child)| child)
+        if let Ok(record) = value.into_struct() {
+            return record
+                .fields()
+                .find(|(field, _)| Self::is_selectable(field) && field.effective_name() == key)
+                .map(|(_, child)| child);
+        }
+        let enumeration = value.into_enum().ok()?;
+        // Common-field enum dot-access is only permitted for fields present
+        // with matching shapes across every variant of the enum.
+        if !Self::selectable_fields(value.shape()).any(|field| field.effective_name() == key) {
+            return None;
+        }
+        let variant = enumeration.active_variant().ok()?;
+        match variant.data.kind {
+            StructKind::Struct => enumeration
+                .fields()
+                .find(|(field, _)| Self::is_selectable(field) && field.effective_name() == key)
+                .map(|(_, child)| child),
+            StructKind::TupleStruct | StructKind::Tuple if variant.data.fields.len() == 1 => {
+                let payload = enumeration.field(0).ok()??.innermost_peek();
+                Self::named_field(payload, key)
+            }
+            _ => None,
+        }
     }
 
+    /// Return selectable fields of a struct, or fields common to every variant
+    /// of an enum (including through single-field newtype variant payloads).
     pub(crate) fn selectable_fields(shape: &'static Shape) -> impl Iterator<Item = &'static Field> {
-        let fields = match shape.ty {
-            Type::User(UserType::Struct(record)) => record.fields,
-            _ => &[],
+        let mut visited = HashSet::new();
+        Self::collect_selectable_fields(shape, &mut visited).into_iter()
+    }
+
+    fn collect_selectable_fields(
+        shape: &'static Shape,
+        visited: &mut HashSet<&'static Shape>,
+    ) -> Vec<&'static Field> {
+        let Some(shape) = crate::shell_pipeline_shape::ShellPipelineShape::innermost(shape) else {
+            return Vec::new();
         };
-        fields.iter().filter(|field| Self::is_selectable(field))
+        if !visited.insert(shape) {
+            return Vec::new();
+        }
+        let fields = match shape.ty {
+            Type::User(UserType::Struct(record)) => record
+                .fields
+                .iter()
+                .filter(|field| Self::is_selectable(field))
+                .collect(),
+            Type::User(UserType::Enum(enumeration))
+                if !shape.has_any_proxy() && !enumeration.variants.is_empty() =>
+            {
+                let mut variant_sets =
+                    enumeration
+                        .variants
+                        .iter()
+                        .map(|variant| match variant.data.kind {
+                            StructKind::Struct => variant
+                                .data
+                                .fields
+                                .iter()
+                                .filter(|field| Self::is_selectable(field))
+                                .collect::<Vec<_>>(),
+                            StructKind::TupleStruct | StructKind::Tuple
+                                if variant.data.fields.len() == 1
+                                    && Self::is_selectable(&variant.data.fields[0]) =>
+                            {
+                                let mut branch_visited = visited.clone();
+                                Self::collect_selectable_fields(
+                                    variant.data.fields[0].shape(),
+                                    &mut branch_visited,
+                                )
+                            }
+                            _ => Vec::new(),
+                        });
+                let Some(first) = variant_sets.next() else {
+                    return Vec::new();
+                };
+                let rest: Vec<Vec<&'static Field>> = variant_sets.collect();
+                first
+                    .into_iter()
+                    .filter(|candidate| {
+                        let candidate_shape =
+                            crate::shell_pipeline_shape::ShellPipelineShape::innermost(
+                                candidate.shape(),
+                            );
+                        rest.iter().all(|fields| {
+                            fields.iter().any(|other| {
+                                other.effective_name() == candidate.effective_name()
+                                    && crate::shell_pipeline_shape::ShellPipelineShape::innermost(
+                                        other.shape(),
+                                    ) == candidate_shape
+                            })
+                        })
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        visited.remove(shape);
+        fields
     }
 
     fn is_selectable(field: &Field) -> bool {
@@ -697,6 +784,89 @@ mod tests {
             };
             assert!(error.to_string().contains("list index 2 is out of range"));
             assert!(select("secret", fixture()).is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn common_enum_fields_support_direct_selection_and_reject_variant_only_fields() -> Result<()> {
+        #[derive(Facet)]
+        struct Alpha {
+            operation: String,
+            only_alpha: u32,
+        }
+        #[derive(Facet)]
+        struct Beta {
+            operation: String,
+            only_beta: bool,
+        }
+        #[derive(Facet)]
+        #[repr(u8)]
+        #[allow(dead_code)]
+        enum Envelope {
+            First(Box<Alpha>),
+            Second(Box<Beta>),
+        }
+        #[derive(Facet)]
+        #[repr(u8)]
+        #[allow(dead_code)]
+        enum InlineVariants {
+            One { id: u32, a: String },
+            Two { id: u32, b: bool },
+        }
+        let select = |field: &str| SelectCommand {
+            each: None,
+            fields: vec![field.to_owned()],
+            parallel: true,
+            throttle_limit: None,
+        };
+        assert!(
+            ShellPipelineShape::reflected(Envelope::SHAPE)
+                .selected(&select("operation"))?
+                .is_some()
+        );
+        assert!(
+            ShellPipelineShape::reflected(Envelope::SHAPE)
+                .selected(&select("only_alpha"))
+                .is_err()
+        );
+        assert!(
+            ShellPipelineShape::reflected(InlineVariants::SHAPE)
+                .selected(&select("id"))?
+                .is_some()
+        );
+        assert!(
+            ShellPipelineShape::reflected(InlineVariants::SHAPE)
+                .selected(&select("a"))
+                .is_err()
+        );
+        CancellationToken::new().with_scope(|scope| {
+            let first = Envelope::First(Box::new(Alpha {
+                operation: "op::alpha".to_owned(),
+                only_alpha: 7,
+            }));
+            let second = Envelope::Second(Box::new(Beta {
+                operation: "op::beta".to_owned(),
+                only_beta: true,
+            }));
+            let out_a = select("operation").invoke(Some(CliOutput::facet(first)), &scope)?;
+            assert_eq!(out_a.peek_facet().unwrap().get::<String>()?, "op::alpha");
+            let out_b = select("operation").invoke(Some(CliOutput::facet(second)), &scope)?;
+            assert_eq!(out_b.peek_facet().unwrap().get::<String>()?, "op::beta");
+            let inline = InlineVariants::Two { id: 42, b: false };
+            let out_id = select("id").invoke(Some(CliOutput::facet(inline)), &scope)?;
+            assert_eq!(*out_id.peek_facet().unwrap().get::<u32>()?, 42);
+            assert!(
+                select("only_alpha")
+                    .invoke(
+                        Some(CliOutput::facet(Envelope::First(Box::new(Alpha {
+                            operation: "op::alpha".to_owned(),
+                            only_alpha: 7,
+                        })))),
+                        &scope,
+                    )
+                    .is_err()
+            );
             Ok(())
         })
     }

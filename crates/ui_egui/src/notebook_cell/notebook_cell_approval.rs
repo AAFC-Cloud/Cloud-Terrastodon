@@ -116,7 +116,9 @@ impl NotebookCellApproval {
                 ui,
                 &store,
                 &profile,
-                request,
+                &cloud_terrastodon_execution::AuthorizationDecisionRequest::execution(
+                    request.clone(),
+                ),
                 AuthorizationDraft::Execution(Box::new(editor.draft())),
                 executor.cancellation(),
             )

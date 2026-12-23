@@ -3,8 +3,6 @@ use crate::AgentRuleId;
 use crate::AgentRuleRecord;
 use crate::AgentRuleRevision;
 use crate::AgentRuleState;
-use crate::RulePhase;
-use crate::RuleTarget;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
 use eyre::Result;
@@ -66,16 +64,13 @@ impl AgentRuleCatalog {
 
     /// Collect all active, diagnostic-free `ct` shell rules in evaluation order
     /// (shipped `built-in:` rules first, then user rules).
-    pub(crate) fn active_shell_rules(&self, phase: RulePhase) -> Vec<ShellRuleEntry> {
+    pub(crate) fn active_shell_rules(&self) -> Vec<ShellRuleEntry> {
         let mut built_ins = Vec::new();
         let mut user_rules = Vec::new();
         for record in &self.records {
             let Some(active) = record.active() else {
                 continue;
             };
-            if !active.definition.target().includes(phase) {
-                continue;
-            }
             let Some(expression) = active.definition.shell_expression() else {
                 continue;
             };
@@ -110,6 +105,22 @@ impl AgentRuleCatalog {
                 "duplicate rule ID {}",
                 record.id
             );
+            record
+                .current
+                .definition
+                .migrate_legacy_target()
+                .wrap_err_with(|| format!("Migrating legacy target for rule {}", record.id))?;
+            if let Some(previous) = &mut record.previous {
+                previous
+                    .definition
+                    .migrate_legacy_target()
+                    .wrap_err_with(|| {
+                        format!(
+                            "Migrating legacy target for previous revision of {}",
+                            record.id
+                        )
+                    })?;
+            }
             record
                 .validate()
                 .wrap_err_with(|| format!("Validating rule {}", record.id))?;
@@ -177,14 +188,13 @@ impl AgentRuleCatalog {
         id: Option<&AgentRuleId>,
         expression: ShellRuleExpression,
         description: Option<String>,
-        target: RuleTarget,
         enable: bool,
     ) -> Result<AgentRuleRecord> {
         if let Some(id) = id {
             id.require_user_id()?;
         }
         let definition = AgentRuleDefinition::Shell {
-            target,
+            target: None,
             description,
             expression: expression.clone(),
         };
@@ -192,8 +202,7 @@ impl AgentRuleCatalog {
             self.records.iter_mut().find(|record| &record.id == id)
         } else {
             self.records.iter_mut().find(|record| {
-                record.current.definition.target() == target
-                    && record.current.definition.shell_expression() == Some(&expression)
+                record.current.definition.shell_expression() == Some(&expression)
                     && !record.id.as_str().starts_with("built-in:")
             })
         };
@@ -310,7 +319,7 @@ mod tests {
                 }
             }
             assert!(!AgentRuleCatalog::baseline_valid(
-                &catalog.active_shell_rules(RulePhase::Admission)
+                &catalog.active_shell_rules()
             ));
             let mut prior = AgentApprovalPolicy::default();
             prior.catalog = Some(catalog);
@@ -345,12 +354,12 @@ mod tests {
         );
 
         assert!(AgentRuleCatalog::baseline_valid(
-            &catalog.active_shell_rules(RulePhase::Admission)
+            &catalog.active_shell_rules()
         ));
         let (mandatory, version, description, expression) = shipped[0].clone();
         catalog.records[0].current.state = AgentRuleState::Disabled;
         assert!(!AgentRuleCatalog::baseline_valid(
-            &catalog.active_shell_rules(RulePhase::Admission)
+            &catalog.active_shell_rules()
         ));
         catalog.reconcile_shipped([(mandatory, version + 1, description, expression)])?;
         assert_eq!(catalog.records[0].active().unwrap().revision, version + 1);

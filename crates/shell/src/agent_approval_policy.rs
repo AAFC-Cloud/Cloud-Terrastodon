@@ -7,16 +7,18 @@ use crate::AgentShellStage;
 use crate::CommandProfile;
 use crate::CommandProfileId;
 use crate::RuleHistory;
-use crate::RulePhase;
 use crate::RuleVerdict;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
 use crate::agent_rule_catalog::AgentRuleCatalog;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_execution::OperationExecutionResultDisclosureAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::ResultDisclosureOutcomeKind;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
@@ -45,8 +47,6 @@ pub struct AgentApprovalPolicy {
     active_profile: CommandProfileId,
     #[facet(skip)]
     active_shell_rules: Vec<ShellRuleEntry>,
-    #[facet(skip)]
-    disclosure_rules: Vec<ShellRuleEntry>,
 }
 
 impl AgentApprovalPolicy {
@@ -103,14 +103,12 @@ impl AgentApprovalPolicy {
             return Ok(CommandProfile {
                 id,
                 rules: self.shell_rule_engine()?.rules().to_vec(),
-                disclosure_rules: self.disclosure_rules.clone(),
             });
         }
         let catalog = self.catalog_for(&id)?;
         Ok(CommandProfile {
             id,
-            rules: catalog.active_shell_rules(RulePhase::Admission),
-            disclosure_rules: catalog.active_shell_rules(RulePhase::Disclosure),
+            rules: catalog.active_shell_rules(),
         })
     }
 
@@ -201,14 +199,12 @@ impl AgentApprovalPolicy {
 
     pub(crate) fn refresh_rules(&mut self) -> Result<()> {
         let catalog = self.catalog_for(&self.active_profile)?;
-        let execution = catalog.active_shell_rules(RulePhase::Admission);
-        let disclosure = catalog.active_shell_rules(RulePhase::Disclosure);
+        let active = catalog.active_shell_rules();
         ensure!(
-            AgentRuleCatalog::baseline_valid(&execution),
+            AgentRuleCatalog::baseline_valid(&active),
             "Missing mandatory authorization rules"
         );
-        self.active_shell_rules = execution;
-        self.disclosure_rules = disclosure;
+        self.active_shell_rules = active;
         Ok(())
     }
 
@@ -229,29 +225,61 @@ impl AgentApprovalPolicy {
         scope: &OperationAuthorizationScopeContext,
         history: Option<&RuleHistory>,
     ) -> Result<AgentApprovalRule> {
-        let engine = ShellRuleEngine::new(self.disclosure_rules.clone());
+        let stages: Vec<&AgentShellStage> = stages
+            .into_iter()
+            .filter(|stage| stage.will_execute)
+            .collect();
+        let requests: Vec<(AuthorizationDecisionRequest, bool)> = stages
+            .iter()
+            .map(|stage| {
+                let request = stage.to_decision_request(ExecutionOrigin::Agent, scope.clone());
+                let disclosure = OperationExecutionResultDisclosureAuthorizationDecisionRequest::from_execution_request(
+                    request,
+                    ResultDisclosureOutcomeKind::Output,
+                    Some(stage.invocation.clone()),
+                    stages.len(),
+                    false,
+                    None,
+                );
+                (
+                    AuthorizationDecisionRequest::result_disclosure(disclosure),
+                    stage.needs_pipeline_input,
+                )
+            })
+            .collect();
+        self.disclosure_requests_with_history(&requests, history)
+    }
+
+    /// Evaluate unified profile rules against explicit `ResultDisclosure` requests
+    /// (including 0-stage `PrepareError` requests) with fail-closed `Ask` fallback.
+    pub(crate) fn disclosure_requests_with_history(
+        &self,
+        requests: &[(AuthorizationDecisionRequest, bool)],
+        history: Option<&RuleHistory>,
+    ) -> Result<AgentApprovalRule> {
+        let engine = self.shell_rule_engine()?;
         let mut permitted = false;
         let mut ask = false;
         let now = Timestamp::now();
-        for stage in stages.into_iter().filter(|stage| stage.will_execute) {
-            let request = stage.to_decision_request(ExecutionOrigin::Agent, scope.clone());
+        for (request, needs_pipeline_input) in requests {
             let (result, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
                 CancellationToken::new().with_async_scope(async |cancel| {
-                    engine.evaluate_rules(&request, now, &cancel).await
+                    engine.evaluate_rules(request, now, &cancel).await
                 }),
             ));
             let rule = match result? {
                 OperationAuthorizationDecision::Deny(_) => AgentApprovalRule::Deny,
-                OperationAuthorizationDecision::Permit(_) if !stage.needs_pipeline_input => {
+                OperationAuthorizationDecision::Permit(_)
+                    if !*needs_pipeline_input && !request.has_hidden_inputs() =>
+                {
                     AgentApprovalRule::Allow
                 }
                 _ => AgentApprovalRule::Ask,
             };
             if let Some(history) = history {
                 history.record(
-                    &request,
+                    request,
                     self.active_profile_id(),
-                    RulePhase::Disclosure,
                     RuleVerdict::from(rule),
                     contributions,
                 );
@@ -320,18 +348,13 @@ impl AgentApprovalPolicy {
     ) -> Result<AgentCommandRuleEvaluation> {
         let fallback_rule = AgentApprovalRule::Ask;
         let request = stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
+        let tagged = AuthorizationDecisionRequest::execution(request.clone());
         let engine = self
             .shell_rule_engine()
             .wrap_err("Loading agent approval rules")?;
         if !AgentRuleCatalog::baseline_valid(engine.rules()) {
             if let Some(history) = history {
-                history.record(
-                    &request,
-                    self.active_profile_id(),
-                    RulePhase::Admission,
-                    RuleVerdict::Deny,
-                    vec![],
-                );
+                history.record(&tagged, self.active_profile_id(), RuleVerdict::Deny, vec![]);
             }
             return Ok(AgentCommandRuleEvaluation {
                 requires_confirmation: false,
@@ -349,7 +372,7 @@ impl AgentApprovalPolicy {
 
         let (decision, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
             CancellationToken::new()
-                .with_async_scope(async |scope| engine.evaluate_rules(&request, now, &scope).await),
+                .with_async_scope(async |scope| engine.evaluate_rules(&tagged, now, &scope).await),
         ));
         let decision = decision?;
 
@@ -416,9 +439,8 @@ impl AgentApprovalPolicy {
         };
         if let Some(history) = history {
             history.record(
-                &request,
+                &tagged,
                 self.active_profile_id(),
-                RulePhase::Admission,
                 RuleVerdict::from(configured_rule),
                 contributions,
             );

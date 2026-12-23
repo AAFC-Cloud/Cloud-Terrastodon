@@ -9,9 +9,9 @@ use crate::RuleContribution;
 use crate::RulePhase;
 use crate::RuleVerdict;
 use crate::agent_chat::ChatCallId;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::ExpressionSurface;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_registry::Effect;
 use facet::Facet;
 use jiff::Timestamp;
@@ -54,13 +54,18 @@ pub struct RuleHistoryEntry {
 
 impl RuleHistoryEntry {
     pub(crate) fn from_request(
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         profile: &CommandProfileId,
-        phase: RulePhase,
         decision: RuleVerdict,
         contributions: Vec<RuleContribution>,
     ) -> Option<Self> {
-        let scope = &request.scope_context;
+        let phase = if request.is_result_disclosure() {
+            RulePhase::Disclosure
+        } else {
+            RulePhase::Admission
+        };
+        let operation_request = request.to_operation_request();
+        let scope = &operation_request.scope_context;
         let surface = match scope.surface {
             Some(surface @ (ExpressionSurface::AgentChat | ExpressionSurface::NotebookCell)) => {
                 surface
@@ -87,27 +92,27 @@ impl RuleHistoryEntry {
             checked_at: Timestamp::now(),
             profile: profile.clone(),
             surface,
-            origin: request.origin,
+            origin: operation_request.origin,
             phase,
             decision,
             contributions,
             command: COMMANDS
-                .get(&request.operation)
+                .get(&operation_request.operation)
                 .copied()
-                .or_else(|| request.operation.rsplit("::").next())
-                .unwrap_or(&request.operation)
+                .or_else(|| operation_request.operation.rsplit("::").next())
+                .unwrap_or(&operation_request.operation)
                 .to_owned(),
-            operation: request.operation.clone(),
-            method: request.subspace_snapshot.as_ref().and_then(|snapshot| {
-                match snapshot.children.as_slice() {
-                    [method] if CallCommand::is_operation(&request.operation) => {
+            operation: operation_request.operation.clone(),
+            method: operation_request.subspace_snapshot.as_ref().and_then(
+                |snapshot| match snapshot.children.as_slice() {
+                    [method] if CallCommand::is_operation(&operation_request.operation) => {
                         Some(method.operation.clone())
                     }
                     _ => None,
-                }
-            }),
-            argument_shapes: request.argument_shapes.clone(),
-            effects: request
+                },
+            ),
+            argument_shapes: operation_request.argument_shapes,
+            effects: operation_request
                 .subspace_snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.transitive_effects()),

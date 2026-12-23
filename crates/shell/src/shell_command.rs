@@ -257,7 +257,9 @@ impl ShellCommand {
         match self {
             Self::Try(_) => Some(ResultProjection::Try),
             Self::Where(args) if args.expression.is_empty() => Some(ResultProjection::Healthy),
-            Self::WhereVariant(args) => Some(ResultProjection::Match(&args.variant)),
+            Self::WhereVariant(args) if args.body.is_none() => {
+                Some(ResultProjection::Match(&args.variant))
+            }
             _ => None,
         }
     }
@@ -644,7 +646,7 @@ impl ShellCommandArgs {
                 ResultProjection::Healthy.invoke(input, executor.cancellation())
             }
             ShellCommand::Where(_) => Err(eyre::eyre!("missing predicate program")),
-            ShellCommand::WhereVariant(args) => args.invoke(input, executor.cancellation()),
+            ShellCommand::WhereVariant(args) => args.invoke_in(input, executor, variables).await,
         }
     }
 
@@ -667,7 +669,7 @@ impl ShellCommandArgs {
                 ShellCommand::Declassify(args) => args.invoke(rule_eval),
                 ShellCommand::Permit(args)
                     if crate::disclose_command::DiscloseCommand::phase(
-                        &rule_eval.request.operation,
+                        rule_eval.request.operation(),
                     ) == crate::RulePhase::Admission =>
                 {
                     args.clone().invoke_in_rule_context(rule_eval)
@@ -756,7 +758,11 @@ impl ShellCommandArgs {
                         .invoke(input, args.program()?, executor, Some(variables), None)
                         .await
                 }
-                ShellCommand::WhereVariant(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::WhereVariant(args) => {
+                    args.clone()
+                        .invoke_in_rule_evaluation(executor, input, variables, rule_eval)
+                        .await
+                }
                 ShellCommand::Shape(_) => {
                     bail!("shape must be resolved during pipeline planning");
                 }

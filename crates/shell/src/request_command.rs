@@ -3,10 +3,10 @@ use crate::RuleEvaluationContext;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -16,7 +16,7 @@ use eyre::bail;
 use facet::Facet;
 use facet::Shape;
 
-/// Return the active [`OperationAuthorizationDecisionRequest`] inside rule evaluation.
+/// Return the active [`AuthorizationDecisionRequest`] inside rule evaluation.
 #[derive(Debug, Clone, Default, Facet)]
 pub struct RequestCommand {}
 
@@ -33,7 +33,7 @@ impl RequestCommand {
 
 impl Operation for RequestCommand {
     type Subspace = SingleActionSubspace;
-    type Output = OperationAuthorizationDecisionRequest;
+    type Output = AuthorizationDecisionRequest;
     type Error = Report;
 
     const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
@@ -53,10 +53,7 @@ impl Operation for RequestCommand {
         ActionSubspaceSpec::leaf(&[])
     }
 
-    fn invoke<'a>(
-        self,
-        _executor: CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Self::Output>
+    fn invoke<'a>(self, _executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
     {

@@ -33,7 +33,7 @@ where
         writer: &mut dyn Write,
         cancellation: &CancellationScope,
     ) -> eyre::Result<()> {
-        if format == OutputFormat::Text {
+        if matches!(format, OutputFormat::Text | OutputFormat::Ansi) {
             (self.write_text)(&self.value, writer, cancellation)
         } else {
             write_facet(self.value.as_ref(), format, writer, cancellation)

@@ -10,6 +10,8 @@ use facet::Facet;
 pub enum OutputFormat {
     #[default]
     Text,
+    /// Terminal text preserving ANSI escape sequences (colors, links, styling).
+    Ansi,
     Json,
     /// Show the underlying data with Facet's pretty printer (`facet-pretty` or `facet`).
     #[facet(alias = "facet")]
@@ -24,6 +26,7 @@ impl OutputFormat {
     pub const fn resolve(requested_format: Option<Self>, stdout_is_terminal: bool) -> Self {
         match requested_format {
             Some(Self::Text) => Self::Text,
+            Some(Self::Ansi) => Self::Ansi,
             Some(Self::Json) => Self::Json,
             Some(Self::FacetPretty) => Self::FacetPretty,
             Some(Self::Auto) | None if stdout_is_terminal => Self::Text,

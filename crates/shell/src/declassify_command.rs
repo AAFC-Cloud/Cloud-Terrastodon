@@ -64,7 +64,9 @@ impl DeclassifyCommand {
     }
 
     pub(crate) fn invoke(&self, ctx: &RuleEvaluationContext) -> Result<CliOutput> {
-        let req = &ctx.request;
+        let Some(req) = ctx.request.as_execution() else {
+            return Ok(CliOutput::none());
+        };
         if DiscloseCommand::phase(&req.operation) == RulePhase::Disclosure
             && let Some(input) = &req.pipeline_input
             && input.shape == self.source_type

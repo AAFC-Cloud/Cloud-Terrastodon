@@ -366,7 +366,6 @@ mod tests {
     #[tokio::test]
     async fn a_rule_can_deny_the_reviewed_method_inside_a_filtered_row_before_invocation()
     -> Result<()> {
-        use crate::RuleTarget;
         let directory = tempfile::tempdir()?;
         let rules = AgentApprovalStore::new(directory.path().to_owned());
         let mut variables = ShellVariables::default();
@@ -380,16 +379,10 @@ mod tests {
         let method = &planned.children[0].operation;
         assert!(method.ends_with("Work::check action"));
         let deny = format!(
-            r#"if {{ $request.subspace_snapshot.children[0].operation | is '"{method}"' }} {{ deny --reason "blocked row function" }}"#
+            r#"if {{ $request | is Execution }} {{ if {{ $request.subspace_snapshot.children[0].operation | is '"{method}"' }} {{ deny --reason "blocked row function" }} }}"#
         );
         rules.enable_test_reads()?;
-        let proposed = rules.propose_rule(
-            &Default::default(),
-            None,
-            RuleTarget::Execute,
-            deny.parse()?,
-            None,
-        )?;
+        let proposed = rules.propose_rule(&Default::default(), None, deny.parse()?, None)?;
         rules.review_rule(&proposed.id, proposed.current.revision, true)?;
         CancellationToken::new()
             .with_async_scope(async |scope| {
@@ -432,7 +425,6 @@ mod tests {
     #[tokio::test]
     async fn approvals_preflight_and_rules_use_the_same_method_and_reject_a_receiver_change()
     -> Result<()> {
-        use crate::RuleTarget;
         use crate::RuleTestResult;
         use crate::RuleVerdict;
         use crate::SafetyPreflightArgs;
@@ -463,16 +455,10 @@ mod tests {
         previous.children.clear();
         assert!(previous.covers(&planned).is_err());
         let rule = format!(
-            r#"if {{ $request.subspace_snapshot.children[0].operation | is '"{}"' }} {{ deny --reason "private method" }}"#,
+            r#"if {{ $request | is ResultDisclosure }} {{ if {{ $request.subspace_snapshot.children[0].operation | is '"{}"' }} {{ deny --reason "private method" }} }}"#,
             child.operation
         );
-        let rule = store.propose_rule(
-            &Default::default(),
-            None,
-            RuleTarget::Disclose,
-            rule.parse()?,
-            None,
-        )?;
+        let rule = store.propose_rule(&Default::default(), None, rule.parse()?, None)?;
         store.review_rule(&rule.id, rule.current.revision, true)?;
         CancellationToken::new()
             .with_async_scope(async |scope| {

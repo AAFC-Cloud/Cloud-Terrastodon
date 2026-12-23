@@ -2,11 +2,11 @@ use crate::AgentApprovalPolicy;
 use crate::CommandProfile;
 use crate::CommandProfileId;
 use crate::RuleHistory;
-use crate::RulePhase;
 use crate::RuleVerdict;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::agent_rule_catalog::AgentRuleCatalog;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
@@ -79,9 +79,8 @@ impl CommandProfilePolicy {
                 ShellRuleEngine::explain(self.decide(request, consume)).await;
             let decision = result?;
             history.record(
-                request,
+                &AuthorizationDecisionRequest::execution(request.clone()),
                 &self.profile.id,
-                RulePhase::Admission,
                 RuleVerdict::from(&decision),
                 contributions,
             );

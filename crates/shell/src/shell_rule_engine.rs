@@ -3,10 +3,10 @@ use crate::CloudTerrastodonShellExpression;
 use crate::CommandProfileId;
 use crate::RuleContribution;
 use crate::RuleEvaluationContext;
-use crate::RulePhase;
 use crate::RuleVerdict;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::OperationAuthorizationAskDetails;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -104,9 +104,8 @@ impl ShellRuleEngine {
                 // Chat scope is enforced before ChatReview can admit the
                 // proposal. Preserve the rejected attempt at that boundary.
                 store.history().record(
-                    request,
+                    &AuthorizationDecisionRequest::execution(request.clone()),
                     policy.active_profile_id(),
-                    RulePhase::Admission,
                     RuleVerdict::Deny,
                     contributions,
                 );
@@ -157,7 +156,8 @@ impl ShellRuleEngine {
         if let Some(deny) = request.revoked_denial(now) {
             return Ok(deny);
         }
-        let decision = self.evaluate_rules(request, now, cancellation).await?;
+        let tagged = AuthorizationDecisionRequest::execution(request.clone());
+        let decision = self.evaluate_rules(&tagged, now, cancellation).await?;
         match Self::resolve(request, now, self.decision_log.as_ref(), consume, decision)? {
             Break(final_decision) => Ok(final_decision),
             Continue(Some(ask)) => Ok(OperationAuthorizationDecision::Ask(ask)),
@@ -240,7 +240,7 @@ impl ShellRuleEngine {
     pub(crate) async fn evaluate_expression(
         id: &AgentRuleId,
         source: &ShellRuleExpression,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         now: Timestamp,
         cancellation: &CancellationScope,
         chat_access: bool,
@@ -263,7 +263,7 @@ impl ShellRuleEngine {
 
     pub(crate) async fn evaluate_rules(
         &self,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {

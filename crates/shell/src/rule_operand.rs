@@ -12,7 +12,10 @@ use facet_value::Value;
 /// Unquoted operands whose meaning is determined by the request field.
 /// Explicit JSON literals retain structural equality for existing rules.
 pub(crate) enum RuleOperand {
-    Variant(&'static str),
+    Variant {
+        name: &'static str,
+        effective_name: &'static str,
+    },
     Authentication(AuthSource),
     Unset,
 }
@@ -41,12 +44,14 @@ impl RuleOperand {
                 .variants
                 .iter()
                 .find(|variant| {
-                    variant.data.fields.is_empty()
-                        && (variant.name.eq_ignore_ascii_case(name)
-                            || variant.effective_name().eq_ignore_ascii_case(name))
+                    variant.name.eq_ignore_ascii_case(name)
+                        || variant.effective_name().eq_ignore_ascii_case(name)
                 })
-                .ok_or_else(|| eyre!("Unknown unit variant {source:?} on {shape}"))?;
-            return Ok(Some(Self::Variant(variant.effective_name())));
+                .ok_or_else(|| eyre!("Unknown variant {source:?} on {shape}"))?;
+            return Ok(Some(Self::Variant {
+                name: variant.name,
+                effective_name: variant.effective_name(),
+            }));
         }
         // The command argument bag is dynamic. Keep the CLI vocabulary for
         // authentication sources, including aliases such as PAT and azure-cli.
@@ -81,11 +86,14 @@ impl RuleOperand {
         path: &RuleRequestPath<'_>,
     ) -> Result<bool> {
         Ok(match self {
-            Self::Variant(expected) => path
-                .resolve(request)?
-                .as_ref()
-                .and_then(Value::as_string)
-                .is_some_and(|value| value.as_str() == *expected),
+            Self::Variant {
+                name,
+                effective_name,
+            } => path.resolve_variant_name(request)?.is_some_and(
+                |(actual_name, actual_effective)| {
+                    actual_name == *name || actual_effective == *effective_name
+                },
+            ),
             Self::Authentication(expected) => {
                 // Canonical command arguments are dynamic Facet values. Only a
                 // known, explicit selection may satisfy an authentication check.

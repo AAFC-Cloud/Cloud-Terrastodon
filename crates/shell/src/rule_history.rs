@@ -5,9 +5,8 @@ use crate::RuleCheckId;
 use crate::RuleContribution;
 use crate::RuleHistoryEntry;
 use crate::RuleHistoryObserver;
-use crate::RulePhase;
 use crate::RuleVerdict;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
@@ -50,14 +49,12 @@ impl RuleHistory {
 
     pub(crate) fn record(
         &self,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         profile: &CommandProfileId,
-        phase: RulePhase,
         decision: RuleVerdict,
         contributions: Vec<RuleContribution>,
     ) {
-        let Some(entry) =
-            RuleHistoryEntry::from_request(request, profile, phase, decision, contributions)
+        let Some(entry) = RuleHistoryEntry::from_request(request, profile, decision, contributions)
         else {
             return;
         };
@@ -225,11 +222,15 @@ mod tests {
     use crate::CloudTerrastodonShellExpression;
     use crate::NotebookCellId;
     use crate::NotebookId;
+    use crate::RulePhase;
     use crate::SafetyHistoryArgs;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use cloud_terrastodon_execution::ExpressionSurface;
     use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use cloud_terrastodon_execution::OperationExecutionResultDisclosureAuthorizationDecisionRequest;
+    use cloud_terrastodon_execution::ResultDisclosureOutcomeKind;
     use jiff::Timestamp;
     use teamy_cancellation::CancellationToken;
     use uuid::Uuid;
@@ -271,7 +272,11 @@ mod tests {
                 let now = Timestamp::now();
                 active.evaluate_sync(&request, &[], Some(&log), now, &scope)?;
                 active
-                    .verdict(RulePhase::Admission, &request, now, &scope)
+                    .verdict(
+                        &AuthorizationDecisionRequest::execution(request.clone()),
+                        now,
+                        &scope,
+                    )
                     .await?;
                 assert!(history.recent(None)?.is_empty());
                 for _ in 0..2 {
@@ -291,13 +296,18 @@ mod tests {
         assert_eq!(initial[0].cell, Some(cell));
         assert!(initial[0].run.is_some());
         assert_eq!(initial[0].decision, RuleVerdict::Ask);
-        history.record(
-            &request,
-            &profile,
-            RulePhase::Admission,
-            RuleVerdict::Ask,
-            vec![],
+        let exec_request = AuthorizationDecisionRequest::execution(request.clone());
+        let disclosure_request = AuthorizationDecisionRequest::result_disclosure(
+            OperationExecutionResultDisclosureAuthorizationDecisionRequest::from_execution_request(
+                request.clone(),
+                ResultDisclosureOutcomeKind::Output,
+                None,
+                1,
+                false,
+                None,
+            ),
         );
+        history.record(&exec_request, &profile, RuleVerdict::Ask, vec![]);
         let latest = preview.list(&store)?;
         assert_eq!(latest.len(), 1);
         assert_ne!(latest[0].check_id, initial[0].check_id);
@@ -307,26 +317,18 @@ mod tests {
         };
         assert_eq!(exact.list(&store)?, initial);
         history.record(
-            &request,
+            &exec_request,
             &profile,
-            RulePhase::Admission,
             RuleVerdict::Permit,
             vec![RuleContribution {
                 id: "human-reads".parse()?,
                 verdict: RuleVerdict::Permit,
             }],
         );
+        history.record(&disclosure_request, &profile, RuleVerdict::Deny, vec![]);
         history.record(
-            &request,
-            &profile,
-            RulePhase::Disclosure,
-            RuleVerdict::Deny,
-            vec![],
-        );
-        history.record(
-            &request,
+            &exec_request,
             &CommandProfileId::base(),
-            RulePhase::Admission,
             RuleVerdict::Ask,
             vec![],
         );
@@ -364,9 +366,11 @@ mod tests {
         let store = AgentApprovalStore::new(dir.path().into());
         let history = store.history();
         let entry = RuleHistoryEntry::from_request(
-            &request(NotebookId::new(), NotebookCellId::new())?,
+            &AuthorizationDecisionRequest::execution(request(
+                NotebookId::new(),
+                NotebookCellId::new(),
+            )?),
             &CommandProfileId::base(),
-            RulePhase::Admission,
             RuleVerdict::Ask,
             vec![],
         )
@@ -435,9 +439,8 @@ mod tests {
         let history = store.history();
         let request = request(NotebookId::new(), NotebookCellId::new())?;
         let mut row = RuleHistoryEntry::from_request(
-            &request,
+            &AuthorizationDecisionRequest::execution(request),
             &CommandProfileId::base(),
-            RulePhase::Admission,
             RuleVerdict::Ask,
             vec![],
         )

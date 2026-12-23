@@ -11,8 +11,10 @@ pub enum AsFormat {
     Json,
     /// Facet's pretty printer.
     Facet,
-    /// The value's terminal text renderer.
+    /// Plain terminal text with ANSI escape sequences stripped when piped or shared with models.
     Text,
+    /// Terminal text preserving raw ANSI escape sequences (colors, OSC 8 hyperlinks, styling).
+    Ansi,
     /// A reflected tree.
     Tree,
     /// An interactive table or other structured view when available.
@@ -26,6 +28,7 @@ impl AsFormat {
             Self::Json => OutputPresentation::Terminal(OutputFormat::Json),
             Self::Facet => OutputPresentation::Terminal(OutputFormat::FacetPretty),
             Self::Text => OutputPresentation::Terminal(OutputFormat::Text),
+            Self::Ansi => OutputPresentation::Terminal(OutputFormat::Ansi),
             Self::Tree => OutputPresentation::Tree,
             Self::Rich => OutputPresentation::Rich,
         }
@@ -37,6 +40,7 @@ impl AsFormat {
             Self::Json => "json",
             Self::Facet => "facet",
             Self::Text => "text",
+            Self::Ansi => "ansi",
             Self::Tree => "tree",
             Self::Rich => "rich",
         }

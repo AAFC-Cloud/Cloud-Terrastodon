@@ -2,12 +2,10 @@ use crate::AgentApprovalPolicy;
 use crate::AgentRuleId;
 use crate::AgentRuleState;
 use crate::CommandProfileId;
-use crate::RulePhase;
-use crate::RuleTarget;
 use crate::RuleVerdict;
 use crate::ShellRuleEngine;
 use crate::ShellRuleExpression;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
@@ -22,27 +20,26 @@ pub struct RuleMatchPreview {
     pub id: AgentRuleId,
     pub revision: u32,
     pub state: AgentRuleState,
-    pub target: RuleTarget,
     /// None means the expression could not be evaluated. Abstain means
     /// the expression ran and did not make a decision.
     pub verdict: Option<RuleVerdict>,
 }
 
 impl RuleMatchPreview {
-    pub fn matches(&self, phase: RulePhase) -> bool {
-        self.target.includes(phase) && self.verdict.is_some_and(|v| v != RuleVerdict::Abstain)
+    pub fn matches(&self) -> bool {
+        self.verdict.is_some_and(|v| v != RuleVerdict::Abstain)
     }
 }
 
 impl AgentApprovalPolicy {
     /// Inspect the entire profile without applying precedence, publishing
     /// decisions, recording history or inspecting/consuming saved permits.
-    /// Only enabled execution rules can affect the chat baseline. A proposal
+    /// Only enabled rules can affect the chat baseline. A proposal
     /// must never make another rule appear to have granted access.
     pub async fn preview_rules(
         &self,
         profile: &CommandProfileId,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<Vec<RuleMatchPreview>> {
@@ -60,7 +57,6 @@ impl AgentApprovalPolicy {
             {
                 for revision in std::iter::once(&record.current).chain(&record.previous) {
                     cancellation.bail_if_cancelled()?;
-                    let target = revision.definition.target();
                     let mut verdict = None;
                     if revision.diagnostic.is_none()
                         && let Some(expression) = revision.definition.shell_expression()
@@ -74,9 +70,7 @@ impl AgentApprovalPolicy {
                         )
                         .await
                     {
-                        if revision.state == AgentRuleState::Enabled
-                            && target.includes(RulePhase::Admission)
-                        {
+                        if revision.state == AgentRuleState::Enabled && request.is_execution() {
                             chat_access |= granted;
                         }
                         verdict = Some(
@@ -89,7 +83,6 @@ impl AgentApprovalPolicy {
                         id: record.id.clone(),
                         revision: revision.revision,
                         state: revision.state,
-                        target,
                         verdict,
                     });
                 }
@@ -103,7 +96,7 @@ impl AgentApprovalPolicy {
     pub fn preview_rules_sync(
         &self,
         profile: &CommandProfileId,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         cancellation: &CancellationScope,
     ) -> Result<Vec<RuleMatchPreview>> {
         futures::executor::block_on(self.preview_rules(

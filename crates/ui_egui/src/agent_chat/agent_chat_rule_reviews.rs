@@ -15,13 +15,13 @@ use cloud_terrastodon_shell::AgentRuleRecord;
 use cloud_terrastodon_shell::AgentRuleRevision;
 use cloud_terrastodon_shell::AgentRuleState;
 use cloud_terrastodon_shell::CommandProfileId;
-use cloud_terrastodon_shell::RuleTarget;
 use cloud_terrastodon_shell::SafetyRuleReviewDecision;
 use cloud_terrastodon_shell::SafetyRuleTemplate;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::ComboBox;
+use eframe::egui::Frame;
 use eframe::egui::Label;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
@@ -94,7 +94,7 @@ pub(super) fn show_rules(
     } else {
         ui.heading("Rules");
         ui.label(
-            "Execution and sharing are independent. Each defaults to Ask. Denials take precedence.",
+            "Each rule evaluates the tagged $request enum (Execution vs ResultDisclosure). Both gates default to Ask, and denials take precedence.",
         );
         let pending = records
             .iter()
@@ -172,15 +172,13 @@ pub(super) fn show_rules(
         if let Some((id, expression, description)) =
             show_shell_rule_authoring(ui, draft, selected, &mut open)
         {
-            let target = draft.target;
             let source = draft.expression.clone();
             let profile = profile.clone();
             let ctx = ui.ctx().clone();
             chat.saving_shell_rule = Some(key);
             chat.update_rules(ui, move |store| {
                 verify_proposal_source(&source, &expression)?;
-                let saved =
-                    store.propose_rule(&profile, id.as_ref(), target, expression, description)?;
+                let saved = store.propose_rule(&profile, id.as_ref(), expression, description)?;
                 let policy = store.load()?;
                 if saved.current.state == AgentRuleState::DisabledAwaitingReview {
                     ctx.data_mut(|data| {
@@ -215,8 +213,6 @@ fn state(revision: &AgentRuleRevision) -> &'static str {
 fn show_revision(ui: &mut Ui, revision: &AgentRuleRevision) {
     ui.horizontal_wrapped(|ui| {
         ui.strong(state(revision));
-        ui.separator();
-        ui.label(revision.definition.target().label());
         ui.separator();
         ui.weak(format!("Revision {}", revision.revision));
     });
@@ -309,9 +305,6 @@ fn show_rule_reviews<'a>(
                 Column::remainder().at_least(90.).clip(true)
             })
             .column(Column::initial(124.).at_least(72.).clip(true));
-        if !compact {
-            table = table.column(Column::initial(142.).clip(true));
-        }
         if wide {
             table = table.column(Column::remainder().at_least(84.).clip(true));
         }
@@ -327,11 +320,6 @@ fn show_rule_reviews<'a>(
                 header.col(|ui| {
                     ui.strong("Status");
                 });
-                if !compact {
-                    header.col(|ui| {
-                        ui.strong("Applies to");
-                    });
-                }
                 if wide {
                     header.col(|ui| {
                         ui.strong("Description");
@@ -349,9 +337,8 @@ fn show_rule_reviews<'a>(
                     let current = &record.current;
                     row.col(|ui| {
                         let response = ui.link(record.id.as_str()).tooltip_above(format!(
-                            "{} · {}\n{}",
+                            "{}\n{}",
                             record.id,
-                            current.definition.target().label(),
                             escape_display(&current.definition.summary())
                         ));
                         if let Some(link) =
@@ -381,11 +368,6 @@ fn show_rule_reviews<'a>(
                         ui.add(Label::new(status).truncate())
                             .tooltip_above(format!("Revision {}", current.revision));
                     });
-                    if !compact {
-                        row.col(|ui| {
-                            ui.add(Label::new(current.definition.target().label()).truncate());
-                        });
-                    }
                     if wide {
                         row.col(|ui| {
                             let description = escape_display(&current.definition.summary());
@@ -406,7 +388,11 @@ fn show_rule_reviews<'a>(
     decision
 }
 
-fn template_builder(ui: &mut Ui, draft: &mut AgentChatShellRuleDraft) {
+fn template_controls(
+    ui: &mut Ui,
+    draft: &mut AgentChatShellRuleDraft,
+) -> Option<Result<ShellRuleExpression, String>> {
+    let mut resolved = None;
     ui.collapsing("Use a template", |ui| {
         let builder = &mut draft.builder;
         ComboBox::from_id_salt("rule-template")
@@ -416,7 +402,7 @@ fn template_builder(ui: &mut Ui, draft: &mut AgentChatShellRuleDraft) {
                     ui.selectable_value(&mut builder.template, template, template.label());
                 }
             });
-        if builder.template != SafetyRuleTemplate::HumanReads {
+        if builder.template.requires_account_and_tenant() {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Account");
                 ui.add(
@@ -437,30 +423,71 @@ fn template_builder(ui: &mut Ui, draft: &mut AgentChatShellRuleDraft) {
                 return;
             }
         }
-        let source = draft.template_check.poll(ui.ctx(), builder, ShellRuleTemplateDraft::expression);
-        if let Some(Err(error)) = &source {
-            ui.colored_label(ui.visuals().error_fg_color, escape_display(error));
-            return;
-        }
-        let button = if draft.expression.is_empty() {
-            "Insert expression"
-        } else {
-            "Replace expression"
-        };
-        ui.horizontal(|ui| {
-            let insert = ui.add_enabled(source.is_some(), Button::new(button));
-            if let Some(Ok(source)) = source {
-                if insert.clicked() {
-                    draft.expression = source.diagnostic_definition();
-                    if draft.description.is_empty() {
-                        draft.description = builder.template.label().into();
-                    }
-                }
-            } else {
+        match draft
+            .template_check
+            .poll(ui.ctx(), builder, ShellRuleTemplateDraft::expression)
+        {
+            Some(Ok(source)) => resolved = Some(Ok(source)),
+            Some(Err(error)) => {
+                ui.colored_label(ui.visuals().error_fg_color, escape_display(&error));
+                resolved = Some(Err(error.to_string()));
+            }
+            None => {
                 ui.weak("Checking template…");
             }
-        });
+        }
     });
+    resolved
+}
+
+fn show_rule_editor_field(ui: &mut Ui, expression: &mut String, width: f32) {
+    ui.label("Shell rule expression");
+    ui.add(
+        TextEdit::multiline(expression)
+            .code_editor()
+            .layouter(&mut |ui, text, wrap_width| {
+                let mut job = rule_highlight(ui, text.as_str());
+                job.wrap.max_width = wrap_width;
+                ui.painter().layout_job(job)
+            })
+            .desired_rows(6)
+            .desired_width(width)
+            .hint_text(
+                r#"if { $request | is Execution } { if { $request.operation | is '"..."' } { permit --timeout 30s --equivalent-args } }"#,
+            ),
+    );
+}
+
+fn show_template_preview_pane(ui: &mut Ui, template_text: &str, width: f32) {
+    ui.horizontal(|ui| {
+        ui.label("Template preview (read-only)");
+        if ui
+            .small_button("Copy template")
+            .tooltip_above("Copy the template expression to the clipboard")
+            .clicked()
+        {
+            ui.ctx().copy_text(template_text.to_owned());
+        }
+    });
+    Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(4)
+        .inner_margin(6.0)
+        .show(ui, |ui| {
+            ui.set_width((width - 12.0).max(120.0));
+            ScrollArea::vertical()
+                .id_salt("rule-template-preview-scroll")
+                .max_height(150.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        Label::new(rule_highlight(ui, template_text))
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+        });
 }
 
 fn show_shell_rule_authoring(
@@ -479,13 +506,7 @@ fn show_shell_rule_authoring(
         .id_salt("agent-chat-add-shell-rule")
         .default_open(false)
         .show(ui, |ui| {
-            template_builder(ui, draft);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Applies to");
-                for target in RuleTarget::ALL {
-                    ui.selectable_value(&mut draft.target, target, target.label());
-                }
-            });
+            let template_preview = template_controls(ui, draft).and_then(Result::ok);
             ui.add_enabled_ui(existing.is_none(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Rule ID");
@@ -505,21 +526,62 @@ fn show_shell_rule_authoring(
                 );
             });
             ui.push_id("draft-request", |ui| request_inspector(ui, open));
-            ui.label("Shell rule expression");
-            ui.add(
-                TextEdit::multiline(&mut draft.expression)
-                    .code_editor()
-                    .layouter(&mut |ui, text, width| {
-                        let mut job = rule_highlight(ui, text.as_str());
-                        job.wrap.max_width = width;
-                        ui.painter().layout_job(job)
-                    })
-                    .desired_rows(5)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(
-                        r#"if { $request.operation | is '"..."' } { permit --timeout 30s --equivalent-args }"#,
-                    ),
-            );
+            if let Some(source) = template_preview {
+                let template_text = source.diagnostic_definition();
+                let overwrite_tooltip = if draft.expression.trim().is_empty() {
+                    "Copy the template expression into the rule editor"
+                } else {
+                    "Overwrite the editor expression with this template (or select and copy snippets manually from the preview on the right)"
+                };
+                let available = ui.available_width();
+                if available >= 620.0 {
+                    let arrow_width = 44.0;
+                    let spacing = ui.spacing().item_spacing.x * 2.0;
+                    let pane_width = ((available - arrow_width - spacing) * 0.5).max(240.0);
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(pane_width);
+                            show_rule_editor_field(ui, &mut draft.expression, pane_width);
+                        });
+                        ui.vertical_centered(|ui| {
+                            ui.set_width(arrow_width);
+                            ui.add_space(26.0);
+                            if ui
+                                .add(Button::new("←"))
+                                .tooltip_above(overwrite_tooltip)
+                                .clicked()
+                            {
+                                draft.expression = template_text.clone();
+                                if draft.description.is_empty() {
+                                    draft.description = draft.builder.template.label().into();
+                                }
+                            }
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(pane_width);
+                            show_template_preview_pane(ui, &template_text, pane_width);
+                        });
+                    });
+                } else {
+                    show_rule_editor_field(ui, &mut draft.expression, f32::INFINITY);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(Button::new("←"))
+                            .tooltip_above(overwrite_tooltip)
+                            .clicked()
+                        {
+                            draft.expression = template_text.clone();
+                            if draft.description.is_empty() {
+                                draft.description = draft.builder.template.label().into();
+                            }
+                        }
+                        ui.weak("Copy template into editor (overwrites current text)");
+                    });
+                    show_template_preview_pane(ui, &template_text, available);
+                }
+            } else {
+                show_rule_editor_field(ui, &mut draft.expression, f32::INFINITY);
+            }
             let validation = draft.validate(ui.ctx());
             if let Some(Err(error)) = &validation {
                 ui.colored_label(
@@ -656,7 +718,7 @@ mod tests {
         idle(&mut draft, "empty").await;
         click(&mut draft, "Use a template");
         idle(&mut draft, "human reads template").await;
-        click(&mut draft, "Insert expression");
+        click(&mut draft, "←");
         assert!(draft.expression.contains("$request.read_only()"));
         idle(&mut draft, "template and inserted expression").await;
         click(&mut draft, "Use a template");
@@ -677,7 +739,7 @@ mod tests {
         };
         click(&mut draft, "Use a template");
         idle(&mut draft, "account template").await;
-        click(&mut draft, "Insert expression");
+        click(&mut draft, "←");
         assert!(draft.expression.contains("sample"));
         assert!(draft.expression.contains("synthetic"));
         assert!(draft.expression.contains("permit"));
@@ -686,7 +748,7 @@ mod tests {
         draft.builder.tenant = "other".into();
         draft.builder.template = SafetyRuleTemplate::DenyAccount;
         idle(&mut draft, "changed template and selectors").await;
-        click(&mut draft, "Replace expression");
+        click(&mut draft, "←");
         assert!(draft.expression.contains("second"));
         assert!(draft.expression.contains("other"));
         assert!(draft.expression.contains("deny"));
@@ -714,7 +776,6 @@ mod tests {
         let pending = store.propose_rule(
             &profile,
             None,
-            draft.target,
             draft.builder.expression()?,
             Some(draft.builder.template.label().into()),
         )?;
@@ -745,7 +806,6 @@ mod tests {
         let update = store.propose_rule(
             &profile,
             Some(&pending.id),
-            RuleTarget::Both,
             r#"deny --reason "Read access withdrawn""#.parse()?,
             None,
         )?;
@@ -771,7 +831,6 @@ mod tests {
         let pending = store.propose_rule(
             &profile,
             Some(&id),
-            RuleTarget::Both,
             "permit".parse()?,
             Some("Long description ".repeat(400)),
         )?;

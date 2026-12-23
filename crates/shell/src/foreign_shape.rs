@@ -69,16 +69,16 @@ impl ForeignShape {
         let payload = match (item, projection) {
             (Thing::Result { ok, error }, ResultProjection::Match(name)) => {
                 if name.eq_ignore_ascii_case("Ok") {
-                    ok
+                    ok.clone()
                 } else {
                     ensure!(
                         name.eq_ignore_ascii_case("Err"),
                         "expected Ok or Err, got {name}"
                     );
-                    error
+                    error.clone()
                 }
             }
-            (Thing::Result { ok, .. }, _) => ok,
+            (Thing::Result { ok, .. }, _) => ok.clone(),
             (Thing::Optional(inner), _) => {
                 if let ResultProjection::Match(name) = projection {
                     ensure!(
@@ -86,26 +86,29 @@ impl ForeignShape {
                         "Option only carries a payload in Some"
                     );
                 }
-                inner
+                inner.clone()
             }
-            (Thing::Scalar(name), ResultProjection::Healthy) if name == "bool" => item_id,
+            (Thing::Scalar(name), ResultProjection::Healthy) if name == "bool" => item_id.clone(),
             (Thing::Enum(variants), ResultProjection::Match(name)) => {
                 let (_, fields) = variants
                     .iter()
                     .find(|(variant, _)| variant.eq_ignore_ascii_case(name))
                     .ok_or_else(|| eyre!("{item_id} has no variant {name}"))?;
-                ensure!(
-                    fields.len() == 1,
-                    "match requires one payload field on {name}"
-                );
-                fields
-                    .values()
-                    .next()
-                    .ok_or_else(|| eyre!("missing payload"))?
+                match fields.len() {
+                    0 => "core::Unit".to_owned(),
+                    1 => fields
+                        .values()
+                        .next()
+                        .ok_or_else(|| eyre!("missing payload"))?
+                        .clone(),
+                    _ => {
+                        let record = Thing::Record(fields.clone());
+                        self.insert(record)
+                    }
+                }
             }
             _ => return Err(eyre!("{}", projection.invalid_type())),
-        }
-        .clone();
+        };
         self.root = if list || !matches!(projection, ResultProjection::Try) {
             self.insert(Thing::List(payload))
         } else {

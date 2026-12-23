@@ -6,7 +6,7 @@ use crate::shell_selector::ShellSelector;
 use crate::shell_selector::ShellSelector::Call;
 use crate::shell_selector::ShellSelector::Field;
 use crate::shell_variable_reference::ShellVariableReference;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_registry::PureFunction;
 use eyre::Result;
 use eyre::ensure;
@@ -29,10 +29,7 @@ impl<'a> RuleRequestPath<'a> {
     pub(crate) fn parse(source: &'a str) -> Result<Self> {
         let reference = ShellVariableReference::parse(source)?
             .ok_or_else(|| eyre!("Expected a request path"))?;
-        ensure!(
-            reference.name == "request" && !reference.selectors.is_empty(),
-            "Expected a request path"
-        );
+        ensure!(reference.name == "request", "Expected a request path");
         Ok(Self::legacy(&reference.selectors).unwrap_or(Self::Request(reference.selectors)))
     }
 
@@ -66,7 +63,7 @@ impl<'a> RuleRequestPath<'a> {
         let Self::Request(steps) = self else {
             return Ok(bool::SHAPE);
         };
-        let mut shape = OperationAuthorizationDecisionRequest::SHAPE;
+        let mut shape = AuthorizationDecisionRequest::SHAPE;
         for step in steps {
             shape = match *step {
                 Call(name) => PureFunction::resolve_method(shape, name)?.output_shape,
@@ -106,6 +103,96 @@ impl<'a> RuleRequestPath<'a> {
             Self::LegacyChatAccess => Ok(Some(Value::from(context.has_chat_access()))),
             Self::Request(steps) => Self::read(Peek::new(&context.request), steps),
         }
+    }
+
+    /// Resolve the active enum variant's name and effective name at this path,
+    /// supporting unit, tuple, and struct enum variants alike.
+    pub(crate) fn resolve_variant_name(
+        &self,
+        context: &RuleEvaluationContext,
+    ) -> Result<Option<(String, String)>> {
+        let Self::Request(steps) = self else {
+            return Ok(None);
+        };
+        Self::read_variant(Peek::new(&context.request), steps)
+    }
+
+    fn read_variant(
+        mut value: Peek<'_, 'static>,
+        steps: &[ShellSelector<'_>],
+    ) -> Result<Option<(String, String)>> {
+        for (index, step) in steps.iter().enumerate() {
+            let key = match *step {
+                Call(name) => {
+                    let function = PureFunction::resolve_method(value.shape(), name)?;
+                    let result = function.invoke_reflected(value)?;
+                    let output = result.peek();
+                    if output
+                        .into_option()
+                        .is_ok_and(|optional| optional.value().is_none())
+                    {
+                        return Ok(None);
+                    }
+                    return Self::read_variant(output, &steps[index + 1..]);
+                }
+                Field(key) => key,
+            };
+            value = value.innermost_peek();
+            while let Ok(optional) = value.into_option() {
+                let Some(inner) = optional.value() else {
+                    return Ok(None);
+                };
+                value = inner.innermost_peek();
+            }
+            let next =
+                if let Some(list) = ShellListView::new(value) {
+                    list.get(key.parse::<usize>()?)
+                } else if let Ok(map) = value.into_map() {
+                    map.iter()
+                        .find(|(k, _)| k.innermost_peek().as_str() == Some(key))
+                        .map(|(_, item)| item)
+                } else if let Ok(dynamic) = value.get::<Value>() {
+                    ensure!(
+                        dynamic.is_null() || dynamic.as_object().is_some(),
+                        "Cannot descend through scalar at {key}"
+                    );
+                    SelectCommand::named_field(value, key)
+                } else {
+                    Some(SelectCommand::named_field(value, key).ok_or_else(|| {
+                        eyre!("Unknown request field {key:?} on {}", value.shape())
+                    })?)
+                };
+            let Some(child) = next else { return Ok(None) };
+            value = child;
+        }
+        value = value.innermost_peek();
+        while let Ok(optional) = value.into_option() {
+            let Some(inner) = optional.value() else {
+                return Ok(None);
+            };
+            value = inner.innermost_peek();
+        }
+        if let Ok(enumeration) = value.into_enum() {
+            let variant = enumeration.active_variant()?;
+            return Ok(Some((
+                variant.name.to_owned(),
+                variant.effective_name().to_owned(),
+            )));
+        }
+        if let Ok(dynamic) = value.get::<Value>() {
+            if let Some(text) = dynamic.as_string() {
+                let name = text.as_str().to_owned();
+                return Ok(Some((name.clone(), name)));
+            }
+            if let Some(object) = dynamic.as_object()
+                && object.len() == 1
+                && let Some((key, _)) = object.iter().next()
+            {
+                let name = key.as_str().to_owned();
+                return Ok(Some((name.clone(), name)));
+            }
+        }
+        Ok(None)
     }
 
     fn read(mut value: Peek<'_, 'static>, steps: &[ShellSelector<'_>]) -> Result<Option<Value>> {

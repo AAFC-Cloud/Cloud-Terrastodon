@@ -772,7 +772,7 @@ impl CloudTerrastodonShellExpression {
             }
             consumed += 1;
         }
-        (!path.is_empty()).then_some((path, consumed))
+        Some((path, consumed))
     }
 
     /// Statically verify that every stage across all statements and nested `if` branches

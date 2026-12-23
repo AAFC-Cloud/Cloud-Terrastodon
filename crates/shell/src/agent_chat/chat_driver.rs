@@ -402,10 +402,7 @@ impl ChatStore {
                             if let Some(host) = host {
                                 host.tool_error(cid, &e);
                             }
-                            P::Rejected(format!(
-                                "Command could not be prepared: {}",
-                                strip_ansi_escapes::strip_str(format!("{e:#}"))
-                            ))
+                            P::Rejected(format!("Command could not be prepared: {e:#}"))
                         }
                         Ok((_, stages)) if matches!(chat.status.state, S::Proposed(_)) => {
                             if call.binding.is_some() {
@@ -413,16 +410,14 @@ impl ChatStore {
                                     Ok(_) => {
                                         P::Revalidated(stages.into_iter().map(Into::into).collect())
                                     }
-                                    Err(e) => {
-                                        P::Rejected(strip_ansi_escapes::strip_str(format!("{e:#}")))
-                                    }
+                                    Err(e) => P::Rejected(format!("{e:#}")),
                                 }
                             } else {
                                 P::Validated(stages.into_iter().map(Into::into).collect())
                             }
                         }
                         Ok((prepared, stages)) => match review.check(&stages) {
-                            Err(e) => P::Rejected(strip_ansi_escapes::strip_str(format!("{e:#}"))),
+                            Err(e) => P::Rejected(format!("{e:#}")),
                             Ok(ask) if matches!(chat.status.state, S::Validated(_)) => {
                                 P::Execution(if ask {
                                     ChatGate::Pending { revision: rev + 1 }
@@ -584,12 +579,10 @@ impl ChatStore {
                                     .is_some_and(|(_, o)| o.provenance().has_hidden_content());
                         let usage = chat.usage_with_policy(None, &policy)?;
                         let cap = usage.share_allowance(c.max_share_tokens);
-                        let reply =
-                            c.reply(c.model_text(results, cap, usage.headroom_tokens, allowed)?);
-                        if allowed
-                            && c.local_text()
-                                .is_some_and(|text| text != reply.message.content)
-                        {
+                        let (content, withheld_for_size) =
+                            c.model_text(results, cap, usage.headroom_tokens, allowed)?;
+                        let reply = c.reply(content);
+                        if allowed && withheld_for_size {
                             P::WithheldForSize {
                                 reply,
                                 allowance: cap,
@@ -652,29 +645,41 @@ impl ChatToolCall {
         cap: u64,
         headroom: u64,
         allowed: bool,
-    ) -> Result<String> {
-        if let Some((index, output)) = results.for_call(self.id)?
+    ) -> Result<(String, bool)> {
+        let live_output = results.for_call(self.id)?;
+        if let Some((index, output)) = &live_output
             && output.provenance().has_hidden_content()
         {
-            return Ok(hidden_notice(index));
+            return Ok((hidden_notice(*index), false));
         }
         if !allowed {
-            return Ok("Output withheld by policy".into());
+            return Ok(("Output withheld by policy".into(), false));
         }
-        let text = self
+        let raw_text = self
             .local_text()
             .ok_or_else(|| eyre!("Missing result for {}", self.id))?;
+        let preserve_ansi = live_output.as_ref().is_some_and(|(_, output)| {
+            output.presentation()
+                == Some(cloud_terrastodon_app::OutputPresentation::Terminal(
+                    cloud_terrastodon_app::OutputFormat::Ansi,
+                ))
+        });
+        let text = if preserve_ansi {
+            raw_text.to_owned()
+        } else {
+            strip_ansi_escapes::strip_str(raw_text)
+        };
         let tokens = (text.len() as u64).div_ceil(4);
         if tokens <= cap {
-            return Ok(text.to_owned());
+            return Ok((text, false));
         }
         let mut notice = format!(
             "Output withheld (about {tokens} tokens, {} bytes, allowance {cap} tokens). Runner context headroom is {headroom} tokens.",
             text.len()
         );
-        let Some((index, output)) = results.for_call(self.id)? else {
+        let Some((index, output)) = live_output else {
             notice.push_str(" Typed result unavailable in this session.");
-            return Ok(notice);
+            return Ok((notice, true));
         };
         let prefix = format!("tool-result show {index}");
         if let Some(shape) = crate::ShellPipelineShape::from_output(&output) {
@@ -702,7 +707,7 @@ impl ChatToolCall {
                 " It exceeds the remaining runner context headroom. Narrow it with `shape`, `where`, `select`, or `limit`, or increase the model or thread context window.",
             );
         }
-        Ok(notice)
+        Ok((notice, true))
     }
 }
 

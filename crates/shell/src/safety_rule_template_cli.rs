@@ -13,7 +13,7 @@ use facet::Facet;
 /// Generate a shell rule to inspect, edit and propose with safety rule add.
 #[derive(Debug, Facet)]
 pub struct SafetyRuleTemplateArgs {
-    /// human-reads, permit-account or deny-account.
+    /// human-reads, share-read-only-results, permit-account or deny-account.
     #[facet(figue::positional)]
     pub template: SafetyRuleTemplate,
     /// Account ID or alias for an account template.
@@ -26,12 +26,16 @@ pub struct SafetyRuleTemplateArgs {
 
 impl SafetyRuleTemplateArgs {
     pub fn expression(&self) -> Result<ShellRuleExpression> {
-        if self.template == SafetyRuleTemplate::HumanReads {
+        if !self.template.requires_account_and_tenant() {
             ensure!(
                 self.account.is_none() && self.tenant.is_none(),
-                "human-reads takes no account or tenant"
+                "this template takes no account or tenant"
             );
-            return r#"if { $request.origin | is ExecutionOrigin::User } { if { $request.read_only() | is true } { permit } }"#.parse();
+            return match self.template {
+                SafetyRuleTemplate::HumanReads => r#"if { $request | is Execution } { if { $request.origin | is ExecutionOrigin::User } { if { $request.read_only() | is true } { permit } } }"#.parse(),
+                SafetyRuleTemplate::ShareReadOnlyResults => r#"if { $request | is ResultDisclosure } { if { $request.read_only() | is true } { permit } }"#.parse(),
+                SafetyRuleTemplate::PermitAccount | SafetyRuleTemplate::DenyAccount => unreachable!(),
+            };
         }
         let account = self
             .account
@@ -43,22 +47,33 @@ impl SafetyRuleTemplateArgs {
             .ok_or_else(|| eyre!("Specify a tenant"))?;
         let account = facet_json::to_string(&account.to_string())?;
         let tenant = facet_json::to_string(&tenant.to_string())?;
-        let decision = match self.template {
-            SafetyRuleTemplate::DenyAccount => {
-                r#"deny --reason "This profile blocks the selected account and tenant""#
-            }
-            _ => "if { $request.read_only() | is true } { permit }",
-        };
-        format!(
-            r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{
+        match self.template {
+            SafetyRuleTemplate::DenyAccount => format!(
+                r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{
             if {{ $request.account_selectors() | where {{ $_ == {account} }} | count | is >= 1 }} {{
                 if {{ $request.tenant_selectors() | where {{ $_ == {tenant} }} | count | is >= 1 }} {{
-                    {decision}
+                    deny --reason "This profile blocks the selected account and tenant"
                 }}
             }}
         }}"#
-        )
-        .parse()
+            )
+            .parse(),
+            SafetyRuleTemplate::PermitAccount => format!(
+                r#"if {{ $request | is Execution }} {{
+            if {{ $request.origin | is ExecutionOrigin::Agent }} {{
+                if {{ $request.account_selectors() | where {{ $_ == {account} }} | count | is >= 1 }} {{
+                    if {{ $request.tenant_selectors() | where {{ $_ == {tenant} }} | count | is >= 1 }} {{
+                        if {{ $request.read_only() | is true }} {{ permit }}
+                    }}
+                }}
+            }}
+        }}"#
+            )
+            .parse(),
+            SafetyRuleTemplate::HumanReads | SafetyRuleTemplate::ShareReadOnlyResults => {
+                unreachable!()
+            }
+        }
     }
 
     pub(crate) fn invoke(self) -> Result<CliOutput> {

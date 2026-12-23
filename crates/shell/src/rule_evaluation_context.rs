@@ -1,8 +1,8 @@
 use crate::ShellVariables;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationAskDetails;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use eyre::Result;
 use eyre::ensure;
@@ -17,8 +17,8 @@ use std::sync::atomic::Ordering;
 /// isolated rule-evaluation subshell.
 #[derive(Debug, Clone)]
 pub struct RuleEvaluationContext {
-    /// Candidate invocation metadata being inspected by the active rule.
-    pub request: OperationAuthorizationDecisionRequest,
+    /// Candidate execution or result-disclosure request being inspected by the active rule.
+    pub request: AuthorizationDecisionRequest,
     /// Stable identifier of the rule currently being evaluated, if named.
     pub rule_id: Option<String>,
     /// Deterministic evaluation instant stamped onto emitted decisions.
@@ -32,12 +32,12 @@ pub struct RuleEvaluationContext {
 impl RuleEvaluationContext {
     /// Create a fresh rule-evaluation context with no emitted decision.
     pub fn new(
-        request: OperationAuthorizationDecisionRequest,
+        request: impl Into<AuthorizationDecisionRequest>,
         rule_id: Option<String>,
         now: Timestamp,
     ) -> Self {
         Self {
-            request,
+            request: request.into(),
             rule_id,
             now,
             chat_access: Arc::default(),
@@ -350,8 +350,8 @@ mod tests {
             .unwrap()
             .peek_facet()
             .unwrap()
-            .get::<OperationAuthorizationDecisionRequest>()?;
-        assert_eq!(stored.operation, "example::Operation");
+            .get::<cloud_terrastodon_execution::AuthorizationDecisionRequest>()?;
+        assert_eq!(stored.operation(), "example::Operation");
         assert!(!context.has_decision());
         assert!(context.decision()?.is_none());
 
@@ -372,5 +372,134 @@ mod tests {
         ));
         assert!(context.emit_decision(deny).is_err());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn unified_request_enum_supports_variant_is_common_dot_access_and_match() -> Result<()> {
+        use crate::CloudTerrastodonShellExpression;
+        use cloud_terrastodon_execution::AuthorizationDecisionRequest;
+        use cloud_terrastodon_execution::OperationExecutionResultDisclosureAuthorizationDecisionRequest;
+        use cloud_terrastodon_execution::ResultDisclosureOutcomeKind;
+        use cloud_terrastodon_registry::Effect;
+        use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+        use teamy_cancellation::CancellationToken;
+
+        let read_snapshot = TransitiveActionSubspaceSnapshot {
+            operation: "example::ReadOp".to_owned(),
+            subspace: "read".to_owned(),
+            direct_effects: vec![Effect::Read],
+            children: vec![],
+        };
+        let mut exec_req = sample_request();
+        exec_req.operation = "example::ReadOp".to_owned();
+        exec_req.subspace_snapshot = Some(read_snapshot.clone());
+
+        let disclosure_req =
+            OperationExecutionResultDisclosureAuthorizationDecisionRequest::prepare_error(
+                ExecutionOrigin::Agent,
+                OperationAuthorizationScopeContext::default(),
+                Some("example::ReadOp".to_owned()),
+                Some(read_snapshot),
+                Some("tutor shell --help".to_owned()),
+                Some(42),
+            );
+
+        let exec_ctx = RuleEvaluationContext::new(
+            AuthorizationDecisionRequest::execution(exec_req),
+            Some("unified-rule".to_owned()),
+            Timestamp::UNIX_EPOCH,
+        );
+        let disclosure_ctx = RuleEvaluationContext::new(
+            AuthorizationDecisionRequest::result_disclosure(disclosure_req),
+            Some("unified-rule".to_owned()),
+            Timestamp::UNIX_EPOCH,
+        );
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                for (source, exec_expected, disclosure_expected) in [
+                    ("$request | is Execution", true, false),
+                    ("$request | is ResultDisclosure", false, true),
+                    ("$request | is AuthorizationDecisionRequest::Execution", true, false),
+                    (
+                        "$request | is AuthorizationDecisionRequest::ResultDisclosure",
+                        false,
+                        true,
+                    ),
+                    ("$request | is not Execution", false, true),
+                    ("$request.origin | is ExecutionOrigin::Agent", true, true),
+                    ("$request.operation | is '\"example::ReadOp\"'", true, true),
+                    ("$request.read_only() | is true", true, true),
+                    ("$request.is_result_disclosure() | is true", false, true),
+                ] {
+                    let expr =
+                        CloudTerrastodonShellExpression::parse_cached_rule_expression(source)?;
+                    expr.validate_for_rule_evaluation()?;
+                    let exec_out = expr
+                        .invoke_in_rule_evaluation(&scope, &mut exec_ctx.seed_variables()?, &exec_ctx)
+                        .await?;
+                    assert_eq!(
+                        *exec_out.peek_facet().unwrap().get::<bool>()?,
+                        exec_expected,
+                        "exec: {source}"
+                    );
+                    let disc_out = expr
+                        .invoke_in_rule_evaluation(
+                            &scope,
+                            &mut disclosure_ctx.seed_variables()?,
+                            &disclosure_ctx,
+                        )
+                        .await?;
+                    assert_eq!(
+                        *disc_out.peek_facet().unwrap().get::<bool>()?,
+                        disclosure_expected,
+                        "disclosure: {source}"
+                    );
+                }
+
+                // Variant-only fields cannot be accessed on the unnarrowed union.
+                assert!(
+                    "$request.outcome_kind | is PrepareError"
+                        .parse::<crate::ShellRuleExpression>()
+                        .is_err()
+                );
+
+                // Narrowing via `match ResultDisclosure { ... }` accesses `outcome_kind` and permits!
+                let match_rule = r#"if { $request.read_only() | is true } { $request | match ResultDisclosure { if { $variant.outcome_kind | is '"prepare-error"' } { permit } } }"#;
+                let expr =
+                    CloudTerrastodonShellExpression::parse_cached_rule_expression(match_rule)?;
+                expr.validate_for_rule_evaluation()?;
+                let disc_only = RuleEvaluationContext::new(
+                    disclosure_ctx.request.clone(),
+                    Some("match-rule".to_owned()),
+                    Timestamp::UNIX_EPOCH,
+                );
+                expr.invoke_in_rule_evaluation(&scope, &mut disc_only.seed_variables()?, &disc_only)
+                    .await?;
+                assert!(matches!(
+                    disc_only.decision()?,
+                    Some(OperationAuthorizationDecision::Permit(_))
+                ));
+                assert_eq!(
+                    disclosure_ctx
+                        .request
+                        .as_result_disclosure()
+                        .unwrap()
+                        .outcome_kind,
+                    ResultDisclosureOutcomeKind::PrepareError
+                );
+
+                // The same rule does NOT permit Execution because `match ResultDisclosure` doesn't match!
+                let exec_only = RuleEvaluationContext::new(
+                    exec_ctx.request.clone(),
+                    Some("match-rule".to_owned()),
+                    Timestamp::UNIX_EPOCH,
+                );
+                expr.invoke_in_rule_evaluation(&scope, &mut exec_only.seed_variables()?, &exec_only)
+                    .await?;
+                assert!(exec_only.decision()?.is_none());
+                eyre::Ok(())
+            })
+            .await
     }
 }

@@ -9,7 +9,6 @@ use crate::AgentApprovalStore;
 use crate::AgentChatThreadId;
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
-use crate::RuleTarget;
 use crate::ShellRuleExpression;
 use cloud_terrastodon_azure::ArbitraryJson;
 use cloud_terrastodon_cache::WorkCache;
@@ -30,17 +29,13 @@ use teamy_cancellation::CancellationToken;
 
 fn enable_disclosure(rules: &AgentApprovalStore, action: AgentApprovalRule) -> Result<()> {
     let source = match action {
-        AgentApprovalRule::Deny => "deny --reason withheld",
-        AgentApprovalRule::Allow => "permit",
-        AgentApprovalRule::Ask => "require-review",
+        AgentApprovalRule::Deny => {
+            "if { $request | is ResultDisclosure } { deny --reason withheld }"
+        }
+        AgentApprovalRule::Allow => "if { $request | is ResultDisclosure } { permit }",
+        AgentApprovalRule::Ask => "if { $request | is ResultDisclosure } { require-review }",
     };
-    let record = rules.propose_rule(
-        &Default::default(),
-        None,
-        RuleTarget::Disclose,
-        source.parse()?,
-        None,
-    )?;
+    let record = rules.propose_rule(&Default::default(), None, source.parse()?, None)?;
     rules.review_rule(&record.id, record.current.revision, true)?;
     Ok(())
 }
@@ -209,13 +204,7 @@ async fn unprovisioned_identity_asks_before_provider_preparation_in_both_hosts()
         account: None,
         tenant: None,
     };
-    let grant = rules.propose_rule(
-        &CommandProfileId::base(),
-        None,
-        RuleTarget::Execute,
-        human.expression()?,
-        None,
-    )?;
+    let grant = rules.propose_rule(&CommandProfileId::base(), None, human.expression()?, None)?;
     let policy = rules.review_rule(&grant.id, 1, true)?;
     CancellationToken::new().with_async_scope(async |scope| {
         // The isolated demo scope suppresses fallback to the machine's tenant catalogue.
@@ -261,27 +250,33 @@ async fn chat_profile_tests_compare_another_profile_without_borrowing_its_permis
     let other = CommandProfileId::new("other")?;
     rules.create_profile(local.clone(), None)?;
     rules.create_profile(other.clone(), None)?;
-    for (profile, name, action, target) in [
-        (
-            &local,
-            "safety test",
-            AgentApprovalRule::Allow,
-            RuleTarget::Both,
-        ),
-        (&local, "echo", AgentApprovalRule::Deny, RuleTarget::Execute),
+    for (profile, name, action, scope_prefix) in [
+        (&local, "safety test", AgentApprovalRule::Allow, None),
+        (&local, "echo", AgentApprovalRule::Deny, Some("Execution")),
         (
             &other,
             "echo",
             AgentApprovalRule::Allow,
-            RuleTarget::Disclose,
+            Some("ResultDisclosure"),
         ),
     ] {
-        let expression = ShellRuleExpression::for_operation_decision(
-            &AgentShellCommand::resolve(name)?.canonical_operation_name(),
-            None,
-            action,
-        )?;
-        let record = rules.propose_rule(profile, None, target, expression, None)?;
+        let op = AgentShellCommand::resolve(name)?.canonical_operation_name();
+        let op_arg = crate::shell_token_stream::ShellTokenStream::quote_argument(
+            &facet_json::to_string(&op)?,
+        );
+        let body = match action {
+            AgentApprovalRule::Allow => "permit --any-args",
+            AgentApprovalRule::Deny => "deny --reason blocked",
+            AgentApprovalRule::Ask => "require-review",
+        };
+        let expression: ShellRuleExpression = match scope_prefix {
+            Some(variant) => format!(
+                "if {{ $request | is {variant} }} {{ if {{ $request.operation | is {op_arg} }} {{ {body} }} }}"
+            )
+            .parse()?,
+            None => format!("if {{ $request.operation | is {op_arg} }} {{ {body} }}").parse()?,
+        };
+        let record = rules.propose_rule(profile, None, expression, None)?;
         rules.review_profile_rule(profile, &record.id, record.current.revision, true)?;
     }
     let id = create_chat(&store, "Compare policies")?;
@@ -339,7 +334,7 @@ async fn changing_profiles_during_a_chat_rechecks_execution_and_withdraws_automa
     let call = propose_commands(&store, id, &["echo private"])?[0];
     let permissive = crate::CommandProfileId::new("local")?;
     rules.create_profile(permissive.clone(), None)?;
-    let rule = rules.propose_rule(&permissive, None, RuleTarget::Both, "permit".parse()?, None)?;
+    let rule = rules.propose_rule(&permissive, None, "permit".parse()?, None)?;
     rules.review_profile_rule(&permissive, &rule.id, 1, true)?;
     let switch = |profile| store.append(id, None, User, ChatChange::Permissions { profile });
     CancellationToken::new()
@@ -558,7 +553,6 @@ async fn multiline_command_rejection_requires_disclosure_before_the_model_sees_i
                 reason.contains("unexpected argument: not-exist"),
                 "{reason}"
             );
-            assert!(!reason.contains('\x1b'), "{reason:?}");
             assert!(record.model_reply.is_none());
             let ChatState::AwaitingDisclosure { revision, .. } = snapshot.status.state else {
                 panic!("a parse failure still needs disclosure review")
@@ -571,7 +565,8 @@ async fn multiline_command_rejection_requires_disclosure_before_the_model_sees_i
                 .as_ref()
                 .map(|reply| reply.message.content.as_str())
                 .unwrap_or_default();
-            assert_eq!(model_text, reason);
+            assert!(!model_text.contains('\x1b'), "{model_text:?}");
+            assert_eq!(model_text, strip_ansi_escapes::strip_str(reason));
             Ok(())
         })
         .await
@@ -639,8 +634,7 @@ async fn restricted_thread_denies_prompt_changes_despite_default_profile_permit(
     let deny = rules.propose_rule(
         &restricted,
         None,
-        RuleTarget::Execute,
-        "deny --reason restricted".parse()?,
+        "if { $request | is Execution } { deny --reason restricted }".parse()?,
         None,
     )?;
     rules.review_profile_rule(&restricted, &deny.id, 1, true)?;
@@ -1064,7 +1058,11 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
 
             // 2. Deny output sharing and continue with a reason. The reason stays
             // with the user-visible decision, not in the model's withheld notice.
-            let enabled = rules.propose_shell_rule(None, "permit".parse()?, None)?;
+            let enabled = rules.propose_shell_rule(
+                None,
+                "if { $request | is Execution } { permit }".parse()?,
+                None,
+            )?;
             rules.review_rule(&enabled.id, 1, true)?;
             let id = create_chat(&store, "Deny output")?;
             let call = propose_commands(&store, id, &["echo hello"])?[0];
@@ -1828,8 +1826,7 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     let record = rules.propose_rule(
                         &explicit,
                         None,
-                        RuleTarget::Execute,
-                        "require-review".parse()?,
+                        "if { $request | is Execution } { require-review }".parse()?,
                         None,
                     )?;
                     rules.review_profile_rule(&explicit, &record.id, 1, true)?;

@@ -85,7 +85,6 @@ mod tests {
     use crate::CommandProfileId;
     use crate::NotebookEventKind;
     use crate::NotebookId;
-    use crate::RuleTarget;
     use crate::SafetyArgs;
     use crate::ShellRuleExpression;
     use crate::ShellVariables;
@@ -150,8 +149,6 @@ mod tests {
                     "blocked",
                     "--expression",
                     &definition,
-                    "--target",
-                    "both",
                 ])
                 .await?;
                 invoke(&[
@@ -182,7 +179,13 @@ mod tests {
                     .iter()
                     .find(|r| r.id.as_str() == "blocked")
                     .unwrap();
-                assert_eq!(rule.active().unwrap().definition.target(), RuleTarget::Both);
+                assert!(
+                    rule.active()
+                        .unwrap()
+                        .definition
+                        .shell_expression()
+                        .is_some()
+                );
                 assert!(
                     invoke(&["rule", "show", "blocked", "--profile", "default"])
                         .await

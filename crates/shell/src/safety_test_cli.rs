@@ -1,13 +1,15 @@
 use crate::AgentApprovalStore;
 use crate::CloudTerrastodonShellExpression;
 use crate::CommandProfileId;
-use crate::RulePhase;
 use crate::RuleTestResult;
 use crate::RuleVerdict;
 use crate::ShellVariables;
 use crate::shell_children::ShellChildren;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::OperationExecutionResultDisclosureAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::ResultDisclosureOutcomeKind;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
@@ -61,25 +63,32 @@ impl SafetyTestArgs {
         let profile = policy.profile(&id)?;
         let now = Timestamp::now();
         let mut results = Vec::with_capacity(stages.len());
+        let stage_count = stages.len();
         for stage in stages {
             executor.cancellation().bail_if_cancelled()?;
             let caller = stage.effective_caller(executor);
             let origin = caller.origin();
             let mut request = stage.to_decision_request(origin, executor.scope_context().clone());
             request.caller = Some(caller);
+            let exec_request = AuthorizationDecisionRequest::execution(request.clone());
+            let disclosure_request = AuthorizationDecisionRequest::result_disclosure(
+                OperationExecutionResultDisclosureAuthorizationDecisionRequest::from_execution_request(
+                    request,
+                    ResultDisclosureOutcomeKind::Output,
+                    Some(stage.invocation.clone()),
+                    stage_count,
+                    false,
+                    None,
+                ),
+            );
             let execute = RuleVerdict::from(
                 profile
-                    .verdict(RulePhase::Admission, &request, now, executor.cancellation())
+                    .verdict(&exec_request, now, executor.cancellation())
                     .await?,
             );
             let disclose = RuleVerdict::from(
                 profile
-                    .verdict(
-                        RulePhase::Disclosure,
-                        &request,
-                        now,
-                        executor.cancellation(),
-                    )
+                    .verdict(&disclosure_request, now, executor.cancellation())
                     .await?,
             );
             for (gate, expected, actual) in [
@@ -108,7 +117,7 @@ impl SafetyTestArgs {
                 rules: if self.explain {
                     Some(
                         policy
-                            .preview_rules(&profile.id, &request, now, executor.cancellation())
+                            .preview_rules(&profile.id, &exec_request, now, executor.cancellation())
                             .await?,
                     )
                 } else {
@@ -127,7 +136,6 @@ mod tests {
     use super::*;
     use crate::CloudTerrastodonShellExpression as Expression;
     use crate::CommandProfilePolicy;
-    use crate::RuleTarget;
     use crate::shell_variable_access::ShellVariableAccess;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
@@ -149,13 +157,7 @@ mod tests {
             account: Some("sample".parse()?),
             tenant: Some("synthetic".parse()?),
         };
-        let deny = store.propose_rule(
-            &restricted,
-            None,
-            RuleTarget::Both,
-            blocked.expression()?,
-            None,
-        )?;
+        let deny = store.propose_rule(&restricted, None, blocked.expression()?, None)?;
         store.review_profile_rule(&restricted, &deny.id, 1, true)?;
         let allow_sample = CommandProfileId::new("local")?;
         store.create_profile(allow_sample.clone(), None)?;
@@ -163,13 +165,7 @@ mod tests {
             template: crate::SafetyRuleTemplate::PermitAccount,
             ..blocked
         };
-        let permit = store.propose_rule(
-            &allow_sample,
-            None,
-            RuleTarget::Execute,
-            template.expression()?,
-            None,
-        )?;
+        let permit = store.propose_rule(&allow_sample, None, template.expression()?, None)?;
         store.review_profile_rule(&allow_sample, &permit.id, 1, true)?;
         let allow = store.enable_test_reads()?;
         let mut variables = ShellVariables::default();
@@ -240,7 +236,6 @@ mod tests {
         let permit = store.propose_rule(
             &profile,
             None,
-            RuleTarget::Execute,
             SafetyRuleTemplateArgs {
                 template: SafetyRuleTemplate::HumanReads,
                 account: None,
@@ -277,13 +272,11 @@ mod tests {
                     .unwrap();
                 assert_eq!(rule.state, AgentRuleState::DisabledAwaitingReview);
                 assert_eq!(rule.verdict, Some(RuleVerdict::Permit));
-                assert!(rule.matches(RulePhase::Admission));
-                assert!(!rule.matches(RulePhase::Disclosure));
+                assert!(rule.matches());
                 store.review_profile_rule(&profile, &permit.id, 1, true)?;
                 store.propose_rule(
                     &profile,
                     Some(&permit.id),
-                    RuleTarget::Both,
                     "deny --reason test".parse()?,
                     None,
                 )?;
@@ -316,8 +309,7 @@ mod tests {
         let rule = store.propose_rule(
             &profile,
             None,
-            RuleTarget::Disclose,
-            "require-review".parse()?,
+            "if { $request | is ResultDisclosure } { require-review }".parse()?,
             None,
         )?;
         store.review_profile_rule(&profile, &rule.id, 1, true)?;

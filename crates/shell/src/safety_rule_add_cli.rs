@@ -5,7 +5,6 @@ use crate::AgentRuleRecord;
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
 use crate::CommandProfileId;
-use crate::RuleTarget;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
 use crate::ShellRuleExpression;
@@ -24,9 +23,6 @@ pub struct SafetyRuleAddArgs {
     /// Rule profile to edit. Omit for the active profile.
     #[facet(figue::named)]
     pub profile: Option<CommandProfileId>,
-    /// Apply to execute, disclose or both. Defaults to execution only.
-    #[facet(figue::named, default)]
-    pub target: RuleTarget,
     /// Stable user rule ID. Omit to reuse a matching rule or generate an ID.
     #[facet(figue::named)]
     pub id: Option<AgentRuleId>,
@@ -106,7 +102,6 @@ impl SafetyRuleAddArgs {
             store.propose_rule(
                 &self.profile.unwrap_or_default(),
                 self.id.as_ref(),
-                self.target,
                 expression,
                 self.description,
             )
@@ -149,7 +144,6 @@ mod tests {
     fn rejects_a_typo_in_a_shorthand_rule() {
         let args = SafetyRuleAddArgs {
             profile: None,
-            target: RuleTarget::Execute,
             id: None,
             expression: None,
             description: None,
@@ -169,7 +163,6 @@ mod tests {
     fn exact_arguments_cannot_redirect_a_rule_to_help() {
         let args = SafetyRuleAddArgs {
             profile: None,
-            target: RuleTarget::Execute,
             id: None,
             expression: None,
             description: None,

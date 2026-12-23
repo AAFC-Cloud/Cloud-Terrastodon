@@ -2,7 +2,6 @@ use super::shell_rule_check::ShellRuleCheck;
 use super::shell_rule_template_draft::ShellRuleTemplateDraft;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::AgentRuleRecord;
-use cloud_terrastodon_shell::RuleTarget;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Context;
 use eyre::Result;
@@ -16,7 +15,6 @@ pub(super) struct AgentChatShellRuleDraft {
     pub id: String,
     pub description: String,
     pub expression: String,
-    pub target: RuleTarget,
     pub builder: ShellRuleTemplateDraft,
     pub template_check: ShellRuleCheck<ShellRuleTemplateDraft>,
     pub expression_check: ShellRuleCheck<String>,
@@ -27,7 +25,6 @@ impl AgentChatShellRuleDraft {
         let current = &record.current.definition;
         Self {
             id: record.id.to_string(),
-            target: current.target(),
             description: current.summary(),
             expression: current
                 .shell_expression()

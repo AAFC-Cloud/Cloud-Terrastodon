@@ -196,6 +196,84 @@ impl AgentShellCommand {
             .ok_or_else(|| eyre!("unknown agent shell command {name:?}"))
     }
 
+    /// Best-effort static command resolution for a raw shell expression whose
+    /// argument parsing failed. Returns the first stage's resolved command
+    /// alongside a conservative effect snapshot merging any other statically
+    /// resolved commands in the same expression.
+    pub fn resolve_failed_expression(
+        expression: &str,
+    ) -> Option<(
+        &'static Self,
+        cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot,
+    )> {
+        let stages: Vec<&str> = expression
+            .split(['|', ';'])
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        let first = Self::resolve_stage_prefix(stages.first()?)?;
+        let mut effects = first.conservative_static_effects()?;
+        for stage in stages.iter().skip(1) {
+            if let Some(other) = Self::resolve_stage_prefix(stage) {
+                let other_effects = other.conservative_static_effects()?;
+                for effect in other_effects {
+                    if !effects.contains(&effect) {
+                        effects.push(effect);
+                    }
+                }
+            }
+        }
+        Some((
+            first,
+            cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot {
+                operation: first.canonical_operation_name(),
+                subspace: "default".to_owned(),
+                direct_effects: effects,
+                children: Vec::new(),
+            },
+        ))
+    }
+
+    fn resolve_stage_prefix(stage: &str) -> Option<&'static Self> {
+        let mut tokens: Vec<&str> = stage
+            .split_whitespace()
+            .take_while(|token| {
+                !token.starts_with(['-', '{', '}', '$', '>', '<', '"', '\''])
+                    && !token.contains('=')
+            })
+            .take(6)
+            .collect();
+        if tokens.first().copied() == Some("ct") {
+            tokens.remove(0);
+        }
+        for len in (1..=tokens.len()).rev() {
+            let candidate = tokens[..len].join(" ");
+            if let Ok(command) = Self::resolve(&candidate) {
+                return Some(command);
+            }
+        }
+        None
+    }
+
+    /// Conservative union of declared static and possible subspace effects.
+    /// Returns `None` if reflection fails so callers fail closed.
+    pub fn conservative_static_effects(&self) -> Option<Vec<Effect>> {
+        let mut effects: Vec<Effect> = self.registration.effects().collect();
+        match RegisteredOperation::for_shape(self.registration.shape) {
+            Ok(Some(operation)) => {
+                let possible = operation.possible_effects().ok()?;
+                for effect in possible {
+                    if !effects.contains(&effect) {
+                        effects.push(effect);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        Some(effects)
+    }
+
     pub fn argument_names(&self) -> impl Iterator<Item = &str> {
         self.argument_paths.keys().map(String::as_str)
     }

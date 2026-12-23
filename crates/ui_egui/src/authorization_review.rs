@@ -10,7 +10,7 @@ use crate::response_tooltip::ResponseTooltip;
 use crate::rule_history_view::RuleHistoryView;
 use crate::rule_match_row::RuleMatchRow;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::RuleVerdict;
@@ -33,14 +33,14 @@ impl AuthorizationReview {
         ui: &mut Ui,
         store: &AgentApprovalStore,
         profile: &CommandProfileId,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         draft: AuthorizationDraft,
         scope: &CancellationScope,
     ) -> Option<PortalTabOpen> {
         let session = AuthorizationSession::for_store(ui.ctx(), store);
         let binding = ui.make_persistent_id((
             "authorization-check",
-            &request.scope_context,
+            request.scope_context(),
             draft.phase(),
             profile,
         ));

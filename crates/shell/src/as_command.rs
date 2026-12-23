@@ -9,7 +9,7 @@ use std::num::NonZeroU64;
 /// Choose how to display the preceding value and optionally set an agent sharing token ceiling.
 #[derive(Clone, Debug, Eq, PartialEq, Facet)]
 pub struct AsCommand {
-    /// Output view format (`json`, `facet`, `text`, `tree`, or `rich`). Omit to keep the default format.
+    /// Output view format (`json`, `facet`, `text`, `ansi`, `tree`, or `rich`). Omit to keep the default format.
     #[facet(figue::positional)]
     pub format: Option<AsFormat>,
     /// Maximum estimated tokens allowed when sharing this result with an agent model.
@@ -20,9 +20,7 @@ pub struct AsCommand {
 impl AsCommand {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.format.is_none() && self.max_tokens.is_none() {
-            bail!(
-                "as requires a format (json, facet, text, tree, or rich) or --max-tokens"
-            );
+            bail!("as requires a format (json, facet, text, ansi, tree, or rich) or --max-tokens");
         }
         Ok(())
     }
@@ -94,10 +92,8 @@ mod tests {
                 max_tokens: None,
             }
         );
-        assert_eq!(
-            parse(&["as", "text"])?.format,
-            Some(AsFormat::Text)
-        );
+        assert_eq!(parse(&["as", "text"])?.format, Some(AsFormat::Text));
+        assert_eq!(parse(&["as", "ansi"])?.format, Some(AsFormat::Ansi));
         assert_eq!(
             parse(&["render", "--max-tokens", "100000"])?,
             AsCommand {
@@ -152,12 +148,39 @@ mod tests {
         }
         .invoke(Some(CliOutput::facet("saved result")))?;
         assert_eq!(output.max_share_tokens(), Some(50_000));
-        assert_eq!(
-            output.presentation(),
-            Some(AsFormat::Text.presentation())
-        );
+        assert_eq!(output.presentation(), Some(AsFormat::Text.presentation()));
         let without = output.without_max_share_tokens();
         assert_eq!(without.max_share_tokens(), None);
         Ok(())
+    }
+
+    #[test]
+    fn as_text_strips_ansi_while_as_ansi_preserves_escape_sequences() -> Result<()> {
+        CancellationToken::new().with_scope(|scope| {
+            let styled =
+                "\x1b[31merror\x1b[0m \x1b]8;;https://example.test\x1b\\link\x1b]8;;\x1b\\";
+            let input = CliOutput::facet_with_text(styled.to_owned(), |text, writer, _| {
+                writer.write_all(text.as_bytes())?;
+                Ok(())
+            });
+            let plain = AsCommand {
+                format: Some(AsFormat::Text),
+                max_tokens: None,
+            }
+            .invoke(Some(input.clone_value()))?;
+            let plain_rendered = plain.render(None, false, &scope)?.unwrap();
+            assert!(!plain_rendered.contains('\x1b'), "{plain_rendered:?}");
+            assert!(plain_rendered.contains("error"), "{plain_rendered:?}");
+            assert!(plain_rendered.contains("link"), "{plain_rendered:?}");
+
+            let ansi = AsCommand {
+                format: Some(AsFormat::Ansi),
+                max_tokens: None,
+            }
+            .invoke(Some(input))?;
+            let ansi_rendered = ansi.render(None, false, &scope)?.unwrap();
+            assert_eq!(ansi_rendered, styled);
+            Ok(())
+        })
     }
 }

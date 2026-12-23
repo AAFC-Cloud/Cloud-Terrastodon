@@ -149,11 +149,7 @@ impl ShellRowReference {
             } else {
                 let field = SelectCommand::selectable_fields(container.shape())
                     .find(|field| field.effective_name() == key && !field.has_any_proxy())?;
-                container
-                    .into_struct()
-                    .ok()?
-                    .field_by_name(field.name)
-                    .ok()?
+                SelectCommand::named_field(container, field.effective_name())?
             };
         }
         Some(value)
@@ -176,7 +172,6 @@ impl ShellRowReference {
                     container.def,
                     Def::DynamicValue(_) | Def::Map(_) | Def::Option(_) | Def::Result(_)
                 )
-                || matches!(container.ty, Type::User(UserType::Enum(_)))
             {
                 return Ok(None);
             }
@@ -187,7 +182,10 @@ impl ShellRowReference {
                     self.description()
                 );
                 shape = item;
-            } else if matches!(container.ty, Type::User(UserType::Struct(_))) {
+            } else if matches!(
+                container.ty,
+                Type::User(UserType::Struct(_) | UserType::Enum(_))
+            ) {
                 if SelectCommand::selectable_fields(container).any(Field::is_flattened) {
                     return Ok(None);
                 }

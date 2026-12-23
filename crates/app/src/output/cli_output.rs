@@ -518,15 +518,29 @@ impl CliOutput {
         let format = self.resolve_format(requested_format, stdout_is_terminal);
         let mut bytes = Vec::new();
         cancellation.bail_if_cancelled()?;
-        output.write_to(
-            format,
-            &mut CancellableWriter::new(&mut bytes, cancellation),
-            cancellation,
-        )?;
+        let mut write = || {
+            output.write_to(
+                format,
+                &mut CancellableWriter::new(&mut bytes, cancellation),
+                cancellation,
+            )
+        };
+        if format == OutputFormat::Ansi {
+            super::write_facet::STYLED_PREVIEW.sync_scope((), write)?;
+        } else {
+            write()?;
+        }
         cancellation.bail_if_cancelled()?;
-        String::from_utf8(bytes)
-            .map(Some)
-            .wrap_err("command output was not valid UTF-8")
+        let text = String::from_utf8(bytes).wrap_err("command output was not valid UTF-8")?;
+        let text = if format == OutputFormat::Text
+            && !stdout_is_terminal
+            && super::write_facet::STYLED_PREVIEW.try_with(|_| ()).is_err()
+        {
+            strip_ansi_preserving_crlf(text)
+        } else {
+            text
+        };
+        Ok(Some(text))
     }
 
     /// Collect a GUI preview with Facet's color spans, even when stdout is redirected.
@@ -563,7 +577,12 @@ impl CliOutput {
             if let Some(output) = self.value {
                 let mut writer = OutputWriter::new(&mut writer, cancellation);
                 cancellation.bail_if_cancelled()?;
-                output.write_to(format, &mut writer, cancellation)?;
+                if format == OutputFormat::Ansi {
+                    super::write_facet::STYLED_PREVIEW
+                        .sync_scope((), || output.write_to(format, &mut writer, cancellation))?;
+                } else {
+                    output.write_to(format, &mut writer, cancellation)?;
+                }
                 writer.finish()?;
             }
             self.result
@@ -599,6 +618,16 @@ impl Default for CliOutput {
     fn default() -> Self {
         Self::none()
     }
+}
+
+fn strip_ansi_preserving_crlf(text: String) -> String {
+    if !text.contains('\x1b') {
+        return text;
+    }
+    text.split("\r\n")
+        .map(strip_ansi_escapes::strip_str)
+        .collect::<Vec<_>>()
+        .join("\r\n")
 }
 
 #[cfg(test)]

@@ -49,6 +49,85 @@ impl ChatSnapshot {
         Ok(policy)
     }
 
+    pub fn disclosure_requests(
+        &self,
+        call: &ChatToolCall,
+    ) -> Vec<(
+        cloud_terrastodon_execution::AuthorizationDecisionRequest,
+        bool,
+    )> {
+        use cloud_terrastodon_execution::AuthorizationDecisionRequest;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_execution::OperationExecutionResultDisclosureAuthorizationDecisionRequest;
+        use cloud_terrastodon_execution::ResultDisclosureOutcomeKind;
+
+        let outcome_kind = match &call.outcome {
+            super::ChatOutcome::Rejected(_) => ResultDisclosureOutcomeKind::PrepareError,
+            super::ChatOutcome::Failed(_) => ResultDisclosureOutcomeKind::ExecutionError,
+            super::ChatOutcome::Succeeded(_)
+            | super::ChatOutcome::Proposed
+            | super::ChatOutcome::Validated
+            | super::ChatOutcome::Running
+            | super::ChatOutcome::Superseded
+            | super::ChatOutcome::Interrupted => ResultDisclosureOutcomeKind::Output,
+        };
+        let command_line = call.expression().ok();
+        let estimated_tokens = call.local_text().map(|text| {
+            let plain = strip_ansi_escapes::strip_str(text);
+            (plain.len() as u64).div_ceil(4)
+        });
+        let scope = self.review_scope(call.id);
+        let executing: Vec<_> = call
+            .stages
+            .iter()
+            .filter(|entry| entry.review.stage.will_execute)
+            .collect();
+        if executing.is_empty() {
+            let resolved = command_line
+                .as_deref()
+                .and_then(crate::AgentShellCommand::resolve_failed_expression);
+            let (resolved_operation, subspace_snapshot) = match resolved {
+                Some((command, snapshot)) => {
+                    (Some(command.canonical_operation_name()), Some(snapshot))
+                }
+                None => (None, None),
+            };
+            let request =
+                OperationExecutionResultDisclosureAuthorizationDecisionRequest::prepare_error(
+                    ExecutionOrigin::Agent,
+                    scope,
+                    resolved_operation,
+                    subspace_snapshot,
+                    command_line,
+                    estimated_tokens,
+                );
+            return vec![(
+                AuthorizationDecisionRequest::result_disclosure(request),
+                false,
+            )];
+        }
+        let stage_count = call.stages.len();
+        executing
+            .into_iter()
+            .map(|entry| {
+                let stage = entry.restored().stage;
+                let base = stage.to_decision_request(ExecutionOrigin::Agent, scope.clone());
+                let request = OperationExecutionResultDisclosureAuthorizationDecisionRequest::from_execution_request(
+                    base,
+                    outcome_kind,
+                    command_line.clone(),
+                    stage_count,
+                    false,
+                    estimated_tokens,
+                );
+                (
+                    AuthorizationDecisionRequest::result_disclosure(request),
+                    stage.needs_pipeline_input,
+                )
+            })
+            .collect()
+    }
+
     pub fn disclosure_rule(
         &self,
         policy: &crate::AgentApprovalPolicy,
@@ -63,12 +142,8 @@ impl ChatSnapshot {
         call: &ChatToolCall,
         history: Option<&crate::RuleHistory>,
     ) -> Result<crate::AgentApprovalRule> {
-        let stages = call
-            .stages
-            .iter()
-            .map(|entry| entry.restored().stage)
-            .collect::<Vec<_>>();
-        policy.disclosure_with_history(&stages, &self.review_scope(call.id), history)
+        let requests = self.disclosure_requests(call);
+        policy.disclosure_requests_with_history(&requests, history)
     }
 
     pub fn model_system_prompt(&self) -> String {

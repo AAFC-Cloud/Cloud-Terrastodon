@@ -123,7 +123,7 @@ impl AuthorizationRequestView {
                         ui.label(format!("Source tab {}", tab.0));
                     }
                 } else if let Some(request) = &snapshot.request {
-                    ui.strong(&request.operation);
+                    ui.strong(request.operation());
                 }
                 open = PortalTabOpen::from_navigation_response(&ui.link(format!("Profile · {}", snapshot.profile)), || {
                     PortalTabTarget::RuleProfile { profile: snapshot.profile.clone(), rule: None }

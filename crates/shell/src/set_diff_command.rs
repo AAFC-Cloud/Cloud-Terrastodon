@@ -311,6 +311,7 @@ mod tests {
             ]);
             let actual = WhereVariantCommand {
                 variant: "user".to_owned(),
+                body: None,
             }
             .invoke(Some(actual), &scope)?;
             let actual = select_id(actual)?;

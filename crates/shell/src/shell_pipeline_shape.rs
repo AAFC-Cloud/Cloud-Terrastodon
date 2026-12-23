@@ -81,7 +81,10 @@ impl ShellPipelineShape {
         }
         if let Some(item) = Self::item(container) {
             Some((Some(container), item, true))
-        } else if matches!(container.ty, Type::User(UserType::Struct(_))) {
+        } else if matches!(
+            container.ty,
+            Type::User(UserType::Struct(_) | UserType::Enum(_))
+        ) {
             Some((Some(container), container, false))
         } else {
             None

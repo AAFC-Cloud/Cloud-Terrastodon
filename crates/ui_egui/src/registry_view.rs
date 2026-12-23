@@ -9,6 +9,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::response_tooltip::ResponseTooltip;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::FunctionTraitContract;
@@ -481,7 +482,7 @@ fn members(ui: &mut Ui, rows: &[RegistryTypeMember], height: f32) -> Option<Port
 }
 
 pub(crate) fn request_type() -> RegisteredShape {
-    RegisteredShape::from_shape(OperationAuthorizationDecisionRequest::SHAPE)
+    RegisteredShape::from_shape(AuthorizationDecisionRequest::SHAPE)
 }
 
 /// Inline schema inspection keeps unsaved rule source in the editor. The
@@ -519,7 +520,7 @@ pub(crate) fn request_inspector(ui: &mut Ui, open: &mut Option<PortalTabOpen>) {
                 }
             }
         });
-        ui.weak("$request.canonical_arguments.value holds command-specific arguments. Rule history links to their types. $chat_access_granted records the current evaluation’s chat grant.");
+        ui.weak("Use `$request | is Execution` or `$request | is ResultDisclosure` to gate by boundary. Common fields (`$request.operation`, `$request.origin`, `$request.canonical_arguments.value`) work directly on both variants; narrow with `$request | match ResultDisclosure { ... }` for disclosure-only fields like `outcome_kind`.");
         let fields = RegistryTypeMember::of(request_type().shape());
         if let Some(destination) = members(ui, &fields, 270.0) {
             *open = Some(destination);
@@ -534,7 +535,6 @@ pub(crate) mod tests {
     use crate::portal_tab_id::PortalTabId;
     use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
     use cloud_terrastodon_auth_types::AuthSource;
-    use cloud_terrastodon_execution::ExecutionOrigin;
     use eframe::egui::Context;
     use eframe::egui::DragAndDrop;
     use eframe::egui::Event;
@@ -761,9 +761,11 @@ pub(crate) mod tests {
         for (label, expected) in [
             ("Open Request Type in Registry View", request.target()),
             (
-                "origin",
-                RegistryView::Definition(RegisteredShape::from_shape(ExecutionOrigin::SHAPE))
-                    .target(),
+                "Execution.0",
+                RegistryView::Definition(RegisteredShape::from_shape(
+                    OperationAuthorizationDecisionRequest::SHAPE,
+                ))
+                .target(),
             ),
         ] {
             let ctx = Context::default();
@@ -775,7 +777,7 @@ pub(crate) mod tests {
                 PointerButton::Primary,
                 Some(Pos2::new(1210., 360.)),
                 |ui| {
-                    if label == "origin" {
+                    if label == "Execution.0" {
                         request.show_loaded(ui, catalogue)
                     } else {
                         let mut open = None;
@@ -819,16 +821,16 @@ pub(crate) mod tests {
         assert_eq!(open, Some(PortalTabOpen::Background(request.target())));
         assert!(hit(&ctx, "$request shape", PointerButton::Primary, inspect).is_none());
         let catalogue = RegistryCatalogue::linked()?;
-        let open = hit(&ctx, "origin", PointerButton::Primary, |ui| {
+        let open = hit(&ctx, "Execution.0", PointerButton::Primary, |ui| {
             request.show_loaded(ui, catalogue)
         });
-        let origin = RegisteredShape::from_shape(ExecutionOrigin::SHAPE);
-        assert_eq!(open, Some(definition(origin)));
-        let reverse = &catalogue.definition(origin)?.references;
+        let exec = RegisteredShape::from_shape(OperationAuthorizationDecisionRequest::SHAPE);
+        assert_eq!(open, Some(definition(exec)));
+        let reverse = &catalogue.definition(exec)?.references;
         assert!(
             reverse
                 .iter()
-                .any(|row| row.owner == request_type() && row.usage == "origin")
+                .any(|row| row.owner == request_type() && row.usage.contains("Execution"))
         );
         Ok(())
     }

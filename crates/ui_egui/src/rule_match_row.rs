@@ -26,18 +26,15 @@ pub(crate) struct RuleMatchRow {
     pub profile: CommandProfileId,
     pub rule: RuleMatchPreview,
     pub state: &'static str,
-    pub target: &'static str,
     pub result: &'static str,
     pub decision: &'static str,
 }
 
 impl RuleMatchRow {
-    fn new(profile: CommandProfileId, phase: RulePhase, rule: RuleMatchPreview) -> Self {
-        let result = if !rule.target.includes(phase) {
-            "Other gate"
-        } else if rule.verdict.is_none() {
+    fn new(profile: CommandProfileId, rule: RuleMatchPreview) -> Self {
+        let result = if rule.verdict.is_none() {
             "Unavailable"
-        } else if !rule.matches(phase) {
+        } else if !rule.matches() {
             "No match"
         } else if rule.state == AgentRuleState::Enabled {
             "Matches"
@@ -47,11 +44,10 @@ impl RuleMatchRow {
         Self {
             profile,
             state: rule.state.label(),
-            target: rule.target.label(),
             result,
             decision: rule
                 .verdict
-                .filter(|_| rule.matches(phase))
+                .filter(|_| rule.matches())
                 .map_or("—", RuleVerdict::label),
             rule,
         }
@@ -73,7 +69,6 @@ impl RuleMatchRow {
     ) -> Option<Arc<Vec<Self>>> {
         let request = snapshot.request.clone()?;
         let profile = snapshot.profile.clone();
-        let phase = snapshot.phase;
         let store = store.clone();
         let scope = scope.clone();
         match background_load::load(
@@ -87,11 +82,11 @@ impl RuleMatchRow {
                 let mut rows = policy
                     .preview_rules_sync(profile, &request, &scope)?
                     .into_iter()
-                    .map(|rule| Self::new(profile.clone(), phase, rule))
+                    .map(|rule| Self::new(profile.clone(), rule))
                     .collect::<Vec<_>>();
                 rows.sort_by_key(|row| {
                     (
-                        !row.rule.matches(phase),
+                        !row.rule.matches(),
                         row.rule.state != AgentRuleState::DisabledAwaitingReview,
                     )
                 });
@@ -131,7 +126,7 @@ impl RuleMatchRow {
             RulePhase::Disclosure => "disclosure",
         };
         let mut changed = false;
-        for row in rows.iter().filter(|r| r.rule.matches(snapshot.phase)) {
+        for row in rows.iter().filter(|r| r.rule.matches()) {
             let enabled = row.rule.state == AgentRuleState::Enabled;
             if enabled
                 && snapshot.recorded.as_ref().is_some_and(|entry| {
@@ -173,7 +168,7 @@ impl RuleMatchRow {
     }
 
     pub fn table(ui: &mut Ui, rows: &[Self]) -> Option<PortalTabOpen> {
-        ui.weak("Current rules evaluated independently. Inactive revisions have no effect. Other gate means the rule applies only to the other decision.");
+        ui.weak("Current rules evaluated independently against this request. Inactive revisions have no effect.");
         let columns = [
             ReflectedTableColumn::new("Rule", "rule.id")
                 .with_width(210.)
@@ -188,9 +183,6 @@ impl RuleMatchRow {
                 .groupable(),
             ReflectedTableColumn::new("Status", "state")
                 .with_width(135.)
-                .groupable(),
-            ReflectedTableColumn::new("Applies to", "target")
-                .with_width(130.)
                 .groupable(),
             ReflectedTableColumn::new("Revision", "rule.revision").with_width(82.),
         ];

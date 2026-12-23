@@ -7,7 +7,6 @@ use crate::AgentRuleRecord;
 use crate::CommandProfileId;
 use crate::NotebookStore;
 use crate::RuleHistoryObserver;
-use crate::RuleTarget;
 use crate::ShellRuleExpression;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_pathing::AppDir;
@@ -289,14 +288,13 @@ impl AgentApprovalStore {
         &self,
         profile: &CommandProfileId,
         id: Option<&AgentRuleId>,
-        target: RuleTarget,
         expression: ShellRuleExpression,
         description: Option<String>,
     ) -> Result<AgentRuleRecord> {
         self.update(|policy| {
             policy
                 .catalog_mut(profile)?
-                .save_shell_rule(id, expression, description, target, false)
+                .save_shell_rule(id, expression, description, false)
         })
         .map(|(_, record)| record)
     }
@@ -308,19 +306,14 @@ impl AgentApprovalStore {
         expression: ShellRuleExpression,
         description: Option<String>,
     ) -> Result<AgentRuleRecord> {
-        self.propose_rule(
-            &CommandProfileId::default(),
-            id,
-            RuleTarget::Execute,
-            expression,
-            description,
-        )
+        self.propose_rule(&CommandProfileId::default(), id, expression, description)
     }
 
     #[cfg(test)]
     pub(crate) fn enable_test_reads(&self) -> Result<AgentApprovalPolicy> {
         self.enable_shell_rules(vec![
-            "if { $request.read_only | is true } { permit }".parse()?,
+            "if { $request | is Execution } { if { $request.read_only() | is true } { permit } }"
+                .parse()?,
         ])
     }
 
@@ -355,7 +348,7 @@ impl AgentApprovalStore {
                     continue;
                 }
                 active.push(expression.clone());
-                catalog.save_shell_rule(None, expression, None, RuleTarget::Execute, true)?;
+                catalog.save_shell_rule(None, expression, None, true)?;
             }
             journal()
         })
@@ -669,13 +662,14 @@ mod tests {
         assert_eq!(disclosure(&approved)?, AgentApprovalRule::Ask);
         store.create_profile(fork.clone(), Some(&base))?;
         assert!(store.create_profile(fork.clone(), None).is_err());
-        let record = store.propose_rule(
-            &fork,
-            None,
-            RuleTarget::Disclose,
-            stage.exact_shell_rule(AgentApprovalRule::Deny)?,
-            None,
-        )?;
+        let deny_disclosure: ShellRuleExpression = format!(
+            "if {{ $request | is ResultDisclosure }} {{ if {{ $request.operation | is {} }} {{ deny --reason \"no disclosure\" }} }}",
+            crate::shell_token_stream::ShellTokenStream::quote_argument(&facet_json::to_string(
+                &stage.operation_name
+            )?),
+        )
+        .parse()?;
+        let record = store.propose_rule(&fork, None, deny_disclosure, None)?;
         assert!(
             store
                 .review_profile_rule(&base, &record.id, 1, true)
@@ -689,13 +683,14 @@ mod tests {
         assert_eq!(execute(&reopened)?, AgentApprovalRule::Allow);
         assert_eq!(disclosure(&reopened)?, AgentApprovalRule::Deny);
         let id = &record.id;
-        store.propose_rule(
-            &fork,
-            Some(id),
-            RuleTarget::Both,
-            stage.exact_shell_rule(AgentApprovalRule::Deny)?,
-            None,
-        )?;
+        let deny_both: ShellRuleExpression = format!(
+            "if {{ $request.operation | is {} }} {{ deny --reason \"blocked everywhere\" }}",
+            crate::shell_token_stream::ShellTokenStream::quote_argument(&facet_json::to_string(
+                &stage.operation_name
+            )?),
+        )
+        .parse()?;
+        store.propose_rule(&fork, Some(id), deny_both, None)?;
         assert_eq!(execute(&store.load()?)?, AgentApprovalRule::Allow);
         store.review_profile_rule(&fork, id, 2, true)?;
         assert_eq!(execute(&store.load()?)?, AgentApprovalRule::Deny);
@@ -709,6 +704,75 @@ mod tests {
         assert_eq!(
             execute(&store.activate_profile(&clean)?)?,
             AgentApprovalRule::Ask
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_rule_target_migrates_to_explicit_request_variant_gates() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(directory.path().into());
+        let policy = store.load()?;
+        let mut raw: Value = facet_json::from_str(&facet_json::to_string(&policy)?)?;
+        let records = raw
+            .as_object_mut()
+            .unwrap()
+            .get_mut("catalog")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .get_mut("records")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        let legacy_exec: Value = facet_json::from_str(
+            r#"{
+                "id": "legacy-exec",
+                "current": {
+                    "revision": 1,
+                    "definition": {
+                        "shell": {
+                            "target": "execute",
+                            "expression": "if { $request.read_only() | is true } { permit }"
+                        }
+                    },
+                    "state": "enabled"
+                }
+            }"#,
+        )?;
+        let legacy_disclose: Value = facet_json::from_str(
+            r#"{
+                "id": "legacy-disclose",
+                "current": {
+                    "revision": 1,
+                    "definition": {
+                        "shell": {
+                            "target": "disclose",
+                            "expression": "deny --reason \"legacy disclose deny\""
+                        }
+                    },
+                    "state": "enabled"
+                }
+            }"#,
+        )?;
+        records.push(legacy_exec);
+        records.push(legacy_disclose);
+        fs::write(
+            directory.path().join("approvals.json"),
+            facet_json::to_string_pretty(&raw)?,
+        )?;
+
+        let loaded = store.load()?;
+        let expression = "echo hello".parse::<CloudTerrastodonShellExpression>()?;
+        let stage = expression.single_stage()?;
+        // Legacy Execute rule permits execution, while legacy Disclose rule denies disclosure (not execution!).
+        assert_eq!(
+            stage.evaluate(&loaded)?.evaluation.effective_rule,
+            AgentApprovalRule::Allow
+        );
+        assert_eq!(
+            loaded.disclosure_for([stage], &Default::default())?,
+            AgentApprovalRule::Deny
         );
         Ok(())
     }

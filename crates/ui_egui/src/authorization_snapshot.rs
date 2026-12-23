@@ -1,6 +1,6 @@
 use crate::authorization_draft::AuthorizationDraft;
 use crate::portal_tab_id::PortalTabId;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::RuleCheckId;
 use cloud_terrastodon_shell::RuleHistoryEntry;
@@ -16,7 +16,7 @@ pub(crate) struct AuthorizationSnapshot {
     pub profile: CommandProfileId,
     pub phase: RulePhase,
     pub recorded: Option<Arc<RuleHistoryEntry>>,
-    pub request: Option<Arc<OperationAuthorizationDecisionRequest>>,
+    pub request: Option<Arc<AuthorizationDecisionRequest>>,
     pub draft: Option<Arc<AuthorizationDraft>>,
     pub draft_revision: u64,
 }
@@ -25,7 +25,7 @@ impl AuthorizationSnapshot {
     pub fn recorded(
         entry: &RuleHistoryEntry,
         tab: Option<PortalTabId>,
-        request: Option<&OperationAuthorizationDecisionRequest>,
+        request: Option<&AuthorizationDecisionRequest>,
     ) -> Self {
         Self {
             id: entry.check_id,
@@ -48,13 +48,13 @@ impl AuthorizationSnapshot {
         &self,
         profile: &CommandProfileId,
         phase: RulePhase,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
     ) -> bool {
         let Some(actual) = &self.request else {
             return false;
         };
-        let scope = &request.scope_context;
-        let prior = &actual.scope_context;
+        let scope = request.scope_context();
+        let prior = actual.scope_context();
         let same_run = scope.cell_run_id.is_some()
             && scope.notebook_id == prior.notebook_id
             && scope.cell_id == prior.cell_id
@@ -63,12 +63,13 @@ impl AuthorizationSnapshot {
             && scope.thread_id == prior.thread_id
             && scope.tool_call_id == prior.tool_call_id;
         self.phase == phase
+            && actual.is_result_disclosure() == request.is_result_disclosure()
             && (profile.follows_active() || &self.profile == profile)
             && (same_run || same_call || (self.recorded.is_none() && prior == scope))
             && scope.attempt_id == prior.attempt_id
-            && actual.operation == request.operation
-            && actual.origin == request.origin
-            && actual.canonical_arguments == request.canonical_arguments
-            && actual.presented_arguments == request.presented_arguments
+            && actual.operation() == request.operation()
+            && actual.origin() == request.origin()
+            && actual.canonical_arguments() == request.canonical_arguments()
+            && actual.presented_arguments() == request.presented_arguments()
     }
 }

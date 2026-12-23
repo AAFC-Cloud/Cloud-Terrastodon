@@ -122,7 +122,7 @@ impl ShellRuleExpression {
         .map(canonical_operation_name);
         let private = ShellTokenStream::quote_argument(&facet_json::to_string(&private.to_vec())?);
         let scoped = ShellTokenStream::quote_argument(&facet_json::to_string(&scoped.to_vec())?);
-        format!(r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{
+        format!(r#"if {{ $request | is Execution }} {{ if {{ $request.origin | is ExecutionOrigin::Agent }} {{
             if {{ $request.operation | is --one-of {private} }} {{ deny --reason "Unsent drafts are private" }};
             if {{ $chat_access_granted | is false }} {{
                 if {{ $request.operation | is --one-of {inventory} }} {{ deny --reason "Chat inventories require an explicit grant" }};
@@ -130,7 +130,7 @@ impl ShellRuleExpression {
                     if {{ $request.canonical_arguments.value.chat_id | is $request.effective_caller().chat_id() | is false }} {{ deny --reason "Agents can read only their own chat" }}
                 }}
             }}
-        }}"#).split_whitespace().collect::<Vec<_>>().join(" ").parse()
+        }} }}"#).split_whitespace().collect::<Vec<_>>().join(" ").parse()
     }
     /// Stable rule ID for the shipped Azure explicit-identity rule.
     pub const BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID: &str = "built-in:azure-explicit-identity";
@@ -141,6 +141,7 @@ impl ShellRuleExpression {
 
     /// Shipped `ct` shell rule requiring explicit `--tenant` and `--account` on agent Azure commands.
     pub const BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION: &str = concat!(
+        r#"if { $request | is Execution } { "#,
         r#"if { $request.origin | is ExecutionOrigin::Agent } { "#,
         r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_authentication_cli::AzureAuthenticationArgs" } | count | is >= 1 } { "#,
         r#"if { $request.canonical_arguments | is null } { "#,
@@ -154,6 +155,7 @@ impl ShellRuleExpression {
         r#"} "#,
         r#"} "#,
         r#"} "#,
+        r#"} "#,
         r#"}"#,
     );
 
@@ -162,7 +164,7 @@ impl ShellRuleExpression {
     fn interactive_approval() -> Result<Self> {
         let operations = crate::ShellCommandContextRequirement::interactive_operations()?;
         let values = ShellTokenStream::quote_argument(&facet_json::to_string(&operations)?);
-        format!(r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{ if {{ $request.operation | is --one-of {values} }} {{ require-review }} }}"#).parse()
+        format!(r#"if {{ $request | is Execution }} {{ if {{ $request.origin | is ExecutionOrigin::Agent }} {{ if {{ $request.operation | is --one-of {values} }} {{ require-review }} }} }}"#).parse()
     }
 
     /// Stable rule ID for the shipped Azure DevOps explicit-identity rule.
@@ -176,6 +178,7 @@ impl ShellRuleExpression {
     /// Shipped `ct` shell rule requiring explicit `--account` and `--tenant` or `--auth-source pat`
     /// on agent Azure DevOps commands.
     pub const BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION: &str = concat!(
+        r#"if { $request | is Execution } { "#,
         r#"if { $request.origin | is ExecutionOrigin::Agent } { "#,
         r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_devops_authentication_cli::AzureDevOpsAuthenticationArgs" } | count | is >= 1 } { "#,
         r#"if { $request.canonical_arguments | is null } { "#,
@@ -187,6 +190,7 @@ impl ShellRuleExpression {
         r#"if { $request.canonical_arguments.value.tenant | is unset } { "#,
         r#"if { $request.canonical_arguments.value.auth_source | is not pat } { "#,
         r#"deny --reason "agent Azure DevOps commands require an explicit --tenant or --auth-source pat" "#,
+        r#"} "#,
         r#"} "#,
         r#"} "#,
         r#"} "#,
@@ -352,7 +356,7 @@ impl ShellRuleExpression {
         let built_ins = vec![
             (
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID,
-                4,
+                5,
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_DESCRIPTION,
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()
@@ -360,7 +364,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID,
-                4,
+                5,
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_DESCRIPTION,
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()
@@ -368,19 +372,36 @@ impl ShellRuleExpression {
             ),
             (
                 Self::CONFIRMATION_ID,
-                3,
+                4,
                 "Require fresh approval for interactive agent operations",
                 Self::interactive_approval()?,
             ),
             (
                 Self::CHAT_SCOPE_ID,
-                8,
+                9,
                 "Protect chat ownership and private drafts",
                 Self::chat_scope()?,
             ),
         ];
         *guard = Some(built_ins.clone());
         Ok(built_ins)
+    }
+
+    /// Migrate a rule persisted with an external legacy `RuleTarget` into an
+    /// explicit `$request` variant gate so execution permits never leak into
+    /// model disclosure and vice versa.
+    pub fn wrap_for_legacy_target(self, target: crate::RuleTarget) -> Result<Self> {
+        match target {
+            crate::RuleTarget::Both => Ok(self),
+            crate::RuleTarget::Execute => {
+                format!("if {{ $request | is Execution }} {{ {} }}", self.as_str()).parse()
+            }
+            crate::RuleTarget::Disclose => format!(
+                "if {{ $request | is ResultDisclosure }} {{ {} }}",
+                self.as_str()
+            )
+            .parse(),
+        }
     }
 
     /// Values available for an agent denial. Never copy hidden inputs into rule source.
@@ -462,7 +483,7 @@ impl ShellRuleExpression {
                 ShellTokenStream::quote_argument(&facet_json::to_string(&request.operation)?);
             body = format!("if {{ $request.operation | is {operation} }} {{ {body} }}");
         }
-        format!(r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{ {body} }}"#).parse()
+        format!(r#"if {{ $request | is Execution }} {{ if {{ $request.origin | is ExecutionOrigin::Agent }} {{ {body} }} }}"#).parse()
     }
 
     /// Construct a validated `ct` shell rule expression matching `operation` and optional
@@ -545,7 +566,7 @@ impl ShellRuleExpression {
             None => decision_body,
         };
 
-        format!("if {{ $request.operation | is {operation_arg} }} {{ {inner_branch} }}").parse()
+        format!("if {{ $request | is Execution }} {{ if {{ $request.operation | is {operation_arg} }} {{ {inner_branch} }} }}").parse()
     }
 }
 
@@ -621,6 +642,15 @@ pub(crate) fn validate_stage_for_rule_evaluation(
         let program = where_command.program()?;
         ShellRowOperation::Filter.validate(&program)?;
         require_pure_row_program(&program, &command.name)?;
+    } else if let Ok(where_variant) =
+        args.get::<crate::where_variant_command::WhereVariantCommand>()
+    {
+        where_variant.prepare()?;
+        if let Some(branch) = where_variant.parse_cached_body()? {
+            branch
+                .validate_for_rule_evaluation()
+                .wrap_err("validating match branch for rule evaluation")?;
+        }
     } else if let Ok(select_command) = args.get::<SelectCommand>() {
         if let Some(program) = select_command.row_program()? {
             require_pure_row_program(&program, &command.name)?;

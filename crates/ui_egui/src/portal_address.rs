@@ -1136,6 +1136,7 @@ fn resource_show_command(
         Some(OutputFormat::Json) => " --output-format json",
         Some(OutputFormat::FacetPretty) => " --output-format facet-pretty",
         Some(OutputFormat::Text) => " --output-format text",
+        Some(OutputFormat::Ansi) => " --output-format ansi",
         Some(OutputFormat::Auto) => " --output-format auto",
     };
     format_shell_command(format!("ct{format_flag} az resource show"), &args)

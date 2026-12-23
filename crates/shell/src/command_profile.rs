@@ -1,10 +1,10 @@
 use crate::CommandProfileId;
 use crate::RuleHistory;
-use crate::RulePhase;
 use crate::RuleVerdict;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
@@ -13,30 +13,25 @@ use facet::Facet;
 use jiff::Timestamp;
 use teamy_cancellation::CancellationScope;
 
-/// The enabled rules of one named profile. The two lists are evaluated
-/// independently, so a grant to execute cannot authorize a model disclosure.
+/// The enabled rules of one named profile. Each rule inspects the tagged
+/// [`AuthorizationDecisionRequest`] enum (`Execution` vs `ResultDisclosure`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Facet)]
 pub struct CommandProfile {
     pub id: CommandProfileId,
     pub rules: Vec<ShellRuleEntry>,
-    pub disclosure_rules: Vec<ShellRuleEntry>,
 }
 
 impl CommandProfile {
-    /// Evaluate the rules in isolation, without consuming or inheriting a saved
-    /// grant. Tests distinguish an abstention from an explicit request to ask.
+    /// Evaluate the profile's unified rules in isolation, without consuming or
+    /// inheriting a saved grant. Tests distinguish an abstention from an
+    /// explicit request to ask.
     pub async fn verdict(
         &self,
-        phase: crate::RulePhase,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
-        let rules = match phase {
-            crate::RulePhase::Admission => &self.rules,
-            crate::RulePhase::Disclosure => &self.disclosure_rules,
-        };
-        ShellRuleEngine::new(rules.clone())
+        ShellRuleEngine::new(self.rules.clone())
             .evaluate_rules(request, now, cancellation)
             .await
     }
@@ -115,9 +110,8 @@ impl CommandProfile {
             || matches!(&decision, OperationAuthorizationDecision::Ask(ask) if !ask.requires_confirmation)
         {
             history.record(
-                request,
+                &AuthorizationDecisionRequest::execution(request.clone()),
                 &self.id,
-                RulePhase::Admission,
                 RuleVerdict::from(&decision),
                 contributions,
             );
@@ -457,7 +451,11 @@ mod chat_scope_parity {
                         );
                         assert!(!matches!(
                             engine
-                                .evaluate_rules(&req, Timestamp::now(), &scope)
+                                .evaluate_rules(
+                                    &AuthorizationDecisionRequest::execution(req),
+                                    Timestamp::now(),
+                                    &scope,
+                                )
                                 .await?,
                             OperationAuthorizationDecision::Permit(_)
                         ));
@@ -493,7 +491,11 @@ mod chat_scope_parity {
                                 && (principal.is_human()
                                     || !command.starts_with("agent chat draft "));
                             let new = engine
-                                .evaluate_rules(&request, Timestamp::now(), &scope)
+                                .evaluate_rules(
+                                    &AuthorizationDecisionRequest::execution(request.clone()),
+                                    Timestamp::now(),
+                                    &scope,
+                                )
                                 .await?;
                             assert_eq!(
                                 old,

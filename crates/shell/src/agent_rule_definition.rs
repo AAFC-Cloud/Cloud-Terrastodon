@@ -16,9 +16,14 @@ pub enum AgentRuleDefinition {
         expression: ShellRuleExpression,
     },
     /// A user-authored `ct` shell rule evaluated in the constrained rule subshell.
+    ///
+    /// Rules evaluate against the unified tagged `$request` enum (`Execution` vs
+    /// `ResultDisclosure`). Legacy persisted rules carrying an external `target`
+    /// field are migrated on load by wrapping their expression in an explicit
+    /// `$request | is Execution` or `$request | is ResultDisclosure` gate.
     Shell {
-        #[facet(default)]
-        target: RuleTarget,
+        #[facet(default, skip_serializing_if = Option::is_none)]
+        target: Option<RuleTarget>,
         #[facet(default, skip_serializing_if = Option::is_none)]
         description: Option<String>,
         expression: ShellRuleExpression,
@@ -29,11 +34,17 @@ pub enum AgentRuleDefinition {
 }
 
 impl AgentRuleDefinition {
-    pub fn target(&self) -> RuleTarget {
-        match self {
-            Self::Shell { target, .. } => *target,
-            Self::BuiltInShell { .. } | Self::Legacy { .. } => RuleTarget::Execute,
+    /// Migrate any legacy external `target` field into an explicit `$request`
+    /// variant check on the rule expression itself.
+    pub(crate) fn migrate_legacy_target(&mut self) -> Result<()> {
+        if let Self::Shell {
+            target, expression, ..
+        } = self
+            && let Some(legacy_target) = target.take()
+        {
+            *expression = expression.clone().wrap_for_legacy_target(legacy_target)?;
         }
+        Ok(())
     }
 
     pub(crate) fn validate_namespace(&self, id: &AgentRuleId) -> Result<()> {

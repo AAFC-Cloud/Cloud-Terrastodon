@@ -53,14 +53,13 @@ impl DenyCommand {
     ) -> Result<CliOutput> {
         self.validate_flags()?;
         let scope = match self.scope {
-            Some(scope) => {
-                scope.resolve_for_origin(context.request.origin, &context.request.scope_context)?
-            }
+            Some(scope) => scope
+                .resolve_for_origin(context.request.origin(), context.request.scope_context())?,
             None => OperationAuthorizationScope::Global,
         };
         let details = OperationAuthorizationDenyDetails {
             decided_at: context.now,
-            operation: context.request.operation.clone(),
+            operation: context.request.operation().to_owned(),
             reason: self.reason,
             scope,
             rule_id: context.rule_id.clone(),

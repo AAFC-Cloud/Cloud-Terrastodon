@@ -89,6 +89,7 @@ pub(crate) fn format_label(format: OutputFormat) -> &'static str {
         OutputFormat::Json => "JSON",
         OutputFormat::FacetPretty => "Facet Pretty",
         OutputFormat::Text => "Text",
+        OutputFormat::Ansi => "ANSI",
         OutputFormat::Auto => "Auto",
     }
 }

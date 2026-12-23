@@ -2,7 +2,7 @@ use crate::authorization_draft::AuthorizationDraft;
 use crate::authorization_snapshot::AuthorizationSnapshot;
 use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_tab_id::PortalTabId;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::RuleCheckId;
@@ -75,7 +75,7 @@ impl AuthorizationSession {
         &self,
         id: Option<RuleCheckId>,
         profile: &CommandProfileId,
-        request: &OperationAuthorizationDecisionRequest,
+        request: &AuthorizationDecisionRequest,
         draft: AuthorizationDraft,
     ) -> Option<AuthorizationSnapshot> {
         if request.has_hidden_inputs() {
@@ -120,11 +120,7 @@ impl AuthorizationSession {
 }
 
 impl RuleHistoryObserver for AuthorizationSession {
-    fn checked(
-        &self,
-        entry: &RuleHistoryEntry,
-        request: Option<&OperationAuthorizationDecisionRequest>,
-    ) {
+    fn checked(&self, entry: &RuleHistoryEntry, request: Option<&AuthorizationDecisionRequest>) {
         let snapshot = AuthorizationSnapshot::recorded(entry, self.tab, request);
         Self::append(&mut self.checks(), snapshot);
     }
@@ -148,7 +144,6 @@ mod tests {
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use cloud_terrastodon_shell::NotebookCellId;
     use cloud_terrastodon_shell::NotebookId;
-    use cloud_terrastodon_shell::RuleTarget;
     use cloud_terrastodon_shell::SafetyRuleTemplate;
     use cloud_terrastodon_shell::SafetyRuleTemplateArgs;
     use eframe::egui::PointerButton;
@@ -170,7 +165,6 @@ mod tests {
         let proposal = store.propose_rule(
             &id,
             Some(&"human-reads".parse()?),
-            RuleTarget::Execute,
             SafetyRuleTemplateArgs {
                 template: SafetyRuleTemplate::HumanReads,
                 account: None,
@@ -212,12 +206,13 @@ mod tests {
                     session.origins().get(&check.check_id),
                     Some(&PortalTabId(7))
                 );
+                let tagged_request = AuthorizationDecisionRequest::execution(request.clone());
                 let draw = |ui: &mut eframe::egui::Ui| {
                     AuthorizationReview::inline(
                         ui,
                         &store,
                         &id,
-                        &request,
+                        &tagged_request,
                         AuthorizationDraft::Execution(Box::new(editor.draft())),
                         &scope,
                     )
@@ -230,7 +225,7 @@ mod tests {
                     ))
                 );
                 let snapshot = session.get(check.check_id).unwrap();
-                assert_eq!(snapshot.request.as_deref(), Some(&request));
+                assert_eq!(snapshot.request.as_deref(), Some(&tagged_request));
                 assert!(snapshot.draft.is_some());
                 let wait_for_summary = async |message: &str| {
                     for _ in 0..100 {
@@ -267,7 +262,14 @@ mod tests {
                 editor.deny.reason = "private reviewer note".into();
                 let changed = AuthorizationDraft::Execution(Box::new(editor.draft()));
                 let mut frame = ctx.run_ui(Default::default(), |ui| {
-                    AuthorizationReview::inline(ui, &store, &id, &request, changed.clone(), &scope);
+                    AuthorizationReview::inline(
+                        ui,
+                        &store,
+                        &id,
+                        &tagged_request,
+                        changed.clone(),
+                        &scope,
+                    );
                 });
                 frame.textures_delta.clear();
                 assert!(frame.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains("private reviewer note"))),
@@ -298,7 +300,16 @@ mod tests {
                 )?;
                 let hidden = &store.history().recent(None)?[0];
                 assert!(session.get(hidden.check_id).unwrap().request.is_none());
-                assert!(session.review(None, &id, &request, changed).is_none());
+                assert!(
+                    session
+                        .review(
+                            None,
+                            &id,
+                            &AuthorizationDecisionRequest::execution(request.clone()),
+                            changed,
+                        )
+                        .is_none()
+                );
                 eyre::Ok(())
             })
             .await

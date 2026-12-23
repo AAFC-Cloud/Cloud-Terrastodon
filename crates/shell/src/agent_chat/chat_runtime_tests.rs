@@ -362,7 +362,6 @@ async fn chat_parity_profile_and_title_are_scoped_to_the_durable_chat() -> Resul
 async fn deferred_method_keeps_the_typed_receiver_and_checks_disclosure_after_resuming()
 -> Result<()> {
     use crate::RulePhase;
-    use crate::RuleTarget;
     use cloud_terrastodon_app::CliOutput;
     use cloud_terrastodon_registry::Effect;
     use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
@@ -391,20 +390,16 @@ async fn deferred_method_keeps_the_typed_receiver_and_checks_disclosure_after_re
             "{}::read_only",
             std::any::type_name::<TransitiveActionSubspaceSnapshot>()
         );
-        let rule = format!(
-            r#"if {{ $request.subspace_snapshot.children[0].operation | is '"{method}"' }} {{ deny --reason "private method" }}"#
-        );
-        let record = rules.propose_rule(
-            &Default::default(),
-            None,
-            if deny_execution {
-                RuleTarget::Both
-            } else {
-                RuleTarget::Disclose
-            },
-            rule.parse()?,
-            None,
-        )?;
+        let rule = if deny_execution {
+            format!(
+                r#"if {{ $request.subspace_snapshot.children[0].operation | is '"{method}"' }} {{ deny --reason "private method" }}"#
+            )
+        } else {
+            format!(
+                r#"if {{ $request | is ResultDisclosure }} {{ if {{ $request.subspace_snapshot.children[0].operation | is '"{method}"' }} {{ deny --reason "private method" }} }}"#
+            )
+        };
+        let record = rules.propose_rule(&Default::default(), None, rule.parse()?, None)?;
         rules.review_rule(&record.id, record.current.revision, true)?;
         CancellationToken::new()
             .with_async_scope(async |scope| {
@@ -1022,9 +1017,11 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
             denied.disclosure = ChatGate::Denied;
             assert_eq!(
                 denied.model_text(&results, 0, 0, false)?,
-                "Output withheld by policy"
+                ("Output withheld by policy".to_owned(), false)
             );
-            let expired = record.model_text(&crate::ShellToolResults::default(), 0, 4096, true)?;
+            let (expired, withheld_expired) =
+                record.model_text(&crate::ShellToolResults::default(), 0, 4096, true)?;
+            assert!(withheld_expired);
             assert!(!expired.contains("tool-result show"));
             assert!(expired.contains("unavailable"));
             let live = crate::ShellToolResults::default();
@@ -1035,7 +1032,8 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
             )?;
             let mut long_text = record.clone();
             long_text.outcome = ChatOutcome::Succeeded("🌱".repeat(1000));
-            let notice = long_text.model_text(&live, 0, 100_000, true)?;
+            let (notice, withheld_long) = long_text.model_text(&live, 0, 100_000, true)?;
+            assert!(withheld_long);
             assert!(notice.contains("tool-result show 17 | substring --start 0 --length 100"));
             assert!(!notice.contains('🌱'));
             let sample = "tool-result show 17 | substring --start 0 --length 100"

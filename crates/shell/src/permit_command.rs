@@ -146,7 +146,7 @@ impl PermitCommand {
             // The request identity has already been canonicalized during preparation.
             // Rule evaluation itself must never perform filesystem I/O.
             let root = identity(dir)?;
-            let targets = &context.request.resources;
+            let targets = context.request.resources();
             if targets.is_empty()
                 || !targets.iter().all(|target| {
                     let path = Path::new(&target.id);
@@ -177,26 +177,41 @@ impl PermitCommand {
             .as_deref()
             .map(Self::parse_timeout)
             .transpose()?;
-        let approved_subspace_snapshot =
-            context.request.subspace_snapshot.clone().ok_or_else(|| {
-                eyre!("permit requires a transitive action subspace snapshot on the request")
-            })?;
+        let approved_subspace_snapshot = match context.request.subspace_snapshot().cloned() {
+            Some(snapshot) => snapshot,
+            None if context.request.is_result_disclosure() => {
+                cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot {
+                    operation: context.request.operation().to_owned(),
+                    subspace: "disclosure".to_owned(),
+                    direct_effects: Vec::new(),
+                    children: Vec::new(),
+                }
+            }
+            None => {
+                bail!("permit requires a transitive action subspace snapshot on the request");
+            }
+        };
         let argument_match = if self.any_args {
             OperationAuthorizationArgumentMatch::AnyArguments
         } else if self.equivalent_args {
-            let canonical = context.request.canonical_arguments.clone().ok_or_else(|| {
-                eyre!("permit --equivalent-args requires canonicalized arguments on the request")
-            })?;
+            let canonical = context
+                .request
+                .canonical_arguments()
+                .cloned()
+                .ok_or_else(|| {
+                    eyre!(
+                        "permit --equivalent-args requires canonicalized arguments on the request"
+                    )
+                })?;
             OperationAuthorizationArgumentMatch::StructurallyEquivalent(canonical)
-        } else if let Some(canonical) = context.request.canonical_arguments.clone() {
+        } else if let Some(canonical) = context.request.canonical_arguments().cloned() {
             OperationAuthorizationArgumentMatch::StructurallyEquivalent(canonical)
         } else {
             OperationAuthorizationArgumentMatch::AnyArguments
         };
         let scope = match self.scope {
-            Some(scope) => {
-                scope.resolve_for_origin(context.request.origin, &context.request.scope_context)?
-            }
+            Some(scope) => scope
+                .resolve_for_origin(context.request.origin(), context.request.scope_context())?,
             None => OperationAuthorizationScope::Global,
         };
 
@@ -207,7 +222,7 @@ impl PermitCommand {
             review_tx_id: None,
             delegatable: false,
             permit_id: Uuid::new_v4(),
-            operation: context.request.operation.clone(),
+            operation: context.request.operation().to_owned(),
             granted_at: context.now,
             grant_timespan,
             execution_timeout,

@@ -9,10 +9,14 @@ use eyre::bail;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Def;
+use facet::Facet;
 use facet::Shape;
+use facet::StructKind;
 use facet::Type;
 use facet::UserType;
+use facet_reflect::HasFields;
 use facet_reflect::Peek;
+use facet_value::VArray;
 use facet_value::VObject;
 use facet_value::Value;
 use facet_value::peek_to_value;
@@ -97,14 +101,31 @@ impl ResultProjection<'_> {
                             || variant.effective_name().eq_ignore_ascii_case(name)
                     })
                     .ok_or_else(|| eyre!("{} has no variant {name}", item.type_name()))?;
-                let [field] = variant.data.fields else {
-                    bail!("match requires one payload field on {name}");
-                };
-                ensure!(
-                    !field.is_sensitive() && !field.should_skip_serializing_unconditional(),
-                    "the variant payload is private"
-                );
-                field.shape()
+                match variant.data.fields {
+                    [] => <()>::SHAPE,
+                    [field] => {
+                        ensure!(
+                            !field.is_sensitive() && !field.should_skip_serializing_unconditional(),
+                            "the variant payload is private"
+                        );
+                        field.shape()
+                    }
+                    fields if variant.data.kind == StructKind::Struct => {
+                        let projected = fields
+                            .iter()
+                            .filter(|field| {
+                                !field.is_sensitive()
+                                    && !field.should_skip_serializing_unconditional()
+                            })
+                            .map(|field| (field.effective_name().to_owned(), field.shape()))
+                            .collect();
+                        return Ok(Some(ShellPipelineShape::Projection {
+                            fields: projected,
+                            list: true,
+                        }));
+                    }
+                    _ => return Ok(None),
+                }
             }
         };
         Ok(Some(if list || !matches!(self, Self::Try) {
@@ -163,7 +184,97 @@ impl ResultProjection<'_> {
     }
 
     pub(crate) fn apply(self, item: Peek<'_, 'static>) -> Result<Option<Value>> {
+        if let Self::Match(name) = self {
+            let inner = item.innermost_peek();
+            if inner.into_result().is_err()
+                && inner.into_option().is_err()
+                && inner.get::<Value>().is_err()
+                && let Ok(enumeration) = inner.into_enum()
+            {
+                let variant = enumeration.active_variant()?;
+                if !(variant.name.eq_ignore_ascii_case(name)
+                    || variant.effective_name().eq_ignore_ascii_case(name))
+                {
+                    return Ok(None);
+                }
+                return match variant.data.fields {
+                    [] => Ok(Some(Value::NULL)),
+                    [field] => {
+                        ensure!(
+                            !field.is_sensitive() && !field.should_skip_serializing_unconditional(),
+                            "the variant payload is private"
+                        );
+                        let payload = enumeration
+                            .field(0)?
+                            .ok_or_else(|| eyre!("missing variant payload"))?;
+                        Ok(Some(Self::materialize(payload)?))
+                    }
+                    _ if variant.data.kind == StructKind::Struct => {
+                        let mut object = VObject::new();
+                        for (field, child) in enumeration.fields() {
+                            if !field.is_sensitive()
+                                && !field.should_skip_serializing_unconditional()
+                            {
+                                object.insert(field.effective_name(), Self::materialize(child)?);
+                            }
+                        }
+                        Ok(Some(object.into()))
+                    }
+                    _ => {
+                        let mut items = VArray::new();
+                        for (field, child) in enumeration.fields() {
+                            if !field.is_sensitive()
+                                && !field.should_skip_serializing_unconditional()
+                            {
+                                items.push(Self::materialize(child)?);
+                            }
+                        }
+                        Ok(Some(items.into()))
+                    }
+                };
+            }
+        }
         self.payload(item)?.map(Self::materialize).transpose()
+    }
+
+    /// Extract a single matched payload as a typed [`CliOutput`] view when possible,
+    /// or `Ok(None)` when the single enum value does not match this variant.
+    pub(crate) fn match_single(name: &str, input: &CliOutput) -> Result<Option<CliOutput>> {
+        let Some(source) = input.peek_facet_rows() else {
+            bail!("expected a structured value");
+        };
+        let inner = source.innermost_peek();
+        if let Ok(enumeration) = inner.into_enum() {
+            let variant = enumeration.active_variant()?;
+            if !(variant.name.eq_ignore_ascii_case(name)
+                || variant.effective_name().eq_ignore_ascii_case(name))
+            {
+                return Ok(None);
+            }
+            if let [field] = variant.data.fields {
+                ensure!(
+                    !field.is_sensitive() && !field.should_skip_serializing_unconditional(),
+                    "the variant payload is private"
+                );
+                let expected = name.to_owned();
+                let view = input.clone_value().view_facet_rows(move |source| {
+                    let enumeration = source.innermost_peek().into_enum().ok()?;
+                    let variant = enumeration.active_variant().ok()?;
+                    if variant.name.eq_ignore_ascii_case(&expected)
+                        || variant.effective_name().eq_ignore_ascii_case(&expected)
+                    {
+                        enumeration.field(0).ok().flatten()
+                    } else {
+                        None
+                    }
+                })?;
+                return Ok(Some(view));
+            }
+        }
+        match ResultProjection::Match(name).apply(source)? {
+            Some(value) => Ok(Some(input.clone_value().project_facet_rows(|_| Ok(value))?)),
+            None => Ok(None),
+        }
     }
 
     // Preserve nested wrappers explicitly. Ordinary JSON erases Some(T) and
@@ -374,5 +485,64 @@ mod tests {
         );
         assert_eq!(ResultProjection::Healthy.apply(Peek::new(&false))?, None);
         Ok(())
+    }
+
+    #[test]
+    fn match_projects_unit_newtype_struct_and_tuple_enum_variants() -> Result<()> {
+        #[derive(Facet)]
+        #[repr(u8)]
+        #[allow(dead_code)]
+        enum Event {
+            Ping,
+            Label(String),
+            Created { id: u32, name: String },
+            Pair(u32, bool),
+        }
+
+        CancellationToken::new().with_scope(|scope| {
+            let events = CliOutput::facet(vec![
+                Event::Ping,
+                Event::Label("hi".to_owned()),
+                Event::Created {
+                    id: 9,
+                    name: "alpha".to_owned(),
+                },
+                Event::Pair(4, true),
+            ]);
+            let pings =
+                ResultProjection::Match("Ping").invoke(Some(events.clone_value()), &scope)?;
+            assert_eq!(pings.peek_facet().unwrap().get::<Vec<Value>>()?.len(), 1);
+            let labels =
+                ResultProjection::Match("Label").invoke(Some(events.clone_value()), &scope)?;
+            assert_eq!(
+                labels.peek_facet().unwrap().get::<Vec<Value>>()?,
+                &[Value::from("hi")]
+            );
+            let created =
+                ResultProjection::Match("Created").invoke(Some(events.clone_value()), &scope)?;
+            let created_rows = created.peek_facet().unwrap().get::<Vec<Value>>()?;
+            assert_eq!(created_rows.len(), 1);
+            assert_eq!(
+                created_rows[0].as_object().unwrap().get("name"),
+                Some(&Value::from("alpha"))
+            );
+            let pairs = ResultProjection::Match("Pair").invoke(Some(events), &scope)?;
+            assert_eq!(
+                pairs.peek_facet().unwrap().get::<Vec<Value>>()?[0]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert!(matches!(
+                ResultProjection::Match("Created").plan(PipelineInput::KnownShape(
+                    ShellPipelineShape::reflected(Vec::<Event>::SHAPE)
+                ))?,
+                PipelineStagePlan::Invoke {
+                    output_shape: Some(ShellPipelineShape::Projection { ref fields, list: true })
+                } if fields.iter().any(|(name, _)| name == "name")
+            ));
+            Ok(())
+        })
     }
 }
