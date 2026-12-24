@@ -41,9 +41,14 @@ const REQUIRED_BOX_DRAWING_PROBES: [char; 17] = [
     '╭', '╮', '╯', '╰', '─', '│', '├', '┤', '┬', '┴', '┼', '═', '║', '╔', '╗', '╚', '╝',
 ];
 
+/// Probe characters required for a host fallback font to cover Portal Shell
+/// disclosure chevrons, checkmarks, and geometric icons (`▸`, `▾`, `✓`, `◆`).
+const REQUIRED_UI_SYMBOL_PROBES: [char; 8] = ['▾', '▸', '▼', '▶', '◀', '▲', '✓', '◆'];
+
 static HOST_PROPORTIONAL_IPA_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
 static HOST_MONOSPACE_IPA_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
 static HOST_BOX_DRAWING_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
+static HOST_UI_SYMBOL_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
 
 /// Build the portal [`FontDefinitions`] with bundled Allo Variable, verified host
 /// IPA fallbacks, and egui's default emoji/icon fallbacks.
@@ -93,23 +98,35 @@ pub fn build_font_definitions() -> FontDefinitions {
     }
 
     if let Some((name, data)) = host_box_drawing_font() {
-        definitions
-            .font_data
-            .entry(name.clone())
-            .or_insert_with(|| Arc::clone(data));
-        for family_key in [FontFamily::Proportional, FontFamily::Monospace] {
-            let family = definitions.families.entry(family_key).or_default();
-            if !family.iter().any(|existing| existing == name) {
-                let emoji_index = family
-                    .iter()
-                    .position(|existing| existing.contains("Emoji") || existing.contains("emoji"))
-                    .unwrap_or(family.len());
-                family.insert(emoji_index, name.clone());
-            }
-        }
+        insert_before_emoji_fallback(&mut definitions, name, data);
+    }
+
+    if let Some((name, data)) = host_ui_symbol_font() {
+        insert_before_emoji_fallback(&mut definitions, name, data);
     }
 
     definitions
+}
+
+fn insert_before_emoji_fallback(
+    definitions: &mut FontDefinitions,
+    name: &str,
+    data: &Arc<FontData>,
+) {
+    definitions
+        .font_data
+        .entry(name.to_owned())
+        .or_insert_with(|| Arc::clone(data));
+    for family_key in [FontFamily::Proportional, FontFamily::Monospace] {
+        let family = definitions.families.entry(family_key).or_default();
+        if !family.iter().any(|existing| existing == name) {
+            let emoji_index = family
+                .iter()
+                .position(|existing| existing.contains("Emoji") || existing.contains("emoji"))
+                .unwrap_or(family.len());
+            family.insert(emoji_index, name.to_owned());
+        }
+    }
 }
 
 /// Install Allo's variable font while adding host IPA fallbacks and preserving
@@ -141,6 +158,19 @@ fn host_box_drawing_font() -> Option<&'static (String, Arc<FontData>)> {
                 return Some((name.clone(), Arc::clone(data)));
             }
             load_verified_host_font(&box_drawing_candidates(), &REQUIRED_BOX_DRAWING_PROBES)
+        })
+        .as_ref()
+}
+
+fn host_ui_symbol_font() -> Option<&'static (String, Arc<FontData>)> {
+    HOST_UI_SYMBOL_FONT
+        .get_or_init(|| {
+            if let Some((name, data)) = host_box_drawing_font()
+                && font_covers_probes(data, &REQUIRED_UI_SYMBOL_PROBES)
+            {
+                return Some((name.clone(), Arc::clone(data)));
+            }
+            load_verified_host_font(&ui_symbol_candidates(), &REQUIRED_UI_SYMBOL_PROBES)
         })
         .as_ref()
 }
@@ -248,6 +278,20 @@ fn box_drawing_candidates() -> Vec<(String, PathBuf)> {
     .collect()
 }
 
+#[cfg(windows)]
+fn ui_symbol_candidates() -> Vec<(String, PathBuf)> {
+    let dir = windows_fonts_dir();
+    [
+        ("segoe-ui-symbol", "seguisym.ttf"),
+        ("cascadia-mono", "CascadiaMono.ttf"),
+        ("segoe-ui", "segoeui.ttf"),
+        ("arial", "arial.ttf"),
+    ]
+    .into_iter()
+    .map(|(name, file)| (name.to_owned(), dir.join(file)))
+    .collect()
+}
+
 #[cfg(not(windows))]
 fn proportional_ipa_candidates() -> Vec<(String, PathBuf)> {
     [
@@ -293,6 +337,32 @@ fn monospace_ipa_candidates() -> Vec<(String, PathBuf)> {
 #[cfg(not(windows))]
 fn box_drawing_candidates() -> Vec<(String, PathBuf)> {
     monospace_ipa_candidates()
+}
+
+#[cfg(not(windows))]
+fn ui_symbol_candidates() -> Vec<(String, PathBuf)> {
+    [
+        (
+            "dejavu-sans",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ),
+        (
+            "noto-sans-symbols2",
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+        ),
+        (
+            "noto-sans-symbols",
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
+        ),
+        ("apple-symbols", "/System/Library/Fonts/Apple Symbols.ttf"),
+        (
+            "arial-unicode",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, path)| (name.to_owned(), PathBuf::from(path)))
+    .collect()
 }
 
 #[cfg(test)]
@@ -458,6 +528,27 @@ mod tests {
                                 (glyph.uv_rect.min, glyph.uv_rect.max),
                                 replacement_uv,
                                 "box-drawing glyph {:?} (U+{:04X}) rendered missing-glyph box in {family:?}",
+                                glyph.chr,
+                                glyph.chr as u32
+                            );
+                        }
+                    }
+                }
+                let ui_symbol_sample = "←→↑↓↔↕↖↗↘↙⇐⇒⇔↩↵↻↺«»▼▶◀▲▾▸✓◆−·…";
+                let ui_galley = ui.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(ui_symbol_sample.to_owned(), font_id.clone(), Color32::WHITE)
+                });
+                for placed_row in &ui_galley.rows {
+                    for glyph in &placed_row.row.glyphs {
+                        assert_ne!(
+                            glyph.chr, '\u{FFFD}',
+                            "UI symbol sample produced replacement char"
+                        );
+                        if cfg!(windows) {
+                            assert_ne!(
+                                (glyph.uv_rect.min, glyph.uv_rect.max),
+                                replacement_uv,
+                                "UI symbol glyph {:?} (U+{:04X}) rendered missing-glyph box in {family:?}",
                                 glyph.chr,
                                 glyph.chr as u32
                             );
