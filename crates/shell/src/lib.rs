@@ -208,6 +208,8 @@ mod safety_profile_create_cli;
 pub use safety_profile_create_cli::SafetyProfileCreateArgs;
 mod safety_profile_use_cli;
 pub use safety_profile_use_cli::SafetyProfileUseArgs;
+mod disclosure_rule_scope;
+pub use disclosure_rule_scope::DisclosureRuleScope;
 mod safety_rule_template;
 pub use safety_rule_template::SafetyRuleTemplate;
 mod safety_rule_template_cli;

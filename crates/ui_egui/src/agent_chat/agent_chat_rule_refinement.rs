@@ -15,11 +15,15 @@ pub(super) struct AgentChatRuleRefinement {
 
 impl AgentChatRuleRefinement {
     pub(super) fn button(ui: &mut Ui, stage: &AgentShellStage) -> Option<Self> {
+        Self::disclosure_button(ui, &stage.command, &stage.invocation)
+    }
+
+    pub(super) fn disclosure_button(ui: &mut Ui, command: &str, invocation: &str) -> Option<Self> {
         ui.add(Button::new("Refine permissions in new chat").frame_when_inactive(false))
             .clicked()
             .then(|| Self {
-                command: stage.command.clone(),
-                invocation: stage.invocation.clone(),
+                command: command.to_owned(),
+                invocation: invocation.to_owned(),
             })
     }
 

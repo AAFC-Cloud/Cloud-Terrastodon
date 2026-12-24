@@ -666,5 +666,162 @@ async fn zero_stage_prepare_rejection_shows_full_disclosure_review_tabs_and_pres
             .any(|text| text.contains("unknown flag: --help")),
         "Missing diagnostic text in {labels:?}"
     );
+    for expected in [
+        "Future results (applied on submit)",
+        "Only this result",
+        "All prepare errors",
+        "Read-only prepare errors",
+        "Refine permissions in new chat",
+    ] {
+        assert!(
+            labels.iter().any(|text| text == expected),
+            "Missing {expected:?} in {labels:?}"
+        );
+    }
+    Ok(())
+}
+
+fn zero_stage_rejected_chat(
+    rules: &AgentApprovalStore,
+    profile: CommandProfileId,
+    command: &str,
+) -> Result<ChatSnapshot> {
+    let store = rules.chats();
+    let id = store
+        .create_with_profile(
+            "local".parse()?,
+            "Rejected".into(),
+            String::new(),
+            User,
+            profile,
+        )?
+        .chat_id;
+    let user = ChatMessage::new(User, OllamaMessage::new(OllamaMessageRole::User, "help"));
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Enqueued(QueuedMessage {
+            delivery: ChatDelivery::Queue,
+            message: user.clone(),
+        }),
+    )?;
+    store.append(id, None, User, ChatChange::Delivered(user.id))?;
+    let advance = |p| store.append(id, None, Agent, ChatChange::Progress(p));
+    advance(ChatProgress::Requested(OllamaChatBody {
+        model: "local".parse()?,
+        messages: vec![user.message],
+        tools: vec![],
+        stream: true,
+        options: None,
+    }))?;
+    let mut assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+    assistant.tool_calls.push(OllamaToolCall {
+        id: Some("tool-0".into()),
+        kind: None,
+        function: OllamaToolCallFunction {
+            index: 0,
+            name: "shell_execute".into(),
+            arguments: [("command".into(), ArbitraryJson::from_text(command))].into(),
+        },
+    });
+    advance(ChatProgress::Generated {
+        measurement: None,
+        assistant: ChatMessage::new(Agent, assistant),
+        ids: vec![ChatCallId::default()],
+    })?;
+    let rejected = advance(ChatProgress::Rejected(
+        "Command could not be prepared: unknown flag".into(),
+    ))?;
+    advance(ChatProgress::Disclosure(ChatGate::Pending {
+        revision: rejected.status.revision + 1,
+    }))
+}
+
+#[tokio::test]
+async fn inline_disclosure_rule_saves_enabled_prepare_error_rule_and_respects_withhold()
+-> Result<()> {
+    // 1) Sharing + "All prepare errors" saves an enabled permit rule for future prepare rejections.
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let profile = CommandProfileId::new("agent-prep")?;
+    rules.create_profile(profile.clone(), None)?;
+    let awaiting = zero_stage_rejected_chat(&rules, profile.clone(), "help shell | head -50")?;
+    let mut page = ReviewPage::new(&rules, 900.0)?;
+
+    page.click(&awaiting, "All prepare errors");
+    let labels = page.labels(&awaiting);
+    assert!(
+        labels
+            .iter()
+            .any(|text| text.contains("outcome_kind") && text.contains("permit")),
+        "Expected syntax-highlighted permit preview in {labels:?}"
+    );
+    assert!(
+        labels
+            .iter()
+            .any(|text| text.contains("Saves and enables this share rule in Profile · agent-prep")),
+        "Missing profile save caption in {labels:?}"
+    );
+
+    // Clicking "Refine permissions in new chat" creates a refinement chat on the same profile without submitting.
+    page.click(&awaiting, "Refine permissions in new chat");
+    let unchanged = page.wait_for_write(&awaiting).await?;
+    assert_eq!(unchanged.status.revision, awaiting.status.revision);
+    let refined = rules
+        .chats()
+        .list()?
+        .into_iter()
+        .find(|status| status.chat_id != awaiting.status.chat_id)
+        .expect("Created refinement thread for zero-stage prepare rejection");
+    assert_eq!(refined.profile, profile);
+
+    let decided = page.submit(&awaiting).await?;
+    assert_eq!(decided.calls[0].disclosure, ChatGate::Approved);
+
+    let mut policy = rules.load()?;
+    policy.select_profile(&profile)?;
+    let unresolved = zero_stage_rejected_chat(&rules, profile.clone(), "bogus-cmd --nope")?;
+    assert_eq!(
+        unresolved.disclosure_rule(&policy, &unresolved.calls[0])?,
+        Rule::Allow
+    );
+
+    // 2) Switching to "Withhold" previews and saves a deny rule (never permit).
+    let dir_deny = tempfile::tempdir()?;
+    let deny_rules = AgentApprovalStore::new(dir_deny.path().into());
+    let deny_chat = zero_stage_rejected_chat(
+        &deny_rules,
+        CommandProfileId::default(),
+        "help shell | head -50",
+    )?;
+    let mut deny_page = ReviewPage::new(&deny_rules, 900.0)?;
+    deny_page.click(&deny_chat, "All prepare errors");
+    deny_page.click(&deny_chat, "Withhold");
+    let labels = deny_page.labels(&deny_chat);
+    assert!(
+        labels
+            .iter()
+            .any(|text| text.contains("deny --reason") && text.contains("prepare-error")),
+        "Expected withhold deny preview in {labels:?}"
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|text| text.contains("prepare-error") && text.contains("permit")),
+        "Withhold mode must never preview a permit rule: {labels:?}"
+    );
+    let withheld = deny_page.submit(&deny_chat).await?;
+    assert_eq!(withheld.calls[0].disclosure, ChatGate::Denied);
+    let deny_policy = deny_rules.load()?;
+    let next_prepare = zero_stage_rejected_chat(
+        &deny_rules,
+        CommandProfileId::default(),
+        "another-bogus --flag",
+    )?;
+    assert_eq!(
+        next_prepare.disclosure_rule(&deny_policy, &next_prepare.calls[0])?,
+        Rule::Deny
+    );
     Ok(())
 }

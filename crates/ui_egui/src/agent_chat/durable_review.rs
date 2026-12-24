@@ -22,6 +22,7 @@ use cloud_terrastodon_execution::OutputDisclosureChoice;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_shell::AgentApprovalRule as Rule;
+use cloud_terrastodon_shell::DisclosureRuleScope;
 use cloud_terrastodon_shell::ReviewSubmission;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
@@ -34,6 +35,7 @@ use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
 use cloud_terrastodon_shell::agent_chat::ChatState;
 use cloud_terrastodon_shell::agent_chat::ChatToolCall;
 use cloud_terrastodon_shell::agent_chat::QueuedMessage;
+use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Label;
 use eframe::egui::ScrollArea;
@@ -51,6 +53,7 @@ pub(super) enum DurableReview {
         share: bool,
         reason: String,
         stop: bool,
+        rule_scope: Option<DisclosureRuleScope>,
         deferred: Vec<(usize, DurableGrantPromotion)>,
     },
 }
@@ -81,6 +84,7 @@ impl DurableReview {
                 share: output != Rule::Deny,
                 reason: String::new(),
                 stop: false,
+                rule_scope: None,
                 deferred: promotions,
             });
         }
@@ -436,6 +440,7 @@ impl DurableReview {
                 share,
                 reason,
                 stop,
+                rule_scope,
                 deferred,
             } => {
                 let rejection = matches!(call.outcome, ChatOutcome::Rejected(_));
@@ -477,10 +482,19 @@ impl DurableReview {
                     });
                 }
                 let draft = AuthorizationDraft::disclosure(*share, reason, *stop);
+                let disclosure_requests: Vec<_> = if app.demo_mode {
+                    Vec::new()
+                } else {
+                    chat.disclosure_requests(call)
+                        .into_iter()
+                        .map(|(request, _)| request)
+                        .collect()
+                };
+                let mut selected_rule = None;
+                let mut rule_valid = true;
                 if !app.demo_mode {
-                    let requests = chat.disclosure_requests(call);
-                    let multiple = requests.len() > 1;
-                    for (index, (request, _)) in requests.into_iter().enumerate() {
+                    let multiple = disclosure_requests.len() > 1;
+                    for (index, request) in disclosure_requests.iter().enumerate() {
                         ui.push_id(("disclosure-review", call.id, index), |ui| {
                             if multiple {
                                 ui.strong(request.operation());
@@ -489,16 +503,86 @@ impl DurableReview {
                                 ui,
                                 app.rules,
                                 &chat.status.profile,
-                                &request,
+                                request,
                                 draft.clone(),
                                 app.scope,
                             )
                             .or(app.navigation.take());
                         });
                     }
+                    let applicable = DisclosureRuleScope::applicable(&disclosure_requests);
+                    let resolved_op =
+                        DisclosureRuleScope::single_resolved_operation(&disclosure_requests);
+                    if rule_scope.is_some_and(|scope| !applicable.contains(&scope)) {
+                        *rule_scope = None;
+                    }
+                    if !applicable.is_empty() {
+                        ui.add_space(4.0);
+                        ui.weak("Future results (applied on submit)");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(rule_scope, None, "Only this result")
+                                .tooltip_above(
+                                    "Apply this decision only to the current tool result",
+                                );
+                            for scope in applicable {
+                                let label = scope.chip_label(resolved_op);
+                                let tooltip = scope.tooltip(*share, resolved_op);
+                                ui.selectable_value(rule_scope, Some(scope), label)
+                                    .tooltip_above(tooltip);
+                            }
+                        });
+                        if let Some(scope) = *rule_scope {
+                            match scope.expression(
+                                &disclosure_requests,
+                                *share,
+                                (!*share).then_some(reason.as_str()),
+                            ) {
+                                Ok(expression) => {
+                                    let preview = expression.diagnostic_definition();
+                                    Frame::new()
+                                        .fill(ui.visuals().faint_bg_color)
+                                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                                        .corner_radius(4)
+                                        .inner_margin(6.0)
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                Label::new(rule_highlight(ui, &preview))
+                                                    .wrap()
+                                                    .selectable(true),
+                                            );
+                                        });
+                                    ui.weak(format!(
+                                        "Saves and enables this {} rule in Profile · {} on Submit",
+                                        if *share { "share" } else { "withhold" },
+                                        chat.status.profile
+                                    ));
+                                    selected_rule = Some(expression);
+                                }
+                                Err(error) => {
+                                    ui.colored_label(
+                                        ui.visuals().error_fg_color,
+                                        format!("{error:#}"),
+                                    );
+                                    rule_valid = false;
+                                }
+                            }
+                        }
+                    }
+                    if deferred.is_empty()
+                        && let Ok(expression) = call.expression()
+                    {
+                        let command = resolved_op
+                            .map(DisclosureRuleScope::short_operation)
+                            .unwrap_or("shell expression");
+                        if let Some(request) =
+                            AgentChatRuleRefinement::disclosure_button(ui, command, &expression)
+                        {
+                            Self::refine(app, ui, chat, request)?;
+                        }
+                    }
                 }
                 let promote = *share || !*stop;
-                let mut valid = !*share || available;
+                let mut valid = (!*share || available) && rule_valid;
                 if promote && !deferred.is_empty() {
                     ui.weak("Future calls (applied on submit)");
                     for (index, promotion) in deferred.iter_mut() {
@@ -516,6 +600,9 @@ impl DurableReview {
                 }
                 if !Editor::submit(ui, valid) {
                     return Ok(None);
+                }
+                if let Some(expression) = selected_rule {
+                    submission.save_rule(expression)?;
                 }
                 if promote {
                     for (index, promotion) in deferred {

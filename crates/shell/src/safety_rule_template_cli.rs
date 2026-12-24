@@ -1,3 +1,4 @@
+use crate::DisclosureRuleScope;
 use crate::SafetyRuleTemplate;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
@@ -13,7 +14,7 @@ use facet::Facet;
 /// Generate a shell rule to inspect, edit and propose with safety rule add.
 #[derive(Debug, Facet)]
 pub struct SafetyRuleTemplateArgs {
-    /// human-reads, share-read-only-results, permit-account or deny-account.
+    /// human-reads, share-prepare-errors, share-read-only-results, permit-account or deny-account.
     #[facet(figue::positional)]
     pub template: SafetyRuleTemplate,
     /// Account ID or alias for an account template.
@@ -33,7 +34,12 @@ impl SafetyRuleTemplateArgs {
             );
             return match self.template {
                 SafetyRuleTemplate::HumanReads => r#"if { $request | is Execution } { if { $request.origin | is ExecutionOrigin::User } { if { $request.read_only() | is true } { permit } } }"#.parse(),
-                SafetyRuleTemplate::ShareReadOnlyResults => r#"if { $request | is ResultDisclosure } { if { $request.read_only() | is true } { permit } }"#.parse(),
+                SafetyRuleTemplate::SharePrepareErrors => {
+                    DisclosureRuleScope::share_prepare_errors_expression()
+                }
+                SafetyRuleTemplate::ShareReadOnlyResults => {
+                    DisclosureRuleScope::share_read_only_results_expression()
+                }
                 SafetyRuleTemplate::PermitAccount | SafetyRuleTemplate::DenyAccount => unreachable!(),
             };
         }
@@ -70,7 +76,9 @@ impl SafetyRuleTemplateArgs {
         }}"#
             )
             .parse(),
-            SafetyRuleTemplate::HumanReads | SafetyRuleTemplate::ShareReadOnlyResults => {
+            SafetyRuleTemplate::HumanReads
+            | SafetyRuleTemplate::SharePrepareErrors
+            | SafetyRuleTemplate::ShareReadOnlyResults => {
                 unreachable!()
             }
         }

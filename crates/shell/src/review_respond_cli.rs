@@ -3,6 +3,7 @@ use crate::AgentApprovalStore;
 use crate::AgentChatThreadId;
 use crate::CommandProfileId;
 use crate::CommandProfilePolicy;
+use crate::DisclosureRuleScope;
 use crate::PermitCommand;
 use crate::RuleDecisionScopeArg;
 use crate::ShellRuleExpression;
@@ -68,6 +69,9 @@ pub struct ReviewRespondArgs {
     /// Apply the saved denial across commands with the same selected argument values.
     #[facet(figue::named, default)]
     pub all_commands: bool,
+    /// Save an enabled disclosure rule for future results matching this scope. Human reviewers only.
+    #[facet(figue::named)]
+    pub save_disclosure_rule: Option<DisclosureRuleScope>,
 }
 impl ReviewRespondArgs {
     pub(crate) fn invoke(
@@ -135,6 +139,30 @@ impl ReviewRespondArgs {
             );
             None
         };
+        if let Some(scope) = self.save_disclosure_rule {
+            ensure!(
+                reviewer == &CallerPrincipal::Human,
+                "Only humans can save disclosure rules"
+            );
+            ensure!(
+                matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }),
+                "Saving a disclosure rule requires a pending disclosure review"
+            );
+            let share = match self.decision.as_str() {
+                "permit" => true,
+                "deny" => false,
+                _ => {
+                    bail!("Expected permit or deny");
+                }
+            };
+            let requests: Vec<_> = chat
+                .disclosure_requests(call)
+                .into_iter()
+                .map(|(request, _)| request)
+                .collect();
+            let expression = scope.expression(&requests, share, self.reason.as_deref())?;
+            submission.save_rule(expression)?;
+        }
         let choice = match self.decision.as_str() {
             "deny" => {
                 ensure!(

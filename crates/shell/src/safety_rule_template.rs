@@ -8,14 +8,16 @@ use facet::Facet;
 pub enum SafetyRuleTemplate {
     #[default]
     HumanReads,
+    SharePrepareErrors,
     ShareReadOnlyResults,
     PermitAccount,
     DenyAccount,
 }
 
 impl SafetyRuleTemplate {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::HumanReads,
+        Self::SharePrepareErrors,
         Self::ShareReadOnlyResults,
         Self::PermitAccount,
         Self::DenyAccount,
@@ -28,6 +30,7 @@ impl SafetyRuleTemplate {
     pub fn label(self) -> &'static str {
         match self {
             Self::HumanReads => "Permit human reads and pure commands",
+            Self::SharePrepareErrors => "Share parse and prepare errors with the model",
             Self::ShareReadOnlyResults => {
                 "Share outputs and parse errors of read-only commands with the model"
             }

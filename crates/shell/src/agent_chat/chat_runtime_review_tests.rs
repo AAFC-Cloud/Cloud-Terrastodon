@@ -1765,6 +1765,7 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     save_deny_stage: save.then_some(1),
                     match_argument: if save { vec!["text".into()] } else { vec![] },
                     all_commands: false,
+                    save_disclosure_rule: None,
                 };
                 let agent = |chat_id: String| {
                     executor
@@ -1964,6 +1965,126 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     ChatState::AwaitingApproval { .. }
                 ));
             }
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn review_respond_saves_and_enables_disclosure_rule_for_prepare_errors() -> Result<()> {
+    use crate::DisclosureRuleScope;
+    use crate::review_respond_cli::ReviewRespondArgs;
+    use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let id = create_chat(&store, "Prepare rejection rule")?;
+            let call = propose_commands(&store, id, &["help shell | head -50"])?[0];
+            let waiting =
+                drive_to_boundary(&store, id, &rules, &executor, &store.session(id)?).await?;
+            let ChatState::AwaitingDisclosure { revision, .. } = waiting.status.state else {
+                panic!("Expected disclosure review, got {:?}", waiting.status.state);
+            };
+
+            let make_args = |decision: &str, reason: Option<&str>| ReviewRespondArgs {
+                chat_id: id,
+                call_id: call,
+                revision,
+                decision: decision.into(),
+                scope: None,
+                argument_match: None,
+                max_uses: None,
+                grant_timespan: None,
+                output_disclosure: None,
+                note: None,
+                delegatable: false,
+                reason: reason.map(str::to_owned),
+                continuation: None,
+                save_deny_stage: None,
+                match_argument: vec![],
+                all_commands: false,
+                save_disclosure_rule: Some(DisclosureRuleScope::PrepareErrors),
+            };
+
+            // Non-human callers cannot save disclosure rules.
+            let agent = executor
+                .with_scope_context(
+                    OperationAuthorizationScopeContext::default().with_thread_id(id.to_string()),
+                )
+                .with_caller(CallerPrincipal::AgentChat {
+                    chat_id: id.to_string(),
+                });
+            assert!(make_args("permit", None).invoke(&agent, &rules).is_err());
+
+            // Human shares the rejection and saves an enabled prepare-errors rule atomically.
+            make_args("permit", None).invoke(&executor, &rules)?;
+            let updated = store.snapshot(id)?;
+            assert_eq!(updated.call(call)?.disclosure, ChatGate::Approved);
+
+            // Subsequent prepare error in another chat is automatically disclosed without blocking.
+            let next_id = create_chat(&store, "Next prepare rejection")?;
+            let next_call = propose_commands(&store, next_id, &["nonexistent-cmd --bad"])?[0];
+            let next_state = drive_to_boundary(
+                &store,
+                next_id,
+                &rules,
+                &executor,
+                &store.session(next_id)?,
+            )
+            .await?;
+            assert!(
+                !matches!(next_state.status.state, ChatState::AwaitingDisclosure { .. }),
+                "Saved prepare-errors rule should auto-disclose subsequent prepare rejections: {:?}",
+                next_state.status.state
+            );
+            assert_eq!(next_state.call(next_call)?.disclosure, ChatGate::Allowed);
+
+            // Reject saving a disclosure rule on an execution review.
+            let exec_chat = create_chat(&store, "Exec review")?;
+            let exec_call = propose_commands(&store, exec_chat, &["echo hello"])?[0];
+            let exec_waiting = drive_to_boundary(
+                &store,
+                exec_chat,
+                &rules,
+                &executor,
+                &store.session(exec_chat)?,
+            )
+            .await?;
+            let ChatState::AwaitingApproval {
+                revision: exec_rev, ..
+            } = exec_waiting.status.state
+            else {
+                panic!("Expected execution approval");
+            };
+            let invalid = ReviewRespondArgs {
+                chat_id: exec_chat,
+                call_id: exec_call,
+                revision: exec_rev,
+                decision: "permit".into(),
+                scope: None,
+                argument_match: None,
+                max_uses: None,
+                grant_timespan: None,
+                output_disclosure: None,
+                note: None,
+                delegatable: false,
+                reason: None,
+                continuation: None,
+                save_deny_stage: None,
+                match_argument: vec![],
+                all_commands: false,
+                save_disclosure_rule: Some(DisclosureRuleScope::PrepareErrors),
+            };
+            assert!(invalid.invoke(&executor, &rules).is_err());
             eyre::Ok(())
         })
         .await
