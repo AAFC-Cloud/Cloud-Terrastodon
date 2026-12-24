@@ -10,11 +10,11 @@ use eframe::egui::Rect;
 /// tears it off into a brand-new OS window.
 const TEAR_OFF_MARGIN_PTS: f32 = 16.0;
 
-/// Active cross-OS-window tab drag state tracked across all open viewports.
+/// Active cross-OS-window tab or navigation-link drag state tracked across all open viewports.
 #[derive(Clone, Debug)]
 pub struct CrossWindowTabDrag {
     pub source_window: PortalWindowId,
-    pub drag: PortalTabDrag,
+    pub drag: Option<PortalTabDrag>,
     pub left_source_window: bool,
     pub cursor_screen_px: Option<Pos2>,
     pub hovered_target: Option<CrossWindowDropTarget>,
@@ -27,7 +27,21 @@ impl CrossWindowTabDrag {
     pub fn begin(source_window: PortalWindowId, drag: PortalTabDrag) -> Self {
         Self {
             source_window,
-            drag,
+            drag: Some(drag),
+            left_source_window: false,
+            cursor_screen_px: None,
+            hovered_target: None,
+            hovered_pane_bounds: None,
+            outside_all_windows: false,
+        }
+    }
+
+    /// Begin tracking a cross-window drag initiated from a navigation link rather than an existing tab.
+    #[must_use]
+    pub fn begin_navigation(source_window: PortalWindowId) -> Self {
+        Self {
+            source_window,
+            drag: None,
             left_source_window: false,
             cursor_screen_px: None,
             hovered_target: None,
@@ -50,7 +64,7 @@ impl CrossWindowTabDrag {
     }
 
     /// Compute the initial logical screen position for a newly torn-off OS window
-    /// anchored under the physical cursor position.
+    /// anchored under the physical cursor position (preserving negative multi-monitor coordinates).
     #[must_use]
     pub fn tear_off_position_points(&self, windows: &[PortalWindow]) -> Option<Pos2> {
         let cursor_px = self.cursor_screen_px?;
@@ -59,8 +73,23 @@ impl CrossWindowTabDrag {
             .find(|window| window.id == self.source_window)
             .map_or(1.0, |window| window.pixels_per_point.max(0.1));
         Some(Pos2::new(
-            (cursor_px.x / ppp - 140.0).max(0.0),
-            (cursor_px.y / ppp - 24.0).max(0.0),
+            cursor_px.x / ppp - 140.0,
+            cursor_px.y / ppp - 24.0,
+        ))
+    }
+
+    /// Compute the logical screen position for the borderless floating drag-preview viewport
+    /// positioned just beside the live OS cursor.
+    #[must_use]
+    pub fn preview_position_points(&self, windows: &[PortalWindow]) -> Option<Pos2> {
+        let cursor_px = self.cursor_screen_px?;
+        let ppp = windows
+            .iter()
+            .find(|window| window.id == self.source_window)
+            .map_or(1.0, |window| window.pixels_per_point.max(0.1));
+        Some(Pos2::new(
+            cursor_px.x / ppp + 16.0,
+            cursor_px.y / ppp + 14.0,
         ))
     }
 
@@ -238,5 +267,20 @@ mod tests {
             resolve_drop_target(&windows, PortalWindowId::ROOT, Pos2::new(800.0, 600.0));
         assert!(target.is_none());
         assert!(!outside);
+
+        // Verify negative left-monitor cursor positions are preserved without clamping to 0.
+        let mut drag = CrossWindowTabDrag::begin_navigation(PortalWindowId::ROOT);
+        drag.update_cursor(&windows, Pos2::new(-960.0, 400.0));
+        assert!(drag.outside_all_windows);
+        let tear_off = drag.tear_off_position_points(&windows).unwrap();
+        assert!(
+            tear_off.x < 0.0,
+            "expected negative left-monitor X, got {tear_off:?}"
+        );
+        let preview = drag.preview_position_points(&windows).unwrap();
+        assert!(
+            preview.x < 0.0,
+            "expected negative left-monitor preview X, got {preview:?}"
+        );
     }
 }

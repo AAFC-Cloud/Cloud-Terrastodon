@@ -77,6 +77,7 @@ use eframe::egui::UiBuilder;
 use eframe::egui::Vec2;
 use eframe::egui::ViewportBuilder;
 use eframe::egui::ViewportCommand;
+use eframe::egui::ViewportId;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetText;
 use eframe::egui::WidgetType;
@@ -126,6 +127,10 @@ impl PortalShell {
                 .with_title(title)
                 .with_inner_size(initial_size)
                 .with_min_inner_size([320.0, 240.0]);
+            #[cfg(windows)]
+            {
+                builder = builder.with_icon(eframe::egui::IconData::default());
+            }
             if let Some(pos) = initial_position {
                 builder = builder.with_position(pos);
             }
@@ -472,12 +477,16 @@ impl PortalShell {
         R: PortalRoute + Send + Sync,
         M: PortalTabMetadata<R>,
     {
-        let active_payload = DragAndDrop::payload::<PortalTabDrag>(ctx).map(|drag| *drag);
+        let nav_drag_storage = Id::new("portal_cross_window_nav_drag");
+        let active_tab_payload = DragAndDrop::payload::<PortalTabDrag>(ctx).map(|drag| *drag);
+        let active_nav_payload =
+            DragAndDrop::payload::<ShellNavigationDrag<R>>(ctx).map(|drag| (*drag).clone());
         let primary_down = CrossWindowTabDrag::query_os_primary_button_down()
             .unwrap_or_else(|| ctx.input(|input| input.pointer.primary_down()));
         let cursor_px = CrossWindowTabDrag::query_os_cursor_px();
 
-        if let Some(payload) = active_payload {
+        if let Some(payload) = active_tab_payload {
+            ctx.data_mut(|data| data.remove::<ShellNavigationDrag<R>>(nav_drag_storage));
             let source_window = payload
                 .tabs(host.tabs())
                 .first()
@@ -487,11 +496,33 @@ impl PortalShell {
             let state = host
                 .cross_window_drag_mut()
                 .get_or_insert_with(|| CrossWindowTabDrag::begin(source_window, payload));
-            state.drag = payload;
+            state.drag = Some(payload);
             if let Some(cursor_px) = cursor_px {
                 state.update_cursor(&windows, cursor_px);
             }
             if primary_down {
+                Self::show_floating_drag_preview(host, ctx, None);
+                for window in host.tabs().windows() {
+                    ctx.request_repaint_of(window.id.viewport_id());
+                }
+                return;
+            }
+        } else if let Some(nav_drag) = active_nav_payload {
+            let source_window = nav_drag
+                .source_tab
+                .and_then(|id| host.tabs().tab_window(id))
+                .unwrap_or_else(|| host.tabs().active_window());
+            let windows = host.tabs().windows().to_vec();
+            ctx.data_mut(|data| data.insert_temp(nav_drag_storage, nav_drag.clone()));
+            let state = host
+                .cross_window_drag_mut()
+                .get_or_insert_with(|| CrossWindowTabDrag::begin_navigation(source_window));
+            state.drag = None;
+            if let Some(cursor_px) = cursor_px {
+                state.update_cursor(&windows, cursor_px);
+            }
+            if primary_down {
+                Self::show_floating_drag_preview(host, ctx, Some(&nav_drag));
                 for window in host.tabs().windows() {
                     ctx.request_repaint_of(window.id.viewport_id());
                 }
@@ -505,48 +536,189 @@ impl PortalShell {
                 state.update_cursor(&windows, cursor_px);
             }
         } else {
+            ctx.data_mut(|data| data.remove::<ShellNavigationDrag<R>>(nav_drag_storage));
             return;
         }
 
         let Some(state) = host.cross_window_drag_mut().take() else {
             return;
         };
-        if let Some(target) = state.hovered_target {
-            let _ = DragAndDrop::take_payload::<PortalTabDrag>(ctx);
-            let moving = state.drag.tabs(host.tabs());
-            if !moving.is_empty() {
+        let saved_nav = ctx.data_mut(|data| {
+            let nav = data.get_temp::<ShellNavigationDrag<R>>(nav_drag_storage);
+            data.remove::<ShellNavigationDrag<R>>(nav_drag_storage);
+            nav
+        });
+
+        if let Some(drag) = state.drag {
+            if let Some(target) = state.hovered_target {
+                let _ = DragAndDrop::take_payload::<PortalTabDrag>(ctx);
+                let moving = drag.tabs(host.tabs());
+                if !moving.is_empty() {
+                    if target.join {
+                        host.tabs_mut().move_tabs_to_pane(&moving, target.pane);
+                    } else {
+                        host.tabs_mut()
+                            .split_tabs(&moving, target.pane, target.side);
+                    }
+                    host.on_tabs_changed();
+                    host.on_active_context_changed();
+                    ctx.send_viewport_cmd_to(target.window.viewport_id(), ViewportCommand::Focus);
+                    ctx.request_repaint();
+                }
+            } else if state.outside_all_windows && state.left_source_window {
+                let moving = drag.tabs(host.tabs());
+                if host.tabs().can_tear_off(&moving) {
+                    let _ = DragAndDrop::take_payload::<PortalTabDrag>(ctx);
+                    let position = state.tear_off_position_points(host.tabs().windows());
+                    let size = host
+                        .tabs()
+                        .window(state.source_window)
+                        .and_then(|window| window.inner_rect.map(|rect| rect.size()))
+                        .unwrap_or(PortalWindow::DEFAULT_SECONDARY_SIZE);
+                    if host
+                        .tabs_mut()
+                        .tear_off_tabs(&moving, position, size)
+                        .is_some()
+                    {
+                        host.on_tabs_changed();
+                        host.on_active_context_changed();
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        } else if let Some(nav_drag) = saved_nav {
+            if let Some(target) = state.hovered_target {
+                let _ = DragAndDrop::take_payload::<ShellNavigationDrag<R>>(ctx);
                 if target.join {
-                    host.tabs_mut().move_tabs_to_pane(&moving, target.pane);
+                    host.tabs_mut().open_in_pane(nav_drag.target, target.pane);
                 } else {
                     host.tabs_mut()
-                        .split_tabs(&moving, target.pane, target.side);
+                        .open_in_split(nav_drag.target, target.pane, target.side);
                 }
                 host.on_tabs_changed();
                 host.on_active_context_changed();
                 ctx.send_viewport_cmd_to(target.window.viewport_id(), ViewportCommand::Focus);
                 ctx.request_repaint();
-            }
-        } else if state.outside_all_windows && state.left_source_window {
-            let moving = state.drag.tabs(host.tabs());
-            if host.tabs().can_tear_off(&moving) {
-                let _ = DragAndDrop::take_payload::<PortalTabDrag>(ctx);
+            } else if state.outside_all_windows && state.left_source_window {
+                let _ = DragAndDrop::take_payload::<ShellNavigationDrag<R>>(ctx);
                 let position = state.tear_off_position_points(host.tabs().windows());
                 let size = host
                     .tabs()
                     .window(state.source_window)
                     .and_then(|window| window.inner_rect.map(|rect| rect.size()))
                     .unwrap_or(PortalWindow::DEFAULT_SECONDARY_SIZE);
-                if host
-                    .tabs_mut()
-                    .tear_off_tabs(&moving, position, size)
-                    .is_some()
-                {
-                    host.on_tabs_changed();
-                    host.on_active_context_changed();
-                    ctx.request_repaint();
-                }
+                host.tabs_mut()
+                    .open_in_new_window(nav_drag.target, position, size);
+                host.on_tabs_changed();
+                host.on_active_context_changed();
+                ctx.request_repaint();
             }
         }
+    }
+
+    fn show_floating_drag_preview<H, R, M>(
+        host: &H,
+        ctx: &Context,
+        nav_drag: Option<&ShellNavigationDrag<R>>,
+    ) where
+        H: PortalShellHost<R, M>,
+        R: PortalRoute + Send + Sync,
+        M: PortalTabMetadata<R>,
+    {
+        let Some(cross) = host.cross_window_drag() else {
+            return;
+        };
+        if !cross.outside_all_windows && cross.hovered_target.is_none() {
+            return;
+        }
+        let windows = host.tabs().windows();
+        // Only spawn an OS overlay viewport when running inside a native window reporting OS bounds.
+        if !windows.iter().any(|window| window.outer_rect.is_some()) {
+            return;
+        }
+        let Some(position) = cross.preview_position_points(windows) else {
+            return;
+        };
+
+        let (icon, title, badge): (ShellIcon, String, Option<String>) = if let Some(nav) = nav_drag
+        {
+            let badge = if let Some(target) = cross.hovered_target {
+                Some(if target.join {
+                    format!("→ {}", target.window.label())
+                } else {
+                    format!("→ {} (split)", target.window.label())
+                })
+            } else {
+                Some("→ New window".to_owned())
+            };
+            (nav.icon.clone(), nav.title.clone(), badge)
+        } else if let Some(drag) = cross.drag {
+            let tabs = host.tabs();
+            let dragging = drag.tabs(tabs);
+            let Some(tab) = drag
+                .tab_id()
+                .or_else(|| dragging.first().copied())
+                .and_then(|id| tabs.tab(id))
+            else {
+                return;
+            };
+            let icon = host.route_icon(Some(tab.id), tab.target());
+            let mut title = host.route_title(Some(tab.id), tab.target()).into_owned();
+            if dragging.len() > 1 {
+                title.push_str(&format!(" (+{})", dragging.len() - 1));
+            }
+            let badge = if let Some(target) = cross.hovered_target {
+                Some(if target.join {
+                    format!("→ {}", target.window.label())
+                } else {
+                    format!("→ {} (split)", target.window.label())
+                })
+            } else if cross.outside_all_windows && tabs.can_tear_off(&dragging) {
+                Some("→ New window".to_owned())
+            } else {
+                None
+            };
+            (icon, title, badge)
+        } else {
+            return;
+        };
+
+        let Some(badge) = badge else {
+            return;
+        };
+        let preview_id = ViewportId::from_hash_of("portal-floating-drag-preview");
+        let estimated_width = ((title.chars().count() + badge.chars().count()) as f32 * 7.6 + 56.0)
+            .clamp(170.0, 360.0);
+        let size = Vec2::new(estimated_width, 34.0);
+        let builder = ViewportBuilder::default()
+            .with_title("Drag preview")
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_mouse_passthrough(true)
+            .with_taskbar(false)
+            .with_active(false)
+            .with_resizable(false)
+            .with_inner_size(size)
+            .with_position(position);
+        ctx.send_viewport_cmd_to(preview_id, ViewportCommand::OuterPosition(position));
+        ctx.show_viewport_immediate(preview_id, builder, |ui, _class| {
+            let visuals = ui.visuals().clone();
+            CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(UiThemeColors::chrome_bar_fill(&visuals))
+                        .stroke(Stroke::new(1.5, Color32::from_rgb(0, 120, 212)))
+                        .inner_margin(Margin::symmetric(10, 6)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let tint = ui.visuals().text_color();
+                        icon.add_inline(ui, Vec2::splat(16.0), tint);
+                        ui.add(eframe::egui::Label::new(RichText::new(&title).strong()).truncate());
+                        ui.colored_label(Color32::from_rgb(0, 120, 212), &badge);
+                    });
+                });
+        });
     }
 
     pub fn handle_tab_shortcuts<H, R, M>(host: &mut H, ui: &mut Ui)
@@ -906,6 +1078,16 @@ impl PortalShell {
         R: PortalRoute + Send + Sync,
         M: PortalTabMetadata<R>,
     {
+        if let Some(cross) = host.cross_window_drag()
+            && (cross.outside_all_windows || cross.hovered_target.is_some())
+            && host
+                .tabs()
+                .windows()
+                .iter()
+                .any(|window| window.outer_rect.is_some())
+        {
+            return;
+        }
         let Some(pointer) = ui.input(|input| input.pointer.interact_pos()) else {
             return;
         };
@@ -960,6 +1142,13 @@ impl PortalShell {
                             let tint = ui.visuals().text_color();
                             drag.icon.add_inline(ui, Vec2::splat(16.0), tint);
                             ui.label(&drag.title);
+                            if let Some(cross) = host.cross_window_drag() {
+                                if let Some(target) = cross.hovered_target {
+                                    ui.weak(format!("→ {}", target.window.label()));
+                                } else if cross.outside_all_windows {
+                                    ui.weak("→ New window");
+                                }
+                            }
                         });
                     });
                 });

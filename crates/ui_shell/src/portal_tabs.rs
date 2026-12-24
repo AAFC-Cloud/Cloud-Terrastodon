@@ -295,6 +295,36 @@ where
         Some(new_window)
     }
 
+    /// Open `target` directly inside a newly spawned secondary OS window anchored at `initial_position`.
+    pub fn open_in_new_window(
+        &mut self,
+        target: R,
+        initial_position: Option<Pos2>,
+        initial_size: Vec2,
+    ) -> PortalWindowId {
+        let new_pane = PortalPaneId(self.next_pane_id);
+        self.next_pane_id += 1;
+        let new_window = PortalWindowId(self.next_window_id);
+        self.next_window_id += 1;
+        let mut tab = self.new_tab(target, false);
+        tab.pane = new_pane;
+        let tab_id = tab.id;
+        self.tabs.push(tab);
+        self.panes.insert(new_pane, PortalPane::new(tab_id));
+        self.windows.push(PortalWindow::secondary(
+            new_window,
+            new_pane,
+            tab_id,
+            initial_position,
+            initial_size,
+        ));
+        self.active_window = new_window;
+        if let Some(index) = self.index_of(tab_id) {
+            self.select_index(index);
+        }
+        new_window
+    }
+
     /// Move `tabs` into the active pane of `target_window`.
     pub fn move_tabs_to_window(&mut self, tabs: &[PortalTabId], target_window: PortalWindowId) {
         let Some(destination) = self.window(target_window).and_then(|window| {
@@ -1819,5 +1849,23 @@ mod tests {
         );
         tabs.move_tabs_to_pane(&[logs], right);
         assert_eq!(tabs.pane_tabs_rail(right), SidebarState::icons_only());
+    }
+
+    #[test]
+    fn open_in_new_window_spawns_secondary_window_at_drop_position() {
+        let mut tabs = TestTabs::default();
+        assert_eq!(tabs.windows().len(), 1);
+        let nav_window = tabs.open_in_new_window(
+            TestRoute::Resources,
+            Some(Pos2::new(-640.0, 120.0)),
+            Vec2::new(900.0, 620.0),
+        );
+        assert_eq!(tabs.windows().len(), 2);
+        assert_eq!(tabs.active_window(), nav_window);
+        assert_eq!(tabs.active(), &TestRoute::Resources);
+        assert_eq!(
+            tabs.window(nav_window).unwrap().initial_position,
+            Some(Pos2::new(-640.0, 120.0))
+        );
     }
 }

@@ -2,15 +2,21 @@ use crate::inventory_table::show_inventory_footer;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search_with_id;
+use crate::reflected_object_format::ReflectedObjectFormat;
+use crate::reflected_object_inspector::ReflectedObjectInspector;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::reflected_table_columns_state::ReflectedTableColumnsState;
 use crate::reflected_table_group::ReflectedTableGroup;
 use crate::reflected_table_group_heading::ReflectedTableGroupHeading;
 use crate::reflected_table_link::ReflectedTableLink;
+use crate::reflected_table_object_details::ReflectedTableObjectDetails;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_table_rows::ReflectedTableRows;
 use crate::reflected_table_semantics::ReflectedTableSemantics;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value_kind::ReflectedValueKind;
+use crate::reflected_value_presentation::ReflectedValuePresentation;
 use crate::response_tooltip::ResponseTooltip;
 use crate::shell_icon::ShellIcon;
 use crate::table_filter::TableFilter;
@@ -35,9 +41,12 @@ use egui_extras::Column;
 use egui_extras::TableRow;
 use facet::Facet;
 use facet_reflect::PeekListLike;
+use jiff::Timestamp;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
+
+const DETAIL_FORMAT_BAR_HEIGHT: f32 = 26.0;
 
 type InlineTableOrder = (
     usize,
@@ -61,6 +70,7 @@ pub struct ReflectedTable<
     initial_grouping: Option<&'static str>,
     selection_enabled: bool,
     row_expansion_controls: bool,
+    object_inspector: bool,
     result_count: bool,
     status: Option<&'a str>,
     search_hint: &'static str,
@@ -90,6 +100,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             initial_grouping: None,
             selection_enabled: true,
             row_expansion_controls: false,
+            object_inspector: false,
             result_count: false,
             status: None,
             search_hint: "Search results",
@@ -138,6 +149,14 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
     #[must_use]
     pub fn with_row_expansion_controls(mut self) -> Self {
         self.row_expansion_controls = true;
+        self
+    }
+
+    /// Enable built-in expandable row inspection (`Rich` recursive table-within-a-table and `JSON`)
+    /// when no custom [`ReflectedTableRowDetails`] is supplied.
+    #[must_use]
+    pub fn with_object_inspector(mut self) -> Self {
+        self.object_inspector = true;
         self
     }
 
@@ -202,7 +221,8 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             return None;
         }
         self.inline_height = Some(height);
-        let (search, grouping, filters) = self.show_exploration_controls(ui);
+        let sample_kinds = self.sample_column_kinds(total.min(16), &value_at);
+        let (search, grouping, filters) = self.show_exploration_controls(ui, &sample_kinds);
         let sort = self.sort(ui);
         let order_id = self.inline_order_id(ui);
         let order = ui
@@ -259,7 +279,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 });
                 order
             });
-        if self.row_expansion_controls && details.is_some() {
+        if self.row_expansion_controls && (details.is_some() || self.object_inspector) {
             self.show_row_expansion_controls(ui, &order.indices);
         }
         let (navigation, group_toggled) = self.draw_rows(
@@ -482,11 +502,14 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         activate: Option<&mut dyn FnMut(&'row T)>,
         details: Option<&mut dyn ReflectedTableRowDetails<'row, O>>,
     ) -> Option<O> {
-        let (search, grouping, filters) = self.show_exploration_controls(ui);
-        let mut total = 0;
-        let rows: Vec<_> = rows
+        let all_rows: Vec<&'row T> = rows.into_iter().collect();
+        let total = all_rows.len();
+        let sample_kinds = self.sample_column_kinds(total.min(16), |index| {
+            all_rows.get(index).map(|row| (*row).into())
+        });
+        let (search, grouping, filters) = self.show_exploration_controls(ui, &sample_kinds);
+        let rows: Vec<_> = all_rows
             .into_iter()
-            .inspect(|_| total += 1)
             .filter(|row| self.matches_search(*row, &search) || extra_match(*row, &search))
             .filter(|row| {
                 filters
@@ -519,9 +542,43 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         navigation
     }
 
+    fn sample_column_kinds<'row>(
+        &self,
+        sample_count: usize,
+        value_at: impl Fn(usize) -> Option<ReflectedValue<'row>>,
+    ) -> Vec<ReflectedValueKind> {
+        let mut kinds = vec![ReflectedValueKind::Other; self.columns.len()];
+        for row_idx in 0..sample_count {
+            let Some(row) = value_at(row_idx) else {
+                continue;
+            };
+            let mut unresolved = false;
+            for (col_idx, column) in self.columns.iter().enumerate() {
+                if kinds[col_idx] != ReflectedValueKind::Other {
+                    continue;
+                }
+                if let Some(cell) = row.column(column.field) {
+                    let kind = cell.kind();
+                    if kind != ReflectedValueKind::Other {
+                        kinds[col_idx] = kind;
+                    } else {
+                        unresolved = true;
+                    }
+                } else {
+                    unresolved = true;
+                }
+            }
+            if !unresolved {
+                break;
+            }
+        }
+        kinds
+    }
+
     fn show_exploration_controls(
         &self,
         ui: &mut Ui,
+        sample_kinds: &[ReflectedValueKind],
     ) -> (String, Option<&'static str>, Vec<TableFilter>) {
         let table_id = ui.id().with(self.id);
         let search_id = table_id.with("search");
@@ -570,6 +627,12 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                             }
                         });
                     });
+                    let _ = ReflectedTableColumnsState::show_controls(
+                        ui,
+                        self.id,
+                        self.columns,
+                        sample_kinds,
+                    );
                 }
                 let (filters, filters_changed) =
                     TableFilter::controls(ui, table_id.with("filters"), self.columns);
@@ -700,7 +763,8 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Draw shared inventory rows with distinct selection, activation and expansion behaviors"
+        clippy::too_many_lines,
+        reason = "Draw shared inventory rows with distinct selection, activation, column presentation, and expansion behaviors"
     )]
     fn draw_rows<'row, R: Copy + Into<ReflectedValue<'row>>>(
         &self,
@@ -710,12 +774,24 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         headings: &[ReflectedTableGroupHeading],
         checked_rows: &mut HashMap<Id, bool>,
         mut activate: Option<&mut dyn FnMut(R)>,
-        mut details: Option<&mut dyn ReflectedTableRowDetails<'row, O>>,
+        details: Option<&mut dyn ReflectedTableRowDetails<'row, O>>,
     ) -> (Option<O>, bool) {
+        let mut built_in_inspector = ReflectedTableObjectDetails;
+        let mut details: Option<&mut dyn ReflectedTableRowDetails<'row, O>> =
+            details.or_else(|| {
+                self.object_inspector.then_some(
+                    &mut built_in_inspector as &mut dyn ReflectedTableRowDetails<'row, O>,
+                )
+            });
         let table_id = ui.id().with(self.id);
         let sort_id = table_id.with("sort");
         let anchor_id = table_id.with("anchor");
         let mut sort = self.sort(ui);
+        let column_prefs =
+            ReflectedTableColumnsState::load(ui.ctx(), self.id).reconcile(self.columns);
+        let visible_columns =
+            ReflectedTableColumnsState::visible_entries(&column_prefs, self.columns);
+        let now = Timestamp::now();
         let expandable = details.is_some();
         let expansion_id = self.row_expansion_id(ui);
         let mut expanded = expandable
@@ -731,29 +807,48 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 if expanded.contains(&id)
                     && let Some(value) = value
                 {
+                    let reflected = value.into();
+                    let detail_height = if let Some(inspectable) =
+                        details.inspectable_value(reflected)
+                    {
+                        let has_summary = details.has_custom_summary();
+                        let format =
+                            ReflectedObjectInspector::load_format(ui.ctx(), self.id, has_summary);
+                        if has_summary && format == ReflectedObjectFormat::Summary {
+                            details.height(reflected) + DETAIL_FORMAT_BAR_HEIGHT
+                        } else {
+                            let inspector_id = expansion_id.with(id).with("object-inspector");
+                            ReflectedObjectInspector::estimated_height(
+                                ui.ctx(),
+                                inspector_id,
+                                inspectable,
+                                format,
+                            ) + DETAIL_FORMAT_BAR_HEIGHT
+                        }
+                    } else {
+                        details.height(reflected)
+                    };
                     let headings_before =
                         headings.partition_point(|heading| heading.visible_rows.start <= index);
                     detail_positions.push((
                         index + headings_before + detail_positions.len() + 1,
                         index,
-                        details.height(value.into()),
+                        detail_height,
                     ));
                 }
             }
         }
         let min_width = if self.selection_enabled { 40.0 } else { 0.0 }
             + if expandable { 32.0 } else { 0.0 }
-            + self
-                .columns
+            + visible_columns
                 .iter()
-                .map(ReflectedTableColumn::initial_width)
+                .map(|(source_index, _)| self.columns[*source_index].initial_width())
                 .sum::<f32>();
         let height = self.inline_height.unwrap_or_else(|| ui.available_height());
         let body_height = (height - 16.0).max(0.0);
-        let row_height = if self
-            .columns
+        let row_height = if visible_columns
             .iter()
-            .any(|column| column.secondary_text.is_some())
+            .any(|(source_index, _)| self.columns[*source_index].secondary_text.is_some())
         {
             40.0
         } else {
@@ -780,8 +875,8 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 if expandable {
                     table = table.column(Column::exact(28.0).resizable(false));
                 }
-                for column in self.columns {
-                    table = table.column(column.layout());
+                for (source_index, _) in &visible_columns {
+                    table = table.column(self.columns[*source_index].layout());
                 }
                 table
                     .header(28.0, |mut header| {
@@ -816,12 +911,13 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                         if expandable {
                             header.col(|_| {});
                         }
-                        for (index, column) in self.columns.iter().enumerate() {
+                        for (source_index, _) in &visible_columns {
+                            let column = &self.columns[*source_index];
                             header.col(|ui| {
                                 sort.show_column_header_with_hint(
                                     ui,
                                     &column.label,
-                                    index,
+                                    *source_index,
                                     sort_id,
                                     column.header_hint,
                                 );
@@ -857,14 +953,42 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                 && let (id, Some(value)) = row_at(index)
                             {
                                 row.col(|ui| {
+                                    let detail_id = expansion_id.with(id);
                                     let mut child = background.spanning_ui(
                                         ui,
-                                        expansion_id.with(id),
+                                        detail_id,
                                         Layout::top_down(Align::Min),
                                         Vec2::new(8.0, 4.0),
                                     );
-                                    if let Some(open) =
-                                        details.show(&mut child, value.into(), height)
+                                    let reflected = value.into();
+                                    if let Some(inspectable) = details.inspectable_value(reflected)
+                                    {
+                                        let has_summary = details.has_custom_summary();
+                                        let format = ReflectedObjectInspector::show_format_bar(
+                                            &mut child,
+                                            self.id,
+                                            has_summary,
+                                            inspectable,
+                                        );
+                                        let inner_height =
+                                            (height - DETAIL_FORMAT_BAR_HEIGHT).max(48.0);
+                                        if has_summary && format == ReflectedObjectFormat::Summary {
+                                            if let Some(open) =
+                                                details.show(&mut child, reflected, inner_height)
+                                            {
+                                                navigation = Some(open);
+                                            }
+                                        } else {
+                                            ReflectedObjectInspector::show_body(
+                                                &mut child,
+                                                detail_id.with("object-inspector"),
+                                                inspectable,
+                                                format,
+                                                inner_height,
+                                            );
+                                        }
+                                    } else if let Some(open) =
+                                        details.show(&mut child, reflected, height)
                                     {
                                         navigation = Some(open);
                                     }
@@ -963,18 +1087,29 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                     });
                                 }
                             }
-                            for (column_index, column) in self.columns.iter().enumerate() {
+                            for (visible_index, (source_index, pref)) in
+                                visible_columns.iter().enumerate()
+                            {
+                                let column = &self.columns[*source_index];
+                                let presentation = pref.presentation;
+                                let resolved_presentation =
+                                    presentation.resolve(column.default_presentation);
                                 let mut show_cell = |ui: &mut Ui| {
                                     let cell = reflected.column(column.field);
-                                    if let (Some(render), Some(cell)) = (column.render_cell, cell) {
+                                    if let (Some(render), Some(cell)) = (column.render_cell, cell)
+                                        && resolved_presentation
+                                            == ReflectedValuePresentation::Default
+                                    {
                                         render(ui, cell);
                                         return;
                                     }
                                     if self.inline_height.is_some()
+                                        && resolved_presentation
+                                            == ReflectedValuePresentation::Default
                                         && let Some(cell) = cell
                                         && let Some(shape_open) = self.semantics.show_shape_cell(
                                             ui,
-                                            table_id.with((id, column_index)),
+                                            table_id.with((id, *source_index)),
                                             reflected,
                                             cell,
                                         )
@@ -1011,8 +1146,14 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                         }
                                     }
                                     let (text, inspect) = if let Some(text) =
-                                        cell.and_then(|value| self.semantics.table_text(value))
-                                    {
+                                        cell.and_then(|value| {
+                                            self.semantics.table_text_with_presentation(
+                                                value,
+                                                presentation,
+                                                column.default_presentation,
+                                                now,
+                                            )
+                                        }) {
                                         (text, None)
                                     } else if self.inline_height.is_some()
                                         && let Some(cell) = cell
@@ -1121,7 +1262,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                         response.tooltip_above(text);
                                     }
                                 };
-                                if column_index == 0 && !self.selection_enabled && !expandable {
+                                if visible_index == 0 && !self.selection_enabled && !expandable {
                                     background.first_cell(&mut row, |ui| {
                                         show_cell(ui);
                                         checked
@@ -1992,5 +2133,215 @@ mod tests {
             }
         });
         frame.textures_delta.clear();
+    }
+
+    #[test]
+    fn column_manager_persists_visibility_order_and_timestamp_presentation() -> eyre::Result<()> {
+        use crate::reflected_table_column_preference::ReflectedTableColumnPreference;
+
+        #[derive(Facet)]
+        struct TimedRow {
+            name: String,
+            finished_at: Timestamp,
+        }
+
+        let ts: Timestamp = "2026-12-24T06:00:00Z".parse()?;
+        let rows = [TimedRow {
+            name: "alpha".to_owned(),
+            finished_at: ts,
+        }];
+        let columns = [
+            ReflectedTableColumn::<()>::new("Name", "name"),
+            ReflectedTableColumn::new("Finished", "finished_at")
+                .with_key("finished_delta")
+                .with_presentation(ReflectedValuePresentation::RelativeTime),
+            ReflectedTableColumn::new("Timestamp", "finished_at")
+                .with_key("finished_utc")
+                .with_presentation(ReflectedValuePresentation::UtcDateTime),
+        ];
+
+        let context = Context::default();
+        let table_key = "column-manager-test";
+        let table_id = Id::new(table_key);
+        let draw = || {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 260.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ReflectedTable::new(table_key, &columns)
+                        .without_selection()
+                        .show_explorable(ui, &rows, |row| Id::new(&row.name), &mut HashMap::new());
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let initial = draw();
+        assert!(initial.iter().any(|t| t == "Columns"), "{initial:?}");
+        assert!(
+            initial.iter().any(|t| t == "2026-12-24T06:00:00Z"),
+            "{initial:?}"
+        );
+        assert!(
+            initial
+                .iter()
+                .any(|t| t.contains("ago") || t.contains("in ") || t == "just now"),
+            "{initial:?}"
+        );
+
+        // Hide Name, put Timestamp first with JSON presentation, and verify rendering updates.
+        ReflectedTableColumnsState::save(
+            &context,
+            table_id,
+            &ReflectedTableColumnsState {
+                columns: vec![
+                    ReflectedTableColumnPreference {
+                        key: "finished_utc".to_owned(),
+                        visible: true,
+                        presentation: ReflectedValuePresentation::Json,
+                    },
+                    ReflectedTableColumnPreference {
+                        key: "finished_delta".to_owned(),
+                        visible: true,
+                        presentation: ReflectedValuePresentation::UtcDateTime,
+                    },
+                    ReflectedTableColumnPreference {
+                        key: "name".to_owned(),
+                        visible: false,
+                        presentation: ReflectedValuePresentation::Auto,
+                    },
+                ],
+            },
+        );
+        let updated = draw();
+        assert!(updated.iter().any(|t| t == "Columns · 2/3"), "{updated:?}");
+        assert!(
+            !updated.iter().any(|t| t == "alpha"),
+            "hidden column should not render: {updated:?}"
+        );
+        assert!(
+            updated.iter().any(|t| t == "\"2026-12-24T06:00:00Z\""),
+            "JSON presentation should quote timestamp: {updated:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn object_inspector_expands_row_into_rich_table_and_switches_to_json() {
+        #[derive(Facet)]
+        struct ChildSpec {
+            tier: String,
+        }
+
+        #[derive(Facet)]
+        struct OuterRow {
+            id: String,
+            spec: ChildSpec,
+            #[facet(sensitive)]
+            token: String,
+        }
+
+        let rows = [OuterRow {
+            id: "row-1".to_owned(),
+            spec: ChildSpec {
+                tier: "Standard".to_owned(),
+            },
+            token: "secret-abc".to_owned(),
+        }];
+        let columns = [ReflectedTableColumn::<()>::new("ID", "id")];
+        let context = Context::default();
+        let table_key = "inspector-table-test";
+        let table_id = Id::new(table_key);
+
+        let draw = |events| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 420.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ReflectedTable::new(table_key, &columns)
+                        .without_selection()
+                        .with_object_inspector()
+                        .show_explorable(ui, &rows, |row| Id::new(&row.id), &mut HashMap::new());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let collapsed = draw(vec![]);
+        let expand_pos = collapsed
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text() == "▸" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("row expand chevron");
+        for pressed in [true, false] {
+            draw(vec![
+                Event::PointerMoved(expand_pos),
+                Event::PointerButton {
+                    pos: expand_pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        let expanded = draw(vec![]);
+        let texts: Vec<_> = expanded
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Column"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Data type"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "ChildSpec"), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains(r#"{"tier":"Standard"}"#)),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "Redacted"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("secret-abc")), "{texts:?}");
+
+        // Switch expanded inspector to JSON view.
+        ReflectedObjectInspector::save_format(&context, table_id, ReflectedObjectFormat::Json);
+        let json_frame = draw(vec![]);
+        let json_texts: Vec<_> = json_frame
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            json_texts
+                .iter()
+                .any(|t| t.contains("\"tier\": \"Standard\"")),
+            "{json_texts:?}"
+        );
+        assert!(
+            !json_texts.iter().any(|t| t.contains("secret-abc")),
+            "{json_texts:?}"
+        );
     }
 }

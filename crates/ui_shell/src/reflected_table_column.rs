@@ -1,6 +1,7 @@
 use crate::reflected_table_link::ReflectedTableLink;
 use crate::reflected_table_semantics::ReflectedTableSemantics;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value_presentation::ReflectedValuePresentation;
 use crate::shell_icon::ShellIcon;
 use eframe::egui::ImageSource;
 use eframe::egui::Ui;
@@ -14,6 +15,9 @@ pub struct ReflectedTableColumn<O = ()> {
     pub render_cell: Option<fn(&mut Ui, ReflectedValue<'_>)>,
     pub header_hint: Option<&'static str>,
     pub field: &'static str,
+    pub key: Option<&'static str>,
+    pub default_visible: bool,
+    pub default_presentation: ReflectedValuePresentation,
     pub link_field: Option<&'static str>,
     pub identifier_field: Option<&'static str>,
     pub activates_row: bool,
@@ -33,6 +37,9 @@ impl<O> ReflectedTableColumn<O> {
             render_cell: None,
             header_hint: None,
             field,
+            key: None,
+            default_visible: true,
+            default_presentation: ReflectedValuePresentation::Auto,
             link_field: None,
             identifier_field: None,
             activates_row: false,
@@ -43,6 +50,34 @@ impl<O> ReflectedTableColumn<O> {
             shell_icon: None,
             width: None,
         }
+    }
+
+    /// Stable persistence key for this column, defaulting to `field`.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        self.key.unwrap_or(self.field)
+    }
+
+    /// Assign an explicit persistence key when multiple columns project the same reflected field
+    /// (for example, showing a timestamp column as both a relative delta and a local datetime).
+    #[must_use]
+    pub const fn with_key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Start this column hidden until the user enables it in the `Columns` popover.
+    #[must_use]
+    pub const fn hidden_by_default(mut self) -> Self {
+        self.default_visible = false;
+        self
+    }
+
+    /// Declare the default cell presentation when the user leaves this column on `Auto`.
+    #[must_use]
+    pub const fn with_presentation(mut self, presentation: ReflectedValuePresentation) -> Self {
+        self.default_presentation = presentation;
+        self
     }
 
     /// Show a record field under its reflected wire name.

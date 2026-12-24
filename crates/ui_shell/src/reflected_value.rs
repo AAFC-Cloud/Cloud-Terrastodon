@@ -1,14 +1,17 @@
+use crate::reflected_value_kind::ReflectedValueKind;
 use crate::stream_arrival::StreamArrival;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::Ui;
 use facet::Def;
 use facet::DynValueKind;
 use facet::Facet;
+use facet::Shape;
 use facet_reflect::Peek;
 use facet_reflect::PeekDynamicValue;
 use facet_reflect::PeekStruct;
 use jiff::Timestamp;
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// A read-only view of a Facet value for inventory columns and object details.
@@ -93,13 +96,42 @@ impl<'a> ReflectedValue<'a> {
         Some(value)
     }
 
-    /// Compute a generic numeric or lowercase-text sort key for this value.
+    /// Extract a timestamp from either `jiff::Timestamp` or a Facet-reflected
+    /// RFC 3339 datetime type (such as `chrono::DateTime<Utc>`).
     #[must_use]
-    pub fn table_sort_key(self) -> (Option<i128>, String) {
-        let Some(value) = self.table_value() else {
-            return (None, String::new());
-        };
-        let number = value
+    pub fn as_timestamp(self) -> Option<Timestamp> {
+        let value = self.table_value()?;
+        if let Some(timestamp) = value.get::<Timestamp>() {
+            return Some(*timestamp);
+        }
+        let type_id = value.0.shape().type_identifier;
+        if matches!(
+            type_id,
+            "DateTime" | "Timestamp" | "Zoned" | "OffsetDateTime"
+        ) {
+            let text = Self::scalar_proxy_text(value.0).or_else(|| {
+                value
+                    .0
+                    .shape()
+                    .vtable
+                    .has_display()
+                    .then(|| value.0.to_string())
+            })?;
+            if let Ok(parsed) = text.parse::<Timestamp>() {
+                return Some(parsed);
+            }
+            if let Ok(zoned) = text.parse::<jiff::ZonedDateTime>() {
+                return Some(zoned.timestamp());
+            }
+        }
+        None
+    }
+
+    /// Extract an exact signed 128-bit integer from any primitive or dynamic integer value.
+    #[must_use]
+    pub fn as_i128(self) -> Option<i128> {
+        let value = self.table_value()?;
+        value
             .get::<usize>()
             .map(|&number| number as i128)
             .or_else(|| value.get::<u64>().map(|&number| i128::from(number)))
@@ -112,18 +144,139 @@ impl<'a> ReflectedValue<'a> {
             .or_else(|| value.get::<i16>().map(|&number| i128::from(number)))
             .or_else(|| value.get::<i8>().map(|&number| i128::from(number)))
             .or_else(|| {
-                value
-                    .get::<Timestamp>()
-                    .map(|timestamp| timestamp.as_nanosecond())
-            })
-            .or_else(|| {
                 let dynamic = value.dynamic()?;
                 dynamic
                     .as_i64()
                     .map(i128::from)
                     .or_else(|| dynamic.as_u64().map(i128::from))
-                    .or_else(|| dynamic.array_len().map(|len| len as i128))
-            });
+            })
+    }
+
+    /// Extract a floating-point value from `f32`, `f64`, or a dynamic floating-point number.
+    #[must_use]
+    pub fn as_f64(self) -> Option<f64> {
+        let value = self.table_value()?;
+        value
+            .get::<f64>()
+            .copied()
+            .or_else(|| value.get::<f32>().map(|&number| f64::from(number)))
+            .or_else(|| value.dynamic()?.as_f64())
+    }
+
+    /// Classify this value's coarse reflected kind for presentation pickers.
+    #[must_use]
+    pub fn kind(self) -> ReflectedValueKind {
+        ReflectedValueKind::of(self)
+    }
+
+    /// True when this value contains structured children that can be recursively expanded.
+    #[must_use]
+    pub fn is_complex(self) -> bool {
+        let Some(value) = self.table_value() else {
+            return false;
+        };
+        let peek = value.0;
+        if let Ok(dynamic) = peek.into_dynamic_value() {
+            return dynamic.object_len().is_some() || dynamic.array_len().is_some();
+        }
+        if peek.into_map().is_ok() || peek.into_list_like().is_ok() {
+            return true;
+        }
+        if Self::scalar_proxy_text(peek).is_some() {
+            return false;
+        }
+        if let Ok(record) = peek.into_struct() {
+            if record.ty().fields.len() > 1 {
+                return true;
+            }
+            if let [field] = record.ty().fields {
+                if !peek.shape().is_transparent() && field.name != "0" {
+                    return true;
+                }
+                return !field.is_sensitive()
+                    && record
+                        .field(0)
+                        .ok()
+                        .is_some_and(|child| Self::from_peek(child).is_complex());
+            }
+            return false;
+        }
+        if let Ok(enumeration) = peek.into_enum()
+            && let Ok(variant) = enumeration.active_variant()
+        {
+            return !variant.data.fields.is_empty();
+        }
+        false
+    }
+
+    /// Human-readable Rust/Facet data type label for inspector tables.
+    #[must_use]
+    pub fn type_name_display(self) -> String {
+        if let Ok(dynamic) = self.0.into_dynamic_value() {
+            return match dynamic.kind() {
+                DynValueKind::Null => "null".to_owned(),
+                DynValueKind::Bool => "bool".to_owned(),
+                DynValueKind::Number => "number".to_owned(),
+                DynValueKind::String => "string".to_owned(),
+                DynValueKind::Bytes => "bytes".to_owned(),
+                DynValueKind::Array => format!("Array ({})", dynamic.array_len().unwrap_or(0)),
+                DynValueKind::Object => format!("Object ({})", dynamic.object_len().unwrap_or(0)),
+                DynValueKind::DateTime => "DateTime".to_owned(),
+                DynValueKind::QName => "QName".to_owned(),
+                DynValueKind::Uuid => "Uuid".to_owned(),
+                other => format!("{other:?}"),
+            };
+        }
+        Self::shape_type_name(self.0.shape())
+    }
+
+    /// Format a Facet [`Shape`] concisely as a readable type name (unwrapping pointers).
+    #[must_use]
+    pub fn shape_type_name(shape: &'static Shape) -> String {
+        match shape.def {
+            Def::Pointer(pointer) => pointer
+                .pointee
+                .map_or_else(|| shape.type_name().to_string(), Self::shape_type_name),
+            Def::Option(option) => format!("Option<{}>", Self::shape_type_name(option.t)),
+            Def::List(list) => format!("Vec<{}>", Self::shape_type_name(list.t)),
+            Def::Array(array) => format!("[{}; {}]", Self::shape_type_name(array.t), array.n),
+            Def::Slice(slice) => format!("[{}]", Self::shape_type_name(slice.t)),
+            Def::Map(map) => format!(
+                "Map<{}, {}>",
+                Self::shape_type_name(map.k),
+                Self::shape_type_name(map.v)
+            ),
+            Def::Set(set) => format!("Set<{}>", Self::shape_type_name(set.t)),
+            _ => shape.type_name().to_string(),
+        }
+    }
+
+    /// Serialize this reflected value to compact single-line JSON while redacting `#[facet(sensitive)]` fields.
+    #[must_use]
+    pub fn redacted_json_compact(self) -> String {
+        let mut out = String::new();
+        write_redacted_json(self.0, &mut out, None, 0);
+        out
+    }
+
+    /// Serialize this reflected value to indented JSON while redacting `#[facet(sensitive)]` fields.
+    #[must_use]
+    pub fn redacted_json_pretty(self) -> String {
+        let mut out = String::new();
+        write_redacted_json(self.0, &mut out, Some(0), 0);
+        out
+    }
+
+    /// Compute a generic numeric or lowercase-text sort key for this value.
+    #[must_use]
+    pub fn table_sort_key(self) -> (Option<i128>, String) {
+        let Some(value) = self.table_value() else {
+            return (None, String::new());
+        };
+        let number = value
+            .as_i128()
+            .or_else(|| value.as_timestamp().map(Timestamp::as_nanosecond))
+            .or_else(|| value.dynamic()?.array_len().map(|len| len as i128));
         if number.is_some() {
             (number, String::new())
         } else {
@@ -405,6 +558,273 @@ fn show_generic_dynamic(
             ui.label(text);
         }
     }
+}
+
+fn write_json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_indent(out: &mut String, indent: usize) {
+    for _ in 0..indent {
+        out.push_str("  ");
+    }
+}
+
+fn write_redacted_json(
+    value: Peek<'_, 'static>,
+    out: &mut String,
+    indent: Option<usize>,
+    depth: usize,
+) {
+    if depth >= 12 {
+        write_json_string(out, "...");
+        return;
+    }
+    if let Ok(option) = value.into_option() {
+        match option.value() {
+            Some(inner) => write_redacted_json(inner, out, indent, depth),
+            None => out.push_str("null"),
+        }
+        return;
+    }
+    if let Ok(pointer) = value.into_pointer() {
+        match pointer.borrow_inner() {
+            Some(inner) => write_redacted_json(inner, out, indent, depth),
+            None => out.push_str("null"),
+        }
+        return;
+    }
+    if let Ok(dynamic) = value.into_dynamic_value() {
+        if let Some(entries) = dynamic.object_iter() {
+            write_json_entries(
+                entries.map(|(k, v)| (Cow::Borrowed(k), Some(v))),
+                out,
+                indent,
+                depth,
+            );
+            return;
+        }
+        if let Some(items) = dynamic.array_iter() {
+            write_json_items(items, out, indent, depth);
+            return;
+        }
+        match dynamic.kind() {
+            DynValueKind::Null => out.push_str("null"),
+            DynValueKind::Bool => {
+                out.push_str(if dynamic.as_bool().unwrap_or(false) {
+                    "true"
+                } else {
+                    "false"
+                });
+            }
+            DynValueKind::Number => {
+                if let Ok(raw) = facet_json::peek_to_string(dynamic.peek()) {
+                    out.push_str(&raw);
+                } else {
+                    out.push_str("null");
+                }
+            }
+            DynValueKind::String => {
+                write_json_string(out, dynamic.as_str().unwrap_or(""));
+            }
+            _ => {
+                if let Ok(raw) = facet_json::peek_to_string(dynamic.peek()) {
+                    out.push_str(&raw);
+                } else {
+                    write_json_string(out, &format!("{:?}", dynamic.kind()));
+                }
+            }
+        }
+        return;
+    }
+    if let Ok(&flag) = value.get::<bool>() {
+        out.push_str(if flag { "true" } else { "false" });
+        return;
+    }
+    if let Some(number) = ReflectedValue::from_peek(value).as_i128() {
+        let _ = write!(out, "{number}");
+        return;
+    }
+    if let Some(number) = ReflectedValue::from_peek(value).as_f64() {
+        if number.is_finite() {
+            let _ = write!(out, "{number}");
+        } else {
+            out.push_str("null");
+        }
+        return;
+    }
+    if let Ok(timestamp) = value.get::<Timestamp>() {
+        write_json_string(out, &timestamp.to_string());
+        return;
+    }
+    if let Ok(path) = value.get::<PathBuf>() {
+        write_json_string(out, &path.display().to_string());
+        return;
+    }
+    if let Some(text) = ReflectedValue::scalar_proxy_text(value) {
+        write_json_string(out, &text);
+        return;
+    }
+    if let Ok(map) = value.into_map() {
+        let mut entries: Vec<_> = map
+            .iter()
+            .enumerate()
+            .map(|(index, (k, v))| {
+                let key = if matches!(k.shape().def, Def::Scalar) {
+                    k.to_string()
+                } else {
+                    format!("entry_{index}")
+                };
+                (Cow::<str>::Owned(key), Some(v))
+            })
+            .collect();
+        entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        write_json_entries(entries.into_iter(), out, indent, depth);
+        return;
+    }
+    if let Ok(list) = value.into_list_like() {
+        write_json_items(list.iter(), out, indent, depth);
+        return;
+    }
+    if let Ok(record) = value.into_struct() {
+        if let [field] = record.ty().fields
+            && !field.is_sensitive()
+            && value.shape().is_transparent()
+            && let Ok(inner) = record.field(0)
+        {
+            write_redacted_json(inner, out, indent, depth);
+            return;
+        }
+        let entries = record.ty().fields.iter().enumerate().filter_map(|(i, f)| {
+            if f.is_sensitive() {
+                Some((Cow::Borrowed(f.effective_name()), None))
+            } else {
+                record
+                    .field(i)
+                    .ok()
+                    .map(|val| (Cow::Borrowed(f.effective_name()), Some(val)))
+            }
+        });
+        write_json_entries(entries, out, indent, depth);
+        return;
+    }
+    if let Ok(enumeration) = value.into_enum()
+        && let Ok(variant) = enumeration.active_variant()
+    {
+        if variant.data.fields.is_empty() {
+            write_json_string(out, variant.effective_name());
+        } else {
+            let entries = variant.data.fields.iter().enumerate().filter_map(|(i, f)| {
+                if f.is_sensitive() {
+                    Some((Cow::Borrowed(f.effective_name()), None))
+                } else {
+                    enumeration
+                        .field(i)
+                        .ok()
+                        .flatten()
+                        .map(|val| (Cow::Borrowed(f.effective_name()), Some(val)))
+                }
+            });
+            out.push('{');
+            if let Some(level) = indent {
+                out.push('\n');
+                write_indent(out, level + 1);
+            }
+            write_json_string(out, variant.effective_name());
+            out.push_str(if indent.is_some() { ": " } else { ":" });
+            write_json_entries(entries, out, indent.map(|level| level + 1), depth + 1);
+            if let Some(level) = indent {
+                out.push('\n');
+                write_indent(out, level);
+            }
+            out.push('}');
+        }
+        return;
+    }
+    if matches!(value.shape().def, Def::Scalar) && value.shape().vtable.has_display() {
+        write_json_string(out, &value.to_string());
+    } else {
+        write_json_string(out, value.shape().effective_name());
+    }
+}
+
+fn write_json_entries<'a>(
+    entries: impl Iterator<Item = (Cow<'a, str>, Option<Peek<'a, 'static>>)>,
+    out: &mut String,
+    indent: Option<usize>,
+    depth: usize,
+) {
+    let entries: Vec<_> = entries.collect();
+    if entries.is_empty() {
+        out.push_str("{}");
+        return;
+    }
+    out.push('{');
+    for (index, (key, val)) in entries.into_iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        if let Some(level) = indent {
+            out.push('\n');
+            write_indent(out, level + 1);
+        }
+        write_json_string(out, &key);
+        out.push_str(if indent.is_some() { ": " } else { ":" });
+        match val {
+            Some(inner) => write_redacted_json(inner, out, indent.map(|l| l + 1), depth + 1),
+            None => write_json_string(out, "<redacted>"),
+        }
+    }
+    if let Some(level) = indent {
+        out.push('\n');
+        write_indent(out, level);
+    }
+    out.push('}');
+}
+
+fn write_json_items<'a>(
+    items: impl Iterator<Item = Peek<'a, 'static>>,
+    out: &mut String,
+    indent: Option<usize>,
+    depth: usize,
+) {
+    let items: Vec<_> = items.collect();
+    if items.is_empty() {
+        out.push_str("[]");
+        return;
+    }
+    out.push('[');
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        if let Some(level) = indent {
+            out.push('\n');
+            write_indent(out, level + 1);
+        }
+        write_redacted_json(item, out, indent.map(|l| l + 1), depth + 1);
+    }
+    if let Some(level) = indent {
+        out.push('\n');
+        write_indent(out, level);
+    }
+    out.push(']');
 }
 
 #[cfg(test)]

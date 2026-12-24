@@ -41,6 +41,7 @@ impl<'a> ReflectedOutputTable<'a> {
     pub(crate) fn show(&self, ui: &mut Ui, id: Id, height: f32) -> Option<PortalTabOpen> {
         ReflectedTable::new(id, &self.columns)
             .without_selection()
+            .with_object_inspector()
             .show_inline(ui, height, self.rows)
     }
 

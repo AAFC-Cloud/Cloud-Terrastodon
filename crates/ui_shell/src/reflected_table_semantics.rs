@@ -1,13 +1,34 @@
 use crate::reflected_table_link::ReflectedTableLink;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value_presentation::ReflectedValuePresentation;
 use eframe::egui::Id;
 use eframe::egui::Ui;
+use jiff::Timestamp;
 
 /// Domain-specific value formatting, sorting, default navigation, and cell rendering
 /// for a [`crate::reflected_table::ReflectedTable`].
 pub trait ReflectedTableSemantics<O: ReflectedTableLink> {
     fn table_text(&self, value: ReflectedValue<'_>) -> Option<String> {
         value.table_text()
+    }
+
+    /// Format a cell value using an explicit column [`ReflectedValuePresentation`].
+    fn table_text_with_presentation(
+        &self,
+        value: ReflectedValue<'_>,
+        presentation: ReflectedValuePresentation,
+        column_default: ReflectedValuePresentation,
+        now: Timestamp,
+    ) -> Option<String> {
+        let effective = presentation.resolve(column_default);
+        if effective == ReflectedValuePresentation::Full
+            && let Some(expanded) = self.shape_expanded_text(value)
+        {
+            return Some(expanded);
+        }
+        presentation
+            .format_value(value, column_default, now)
+            .or_else(|| self.table_text(value))
     }
 
     fn table_sort_key(&self, value: ReflectedValue<'_>) -> (Option<i128>, String) {
