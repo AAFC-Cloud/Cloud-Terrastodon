@@ -11,6 +11,8 @@ use crate::rule_history_view::RuleHistoryView;
 use crate::rule_match_row::RuleMatchRow;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::ResourceDescriptor;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::RuleVerdict;
@@ -122,6 +124,7 @@ impl AuthorizationReview {
         let output = match view {
             Self::Summary => {
                 let mut open = None;
+                Self::explain_resource_ownership(ui, snapshot);
                 if let Some(rows) = RuleMatchRow::load(ui, live?, snapshot, scope) {
                     open = RuleMatchRow::explain(ui, &rows, snapshot);
                 }
@@ -179,5 +182,254 @@ impl AuthorizationReview {
         } else {
             None
         }
+    }
+
+    /// Read-only explanation when an execution request references revoked or
+    /// unowned resources (for example, a live handle owned by another notebook
+    /// cell), so users can see why a matching `permit` rule still fell back to
+    /// `Ask`.
+    pub fn explain_resource_ownership(ui: &mut Ui, snapshot: &AuthorizationSnapshot) {
+        let Some(AuthorizationDecisionRequest::Execution(exec)) = snapshot.request.as_deref()
+        else {
+            return;
+        };
+        let caller = exec.effective_caller();
+        let mut resources: Vec<&ResourceDescriptor> = Vec::new();
+        for resource in exec
+            .referenced_resources()
+            .filter(|r| r.revoked)
+            .chain(exec.unowned_resources())
+        {
+            if !resources.contains(&resource) {
+                resources.push(resource);
+            }
+        }
+        if resources.is_empty() {
+            return;
+        }
+        let any_revoked = resources.iter().any(|r| r.revoked);
+        if any_revoked {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Blocked by revoked resource(s)",
+            );
+        } else {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Requires resource authorization (unowned resource)",
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Caller");
+            ui.monospace(format_caller_principal(&caller));
+        });
+        for resource in resources {
+            ui.horizontal_wrapped(|ui| {
+                let heading = match &resource.label {
+                    Some(label) if !label.is_empty() => {
+                        format!("{:?} · {label} ({})", resource.kind, resource.id)
+                    }
+                    _ => format!("{:?} ({})", resource.kind, resource.id),
+                };
+                ui.monospace(heading);
+                if resource.revoked {
+                    ui.colored_label(ui.visuals().error_fg_color, "revoked");
+                }
+                ui.weak("owned by");
+                ui.monospace(format_owner_relative(&caller, &resource.owner));
+                if !resource.required_rights.is_empty() {
+                    let rights = resource
+                        .required_rights
+                        .iter()
+                        .map(|right| format!("{right:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    ui.weak(format!("needs {rights}"));
+                }
+            });
+        }
+        if !any_revoked {
+            ui.weak(
+                "A permit rule without explicit resource grants covering these rights cannot authorize unowned resources and falls back to Ask.",
+            );
+        }
+    }
+}
+
+fn format_caller_principal(principal: &CallerPrincipal) -> String {
+    match principal {
+        CallerPrincipal::Human => "Human".to_owned(),
+        CallerPrincipal::AnonymousAgent => "AnonymousAgent".to_owned(),
+        CallerPrincipal::AgentChat { chat_id } => format!("AgentChat ({chat_id})"),
+        CallerPrincipal::NotebookCell {
+            notebook_id,
+            cell_id,
+            origin,
+            chat_id,
+        } => {
+            if let Some(chat_id) = chat_id {
+                format!(
+                    "NotebookCell {cell_id} (notebook {notebook_id}, {origin:?}, chat {chat_id})"
+                )
+            } else {
+                format!("NotebookCell {cell_id} (notebook {notebook_id}, {origin:?})")
+            }
+        }
+    }
+}
+
+fn format_owner_relative(caller: &CallerPrincipal, owner: &CallerPrincipal) -> String {
+    if let (
+        CallerPrincipal::NotebookCell {
+            notebook_id: caller_notebook,
+            cell_id: caller_cell,
+            ..
+        },
+        CallerPrincipal::NotebookCell {
+            notebook_id: owner_notebook,
+            cell_id: owner_cell,
+            origin,
+            chat_id,
+        },
+    ) = (caller, owner)
+        && caller_notebook == owner_notebook
+        && caller_cell != owner_cell
+    {
+        return if let Some(chat_id) = chat_id {
+            format!(
+                "NotebookCell {owner_cell} (same notebook {owner_notebook}, different cell, {origin:?}, chat {chat_id})"
+            )
+        } else {
+            format!(
+                "NotebookCell {owner_cell} (same notebook {owner_notebook}, different cell, {origin:?})"
+            )
+        };
+    }
+    format_caller_principal(owner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use cloud_terrastodon_execution::ResourceCapabilityRight;
+    use cloud_terrastodon_execution::ResourceKind;
+    use cloud_terrastodon_shell::AgentRuleState;
+    use cloud_terrastodon_shell::RuleCheckId;
+    use cloud_terrastodon_shell::RuleMatchPreview;
+    use cloud_terrastodon_shell::RulePhase;
+    use eframe::egui::CentralPanel;
+    use eframe::egui::Context;
+    use eframe::egui::FullOutput;
+    use eframe::egui::RawInput;
+    use eframe::egui::Shape;
+    use std::collections::BTreeMap;
+    use std::slice;
+    use std::sync::Arc;
+
+    fn rendered_texts(output: &FullOutput) -> Vec<String> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn summary_explains_cross_cell_unowned_resource_and_incomplete_permit() {
+        let caller = CallerPrincipal::NotebookCell {
+            notebook_id: "nb-1".to_owned(),
+            cell_id: "cell-2".to_owned(),
+            origin: ExecutionOrigin::User,
+            chat_id: None,
+        };
+        let owner = CallerPrincipal::NotebookCell {
+            notebook_id: "nb-1".to_owned(),
+            cell_id: "cell-1".to_owned(),
+            origin: ExecutionOrigin::User,
+            chat_id: None,
+        };
+        let exec = OperationAuthorizationDecisionRequest {
+            caller: Some(caller),
+            argument_provenance: BTreeMap::new(),
+            pipeline_input: None,
+            resources: vec![ResourceDescriptor {
+                kind: ResourceKind::LiveStreamHandle,
+                id: "stream-1".to_owned(),
+                owner,
+                live_handle_id: None,
+                generation: 0,
+                rights: vec![
+                    ResourceCapabilityRight::Read,
+                    ResourceCapabilityRight::Subscribe,
+                ],
+                required_rights: vec![
+                    ResourceCapabilityRight::Read,
+                    ResourceCapabilityRight::Subscribe,
+                ],
+                revoked: false,
+                label: Some("teamy-transcriber listen".to_owned()),
+            }],
+            operation: "cloud_terrastodon_shell::MapCommand".to_owned(),
+            argument_shapes: Vec::new(),
+            canonical_arguments: None,
+            presented_arguments: None,
+            subspace_snapshot: None,
+            origin: ExecutionOrigin::User,
+            scope_context: OperationAuthorizationScopeContext::default(),
+            parent_permit: None,
+        };
+        let profile = CommandProfileId::new("default").unwrap();
+        let snapshot = AuthorizationSnapshot {
+            id: RuleCheckId::new(),
+            tab: None,
+            profile: profile.clone(),
+            phase: RulePhase::Admission,
+            recorded: None,
+            request: Some(Arc::new(AuthorizationDecisionRequest::execution(exec))),
+            draft: None,
+            draft_revision: 0,
+        };
+        let row = RuleMatchRow {
+            profile,
+            rule: RuleMatchPreview {
+                id: "permit-human-read".parse().unwrap(),
+                revision: 1,
+                state: AgentRuleState::Enabled,
+                verdict: Some(RuleVerdict::Permit),
+                limitation: Some("Missing authorization for LiveStreamHandle stream-1".to_owned()),
+            },
+            state: "Enabled",
+            result: "Matches",
+            decision: "permit",
+        };
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            CentralPanel::default().show(ui, |ui| {
+                AuthorizationReview::explain_resource_ownership(ui, &snapshot);
+                let _ = RuleMatchRow::explain(ui, slice::from_ref(&row), &snapshot);
+            });
+        });
+        let joined = rendered_texts(&output).join("\n");
+        output.textures_delta.clear();
+        assert!(
+            joined.contains("Requires resource authorization (unowned resource)"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("same notebook nb-1, different cell"),
+            "{joined}"
+        );
+        assert!(joined.contains("needs Read, Subscribe"), "{joined}");
+        assert!(joined.contains("Incomplete permit"), "{joined}");
+        assert!(
+            joined.contains("Missing authorization for LiveStreamHandle stream-1"),
+            "{joined}"
+        );
     }
 }

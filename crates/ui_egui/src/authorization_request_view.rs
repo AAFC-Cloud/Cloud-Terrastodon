@@ -141,6 +141,7 @@ impl AuthorizationRequestView {
                         });
                     }
                     ui.separator();
+                    AuthorizationReview::explain_resource_ownership(ui, &snapshot);
                     open = AuthorizationReview::tabs(ui, &snapshot, scope, None).or(open.take());
                 }
                 Self::Rules => {

@@ -128,36 +128,61 @@ impl RuleMatchRow {
         let mut changed = false;
         for row in rows.iter().filter(|r| r.rule.matches()) {
             let enabled = row.rule.state == AgentRuleState::Enabled;
-            if enabled
+            let recorded_same = enabled
                 && snapshot.recorded.as_ref().is_some_and(|entry| {
                     entry
                         .contributions
                         .iter()
                         .any(|c| c.id == row.rule.id && Some(c.verdict) == row.rule.verdict)
-                })
-            {
+                });
+            if recorded_same && row.rule.limitation.is_none() {
                 continue;
             }
-            changed |= enabled && snapshot.recorded.is_some();
+            changed |= enabled && !recorded_same && snapshot.recorded.is_some();
             ui.horizontal_wrapped(|ui| {
-                if enabled {
-                    ui.strong("Current match");
+                if let Some(limitation) = &row.rule.limitation {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        if enabled {
+                            "Incomplete permit"
+                        } else {
+                            row.state
+                        },
+                    );
+                    let link = ui
+                        .link(row.rule.id.as_str())
+                        .tooltip_above("Open this rule to review it");
+                    open = PortalTabOpen::from_navigation_response(&link, || row.destination())
+                        .or(open.take());
+                    if enabled {
+                        ui.label(format!(
+                            "permitted {gate}, but falls back to Ask ({limitation})."
+                        ));
+                    } else {
+                        ui.label(format!(
+                            "would permit {gate} if enabled, but would still fall back to Ask ({limitation})."
+                        ));
+                    }
                 } else {
-                    ui.colored_label(ui.visuals().warn_fg_color, row.state);
-                }
-                let link = ui
-                    .link(row.rule.id.as_str())
-                    .tooltip_above("Open this rule to review it");
-                open = PortalTabOpen::from_navigation_response(&link, || row.destination())
-                    .or(open.take());
-                let action = match row.rule.verdict {
-                    Some(RuleVerdict::Ask) => format!("require review for {gate}"),
-                    _ => format!("{} {gate}", row.decision),
-                };
-                if enabled {
-                    ui.label(action);
-                } else {
-                    ui.label(format!("would {action} if enabled."));
+                    if enabled {
+                        ui.strong("Current match");
+                    } else {
+                        ui.colored_label(ui.visuals().warn_fg_color, row.state);
+                    }
+                    let link = ui
+                        .link(row.rule.id.as_str())
+                        .tooltip_above("Open this rule to review it");
+                    open = PortalTabOpen::from_navigation_response(&link, || row.destination())
+                        .or(open.take());
+                    let action = match row.rule.verdict {
+                        Some(RuleVerdict::Ask) => format!("require review for {gate}"),
+                        _ => format!("{} {gate}", row.decision),
+                    };
+                    if enabled {
+                        ui.label(action);
+                    } else {
+                        ui.label(format!("would {action} if enabled."));
+                    }
                 }
             });
         }
@@ -185,6 +210,7 @@ impl RuleMatchRow {
                 .with_width(135.)
                 .groupable(),
             ReflectedTableColumn::new("Revision", "rule.revision").with_width(82.),
+            ReflectedTableColumn::new("Notes", "rule.limitation").with_width(240.),
         ];
         ReflectedTable::new("rule-match-table", &columns)
             .without_selection()
