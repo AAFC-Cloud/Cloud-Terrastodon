@@ -2,9 +2,8 @@ use crate::portal_route::PortalRoute;
 use crate::response_tooltip::ResponseTooltip;
 use crate::shell_icon::ShellIcon;
 use crate::shell_tab_open::ShellTabOpen;
-use crate::ui_theme_colors::UiThemeColors;
+use crate::shell_theme_resource::ShellThemeResource;
 use eframe::egui::Align2;
-use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
 use eframe::egui::DragAndDrop;
 use eframe::egui::Rect;
@@ -41,12 +40,19 @@ pub fn navigation_tile<R: PortalRoute + Send + Sync>(
         )
     });
 
+    let palette = ShellThemeResource::active(ui).palette;
     let painter = ui.painter().with_clip_rect(rect);
     let hovered = response.hovered() || response.is_pointer_button_down_on();
-    if let Some(fill) = UiThemeColors::navigation_tile_fill(ui.visuals(), selected, hovered) {
+    let fill = match (selected, hovered) {
+        (false, false) => None,
+        (false, true) => Some(palette.hover_color()),
+        (true, false) => Some(palette.selected_color()),
+        (true, true) => Some(palette.selected_color()),
+    };
+    if let Some(fill) = fill {
         painter.rect_filled(rect, 0.0, fill);
     }
-    let accent = Color32::from_rgb(0, 120, 212);
+    let accent = palette.accent_color();
     if selected {
         painter.rect_filled(
             Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),

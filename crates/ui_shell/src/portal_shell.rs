@@ -33,6 +33,7 @@ use crate::shell_navigation_drag::ShellNavigationDrag;
 use crate::shell_omnibar_resolution::ShellOmnibarResolution;
 use crate::shell_omnibar_state::ShellOmnibarState;
 use crate::shell_tab_open::ShellTabOpen;
+use crate::shell_theme_resource::ShellThemeResource;
 use crate::shell_workspace::navigation_drop;
 use crate::shell_workspace::paint_workspace_drop_preview;
 use crate::shell_workspace::track_alt_tab_drag;
@@ -68,6 +69,7 @@ use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
 use eframe::egui::Stroke;
+use eframe::egui::StrokeKind;
 use eframe::egui::TextEdit;
 use eframe::egui::TextStyle;
 use eframe::egui::TextWrapMode;
@@ -81,6 +83,8 @@ use eframe::egui::ViewportId;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetText;
 use eframe::egui::WidgetType;
+use eframe::egui::text::CCursor;
+use eframe::egui::text::CCursorRange;
 
 /// Reusable browser-style multi-window, split-pane desktop shell driver.
 pub struct PortalShell;
@@ -98,6 +102,8 @@ impl PortalShell {
         // when a menu changes the preference midway through rendering.
         host.tabs_mut().navigation = PortalNavigationPreferences::load(ui.ctx());
         let system_dark = matches!(ui.ctx().system_theme(), Some(Theme::Dark));
+        let root_theme = host.theme_for_window(ui.ctx(), PortalWindowId::ROOT, system_dark);
+        ShellThemeResource::install_active(ui.ctx(), root_theme.clone());
         let root_visuals = host.visuals_for_window(ui.ctx(), PortalWindowId::ROOT, system_dark);
         ui.ctx().set_visuals(root_visuals);
 
@@ -173,9 +179,12 @@ impl PortalShell {
         }
         let prefs = host.tabs().navigation;
         let system_dark = matches!(ui.ctx().system_theme(), Some(Theme::Dark));
+        let window_theme = host.theme_for_window(ui.ctx(), window_id, system_dark);
+        ShellThemeResource::install_active(ui.ctx(), window_theme.clone());
         let window_visuals = host.visuals_for_window(ui.ctx(), window_id, system_dark);
-        let central_fill = UiThemeColors::central_panel_fill(&window_visuals);
+        let central_fill = window_theme.palette.canvas_color();
         ui.push_id(("portal-window", window_id), |ui| {
+            window_theme.typography.apply_to_style(ui.style_mut());
             ui.style_mut().visuals = window_visuals;
             if !prefs.toolbar_per_pane {
                 let _ = host.show_omnibar(ui, window_id, focused);
@@ -702,20 +711,20 @@ impl PortalShell {
             .with_position(position);
         ctx.send_viewport_cmd_to(preview_id, ViewportCommand::OuterPosition(position));
         ctx.show_viewport_immediate(preview_id, builder, |ui, _class| {
-            let visuals = ui.visuals().clone();
+            let palette = ShellThemeResource::active(ui).palette;
             CentralPanel::default()
                 .frame(
                     Frame::new()
-                        .fill(UiThemeColors::chrome_bar_fill(&visuals))
-                        .stroke(Stroke::new(1.5, Color32::from_rgb(0, 120, 212)))
+                        .fill(palette.chrome_bar_color())
+                        .stroke(Stroke::new(1.5, palette.accent_color()))
                         .inner_margin(Margin::symmetric(10, 6)),
                 )
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        let tint = ui.visuals().text_color();
+                        let tint = palette.text_color();
                         icon.add_inline(ui, Vec2::splat(16.0), tint);
                         ui.add(eframe::egui::Label::new(RichText::new(&title).strong()).truncate());
-                        ui.colored_label(Color32::from_rgb(0, 120, 212), &badge);
+                        ui.colored_label(palette.accent_color(), &badge);
                     });
                 });
         });
@@ -762,7 +771,7 @@ impl PortalShell {
     {
         let mut sidebar = host.tabs().pane_tabs_rail(pane);
         let mut action = None;
-        let rail_fill = UiThemeColors::chrome_bar_fill(ui.visuals());
+        let rail_fill = ShellThemeResource::active(ui).palette.chrome_bar_color();
         sidebar.show(
             ui,
             Id::new(("portal_vertical_tabs", pane)),
@@ -1444,13 +1453,14 @@ impl PortalShell {
         let tab_id = host.tabs().active_id();
         let target = host.tabs().active().clone();
         let prefs = host.tabs().navigation;
-        let fill = UiThemeColors::chrome_bar_fill(ui.visuals());
+        let active_theme = ShellThemeResource::active(ui);
+        let fill = active_theme.palette.chrome_bar_color();
         let toolbar = Panel::top(ui.make_persistent_id("portal_browser_toolbar"))
             .resizable(false)
             .frame(
                 Frame::new()
                     .fill(fill)
-                    .inner_margin(Margin::symmetric(6, 2)),
+                    .inner_margin(Margin::symmetric(6, 3)),
             )
             .show(ui, |ui| {
                 let state_id = Id::new(("shell-omnibar", tab_id));
@@ -1569,41 +1579,97 @@ impl PortalShell {
                                     }
                                 }
                                 if show_address && ui.available_width() > 0.0 {
+                                    let pill_height = (height - 2.0).max(24.0);
+                                    let (pill_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), pill_height),
+                                        Sense::hover(),
+                                    );
+                                    let pill_radius = if active_theme.geometry.omnibar_pill {
+                                        (pill_rect.height() * 0.5).round() as u8
+                                    } else {
+                                        active_theme.geometry.widget_corner_radius
+                                    };
+                                    let input_id =
+                                        ui.make_persistent_id(("shell-omnibar-input", tab_id));
+                                    let has_focus = ui.memory(|m| m.has_focus(input_id));
+                                    let stroke = if has_focus {
+                                        Stroke::new(1.5, active_theme.palette.accent_color())
+                                    } else {
+                                        Stroke::new(1.0, active_theme.palette.line_color())
+                                    };
+                                    ui.painter().rect_filled(
+                                        pill_rect,
+                                        pill_radius,
+                                        active_theme.palette.input_bg_color(),
+                                    );
+                                    let inner_rect = pill_rect.shrink2(Vec2::new(10.0, 1.0));
+                                    let mut editor_ui = ui.new_child(
+                                        UiBuilder::new()
+                                            .id_salt(("shell-omnibar-pill", tab_id))
+                                            .max_rect(inner_rect)
+                                            .layout(Layout::left_to_right(Align::Center)),
+                                    );
+                                    editor_ui.shrink_clip_rect(inner_rect);
                                     let mut text = state
                                         .draft
                                         .clone()
                                         .unwrap_or_else(|| host.route_address(&target));
-                                    let edit = ui.add_sized(
-                                        Vec2::new(ui.available_width(), height - 4.0),
-                                        TextEdit::singleline(&mut text)
-                                            .hint_text(host.omnibar_hint())
-                                            .id_salt(("shell-omnibar-input", tab_id)),
-                                    );
-                                    if state.focus_requested {
-                                        edit.request_focus();
-                                        state.focus_requested = false;
-                                    }
-                                    if edit.gained_focus() && state.draft.is_none() {
-                                        state.draft = Some(host.route_address(&target));
+                                    let mut output = TextEdit::singleline(&mut text)
+                                        .id(input_id)
+                                        .hint_text(host.omnibar_hint())
+                                        .font(if state.draft.is_none() {
+                                            TextStyle::Monospace
+                                        } else {
+                                            TextStyle::Body
+                                        })
+                                        .frame(Frame::NONE)
+                                        .margin(Margin::symmetric(2, 0))
+                                        .vertical_align(Align::Center)
+                                        .desired_width(editor_ui.available_width())
+                                        .min_size(Vec2::new(0.0, (pill_height - 2.0).max(18.0)))
+                                        .show(&mut editor_ui);
+                                    let edit = &output.response;
+                                    if state.focus_requested
+                                        || (edit.gained_focus() && state.draft.is_none())
+                                    {
+                                        if state.focus_requested {
+                                            edit.request_focus();
+                                            state.focus_requested = false;
+                                        }
+                                        if state.draft.is_none() {
+                                            state.draft = Some(host.route_address(&target));
+                                        }
+                                        let len = text.chars().count();
+                                        output.state.cursor.set_char_range(Some(
+                                            CCursorRange::two(CCursor::new(0), CCursor::new(len)),
+                                        ));
+                                        std::mem::take(&mut output.state)
+                                            .store(editor_ui.ctx(), edit.id);
                                     }
                                     if edit.changed() {
                                         state.draft = Some(text.clone());
                                         state.error = None;
                                     }
                                     if edit.has_focus()
-                                        && ui.input_mut(|i| {
+                                        && editor_ui.input_mut(|i| {
                                             i.consume_key(Modifiers::NONE, Key::Escape)
                                         })
                                     {
                                         state.cancel();
                                         edit.surrender_focus();
                                     } else if edit.lost_focus()
-                                        && ui.input(|i| i.key_pressed(Key::Enter))
+                                        && editor_ui.input(|i| i.key_pressed(Key::Enter))
                                     {
                                         submitted_query = Some(text);
                                     } else if edit.lost_focus() && state.error.is_none() {
                                         state.draft = None;
                                     }
+                                    ui.painter().rect_stroke(
+                                        pill_rect,
+                                        pill_radius,
+                                        stroke,
+                                        StrokeKind::Inside,
+                                    );
                                 }
                             },
                         );
@@ -1696,14 +1762,34 @@ impl PortalShell {
 
         let strings = ShellAppearancePreferences::load(ui.ctx()).strings(window_id, Some(tab_id));
         let actions = PortalNavigationPreferences::default_toolbar_actions(strings);
+        let themes_route = host.themes_route();
+        let mut menu_open = None;
         PortalNavigationPreferences::toolbar_context_menu_with(
             ui,
             &toolbar.response,
             window_id,
             Some(tab_id),
             &actions,
-            |_| {},
+            |ui| {
+                ShellAppearancePreferences::show_theme_and_language_menu(
+                    ui,
+                    window_id,
+                    Some(tab_id),
+                );
+                if let Some(route) = themes_route.clone() {
+                    let button = ui.add(Button::new("Manage themes…").frame_when_inactive(false));
+                    if let Some(open) =
+                        ShellTabOpen::from_navigation_response(&button, move || route)
+                    {
+                        ui.close();
+                        menu_open = Some(open);
+                    }
+                }
+            },
         );
+        if let Some(open) = menu_open {
+            host.apply_tab_open(ui, open);
+        }
         toolbar.response.rect
     }
 
@@ -1754,7 +1840,7 @@ impl PortalShell {
         M: PortalTabMetadata<R>,
     {
         let mut sidebar = Self::main_nav_state(host, pane);
-        let sidebar_fill = UiThemeColors::sidebar_fill(ui.visuals());
+        let sidebar_fill = ShellThemeResource::active(ui).palette.sidebar_color();
         let main_per_pane = host.tabs().navigation.main_per_pane;
         let items = host.main_nav_items(ui, window_id, pane);
         let active_tab = host.tabs().active_id();
@@ -1850,7 +1936,8 @@ impl PortalShell {
         M: PortalTabMetadata<R>,
     {
         let bar_height = ui.text_style_height(&TextStyle::Body).max(18.0) + 10.0;
-        let fill = UiThemeColors::chrome_bar_fill(ui.visuals());
+        let active_palette = ShellThemeResource::active(ui).palette;
+        let fill = active_palette.chrome_bar_color();
         let panel = Panel::bottom(ui.make_persistent_id("portal_status_bar"))
             .resizable(false)
             .exact_size(bar_height)
@@ -1872,19 +1959,35 @@ impl PortalShell {
         ui.painter().hline(
             rect.x_range(),
             rect.top(),
-            Stroke::new(1.0, UiThemeColors::split_divider_fill(ui.visuals(), false)),
+            Stroke::new(1.0, active_palette.line_color()),
         );
         let tab_id = Some(host.tabs().active_id());
         let strings = ShellAppearancePreferences::load(ui.ctx()).strings(window_id, tab_id);
         let actions = PortalNavigationPreferences::default_status_bar_actions(strings);
+        let themes_route = host.themes_route();
+        let mut menu_open = None;
         PortalNavigationPreferences::status_bar_context_menu_with(
             ui,
             &panel.response,
             window_id,
             tab_id,
             &actions,
-            |_| {},
+            |ui| {
+                ShellAppearancePreferences::show_theme_and_language_menu(ui, window_id, tab_id);
+                if let Some(route) = themes_route.clone() {
+                    let button = ui.add(Button::new("Manage themes…").frame_when_inactive(false));
+                    if let Some(open) =
+                        ShellTabOpen::from_navigation_response(&button, move || route)
+                    {
+                        ui.close();
+                        menu_open = Some(open);
+                    }
+                }
+            },
         );
+        if let Some(open) = menu_open {
+            host.apply_tab_open(ui, open);
+        }
     }
 
     pub fn show_default_pane_content<H, R, M>(
@@ -1899,14 +2002,10 @@ impl PortalShell {
         R: PortalRoute + Send + Sync,
         M: PortalTabMetadata<R>,
     {
-        if let Some(open) = host.show_resource_nav(ui, window_id, pane, route)
-            && host.apply_tab_open(ui, open)
-        {
-            return;
-        }
         let tabs_collapsed = host.tabs().pane_tabs_rail(pane).collapsed_vertically;
         let mut main = Self::main_nav_state(host, pane);
-        let resource_collapsed = host.has_resource_nav(route)
+        let has_resource_nav = host.has_resource_nav(route);
+        let resource_collapsed = has_resource_nav
             && host
                 .tabs()
                 .pane_resource_navigation(pane)
@@ -1950,7 +2049,7 @@ impl PortalShell {
             false
         };
 
-        if tabs_collapsed || main.collapsed_vertically || resource_collapsed {
+        if tabs_collapsed || main.collapsed_vertically {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.add_space(6.0);
@@ -1973,16 +2072,6 @@ impl PortalShell {
                     );
                     Self::set_main_nav_state(host, pane, main);
                 }
-                if resource_collapsed {
-                    let mut sidebar = host.tabs().pane_resource_navigation(pane);
-                    sidebar_vertical_expand_button(
-                        ui,
-                        &mut sidebar.collapsed_vertically,
-                        "section navigation",
-                        false,
-                    );
-                    host.tabs_mut().set_pane_resource_navigation(pane, sidebar);
-                }
                 ui.vertical(|ui| {
                     navigated = show_breadcrumbs(host, ui);
                 });
@@ -1994,10 +2083,76 @@ impl PortalShell {
         if navigated || host.tabs().active_id() != tab {
             return;
         }
+
+        // Resource identity banner spans the full content column above Resource nav + View.
+        if let Some(header) = host.resource_header(tab, route)
+            && let Some(open) = header.show(ui, |ui| {
+                host.show_resource_header_actions(ui, window_id, pane, tab, route);
+            })
+            && host.apply_tab_open(ui, open)
+        {
+            return;
+        }
+
+        if host.tabs().active_id() != tab {
+            return;
+        }
+
+        let workspace_bounds = ui.available_rect_before_wrap();
+        if !workspace_bounds.is_positive() {
+            return;
+        }
+        let mut workspace = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("portal-resource-workspace", tab))
+                .max_rect(workspace_bounds)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        workspace.shrink_clip_rect(workspace_bounds);
+
+        if has_resource_nav {
+            if resource_collapsed {
+                let sidebar_fill = ShellThemeResource::active(&workspace)
+                    .palette
+                    .sidebar_color();
+                Panel::left(workspace.make_persistent_id("resource-nav-expand-strip"))
+                    .exact_size(28.0)
+                    .resizable(false)
+                    .frame(
+                        Frame::new()
+                            .fill(sidebar_fill)
+                            .inner_margin(Margin::symmetric(2, 6)),
+                    )
+                    .show(&mut workspace, |ui| {
+                        let mut sidebar = host.tabs().pane_resource_navigation(pane);
+                        sidebar_vertical_expand_button(
+                            ui,
+                            &mut sidebar.collapsed_vertically,
+                            "section navigation",
+                            false,
+                        );
+                        host.tabs_mut().set_pane_resource_navigation(pane, sidebar);
+                    });
+            } else if let Some(open) =
+                host.show_resource_nav(&mut workspace, window_id, pane, route)
+                && host.apply_tab_open(&mut workspace, open)
+            {
+                return;
+            }
+        }
+
+        if host.tabs().active_id() != tab {
+            return;
+        }
         let margin = host.view_margin(route);
-        Frame::NONE.inner_margin(margin).show(ui, |ui| {
-            host.show_view(ui, window_id, pane, tab, route);
-        });
+        let canvas = ShellThemeResource::active(&workspace)
+            .palette
+            .canvas_color();
+        CentralPanel::default()
+            .frame(Frame::new().fill(canvas).inner_margin(margin))
+            .show(&mut workspace, |ui| {
+                host.show_view(ui, window_id, pane, tab, route);
+            });
     }
 }
 
@@ -2024,11 +2179,16 @@ fn show_main_nav_item<R: PortalRoute + Send + Sync>(
             &item.label,
         )
     });
+    let palette = ShellThemeResource::active(ui).palette;
     if item.active || response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
             response.rect,
             0.0,
-            UiThemeColors::nav_item_fill(ui.visuals(), item.active),
+            if item.active {
+                palette.selected_color()
+            } else {
+                palette.hover_color()
+            },
         );
     }
     let icon_rect = Rect::from_center_size(
@@ -2036,9 +2196,9 @@ fn show_main_nav_item<R: PortalRoute + Send + Sync>(
         Vec2::splat(20.0),
     );
     let tint = if item.active {
-        ui.visuals().strong_text_color()
+        palette.text_color()
     } else {
-        ui.visuals().text_color()
+        palette.muted_color()
     };
     item.icon.paint_at(ui, icon_rect, tint);
     if expanded {
@@ -2047,14 +2207,14 @@ fn show_main_nav_item<R: PortalRoute + Send + Sync>(
             Align2::LEFT_CENTER,
             &item.label,
             FontId::proportional(13.0),
-            ui.visuals().text_color(),
+            palette.text_color(),
         );
     }
     if item.active {
         ui.painter().rect_filled(
             Rect::from_min_size(response.rect.min, Vec2::new(3.0, response.rect.height())),
             0.0,
-            Color32::from_rgb(0, 120, 212),
+            palette.accent_color(),
         );
     }
     let mut moved = None;
@@ -2072,7 +2232,7 @@ fn show_main_nav_item<R: PortalRoute + Send + Sync>(
             } else {
                 response.rect.bottom()
             },
-            Stroke::new(2.0, Color32::from_rgb(0, 120, 212)),
+            Stroke::new(2.0, palette.accent_color()),
         );
         if response
             .dnd_release_payload::<ShellNavigationDrag<R>>()
@@ -2292,6 +2452,24 @@ mod tests {
             matches!(route, MockRoute::Detail { .. })
         }
 
+        fn resource_header(
+            &self,
+            _tab: PortalTabId,
+            route: &MockRoute,
+        ) -> Option<crate::shell_resource_header::ShellResourceHeader<MockRoute>> {
+            let MockRoute::Detail { id, .. } = route else {
+                return None;
+            };
+            Some(
+                crate::shell_resource_header::ShellResourceHeader::new(
+                    ShellIcon::Glyph("D"),
+                    format!("Mock Resource {id}"),
+                    "Review resource",
+                )
+                .with_parent("Reviews", MockRoute::List),
+            )
+        }
+
         fn show_resource_nav(
             &mut self,
             ui: &mut Ui,
@@ -2395,6 +2573,24 @@ mod tests {
         );
         output.textures_delta.clear();
         let texts = rendered_texts(&output);
+
+        // Verify Resource Header renders ABOVE Resource Nav (Azure Portal spatial grammar).
+        let text_y = |needle: &str| -> Option<f32> {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == needle => {
+                    Some(text.visual_bounding_rect().top())
+                }
+                _ => None,
+            })
+        };
+        if let (Some(header_y), Some(nav_y)) = (text_y("Mock Resource 1"), text_y("Checks")) {
+            assert!(
+                header_y < nav_y,
+                "Resource Header ({header_y}) must sit above Resource Nav ({nav_y})"
+            );
+        } else {
+            panic!("Missing Resource Header or Resource Nav text in {texts:?}");
+        }
 
         // Verify all 7 shell regions + split pane content rendered cleanly:
         assert!(

@@ -8,9 +8,9 @@ use std::str::FromStr;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Facet)]
 #[repr(u8)]
 pub enum UiThemeMode {
-    #[default]
     Light,
     Dark,
+    #[default]
     System,
 }
 

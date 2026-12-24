@@ -11,7 +11,10 @@ use crate::shell_appearance_preferences::ShellAppearancePreferences;
 use crate::shell_icon::ShellIcon;
 use crate::shell_nav_item::ShellNavItem;
 use crate::shell_omnibar_resolution::ShellOmnibarResolution;
+use crate::shell_resource_header::ShellResourceHeader;
 use crate::shell_tab_open::ShellTabOpen;
+use crate::shell_theme_resource::ShellThemeResource;
+use crate::shell_theme_store::ShellThemeStore;
 use crate::sidebar_state::SidebarState;
 use eframe::egui::Context;
 use eframe::egui::Margin;
@@ -76,6 +79,27 @@ where
     /// Optional dedicated History route opened by the toolbar History control and `Ctrl+H`.
     fn history_route(&self) -> Option<R> {
         None
+    }
+
+    /// Optional Themes management route linked from shell toolbar and status bar context menus.
+    fn themes_route(&self) -> Option<R> {
+        None
+    }
+
+    /// Optional resource identity banner rendered below breadcrumbs and above Resource nav + View.
+    fn resource_header(&self, _tab: PortalTabId, _route: &R) -> Option<ShellResourceHeader<R>> {
+        None
+    }
+
+    /// Optional right-aligned actions rendered inside the resource header banner.
+    fn show_resource_header_actions(
+        &mut self,
+        _ui: &mut Ui,
+        _window: PortalWindowId,
+        _pane: PortalPaneId,
+        _tab: PortalTabId,
+        _route: &R,
+    ) {
     }
 
     /// CLI-equivalent address shown in the default Omnibar for `route`.
@@ -155,6 +179,18 @@ where
             .set_window_navigation(PortalWindowId::ROOT, state);
     }
 
+    /// Resolve the active [`ShellThemeResource`] for `window` across
+    /// `Shared Global -> Per-App -> Per-Window`.
+    fn theme_for_window(
+        &self,
+        ctx: &Context,
+        window: PortalWindowId,
+        system_dark: bool,
+    ) -> ShellThemeResource {
+        let appearance = ShellAppearancePreferences::load(ctx);
+        ShellThemeStore::cached(ctx).resolve_theme(&appearance, window, system_dark)
+    }
+
     /// Resolve `Visuals` for `window` using the host's palette and persisted theme preference.
     fn visuals_for_window(
         &self,
@@ -162,9 +198,7 @@ where
         window: PortalWindowId,
         system_dark: bool,
     ) -> Visuals {
-        ShellAppearancePreferences::load(ctx)
-            .effective_theme(window)
-            .visuals(system_dark)
+        self.theme_for_window(ctx, window, system_dark).to_visuals()
     }
 
     /// Return `false` while a modal dialog (such as an unsaved-edits guard) owns keyboard shortcuts.

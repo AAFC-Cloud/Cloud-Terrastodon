@@ -4,6 +4,10 @@ use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_window_id::PortalWindowId;
 use crate::shell_strings::ShellStrings;
+use crate::shell_theme_choice::ShellThemeChoice;
+use crate::shell_theme_id::ShellThemeId;
+use crate::shell_theme_selection::ShellThemeSelection;
+use crate::shell_theme_store::ShellThemeStore;
 use crate::ui_appearance_scope::UiAppearanceScope;
 use crate::ui_element_visibility::UiElementVisibility;
 use crate::ui_theme_mode::UiThemeMode;
@@ -25,6 +29,10 @@ pub struct ShellAppearancePreferences {
     pub theme: UiThemeMode,
     #[facet(default)]
     pub window_themes: BTreeMap<u64, Inheritance<UiThemeMode>>,
+    #[facet(default = Inheritance::<ShellThemeSelection>::Inherit)]
+    pub app_theme: Inheritance<ShellThemeSelection>,
+    #[facet(default)]
+    pub window_theme_selections: BTreeMap<u64, Inheritance<ShellThemeSelection>>,
     #[facet(default)]
     pub locale: Locale,
     #[facet(default)]
@@ -108,6 +116,75 @@ impl ShellAppearancePreferences {
             .resolve(self.theme)
     }
 
+    /// Resolve the per-app theme selection override, translating legacy `Light`/`Dark`
+    /// values when no explicit `app_theme` preset override has been stored.
+    #[must_use]
+    pub fn effective_app_theme_override(&self) -> Inheritance<ShellThemeSelection> {
+        match &self.app_theme {
+            Inheritance::Override(selection) => Inheritance::Override(selection.clone()),
+            Inheritance::Inherit => match self.theme {
+                UiThemeMode::System => Inheritance::Inherit,
+                UiThemeMode::Light => {
+                    Inheritance::Override(ShellThemeSelection::pinned(ShellThemeId::azure_light()))
+                }
+                UiThemeMode::Dark => {
+                    Inheritance::Override(ShellThemeSelection::pinned(ShellThemeId::azure_dark()))
+                }
+            },
+        }
+    }
+
+    /// Resolve a per-window theme selection override, translating legacy window overrides
+    /// when no explicit `window_theme_selections` entry has been stored.
+    #[must_use]
+    pub fn effective_window_theme_override(
+        &self,
+        window: PortalWindowId,
+    ) -> Inheritance<ShellThemeSelection> {
+        if let Some(selection) = self.window_theme_selections.get(&window.0) {
+            return selection.clone();
+        }
+        match self
+            .window_themes
+            .get(&window.0)
+            .copied()
+            .unwrap_or_default()
+        {
+            Inheritance::Inherit => Inheritance::Inherit,
+            Inheritance::Override(UiThemeMode::System) => {
+                Inheritance::Override(ShellThemeSelection::default())
+            }
+            Inheritance::Override(UiThemeMode::Light) => {
+                Inheritance::Override(ShellThemeSelection::pinned(ShellThemeId::azure_light()))
+            }
+            Inheritance::Override(UiThemeMode::Dark) => {
+                Inheritance::Override(ShellThemeSelection::pinned(ShellThemeId::azure_dark()))
+            }
+        }
+    }
+
+    pub fn set_app_theme_selection(&mut self, value: Inheritance<ShellThemeSelection>) {
+        self.app_theme = value;
+        self.theme = UiThemeMode::System;
+    }
+
+    pub fn set_window_theme_selection(
+        &mut self,
+        window: PortalWindowId,
+        value: Inheritance<ShellThemeSelection>,
+    ) {
+        self.window_themes.remove(&window.0);
+        match value {
+            Inheritance::Inherit => {
+                self.window_theme_selections.remove(&window.0);
+            }
+            Inheritance::Override(selection) => {
+                self.window_theme_selections
+                    .insert(window.0, Inheritance::Override(selection));
+            }
+        }
+    }
+
     /// Resolve effective locale for `(window, tab)`, cascading `Global -> Window -> Tab`.
     #[must_use]
     pub fn effective_locale(&self, window: PortalWindowId, tab: Option<PortalTabId>) -> Locale {
@@ -168,6 +245,7 @@ impl ShellAppearancePreferences {
     }
 
     pub fn set_window_theme(&mut self, window: PortalWindowId, value: Inheritance<UiThemeMode>) {
+        self.window_theme_selections.remove(&window.0);
         match value {
             Inheritance::Inherit => {
                 self.window_themes.remove(&window.0);
@@ -263,48 +341,90 @@ impl ShellAppearancePreferences {
     ) {
         let strings = Self::load(ui.ctx()).strings(window_id, tab_id);
         ui.menu_button(strings.theme, |ui| {
-            Self::edit(ui, |prefs, ui| {
-                let strings = prefs.strings(window_id, tab_id);
-                ui.weak(strings.scope_global);
-                for mode in UiThemeMode::ALL {
-                    if ui
-                        .selectable_label(prefs.theme == mode, mode.label(strings))
-                        .clicked()
-                    {
-                        prefs.theme = mode;
-                        ui.close();
-                    }
+            let mut store = ShellThemeStore::cached(ui.ctx());
+            let themes: Vec<(ShellThemeId, String)> = store
+                .all_themes()
+                .into_iter()
+                .map(|t| (t.id.clone(), t.name.clone()))
+                .collect();
+
+            ui.weak("Shared global");
+            let global_is_auto = matches!(store.global_selection.choice, ShellThemeChoice::Auto);
+            if ui
+                .selectable_label(global_is_auto, "Auto (System)")
+                .clicked()
+            {
+                let mut next = store.global_selection.clone();
+                next.choice = ShellThemeChoice::Auto;
+                if store.save_global_selection(next).is_ok() {
+                    ShellThemeStore::store_in_cache(ui.ctx(), store.clone());
                 }
-                ui.separator();
-                ui.weak(strings.scope_window);
-                let win_current = prefs
-                    .window_themes
-                    .get(&window_id.0)
-                    .copied()
-                    .unwrap_or(Inheritance::Inherit);
+                ui.close();
+            }
+            for (id, name) in &themes {
+                let active = store.global_selection.choice == ShellThemeChoice::Preset(id.clone());
+                if ui.selectable_label(active, name).clicked() {
+                    let mut next = store.global_selection.clone();
+                    next.choice = ShellThemeChoice::Preset(id.clone());
+                    if store.save_global_selection(next).is_ok() {
+                        ShellThemeStore::store_in_cache(ui.ctx(), store.clone());
+                    }
+                    ui.close();
+                }
+            }
+
+            ui.separator();
+            Self::edit(ui, |prefs, ui| {
+                ui.weak("This app");
+                let app_current = prefs.effective_app_theme_override();
                 if ui
                     .selectable_label(
-                        matches!(win_current, Inheritance::Inherit),
-                        format!(
-                            "{} ({})",
-                            strings.inherit_parent,
-                            prefs.theme.label(strings)
-                        ),
+                        matches!(app_current, Inheritance::Inherit),
+                        format!("Inherit ({})", store.global_selection.summary()),
                     )
                     .clicked()
                 {
-                    prefs.set_window_theme(window_id, Inheritance::Inherit);
+                    prefs.set_app_theme_selection(Inheritance::Inherit);
                     ui.close();
                 }
-                for mode in UiThemeMode::ALL {
-                    if ui
-                        .selectable_label(
-                            win_current == Inheritance::Override(mode),
-                            mode.label(strings),
-                        )
-                        .clicked()
-                    {
-                        prefs.set_window_theme(window_id, Inheritance::Override(mode));
+                for (id, name) in &themes {
+                    let chosen = matches!(
+                        &app_current,
+                        Inheritance::Override(sel)
+                            if sel.choice == ShellThemeChoice::Preset(id.clone())
+                    );
+                    if ui.selectable_label(chosen, name).clicked() {
+                        prefs.set_app_theme_selection(Inheritance::Override(
+                            ShellThemeSelection::pinned(id.clone()),
+                        ));
+                        ui.close();
+                    }
+                }
+
+                ui.separator();
+                ui.weak(strings.scope_window);
+                let win_current = prefs.effective_window_theme_override(window_id);
+                if ui
+                    .selectable_label(
+                        matches!(win_current, Inheritance::Inherit),
+                        strings.inherit_parent,
+                    )
+                    .clicked()
+                {
+                    prefs.set_window_theme_selection(window_id, Inheritance::Inherit);
+                    ui.close();
+                }
+                for (id, name) in &themes {
+                    let chosen = matches!(
+                        &win_current,
+                        Inheritance::Override(sel)
+                            if sel.choice == ShellThemeChoice::Preset(id.clone())
+                    );
+                    if ui.selectable_label(chosen, name).clicked() {
+                        prefs.set_window_theme_selection(
+                            window_id,
+                            Inheritance::Override(ShellThemeSelection::pinned(id.clone())),
+                        );
                         ui.close();
                     }
                 }

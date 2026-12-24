@@ -95,9 +95,12 @@ impl UiAppearancePreferences {
     }
 
     pub(crate) fn save(ctx: &Context, prefs: &Self) {
+        let existing = ShellAppearancePreferences::load(ctx);
         let shell = ShellAppearancePreferences {
             theme: prefs.theme,
             window_themes: prefs.window_themes.clone(),
+            app_theme: existing.app_theme,
+            window_theme_selections: existing.window_theme_selections,
             locale: prefs.locale,
             window_locales: prefs.window_locales.clone(),
             tab_locales: prefs.tab_locales.clone(),
@@ -372,7 +375,7 @@ mod tests {
         let mut prefs = UiAppearancePreferences::default();
         assert_eq!(
             prefs.effective_theme(PortalWindowId::ROOT),
-            UiThemeMode::Light
+            UiThemeMode::System
         );
         assert_eq!(
             prefs.effective_locale(PortalWindowId::ROOT, Some(PortalTabId(1))),
