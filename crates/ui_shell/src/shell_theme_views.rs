@@ -90,12 +90,12 @@ where
     M: PortalTabMetadata<R>,
 {
     let mut sidebar = tabs.pane_resource_navigation(pane);
-    let sidebar_fill = ShellThemeResource::active(ui).palette.sidebar_color();
+    let canvas_fill = ShellThemeResource::active(ui).palette.canvas_color();
     let open = sidebar.show_resource(
         ui,
         "theme navigation",
         172.0,
-        Frame::new().fill(sidebar_fill),
+        Frame::new().fill(canvas_fill),
         |ui, show_labels| {
             let mut destination = None;
             for candidate in ShellThemeSection::ALL {

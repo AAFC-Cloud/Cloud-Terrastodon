@@ -97,18 +97,19 @@ impl ShellThemePalette {
         }
     }
 
-    /// Neutral Azure Portal dark palette matching Cloud Terrastodon's dark mode.
+    /// Neutral Azure Portal dark palette matching Cloud Terrastodon's dark mode,
+    /// using one unified cool-neutral hue family across canvas, rails, and chrome.
     #[must_use]
     pub const fn azure_dark() -> Self {
         Self {
-            canvas: UiRgbColor::new(27, 27, 27),
-            chrome_bar: UiRgbColor::new(30, 34, 40),
-            sidebar: UiRgbColor::new(24, 27, 32),
-            surface: UiRgbColor::new(34, 38, 45),
-            hover: UiRgbColor::new(42, 47, 55),
-            selected: UiRgbColor::new(33, 55, 79),
-            input_bg: UiRgbColor::new(16, 18, 22),
-            subtle_card: UiRgbColor::new(34, 38, 45),
+            canvas: UiRgbColor::new(22, 25, 30),
+            chrome_bar: UiRgbColor::new(27, 31, 37),
+            sidebar: UiRgbColor::new(20, 23, 28),
+            surface: UiRgbColor::new(33, 38, 45),
+            hover: UiRgbColor::new(41, 47, 56),
+            selected: UiRgbColor::new(31, 56, 82),
+            input_bg: UiRgbColor::new(16, 19, 23),
+            subtle_card: UiRgbColor::new(27, 31, 37),
 
             line: UiRgbColor::new(56, 62, 70),
             outline: UiRgbColor::new(86, 94, 106),

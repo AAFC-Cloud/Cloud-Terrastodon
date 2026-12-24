@@ -50,17 +50,19 @@ impl TableRowBackground {
     }
 
     /// The first cell supplies the row's position and its selection after handling input.
+    /// Returns whether the pointer is currently hovering this row.
     pub fn first_cell(
         &self,
         row: &mut TableRow<'_, '_>,
         add_contents: impl FnOnce(&mut Ui) -> bool,
-    ) {
+    ) -> bool {
+        let mut hovered = false;
         row.col(|ui| {
             let rect = self.row_rect(ui).expand2(self.half_spacing).round_ui();
             let mut hover_rect = rect.intersect(self.painter.clip_rect());
             // Give the shared boundary to the next row when the pointer sits on it.
             hover_rect.max.y = hover_rect.max.y.next_down();
-            let hovered = self
+            hovered = self
                 .painter
                 .ctx()
                 .rect_contains_pointer(self.painter.layer_id(), hover_rect);
@@ -81,6 +83,7 @@ impl TableRowBackground {
                 Stroke::new(1.0, UiThemeColors::table_divider_color(visuals)),
             );
         });
+        hovered
     }
 }
 

@@ -346,6 +346,17 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         ui.data(|data| data.get_temp::<String>(search_id).unwrap_or_default())
     }
 
+    fn hovered_row_storage_id(&self, ui: &Ui) -> Id {
+        ui.id().with(self.id).with("hovered-row")
+    }
+
+    /// Return the row [`Id`] currently under the pointer in this table, if any.
+    #[must_use]
+    pub fn hovered_row_id(&self, ui: &Ui) -> Option<Id> {
+        let storage_id = self.hovered_row_storage_id(ui);
+        ui.data(|data| data.get_temp::<Id>(storage_id))
+    }
+
     pub fn reset_selection_anchor(&self, ui: &Ui) {
         ui.data_mut(|data| data.remove::<Id>(ui.id().with(self.id).with("anchor")));
     }
@@ -857,6 +868,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         let modifiers = ui.input(|input| input.modifiers);
         let mut navigation = None;
         let mut selection = None;
+        let mut hovered_row = None;
         let mut group_toggled = false;
         let mut expansion_changed = false;
         ScrollArea::horizontal().id_salt(self.id).show(ui, |ui| {
@@ -1041,8 +1053,9 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                             };
                             let reflected = value.into();
                             let mut checked = checked_rows.get(&id) == Some(&true);
+                            let mut row_hovered = false;
                             if self.selection_enabled {
-                                background.first_cell(&mut row, |ui| {
+                                row_hovered |= background.first_cell(&mut row, |ui| {
                                     if ui
                                         .add(Checkbox::without_text(&mut checked))
                                         .tooltip_above("Select row")
@@ -1081,7 +1094,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                 if self.selection_enabled {
                                     row.col(toggle);
                                 } else {
-                                    background.first_cell(&mut row, |ui| {
+                                    row_hovered |= background.first_cell(&mut row, |ui| {
                                         toggle(ui);
                                         checked
                                     });
@@ -1263,13 +1276,16 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                     }
                                 };
                                 if visible_index == 0 && !self.selection_enabled && !expandable {
-                                    background.first_cell(&mut row, |ui| {
+                                    row_hovered |= background.first_cell(&mut row, |ui| {
                                         show_cell(ui);
                                         checked
                                     });
                                 } else {
                                     row.col(show_cell);
                                 }
+                            }
+                            if row_hovered {
+                                hovered_row = Some(id);
                             }
                         };
                         // egui draws only the viewport and a small boundary buffer.
@@ -1289,6 +1305,14 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             });
         });
 
+        let hovered_storage_id = self.hovered_row_storage_id(ui);
+        ui.data_mut(|data| {
+            if let Some(id) = hovered_row {
+                data.insert_temp(hovered_storage_id, id);
+            } else {
+                data.remove::<Id>(hovered_storage_id);
+            }
+        });
         if expansion_changed {
             ui.data_mut(|data| data.insert_temp(expansion_id, expanded));
         }

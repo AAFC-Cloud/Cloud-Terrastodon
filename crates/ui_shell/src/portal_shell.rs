@@ -2112,15 +2112,15 @@ impl PortalShell {
 
         if has_resource_nav {
             if resource_collapsed {
-                let sidebar_fill = ShellThemeResource::active(&workspace)
+                let canvas_fill = ShellThemeResource::active(&workspace)
                     .palette
-                    .sidebar_color();
+                    .canvas_color();
                 Panel::left(workspace.make_persistent_id("resource-nav-expand-strip"))
                     .exact_size(28.0)
                     .resizable(false)
                     .frame(
                         Frame::new()
-                            .fill(sidebar_fill)
+                            .fill(canvas_fill)
                             .inner_margin(Margin::symmetric(2, 6)),
                     )
                     .show(&mut workspace, |ui| {
