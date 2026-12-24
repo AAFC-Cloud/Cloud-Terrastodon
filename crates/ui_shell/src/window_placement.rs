@@ -8,7 +8,6 @@
 use crate::screen_rect::ScreenRect;
 use crate::window_placement_header::WindowPlacementHeader;
 use crate::window_placement_v1::WindowPlacementV1;
-use cloud_terrastodon_pathing::AppDir;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::eyre;
@@ -19,7 +18,6 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-const PLACEMENT_FILE: &str = "egui_window_placement.json";
 const CURRENT_SCHEMA_VERSION: u32 = 1;
 static NEXT_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -28,22 +26,24 @@ static NEXT_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 /// Fields stay private so empty rectangles and Win32 iconic sentinel coordinates
 /// `(-32000, -32000)` are unrepresentable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct WindowPlacement {
+pub struct WindowPlacement {
     normal_rect: ScreenRect,
     maximized: bool,
 }
 
 impl WindowPlacement {
-    /// Default persistence path inside Cloud Terrastodon's config directory,
-    /// alongside `egui_window_state.ron` and `egui_ui_state.json`.
+    /// Standard persisted filename inside a host application's configuration directory.
+    pub const DEFAULT_FILE_NAME: &str = "egui_window_placement.json";
+
+    /// Build the default placement file path inside `config_dir`.
     #[must_use]
-    pub(crate) fn default_path() -> PathBuf {
-        AppDir::Config.join(PLACEMENT_FILE)
+    pub fn path_in(config_dir: &Path) -> PathBuf {
+        config_dir.join(Self::DEFAULT_FILE_NAME)
     }
 
     /// Construct a validated placement, rejecting Win32 minimized sentinel positions.
     #[must_use]
-    pub(crate) const fn new(normal_rect: ScreenRect, maximized: bool) -> Option<Self> {
+    pub const fn new(normal_rect: ScreenRect, maximized: bool) -> Option<Self> {
         if normal_rect.is_iconic_sentinel() {
             None
         } else {
@@ -55,12 +55,12 @@ impl WindowPlacement {
     }
 
     #[must_use]
-    pub(crate) const fn normal_rect(self) -> ScreenRect {
+    pub const fn normal_rect(self) -> ScreenRect {
         self.normal_rect
     }
 
     #[must_use]
-    pub(crate) const fn maximized(self) -> bool {
+    pub const fn maximized(self) -> bool {
         self.maximized
     }
 
@@ -69,7 +69,7 @@ impl WindowPlacement {
     /// # Errors
     ///
     /// Returns an error if the file exists but cannot be read or decoded.
-    pub(crate) fn load(path: &Path) -> Result<Option<Self>> {
+    pub fn load(path: &Path) -> Result<Option<Self>> {
         match fs::read(path) {
             Ok(bytes) => Self::decode(&bytes)
                 .map(Some)
@@ -84,7 +84,7 @@ impl WindowPlacement {
     /// # Errors
     ///
     /// Returns an error when the directory or file cannot be written.
-    pub(crate) fn save(self, path: &Path) -> Result<()> {
+    pub fn save(self, path: &Path) -> Result<()> {
         let encoded = self.encode()?;
         let parent = path
             .parent()
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn round_trips_physical_window_placement() -> Result<()> {
         let dir = TempDir::new()?;
-        let path = dir.path().join(PLACEMENT_FILE);
+        let path = WindowPlacement::path_in(dir.path());
         assert_eq!(WindowPlacement::load(&path)?, None);
 
         let rect = ScreenRect::new(3993, 838, 4884, 1922).unwrap();

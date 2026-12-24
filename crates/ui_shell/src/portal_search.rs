@@ -13,13 +13,13 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 
 /// Render a desktop search or filter input with a consistent focus indicator.
-pub(crate) fn portal_search(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+pub fn portal_search(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
     let id = ui.next_auto_id();
     portal_search_with_id(ui, id, value, hint, width)
 }
 
 /// Keep input focus and cursor state when surrounding widgets change.
-pub(crate) fn portal_search_with_id(
+pub fn portal_search_with_id(
     ui: &mut Ui,
     id: Id,
     value: &mut String,

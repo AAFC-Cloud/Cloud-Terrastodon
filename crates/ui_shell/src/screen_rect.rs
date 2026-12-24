@@ -28,7 +28,7 @@ const MIN_GRAB_WIDTH_PX: i32 = 160;
 /// Fields stay private so `right > left` and `bottom > top` holds by
 /// construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ScreenRect {
+pub struct ScreenRect {
     left: i32,
     top: i32,
     right: i32,
@@ -38,7 +38,7 @@ pub(crate) struct ScreenRect {
 impl ScreenRect {
     /// Construct a validated rectangle with strictly positive width and height.
     #[must_use]
-    pub(crate) const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Option<Self> {
+    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Option<Self> {
         if right > left && bottom > top {
             Some(Self {
                 left,
@@ -53,7 +53,7 @@ impl ScreenRect {
 
     /// Construct a validated rectangle from an origin and positive dimensions.
     #[must_use]
-    pub(crate) const fn from_origin_and_size(
+    pub const fn from_origin_and_size(
         left: i32,
         top: i32,
         width: i32,
@@ -72,34 +72,34 @@ impl ScreenRect {
     }
 
     #[must_use]
-    pub(crate) const fn left(self) -> i32 {
+    pub const fn left(self) -> i32 {
         self.left
     }
 
     #[must_use]
-    pub(crate) const fn top(self) -> i32 {
+    pub const fn top(self) -> i32 {
         self.top
     }
 
     #[must_use]
-    pub(crate) const fn right(self) -> i32 {
+    pub const fn right(self) -> i32 {
         self.right
     }
 
     #[must_use]
-    pub(crate) const fn bottom(self) -> i32 {
+    pub const fn bottom(self) -> i32 {
         self.bottom
     }
 
     /// Positive width in physical pixels (computed in `i64` to avoid signed overflow).
     #[must_use]
-    pub(crate) const fn width_i64(self) -> i64 {
+    pub const fn width_i64(self) -> i64 {
         (self.right as i64) - (self.left as i64)
     }
 
     /// Positive height in physical pixels (computed in `i64` to avoid signed overflow).
     #[must_use]
-    pub(crate) const fn height_i64(self) -> i64 {
+    pub const fn height_i64(self) -> i64 {
         (self.bottom as i64) - (self.top as i64)
     }
 
@@ -109,7 +109,7 @@ impl ScreenRect {
         clippy::cast_possible_truncation,
         reason = "clamped into [1, i32::MAX] before narrowing cast"
     )]
-    pub(crate) const fn width(self) -> i32 {
+    pub const fn width(self) -> i32 {
         let value = self.width_i64();
         if value > i32::MAX as i64 {
             i32::MAX
@@ -124,7 +124,7 @@ impl ScreenRect {
         clippy::cast_possible_truncation,
         reason = "clamped into [1, i32::MAX] before narrowing cast"
     )]
-    pub(crate) const fn height(self) -> i32 {
+    pub const fn height(self) -> i32 {
         let value = self.height_i64();
         if value > i32::MAX as i64 {
             i32::MAX
@@ -135,19 +135,19 @@ impl ScreenRect {
 
     /// Total area in square physical pixels.
     #[must_use]
-    pub(crate) const fn area(self) -> i128 {
+    pub const fn area(self) -> i128 {
         (self.width_i64() as i128) * (self.height_i64() as i128)
     }
 
     /// Whether this rectangle sits at Win32's offscreen minimized sentinel coordinates.
     #[must_use]
-    pub(crate) const fn is_iconic_sentinel(self) -> bool {
+    pub const fn is_iconic_sentinel(self) -> bool {
         self.left <= ICONIC_SENTINEL_COORDINATE || self.top <= ICONIC_SENTINEL_COORDINATE
     }
 
     /// Overlapping area in square physical pixels between two rectangles.
     #[must_use]
-    pub(crate) const fn intersection_area(self, other: Self) -> i128 {
+    pub const fn intersection_area(self, other: Self) -> i128 {
         let overlap_w = min_i64(self.right as i64, other.right as i64)
             - max_i64(self.left as i64, other.left as i64);
         let overlap_h = min_i64(self.bottom as i64, other.bottom as i64)
@@ -161,7 +161,7 @@ impl ScreenRect {
 
     /// Squared Euclidean distance between the closest points of two rectangles (`0` if overlapping).
     #[must_use]
-    pub(crate) const fn distance_squared_to(self, other: Self) -> i128 {
+    pub const fn distance_squared_to(self, other: Self) -> i128 {
         let dx = if (self.right as i64) < (other.left as i64) {
             (other.left as i64) - (self.right as i64)
         } else if (other.right as i64) < (self.left as i64) {
@@ -180,15 +180,8 @@ impl ScreenRect {
     }
 
     /// Translate by `(dx, dy)` using checked arithmetic.
-    #[cfg_attr(
-        not(windows),
-        allow(
-            dead_code,
-            reason = "used by Windows WINDOWPLACEMENT workspace-to-screen offset conversion"
-        )
-    )]
     #[must_use]
-    pub(crate) const fn offset(self, dx: i32, dy: i32) -> Option<Self> {
+    pub const fn offset(self, dx: i32, dy: i32) -> Option<Self> {
         let (Some(left), Some(top), Some(right), Some(bottom)) = (
             self.left.checked_add(dx),
             self.top.checked_add(dy),
@@ -209,7 +202,7 @@ impl ScreenRect {
     /// 4. Its dimensions do not exceed the primary overlapping monitor's work area plus
     ///    the standard DWM invisible resize border tolerance.
     #[must_use]
-    pub(crate) fn is_reachable_on_monitors(self, monitors: &[MonitorWorkArea]) -> bool {
+    pub fn is_reachable_on_monitors(self, monitors: &[MonitorWorkArea]) -> bool {
         if monitors.is_empty() || self.is_iconic_sentinel() {
             return false;
         }
@@ -251,7 +244,7 @@ impl ScreenRect {
     /// target monitor's work area, centering completely offscreen windows and pulling
     /// partially clipped windows onto screen.
     #[must_use]
-    pub(crate) fn fit_to_monitors(self, monitors: &[MonitorWorkArea]) -> Option<Self> {
+    pub fn fit_to_monitors(self, monitors: &[MonitorWorkArea]) -> Option<Self> {
         if monitors.is_empty() {
             return None;
         }
@@ -396,8 +389,6 @@ mod tests {
     #[test]
     fn preserves_aero_snapped_window_on_right_100pct_monitor_without_drift() {
         let monitors = three_monitor_mixed_dpi();
-        // Aero-snapped left on DISPLAY3: 7px invisible DWM border extends past work.left (4000)
-        // and 4px past work.bottom (1918).
         let snapped = rect(3993, 838, 4884, 1922);
         assert!(snapped.is_reachable_on_monitors(&monitors));
         assert_eq!(snapped.fit_to_monitors(&monitors), Some(snapped));
@@ -419,12 +410,9 @@ mod tests {
     #[test]
     fn recovers_doubled_offscreen_mixed_dpi_reproduction_onto_right_monitor() {
         let monitors = three_monitor_mixed_dpi();
-        // Exact live reproduction from eframe 0.36.2 + winit 0.30.13 multiplying (3993, 838)
-        // and (891x1084) by the 200% primary monitor scale factor:
         let doubled = rect(7986, 1676, 9768, 3843);
         assert!(!doubled.is_reachable_on_monitors(&monitors));
         let recovered = doubled.fit_to_monitors(&monitors).unwrap();
-        // Clamped cleanly inside DISPLAY3's usable work area (4000, 838)..(5760, 1918).
         assert_eq!(recovered, rect(4000, 838, 5760, 1918));
         assert!(recovered.is_reachable_on_monitors(&monitors));
     }
@@ -432,7 +420,6 @@ mod tests {
     #[test]
     fn recovers_partially_offscreen_left_monitor_jump() {
         let monitors = three_monitor_mixed_dpi();
-        // Only a small corner overlaps DISPLAY1; title bar is near the bottom and left edge is far offscreen.
         let stranded = rect(-2400, 1400, -1509, 2484);
         assert!(!stranded.is_reachable_on_monitors(&monitors));
         let recovered = stranded.fit_to_monitors(&monitors).unwrap();
@@ -462,7 +449,6 @@ mod tests {
         assert!(iconic.is_iconic_sentinel());
         assert!(!iconic.is_reachable_on_monitors(&monitors));
         let recovered = iconic.fit_to_monitors(&monitors).unwrap();
-        // Centered on primary DISPLAY2 work area (320, 0)..(3840, 2160), not DISPLAY1.
         assert!(recovered.left() >= 320 && recovered.right() <= 3840);
         assert!(recovered.top() >= 0 && recovered.bottom() <= 2160);
         assert!(recovered.is_reachable_on_monitors(&monitors));

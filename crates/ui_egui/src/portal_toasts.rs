@@ -316,11 +316,32 @@ fn show_activity_bar(
         rect.top(),
         Stroke::new(1.0, UiThemeColors::split_divider_fill(ui.visuals(), false)),
     );
-    let menu_open = PortalNavigationPreferences::status_bar_context_menu(
+    let strings = UiAppearancePreferences::load(ui.ctx()).strings(window_id, tab_id);
+    let actions: Vec<_> = crate::ui_action_surface::UiActionSurface::StatusBar
+        .actions()
+        .into_iter()
+        .map(
+            |descriptor| cloud_terrastodon_ui_shell::shell_action_item::ShellActionItem {
+                key: descriptor.id.key(),
+                label: descriptor.id.label(strings),
+                default_visibility: descriptor.default_visibility,
+            },
+        )
+        .collect();
+    let mut menu_open = None;
+    PortalNavigationPreferences::status_bar_context_menu_with(
         ui,
         &panel.response,
         window_id,
         tab_id,
+        &actions,
+        |ui| {
+            if let Some(link) =
+                crate::portal_theme_ui::show_appearance_menu_links(ui, window_id, tab_id, false)
+            {
+                menu_open = Some(link);
+            }
+        },
     );
     (open, menu_open)
 }

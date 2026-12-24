@@ -274,6 +274,10 @@ path = "./crates/relative_location"
 version = "0.38.0"           # CT_VERSION
 path = "./crates/ui_ratatui"
 
+[workspace.dependencies.cloud_terrastodon_ui_shell]
+version = "0.38.0"        # CT_VERSION
+path = "./crates/ui_shell"
+
 [workspace.dependencies.cloud_terrastodon_ui_egui]
 version = "0.38.0"        # CT_VERSION
 path = "./crates/ui_egui"
@@ -369,6 +373,7 @@ cloud_terrastodon_command = { workspace = true, optional = true }
 cloud_terrastodon_zombies = { workspace = true, optional = true }
 cloud_terrastodon_relative_location = { workspace = true, optional = true }
 cloud_terrastodon_ui_ratatui = { workspace = true, optional = true }
+cloud_terrastodon_ui_shell = { workspace = true, optional = true }
 cloud_terrastodon_ui_egui = { workspace = true, optional = true }
 cloud_terrastodon_auth = { workspace = true, optional = true }
 cloud_terrastodon_auth_types = { workspace = true, optional = true }
@@ -437,7 +442,8 @@ command = ["dep:cloud_terrastodon_command"]
 zombies = ["dep:cloud_terrastodon_zombies"]
 relative-location = ["dep:cloud_terrastodon_relative_location"]
 ui-ratatui = ["dep:cloud_terrastodon_ui_ratatui"]
-ui-egui = ["dep:cloud_terrastodon_ui_egui"]
+ui-shell = ["dep:cloud_terrastodon_ui_shell"]
+ui-egui = ["ui-shell", "dep:cloud_terrastodon_ui_egui"]
 auth = ["dep:cloud_terrastodon_auth"]
 auth-types = ["dep:cloud_terrastodon_auth_types"]
 auth-cli = ["dep:cloud_terrastodon_auth_cli"]
@@ -476,6 +482,7 @@ full = [
     "zombies",
     "relative-location",
     "ui-ratatui",
+    "ui-shell",
     "ui-egui",
     "auth",
     "auth-types",

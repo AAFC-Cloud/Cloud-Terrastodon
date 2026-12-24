@@ -1,9 +1,9 @@
-use crate::ui_strings::UiStrings;
+use crate::shell_strings::ShellStrings;
 use facet::Facet;
 use std::fmt;
 use std::str::FromStr;
 
-/// Visibility mode for an action rendered on a declarative [`crate::ui_action_surface::UiActionSurface`].
+/// Visibility mode for an action rendered on a declarative UI chrome or content surface.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Facet)]
 #[repr(u8)]
 pub enum UiElementVisibility {
@@ -60,12 +60,13 @@ impl UiElementVisibility {
     }
 
     #[must_use]
-    pub const fn label(self, strings: &UiStrings) -> &'static str {
+    pub fn label(self, strings: &(impl AsRef<ShellStrings> + ?Sized)) -> &'static str {
+        let shell = strings.as_ref();
         match self {
-            Self::Always => strings.visibility_always,
-            Self::OnHover => strings.visibility_on_hover,
-            Self::MenuOnly => strings.visibility_menu_only,
-            Self::Hidden => strings.visibility_hidden,
+            Self::Always => shell.visibility_always,
+            Self::OnHover => shell.visibility_on_hover,
+            Self::MenuOnly => shell.visibility_menu_only,
+            Self::Hidden => shell.visibility_hidden,
         }
     }
 }

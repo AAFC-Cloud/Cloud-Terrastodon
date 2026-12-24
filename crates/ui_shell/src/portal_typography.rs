@@ -47,20 +47,6 @@ static HOST_BOX_DRAWING_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLo
 
 /// Build the portal [`FontDefinitions`] with bundled Allo Variable, verified host
 /// IPA fallbacks, and egui's default emoji/icon fallbacks.
-///
-/// Bundled `Allo Variable` stays primary in [`FontFamily::Proportional`] and
-/// `Hack` stays primary in [`FontFamily::Monospace`]. Neither bundled face
-/// covers IPA phonetic extensions (`U+0250..=U+02AF`) or spacing modifiers
-/// (`ʰ`, `˞`), so a verified host system font (such as Segoe UI / Consolas on
-/// Windows or DejaVu / Noto on Unix) is inserted directly behind each primary
-/// face.
-///
-/// Note on combining diacritics: `epaint` selects a single font face per
-/// grapheme cluster from its base character, so IPA combining marks attached to
-/// IPA base characters (e.g. `ɪ̃`) and marks present in Allo (e.g. `ĩ`, `æ̃`)
-/// shape cleanly, while rare IPA combining marks absent from Allo on a Latin
-/// base letter (such as `l̴` or `t͡ʃ`) drop the mark rather than demoting the
-/// bundled primary UI typeface.
 #[must_use]
 pub fn build_font_definitions() -> FontDefinitions {
     let mut definitions = FontDefinitions::default();
@@ -106,8 +92,6 @@ pub fn build_font_definitions() -> FontDefinitions {
         family.insert(insert_index, name.clone());
     }
 
-    // Ensure both Proportional and Monospace chains can render Unicode box-drawing
-    // glyphs (such as `╭─│╰┬` from CLI diagnostics) without tofu boxes.
     if let Some((name, data)) = host_box_drawing_font() {
         definitions
             .font_data
@@ -130,15 +114,6 @@ pub fn build_font_definitions() -> FontDefinitions {
 
 /// Install Allo's variable font while adding host IPA fallbacks and preserving
 /// egui's existing glyph fallbacks.
-///
-/// Interface text uses weight 400, Text optical size 14, and Friendly roundness 50.
-/// Individual `RichText` values can select other `wght`, `opsz`, and `ROND` values
-/// from the same embedded bytes. Monospaced diagnostics keep their existing
-/// primary font, with a host IPA fallback and Allo available for otherwise missing
-/// symbols.
-///
-/// See egui's [`FontTweak`] for defaults and
-/// [`RichText::variation`](eframe::egui::RichText::variation) for per-run overrides.
 pub fn install(context: &Context) {
     context.set_fonts(build_font_definitions());
 }
@@ -328,8 +303,6 @@ mod tests {
     use eframe::egui::RawInput;
     use eframe::egui::RichText;
 
-    /// Complete unique scalar inventory from `changelinglab/PhoneticXeus` (`ipa_vocab.json`)
-    /// plus IPA stress markers and UI punctuation.
     const PHONETIC_XEUS_IPA_INVENTORY: &[char] = &[
         'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r',
         's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 'æ', 'ð', 'ø', 'ħ', 'ŋ', 'œ', 'ǀ', 'ǁ', 'ǃ', 'ɐ',
@@ -376,7 +349,6 @@ mod tests {
                     .variation("opsz", 17.0),
             );
         });
-        // No renderer exists in this headless test to apply the texture uploads.
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
     }
@@ -471,8 +443,6 @@ mod tests {
                     }
                 }
 
-                // Verify Unicode box-drawing glyphs (used by figue/ariadne diagnostics)
-                // shape to real glyphs rather than missing-glyph boxes in both families.
                 let box_sample = "╭╮╯╰─│├┤┬┴┼═║╔╗╚╝";
                 let box_galley = ui.fonts_mut(|fonts| {
                     fonts.layout_no_wrap(box_sample.to_owned(), font_id.clone(), Color32::WHITE)

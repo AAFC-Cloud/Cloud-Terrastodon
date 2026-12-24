@@ -39,6 +39,7 @@ cloud_terrastodon_iconography_azure = { workspace = true, features = ["all", "re
 cloud_terrastodon_ollama.workspace = true
 cloud_terrastodon_ollama_types.workspace = true
 cloud_terrastodon_pathing.workspace = true
+cloud_terrastodon_ui_shell.workspace = true
 cloud_terrastodon_user_input.workspace = true
 cloud_terrastodon_zombies.workspace = true
 jiff.workspace = true

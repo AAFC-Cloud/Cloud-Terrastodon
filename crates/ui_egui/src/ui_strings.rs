@@ -1,5 +1,6 @@
 use crate::locale::Locale;
 use crate::portal_page::PortalPage;
+use cloud_terrastodon_ui_shell::shell_strings::ShellStrings;
 
 /// Compile-time checked UI copy catalog for English and French.
 ///
@@ -320,6 +321,12 @@ impl UiStrings {
             (Locale::Fr, 0 | 1) => format!("≈{formatted} jeton texte"),
             (Locale::Fr, _) => format!("≈{formatted} jetons texte"),
         }
+    }
+}
+
+impl AsRef<ShellStrings> for UiStrings {
+    fn as_ref(&self) -> &ShellStrings {
+        ShellStrings::for_locale(self.locale)
     }
 }
 

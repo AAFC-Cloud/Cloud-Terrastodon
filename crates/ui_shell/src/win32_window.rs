@@ -16,9 +16,35 @@
 
 use crate::window_dpi_guard::WindowDpiGuard;
 use eframe::CreationContext;
+use eframe::egui::ViewportBuilder;
+
+/// Default opening inner window size in logical points.
+pub const DEFAULT_WINDOW_INNER_SIZE: [f32; 2] = [1280.0, 800.0];
+
+/// Minimum inner window size in logical points across all monitor DPIs.
+pub const MIN_WINDOW_INNER_SIZE: [f32; 2] = [320.0, 240.0];
 
 /// Standard Windows baseline DPI (100% scale).
 const BASE_DPI: u32 = 96;
+
+/// Strip legacy window geometry loaded from `eframe`'s persisted `.ron` file.
+///
+/// `eframe 0.36.2` still loads any persisted `"window"` entry even when `persist_window`
+/// is `false`, and `egui-winit` passes that position as `LogicalPosition` which `winit 0.30.13`
+/// scales by the primary monitor's DPI (pushing secondary-monitor windows offscreen in mixed-DPI
+/// setups). Clearing those fields lets Win32 create the hidden window cleanly before
+/// [`crate::window_placement::WindowPlacement`] restores exact physical-pixel coordinates.
+#[must_use]
+pub fn clear_eframe_persisted_window_geometry(
+    mut builder: ViewportBuilder,
+    default_inner_size: [f32; 2],
+) -> ViewportBuilder {
+    builder.position = None;
+    builder.inner_size = Some(default_inner_size.into());
+    builder.maximized = None;
+    builder.fullscreen = None;
+    builder
+}
 
 /// Compute the physical minimum inner size in pixels for a given DPI and `egui` zoom factor.
 #[must_use]
@@ -26,11 +52,7 @@ const BASE_DPI: u32 = 96;
     clippy::cast_possible_truncation,
     reason = "bounded logical window dimensions scaled by monitor DPI fit in i32"
 )]
-pub(crate) fn scaled_min_inner_pixels(
-    min_logical: [f32; 2],
-    dpi: u32,
-    zoom_factor: f32,
-) -> (i32, i32) {
+pub fn scaled_min_inner_pixels(min_logical: [f32; 2], dpi: u32, zoom_factor: f32) -> (i32, i32) {
     let effective_dpi = if dpi == 0 { BASE_DPI } else { dpi };
     let zoom = if zoom_factor.is_finite() && zoom_factor > 0.0 {
         f64::from(zoom_factor)
@@ -49,13 +71,13 @@ pub(crate) fn scaled_min_inner_pixels(
 
 /// Whether a Win32 `RECT` suggested by `WM_DPICHANGED` has positive dimensions.
 #[must_use]
-pub(crate) const fn is_valid_suggested_rect(left: i32, top: i32, right: i32, bottom: i32) -> bool {
+pub const fn is_valid_suggested_rect(left: i32, top: i32, right: i32, bottom: i32) -> bool {
     right > left && bottom > top
 }
 
 /// Install the platform multi-monitor DPI guard on the root window when supported.
 #[must_use]
-pub(crate) fn install_dpi_guard(
+pub fn install_dpi_guard(
     cc: &CreationContext<'_>,
     min_logical: [f32; 2],
     zoom_factor: f32,
@@ -353,7 +375,7 @@ mod platform {
 
     /// Enumerate all attached displays and their physical-pixel work areas.
     #[must_use]
-    pub(crate) fn enumerate_monitor_work_areas() -> Vec<MonitorWorkArea> {
+    pub fn enumerate_monitor_work_areas() -> Vec<MonitorWorkArea> {
         unsafe extern "system" fn collect(
             monitor: HMONITOR,
             _hdc: HDC,
@@ -422,7 +444,7 @@ mod platform {
     /// Returns `None` while the window is hidden or minimized so minimization and exit
     /// never overwrite valid geometry with `(-32000, -32000)` or zero dimensions.
     #[must_use]
-    pub(crate) fn capture_window_placement(
+    pub fn capture_window_placement(
         hwnd_bits: isize,
         fallback_normal_rect: Option<ScreenRect>,
     ) -> Option<WindowPlacement> {
@@ -500,7 +522,7 @@ mod platform {
     /// its scale factor and may temporarily resize the window to Windows's suggested rectangle.
     /// Applying `SetWindowPos` a second time once the window sits on the target monitor's DPI
     /// lands on `target` pixel-for-pixel while keeping `winit` and `egui` DPI state synced.
-    pub(crate) fn apply_window_rect(hwnd_bits: isize, target: ScreenRect) -> Result<()> {
+    pub fn apply_window_rect(hwnd_bits: isize, target: ScreenRect) -> Result<()> {
         let hwnd = hwnd_bits as *mut c_void;
         let _restore_guard = PlacementRestoreGuard::enter(hwnd_bits);
         // SAFETY: Positioning the identified root window in physical screen coordinates.
@@ -554,7 +576,7 @@ mod platform {
     /// OS-chosen placement is reachable before the window becomes visible.
     ///
     /// Returns `true` when the restored window should be maximized once visible.
-    pub(crate) fn restore_initial_window_placement(
+    pub fn restore_initial_window_placement(
         hwnd_bits: isize,
         saved: Option<&WindowPlacement>,
     ) -> Result<bool> {
@@ -583,7 +605,7 @@ mod platform {
     /// Preserves windows that are already reachable (including Aero-snapped windows with DWM
     /// resize borders). Recovers windows that are completely offscreen, mostly offscreen,
     /// oversized for their monitor, or whose title bar cannot be reached.
-    pub(crate) fn ensure_window_on_screen(hwnd_bits: isize) -> Result<bool> {
+    pub fn ensure_window_on_screen(hwnd_bits: isize) -> Result<bool> {
         let hwnd = hwnd_bits as *mut c_void;
         // SAFETY: The caller supplies the app's own live root HWND on the GUI thread.
         if unsafe { IsIconic(hwnd) } != 0 {
@@ -622,13 +644,19 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub(crate) use platform::capture_window_placement;
+pub use platform::apply_window_rect;
+#[cfg(windows)]
+pub use platform::capture_window_placement;
+#[cfg(windows)]
+pub use platform::ensure_window_on_screen;
+#[cfg(windows)]
+pub use platform::enumerate_monitor_work_areas;
 #[cfg(windows)]
 pub(crate) use platform::finish_dpi_change;
 #[cfg(windows)]
 pub(crate) use platform::install_root_subclass;
 #[cfg(windows)]
-pub(crate) use platform::restore_initial_window_placement;
+pub use platform::restore_initial_window_placement;
 #[cfg(windows)]
 pub(crate) use platform::set_suppress_dpi_suggested_rect;
 #[cfg(windows)]
@@ -645,9 +673,7 @@ mod tests {
         assert_eq!(scaled_min_inner_pixels(min, 120, 1.0), (400, 300));
         assert_eq!(scaled_min_inner_pixels(min, 144, 1.0), (480, 360));
         assert_eq!(scaled_min_inner_pixels(min, 192, 1.0), (640, 480));
-        // Zero DPI falls back safely to 96 DPI instead of collapsing to 0.
         assert_eq!(scaled_min_inner_pixels(min, 0, 1.0), (320, 240));
-        // Respects egui zoom factor as well.
         assert_eq!(scaled_min_inner_pixels(min, 96, 1.25), (400, 300));
     }
 
@@ -658,5 +684,24 @@ mod tests {
         assert!(!is_valid_suggested_rect(100, 100, 100, 500));
         assert!(!is_valid_suggested_rect(500, 100, 100, 500));
         assert!(!is_valid_suggested_rect(0, 500, 960, 500));
+    }
+
+    #[test]
+    fn clear_eframe_persisted_window_geometry_strips_stale_position_and_state() {
+        let polluted = ViewportBuilder::default()
+            .with_title("Cloud Terrastodon")
+            .with_min_inner_size(MIN_WINDOW_INNER_SIZE)
+            .with_position([7986.0, 1676.0])
+            .with_inner_size([878.0, 1048.0])
+            .with_maximized(true)
+            .with_fullscreen(true);
+
+        let cleaned = clear_eframe_persisted_window_geometry(polluted, DEFAULT_WINDOW_INNER_SIZE);
+        assert_eq!(cleaned.position, None);
+        assert_eq!(cleaned.inner_size, Some(DEFAULT_WINDOW_INNER_SIZE.into()));
+        assert_eq!(cleaned.maximized, None);
+        assert_eq!(cleaned.fullscreen, None);
+        assert_eq!(cleaned.title.as_deref(), Some("Cloud Terrastodon"));
+        assert_eq!(cleaned.min_inner_size, Some(MIN_WINDOW_INNER_SIZE.into()));
     }
 }

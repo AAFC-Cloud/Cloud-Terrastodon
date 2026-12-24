@@ -28,15 +28,14 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use crate::portal_work_item_leave::PortalWorkItemLeave;
-use crate::run_app::MIN_WINDOW_INNER_SIZE;
-use crate::screen_rect::ScreenRect;
 use crate::sidebar_state::SidebarState;
-use crate::win32_window;
-use crate::window_dpi_guard::WindowDpiGuard;
+use crate::win32_window::MIN_WINDOW_INNER_SIZE;
 use crate::window_placement::WindowPlacement;
+use crate::window_placement_tracker::WindowPlacementTracker;
 #[cfg(windows)]
 use crate::windows_focus_sync::WindowsFocusSync;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
+use cloud_terrastodon_pathing::AppDir;
 type DemoInventory = (
     Option<CloudTerrastodonAccountId>,
     CloudTerrastodonAccountCatalogue,
@@ -63,9 +62,6 @@ use eframe::egui::Context;
 use eframe::egui::Id;
 use eframe::egui::RawInput;
 use eframe::egui::Ui;
-use eframe::egui::ViewportCommand;
-use eframe::egui::ViewportId;
-use eframe::egui::vec2;
 use eyre::WrapErr;
 use eyre::ensure;
 use std::collections::HashMap;
@@ -84,9 +80,6 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::error;
 use tracing::info;
-
-/// Delay before persisting root window move/resize geometry to disk.
-const WINDOW_PLACEMENT_SAVE_DEBOUNCE: Duration = Duration::from_millis(750);
 
 pub struct MyApp {
     /// In standalone mode, this executor supplies the provider and scope while
@@ -153,15 +146,7 @@ pub struct MyApp {
     pub app_info: String,
     #[cfg(windows)]
     pub(crate) windows_focus_sync: WindowsFocusSync,
-    pub(crate) window_dpi_guard: WindowDpiGuard,
-    pub(crate) window_placement_path: PathBuf,
-    pub(crate) saved_window_placement: Option<WindowPlacement>,
-    pub(crate) pending_window_placement: Option<WindowPlacement>,
-    pub(crate) placement_dirty_since: Option<Instant>,
-    pub(crate) last_normal_rect: Option<ScreenRect>,
-    pub(crate) pending_initial_maximize: bool,
-    pub(crate) last_pixels_per_point: Option<f32>,
-    pub(crate) last_zoom_factor: f32,
+    pub(crate) window_placement: WindowPlacementTracker,
 }
 
 impl MyApp {
@@ -275,15 +260,10 @@ impl MyApp {
             app_info,
             #[cfg(windows)]
             windows_focus_sync: WindowsFocusSync::default(),
-            window_dpi_guard: WindowDpiGuard::default(),
-            window_placement_path: WindowPlacement::default_path(),
-            saved_window_placement: None,
-            pending_window_placement: None,
-            placement_dirty_since: None,
-            last_normal_rect: None,
-            pending_initial_maximize: false,
-            last_pixels_per_point: None,
-            last_zoom_factor: 1.0,
+            window_placement: WindowPlacementTracker::new(
+                AppDir::Config.join(WindowPlacement::DEFAULT_FILE_NAME),
+                MIN_WINDOW_INNER_SIZE,
+            ),
         };
         if let Some(account) = demo_account {
             let catalogue = app.account_store.load_for_account(account)?;
@@ -414,94 +394,7 @@ impl MyApp {
     }
 
     pub(crate) fn initialize_window_placement(&mut self, cc: &CreationContext<'_>) {
-        let zoom_factor = cc.egui_ctx.zoom_factor();
-        self.last_zoom_factor = zoom_factor;
-        self.window_dpi_guard =
-            win32_window::install_dpi_guard(cc, MIN_WINDOW_INNER_SIZE, zoom_factor);
-        let saved_window_placement = match WindowPlacement::load(&self.window_placement_path) {
-            Ok(saved) => saved,
-            Err(error) => {
-                tracing::warn!(%error, "Failed to load saved window placement");
-                None
-            }
-        };
-        let mut pending_initial_maximize = false;
-        #[cfg(windows)]
-        if let Some(hwnd) = self.window_dpi_guard.hwnd_bits() {
-            match win32_window::restore_initial_window_placement(
-                hwnd,
-                saved_window_placement.as_ref(),
-            ) {
-                Ok(should_maximize) => pending_initial_maximize = should_maximize,
-                Err(error) => {
-                    tracing::warn!(%error, "Could not restore initial window placement");
-                }
-            }
-        }
-        self.saved_window_placement = saved_window_placement;
-        self.pending_window_placement = saved_window_placement;
-        self.placement_dirty_since = None;
-        self.last_normal_rect = saved_window_placement.map(WindowPlacement::normal_rect);
-        self.pending_initial_maximize = pending_initial_maximize;
-    }
-
-    fn sync_window_placement(&mut self, now: Instant) {
-        #[cfg(windows)]
-        if let Some(hwnd) = self.window_dpi_guard.hwnd_bits()
-            && let Some(current) =
-                win32_window::capture_window_placement(hwnd, self.last_normal_rect)
-        {
-            if !current.maximized() {
-                self.last_normal_rect = Some(current.normal_rect());
-            }
-            if self.pending_window_placement != Some(current) {
-                self.pending_window_placement = Some(current);
-                if self.saved_window_placement == Some(current) {
-                    self.placement_dirty_since = None;
-                } else {
-                    self.placement_dirty_since = Some(now);
-                }
-            }
-        }
-
-        if let (Some(placement), Some(dirty_since)) =
-            (self.pending_window_placement, self.placement_dirty_since)
-            && self.saved_window_placement != Some(placement)
-            && now.saturating_duration_since(dirty_since) >= WINDOW_PLACEMENT_SAVE_DEBOUNCE
-        {
-            match placement.save(&self.window_placement_path) {
-                Ok(()) => {
-                    self.saved_window_placement = Some(placement);
-                    self.placement_dirty_since = None;
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "Failed to save window placement");
-                    self.placement_dirty_since = Some(now);
-                }
-            }
-        }
-    }
-
-    fn sync_window_min_size_for_dpi(&mut self, ctx: &Context) {
-        let zoom_factor = ctx.zoom_factor();
-        if (zoom_factor - self.last_zoom_factor).abs() > 0.001 {
-            self.last_zoom_factor = zoom_factor;
-            self.window_dpi_guard.update_zoom_factor(zoom_factor);
-        }
-        let ppp = ctx.pixels_per_point();
-        if self
-            .last_pixels_per_point
-            .is_none_or(|prev| (prev - ppp).abs() > 0.001)
-        {
-            self.last_pixels_per_point = Some(ppp);
-            ctx.send_viewport_cmd_to(
-                ViewportId::ROOT,
-                ViewportCommand::MinInnerSize(vec2(
-                    MIN_WINDOW_INNER_SIZE[0],
-                    MIN_WINDOW_INNER_SIZE[1],
-                )),
-            );
-        }
+        self.window_placement.initialize(cc);
     }
 
     pub(crate) fn restore_portal_history(&mut self, storage: Option<&dyn Storage>) {
@@ -848,10 +741,7 @@ impl App for MyApp {
     }
 
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.sync_window_placement(Instant::now());
-        if self.placement_dirty_since.is_some() {
-            ctx.request_repaint_after(WINDOW_PLACEMENT_SAVE_DEBOUNCE);
-        }
+        self.window_placement.sync_placement(ctx, Instant::now());
         cloud_terrastodon_shell::with_display_catalogue(self.mods.snapshot.clone(), || {
             self.poll_window_control(ctx)
         });
@@ -859,12 +749,7 @@ impl App for MyApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        if std::mem::take(&mut self.pending_initial_maximize) {
-            ui.ctx()
-                .send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Maximized(true));
-        }
-        self.sync_window_min_size_for_dpi(ui.ctx());
-        self.sync_window_placement(Instant::now());
+        self.window_placement.sync_frame(ui.ctx(), Instant::now());
         #[cfg(windows)]
         track_file_drop_position(ui.ctx(), _frame);
         self.mods.inventory(ui);
@@ -942,12 +827,7 @@ impl App for MyApp {
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         info!("Gracefully exiting");
-        if let Some(placement) = self.pending_window_placement
-            && self.saved_window_placement != Some(placement)
-            && let Err(error) = placement.save(&self.window_placement_path)
-        {
-            tracing::warn!(%error, "Failed to save window placement on exit");
-        }
+        self.window_placement.flush_on_exit();
         if let Err(error) = self
             .shutdown_settings
             .send((self.egui_config.clone(), self.work_dirs_config.clone()))

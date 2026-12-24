@@ -42,13 +42,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 /// [`WM_SYSKEYDOWN`]: https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-syskeydown
 /// [`WM_SYSCHAR`]: https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-syschar
 #[derive(Debug, Default)]
-pub(crate) struct WindowsFocusSync {
+pub struct WindowsFocusSync {
     hwnd: Option<NonZeroIsize>,
     requested_initial_repaint: bool,
 }
 
 impl WindowsFocusSync {
-    pub(crate) fn from_creation_context(context: &CreationContext<'_>) -> Self {
+    #[must_use]
+    pub fn from_creation_context(context: &CreationContext<'_>) -> Self {
         let hwnd = context
             .window_handle()
             .ok()
@@ -62,7 +63,7 @@ impl WindowsFocusSync {
         }
     }
 
-    pub(crate) fn sync(&mut self, ctx: &Context, input: &mut RawInput) {
+    pub fn sync(&mut self, ctx: &Context, input: &mut RawInput) {
         let Some(hwnd) = self.hwnd else {
             return;
         };
@@ -272,15 +273,10 @@ mod tests {
     fn background_disabled_minimized_or_child_focused_window_never_steals_focus() {
         let ctx = Context::default();
         let cases = [
-            // Hidden startup frame
             (false, true, false, true, true, true, false),
-            // Disabled by modal dialog
             (true, false, false, true, true, true, false),
-            // Minimized
             (true, true, true, true, true, true, false),
-            // Background window (another app is foreground)
             (true, true, false, false, false, true, false),
-            // Another owned/child HWND on the thread holds keyboard focus
             (true, true, false, true, true, false, false),
         ];
 

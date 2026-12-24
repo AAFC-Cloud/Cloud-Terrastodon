@@ -18,19 +18,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_SETICON;
 use windows_sys::w;
 
-/// Use the hosting executable's `app_icon` resource for its native GUI window.
+/// Use the hosting executable's `APP_ICON` resource for its native GUI window.
 ///
-/// `resources/app.rc` already embeds the image for the Cloud Terrastodon binary;
-/// the Windows resource compiler names it `APP_ICON`. Apply it after eframe
-/// creates the window, replacing the framework icon without embedding or decoding
-/// another copy. Other executable hosts must provide the same named resource.
+/// The Windows resource compiler embeds the image under `APP_ICON`. Apply it
+/// after eframe creates the window, replacing the framework icon without
+/// embedding or decoding another copy.
 ///
 /// The shared resource handle remains valid for the executable's lifetime and
 /// must not be destroyed by this code. See [LoadImageW] and [window icons].
 ///
 /// [LoadImageW]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadimagew
 /// [window icons]: https://learn.microsoft.com/en-us/windows/win32/menurc/about-icons
-pub(crate) fn apply(context: &CreationContext<'_>) -> Result<()> {
+pub fn apply(context: &CreationContext<'_>) -> Result<()> {
     let window = context
         .window_handle()
         .wrap_err("Obtaining the GUI window handle for its bundled icon")?;

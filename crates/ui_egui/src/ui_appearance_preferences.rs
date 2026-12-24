@@ -10,6 +10,7 @@ use crate::ui_chat_palette_override::UiChatPaletteOverride;
 use crate::ui_element_visibility::UiElementVisibility;
 use crate::ui_strings::UiStrings;
 use crate::ui_theme_mode::UiThemeMode;
+use cloud_terrastodon_ui_shell::shell_appearance_preferences::ShellAppearancePreferences;
 use eframe::egui::Context;
 use eframe::egui::Id;
 use eframe::egui::Ui;
@@ -19,6 +20,11 @@ use std::collections::BTreeMap;
 
 /// Persisted declarative UI appearance preferences cascading across
 /// `Global -> Window -> Split/Tab`.
+///
+/// Theme, locale, and surface visibility are stored through
+/// [`ShellAppearancePreferences`] (`ui-appearance-preferences-v1`), while
+/// Cloud Terrastodon's Agent Chat bubble palette persists under
+/// `ui-chat-palette-override-v1` (migrating any legacy embedded palette).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Facet)]
 pub struct UiAppearancePreferences {
     #[facet(default)]
@@ -43,38 +49,69 @@ pub struct UiAppearancePreferences {
 }
 
 impl UiAppearancePreferences {
-    pub(crate) fn id() -> Id {
-        Id::new("ui-appearance-preferences-v1")
+    fn chat_palette_id() -> Id {
+        Id::new("ui-chat-palette-override-v1")
     }
 
     pub(crate) fn load(ctx: &Context) -> Self {
-        ctx.data_mut(|data| {
-            let id = Self::id();
-            if let Some(current) = data.get_temp::<Self>(id) {
+        let shell = ShellAppearancePreferences::load(ctx);
+        let chat_palette = ctx.data_mut(|data| {
+            let palette_id = Self::chat_palette_id();
+            if let Some(current) = data.get_temp::<UiChatPaletteOverride>(palette_id) {
                 return current;
             }
-            let prefs = data
-                .get_persisted::<String>(id)
-                .and_then(|text| match facet_json::from_str::<Self>(&text) {
-                    Ok(prefs) => Some(prefs),
-                    Err(error) => {
-                        tracing::warn!(%error, "Cannot restore UI appearance preferences");
-                        None
-                    }
+            let palette = data
+                .get_persisted::<String>(palette_id)
+                .and_then(
+                    |text| match facet_json::from_str::<UiChatPaletteOverride>(&text) {
+                        Ok(palette) => Some(palette),
+                        Err(error) => {
+                            tracing::warn!(%error, "Cannot restore chat palette overrides");
+                            None
+                        }
+                    },
+                )
+                .or_else(|| {
+                    // Preserve any chat palette written inside legacy `ui-appearance-preferences-v1`.
+                    data.get_persisted::<String>(ShellAppearancePreferences::id())
+                        .and_then(|text| facet_json::from_str::<Self>(&text).ok())
+                        .map(|legacy| legacy.chat_palette)
                 })
                 .unwrap_or_default();
-            data.insert_temp(id, prefs.clone());
-            prefs
-        })
+            data.insert_temp(palette_id, palette);
+            palette
+        });
+        Self {
+            theme: shell.theme,
+            window_themes: shell.window_themes,
+            locale: shell.locale,
+            window_locales: shell.window_locales,
+            tab_locales: shell.tab_locales,
+            chat_palette,
+            surface_visibility: shell.surface_visibility,
+            window_surface_visibility: shell.window_surface_visibility,
+            tab_surface_visibility: shell.tab_surface_visibility,
+        }
     }
 
     pub(crate) fn save(ctx: &Context, prefs: &Self) {
+        let shell = ShellAppearancePreferences {
+            theme: prefs.theme,
+            window_themes: prefs.window_themes.clone(),
+            locale: prefs.locale,
+            window_locales: prefs.window_locales.clone(),
+            tab_locales: prefs.tab_locales.clone(),
+            surface_visibility: prefs.surface_visibility.clone(),
+            window_surface_visibility: prefs.window_surface_visibility.clone(),
+            tab_surface_visibility: prefs.tab_surface_visibility.clone(),
+        };
+        ShellAppearancePreferences::save(ctx, &shell);
         ctx.data_mut(|data| {
-            let id = Self::id();
-            data.insert_temp(id, prefs.clone());
-            match facet_json::to_string(prefs) {
-                Ok(text) => data.insert_persisted(id, text),
-                Err(error) => tracing::warn!(%error, "Cannot save UI appearance preferences"),
+            let palette_id = Self::chat_palette_id();
+            data.insert_temp(palette_id, prefs.chat_palette);
+            match facet_json::to_string(&prefs.chat_palette) {
+                Ok(text) => data.insert_persisted(palette_id, text),
+                Err(error) => tracing::warn!(%error, "Cannot save chat palette overrides"),
             }
         });
         ctx.request_repaint();
@@ -153,7 +190,7 @@ impl UiAppearancePreferences {
             .copied()
             .unwrap_or_else(|| {
                 legacy_navigation
-                    .and_then(|nav| nav.legacy_visibility_for(action))
+                    .and_then(|nav| nav.legacy_visibility_by_key(key))
                     .unwrap_or_else(|| action.default_visibility())
             });
         let window_layer = self
@@ -316,7 +353,7 @@ impl UiAppearancePreferences {
         let original = nav;
         for action in UiActionId::ALL {
             if let Some(&visibility) = self.surface_visibility.get(action.key()) {
-                nav.set_legacy_visibility(action, visibility.is_always_inline());
+                nav.set_legacy_visibility_by_key(action.key(), visibility.is_always_inline());
             }
         }
         if nav != original {

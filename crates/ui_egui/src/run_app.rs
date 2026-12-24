@@ -1,6 +1,9 @@
 use crate::app::MyApp;
 use crate::gui_work_cache::GuiWorkCache;
 use crate::portal_typography;
+use crate::win32_window::DEFAULT_WINDOW_INNER_SIZE;
+use crate::win32_window::MIN_WINDOW_INNER_SIZE;
+use crate::win32_window::clear_eframe_persisted_window_geometry;
 #[cfg(windows)]
 use crate::windows_focus_sync::WindowsFocusSync;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
@@ -75,26 +78,6 @@ pub(crate) fn run_app_with_work_cache_boxed<'a>(
     ))
 }
 
-/// Default opening inner window size in logical points.
-pub(crate) const DEFAULT_WINDOW_INNER_SIZE: [f32; 2] = [1280.0, 800.0];
-/// Minimum inner window size in logical points across all monitor DPIs.
-pub(crate) const MIN_WINDOW_INNER_SIZE: [f32; 2] = [320.0, 240.0];
-
-/// Strip legacy window geometry loaded from `eframe`'s persisted `.ron` file.
-///
-/// `eframe 0.36.2` still loads any persisted `"window"` entry even when `persist_window`
-/// is `false`, and `egui-winit` passes that position as `LogicalPosition` which `winit 0.30.13`
-/// scales by the primary monitor's DPI (pushing secondary-monitor windows offscreen in mixed-DPI
-/// setups). Clearing those fields lets Win32 create the hidden window cleanly before
-/// [`crate::window_placement::WindowPlacement`] restores exact physical-pixel coordinates.
-fn clear_eframe_persisted_window_geometry(mut builder: ViewportBuilder) -> ViewportBuilder {
-    builder.position = None;
-    builder.inner_size = Some(DEFAULT_WINDOW_INNER_SIZE.into());
-    builder.maximized = None;
-    builder.fullscreen = None;
-    builder
-}
-
 pub(crate) async fn run_app_with_work_cache(
     app_info: String,
     azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
@@ -116,7 +99,9 @@ pub(crate) async fn run_app_with_work_cache(
             viewport,
             persist_window: false,
             persistence_path: Some(AppDir::Config.join("egui_window_state.ron")),
-            window_builder: Some(Box::new(clear_eframe_persisted_window_geometry)),
+            window_builder: Some(Box::new(|builder| {
+                clear_eframe_persisted_window_geometry(builder, DEFAULT_WINDOW_INNER_SIZE)
+            })),
             run_and_return: true,
             ..Default::default()
         };
@@ -290,7 +275,7 @@ mod tests {
             .with_maximized(true)
             .with_fullscreen(true);
 
-        let cleaned = clear_eframe_persisted_window_geometry(polluted);
+        let cleaned = clear_eframe_persisted_window_geometry(polluted, DEFAULT_WINDOW_INNER_SIZE);
         assert_eq!(cleaned.position, None);
         assert_eq!(cleaned.inner_size, Some(DEFAULT_WINDOW_INNER_SIZE.into()));
         assert_eq!(cleaned.maximized, None);

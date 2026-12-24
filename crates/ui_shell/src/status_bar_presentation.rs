@@ -7,7 +7,7 @@ use facet::Facet;
 /// How background work and log notices are presented in the desktop window.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Facet)]
 #[repr(u8)]
-pub(crate) enum StatusBarPresentation {
+pub enum StatusBarPresentation {
     /// Reserve a bottom status bar so activity does not cover page content.
     #[default]
     Docked,
@@ -18,7 +18,8 @@ pub(crate) enum StatusBarPresentation {
 }
 
 impl StatusBarPresentation {
-    pub(crate) const fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Docked => "Docked status bar",
             Self::Floating => "Floating toasts",
@@ -26,7 +27,7 @@ impl StatusBarPresentation {
         }
     }
 
-    pub(crate) fn picker(&mut self, ui: &mut Ui, label: &str) {
+    pub fn picker(&mut self, ui: &mut Ui, label: &str) {
         ui.label(label);
         let button = Button::new(self.label())
             .right_text(SubMenuButton::RIGHT_ARROW)

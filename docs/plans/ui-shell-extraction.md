@@ -1,8 +1,8 @@
 # Reusable Desktop Shell Extraction Plan (`cloud_terrastodon_ui_shell`)
 
-**Status:** Active (Planning complete; Phase 1 ready to start)
+**Status:** Active (Phase 1 complete; Phase 2 starting)
 **Primary root:** `feature/ctmp` in Cloud Terrastodon (`crates/ui_shell`, re-exported via `cloud_terrastodon`)
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-24
 
 ## Status markers
 - `[ ]` Not started
@@ -23,6 +23,7 @@ Extract Cloud Terrastodon's reusable desktop browser-style egui shell chrome fro
 | **Cloud Terrastodon** (`crates/ui_egui`) | Consumer #1 (reference host) | Existing Azure, Azure DevOps, Entra, Helix, Notebooks, Agent Chat, Mods, Rules & Profiles, History, Theme, About — zero behavior regression. |
 | **Teamy Git** (`<teamy-git-root>/crates/teamy-git-desktop`) | Consumer #2 (first external proof) | `Home`, `Create Review` (Commits / Folders / JARs / GitHub), `Reviews`, `Workspace` (Workspace folders + Repositories), and open `Review` tabs with CLI-addressable Omnibar routes. |
 | **Teamy ZeroGrep** (`<teamy-zerogrep-root>`) | Consumer #3 (daemon observability UI) | System tray + native shell window for `teamy-zerogrep daemon serve`: live active queries (streaming progress, elapsed/stall timers, token counts), saved sessions, workspace roots, and cache/budget status. |
+| **Teamy Transcriber** (`<teamy-transcriber-root>`) | Consumer #4 (planned follow-up) | Studio desktop UI adopting the shared shell once Phases 1–3 stabilize (and deduplicating physical-pixel Win32 window placement). |
 
 ### Shell terminology (the 7 exported chrome regions + host View slot)
 
@@ -153,7 +154,12 @@ Minimal, focused host hooks for rendering the 7 shell regions + View slot:
 
 ### Phase 1 — Create `crates/ui_shell` and extract the zero-domain foundation
 
-#### [ ] 1.1 Scaffold `crates/ui_shell` and root facade feature `ui-shell`
+#### [x] 1.1 Scaffold `crates/ui_shell` and root facade feature `ui-shell`
+**Completion notes:**
+- Created `crates/ui_shell/Cargo.toml` (`cloud_terrastodon_ui_shell`), registered in root `Cargo.toml` `[workspace.dependencies]` and optional feature `ui-shell` (included in `ui-egui` and `full`), and re-exported as `cloud_terrastodon::ui_shell` in `src/lib.rs`.
+- Verified `cargo tree --offline -p cloud_terrastodon_ui_shell --depth 2`: direct dependencies are strictly `eframe 0.36.2`, `egui_extras 0.36.2`, `eyre`, `jiff`, `teamy-facet`, `teamy-facet-json`, `tracing`, `windows-sys`, `raw-window-handle`, and dev-dep `tempfile` — zero CT domain crates.
+- Verified `cargo check --offline --locked --no-default-features --features ui-shell` succeeded cleanly.
+
 **Work:**
 - Add `crates/ui_shell/Cargo.toml` (`cloud_terrastodon_ui_shell`, workspace version/edition/lints) with strictly allowed GUI/Facet/Win32 dependencies and zero CT domain dependencies.
 - Register `cloud_terrastodon_ui_shell` in root `Cargo.toml` `[workspace.dependencies]` and optional `[features]` (`ui-shell`, included in `ui-egui` and `full`), re-exporting `pub use cloud_terrastodon_ui_shell as ui_shell;` in `src/lib.rs`.
@@ -165,7 +171,12 @@ cargo check --offline --locked -p cloud_terrastodon_ui_shell
 ```
 **Completion criteria:** `cloud_terrastodon_ui_shell` builds cleanly offline and `cargo tree` proves zero dependencies on `cloud_terrastodon_shell`, `cloud_terrastodon_azure*`, `cloud_terrastodon_auth*`, `cloud_terrastodon_ollama*`, `cloud_terrastodon_mods`, `cloud_terrastodon_ctmp*`, or `cloud_terrastodon_execution`.
 
-#### [ ] 1.2 Extract Win32 physical-pixel window placement, DPI guard, and focus sync
+#### [x] 1.2 Extract Win32 physical-pixel window placement, DPI guard, and focus sync
+**Completion notes:**
+- Moved `screen_rect`, `monitor_work_area`, `window_placement*` (parameterized via `WindowPlacement::path_in(&Path)` to avoid `cloud_terrastodon_pathing`), `placement_restore_guard`, `window_dpi_guard`, `dpi_change_guard`, `window_subclass_state`, `win32_window` (including `clear_eframe_persisted_window_geometry`), `windows_focus_sync`, and `bundled_window_icon` into `crates/ui_shell/src/`.
+- Added reusable `WindowPlacementTracker` (`crates/ui_shell/src/window_placement_tracker.rs`) encapsulating DPI subclass installation, initial physical-pixel restoration, deferred maximize, DPI min-size sync, debounced save, and exit flush; replaced the 9 raw fields and 3 helper methods in `crates/ui_egui/src/app.rs` and deleted duplicate files from `crates/ui_egui/src/`.
+- Verified `cargo test --offline --locked -p cloud_terrastodon_ui_shell` (36/36 passed), `cargo clippy --offline --locked -p cloud_terrastodon_ui_shell --tests -- -D warnings` (0 warnings), and `cargo clippy --offline --locked -p cloud_terrastodon_ui_egui --lib -- -D warnings` (0 warnings).
+
 **Work:**
 - Move `screen_rect`, `monitor_work_area`, `window_placement*`, `placement_restore_guard`, `window_dpi_guard`, `dpi_change_guard`, `win32_window`, `windows_focus_sync`, `bundled_window_icon`, and `clear_eframe_persisted_window_geometry` into `crates/ui_shell` with clean public APIs.
 - Re-wire `crates/ui_egui` (`app.rs`, `run_app.rs`, `lib.rs`) to consume them from `cloud_terrastodon_ui_shell` and delete duplicate copies from `crates/ui_egui`.
@@ -177,7 +188,12 @@ cargo clippy --offline --locked -p cloud_terrastodon_ui_shell -p cloud_terrastod
 ```
 **Completion criteria:** All Win32 placement/DPI/focus unit tests pass inside `cloud_terrastodon_ui_shell`, and `cloud_terrastodon_ui_egui` compiles and passes its window/placement tests with zero duplication.
 
-#### [ ] 1.3 Extract typography, theme tokens, `Inheritance<T>`, and core chrome preferences
+#### [x] 1.3 Extract typography, theme tokens, `Inheritance<T>`, and core chrome preferences
+**Completion notes:**
+- Moved `inheritance`, `locale`, `ui_theme_mode`, `ui_rgb_color`, `ui_theme_colors`, `ui_element_visibility`, `ui_appearance_scope`, `portal_window_id`, `portal_tab_id`, `portal_pane_id`, `portal_tab_group_id`, `portal_pane`, `portal_typography` (plus bundled `assets/fonts/allo/` moved cleanly without binary duplication), `response_tooltip`, `sidebar_state`, `sidebar_presentation`, `sidebar_expansion_toggle`, `status_bar_presentation`, `portal_navigation_preferences`, `portal_search`, and `portal_filter_chip` into `crates/ui_shell/src/`.
+- Added `ShellStrings` (`En`/`Fr`, composed with CT's `UiStrings` via `AsRef<ShellStrings>`), `ShellActionItem`, and `ShellAppearancePreferences` (persisted at `ui-appearance-preferences-v1`, with CT's `UiChatPaletteOverride` migrating seamlessly to `ui-chat-palette-override-v1` so shell edits never drop CT's chat palette and existing user state is preserved).
+- Verified `cargo test --offline --locked -p cloud_terrastodon_ui_shell` (36/36 passed), `cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- ui_appearance portal_theme_ui clear_eframe portal_browser_toolbar portal_toasts portal_tabs` (27/27 passed), and Clippy clean across both crates.
+
 **Work:**
 - Move `inheritance`, `locale`, `ui_theme_mode`, `ui_rgb_color`, `ui_theme_colors`, `ui_element_visibility`, `ui_appearance_scope`, `portal_typography` (including bundled variable font asset), `response_tooltip`, `sidebar_state`, `sidebar_presentation`, `sidebar_expansion_toggle`, `status_bar_presentation`, `portal_search`, and `portal_filter_chip` into `crates/ui_shell`.
 - Decouple `UiAppearancePreferences` and `PortalNavigationPreferences` so shell chrome persistence keys (`portal-navigation-preferences-v1`, `ui-appearance-preferences-v1`) remain byte-compatible for Cloud Terrastodon while `UiChatPaletteOverride` and CT-specific `UiActionId`/`UiStrings` extend them cleanly from `crates/ui_egui`.
@@ -194,7 +210,7 @@ cargo clippy --offline --locked -p cloud_terrastodon_ui_shell -p cloud_terrastod
 
 ### Phase 2 — Genericize the Shell Chrome (`PortalRoute` + `PortalShellHost`)
 
-#### [ ] 2.1 Extract generic `PortalTabs<R, Meta>`, splits, groups, history, and cross-window tear-off
+#### [~] 2.1 Extract generic `PortalTabs<R, Meta>`, splits, groups, history, and cross-window tear-off
 **Work:**
 - Define `PortalRoute` and move `portal_tab_id`, `portal_pane_id`, `portal_tab_group_id`, `portal_window_id`, `portal_split*`, `portal_pane*`, `portal_tab_group*`, `portal_window*`, `portal_tab`, `portal_tabs`, `portal_tab_open`, `portal_tab_action`, `portal_tab_drag`, `portal_history*`, and `cross_window_*` into `crates/ui_shell` parameterized by `<R: PortalRoute, Meta>`.
 - Move `has_local_path` and `has_storage_account` and Azure-specific `PortalTabOpen` seeding helpers into `crates/ui_egui`.

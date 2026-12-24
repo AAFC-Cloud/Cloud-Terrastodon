@@ -7,7 +7,7 @@ use eframe::egui::WidgetText;
 
 /// Anchor help above the control to keep it clear of the system cursor.
 /// egui still handles hover timing, popup suppression and stacked tooltips.
-pub(crate) trait ResponseTooltip {
+pub trait ResponseTooltip {
     fn tooltip_above(self, text: impl Into<WidgetText>) -> Self;
     fn disabled_tooltip_above(self, text: impl Into<WidgetText>) -> Self;
     fn tooltip_ui_above(self, contents: impl FnOnce(&mut Ui)) -> Self;

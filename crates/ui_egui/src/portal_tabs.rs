@@ -1836,7 +1836,7 @@ mod tests {
 
     #[test]
     fn split_defaults_apply_to_links_and_dragged_tabs_without_overwriting_existing_panes() {
-        use crate::sidebar_presentation::SidebarPresentation;
+        use cloud_terrastodon_ui_shell::sidebar_presentation::SidebarPresentation;
         let mut tabs = PortalTabs::default();
         let left = tabs.active_pane();
         let notebook = tabs.open_in_split(

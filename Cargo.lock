@@ -896,6 +896,7 @@ dependencies = [
  "cloud_terrastodon_source_types",
  "cloud_terrastodon_ui_egui",
  "cloud_terrastodon_ui_ratatui",
+ "cloud_terrastodon_ui_shell",
  "cloud_terrastodon_user_input",
  "cloud_terrastodon_zombies",
  "color-eyre",
@@ -2001,6 +2002,7 @@ dependencies = [
  "cloud_terrastodon_registry",
  "cloud_terrastodon_shell",
  "cloud_terrastodon_tracing",
+ "cloud_terrastodon_ui_shell",
  "cloud_terrastodon_user_input",
  "cloud_terrastodon_zombies",
  "crossterm",
@@ -2061,6 +2063,22 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "cloud_terrastodon_ui_shell"
+version = "0.38.0"
+dependencies = [
+ "eframe",
+ "egui_extras",
+ "eyre",
+ "jiff",
+ "raw-window-handle",
+ "teamy-facet",
+ "teamy-facet-json",
+ "tempfile",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

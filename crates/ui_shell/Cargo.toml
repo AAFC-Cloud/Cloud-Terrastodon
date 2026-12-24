@@ -1,0 +1,37 @@
+[package]
+name = "cloud_terrastodon_ui_shell"
+description = "Reusable desktop browser-style egui shell chrome, theme, typography, and Win32 windowing for Cloud Terrastodon and companion apps"
+version = "0.38.0" # CT_VERSION
+readme.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+eframe.workspace = true
+egui_extras = { workspace = true, features = ["svg"] }
+eyre.workspace = true
+facet.workspace = true
+facet-json.workspace = true
+jiff.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

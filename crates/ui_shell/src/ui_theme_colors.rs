@@ -4,11 +4,12 @@ use eframe::egui::Visuals;
 /// Theme-aware chrome palette replacing hardcoded light-only fills so Light and
 /// Dark modes remain cohesive across toolbars, rails, panels, tabs, chips,
 /// inputs, and tables.
-pub(crate) struct UiThemeColors;
+#[derive(Clone, Copy, Debug)]
+pub struct UiThemeColors;
 
 impl UiThemeColors {
     #[must_use]
-    pub(crate) fn central_panel_fill(visuals: &Visuals) -> Color32 {
+    pub fn central_panel_fill(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             visuals.panel_fill
         } else {
@@ -17,7 +18,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn chrome_bar_fill(visuals: &Visuals) -> Color32 {
+    pub fn chrome_bar_fill(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             Color32::from_rgb(30, 34, 40)
         } else {
@@ -26,7 +27,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn sidebar_fill(visuals: &Visuals) -> Color32 {
+    pub fn sidebar_fill(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             Color32::from_rgb(24, 27, 32)
         } else {
@@ -35,7 +36,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn nav_item_fill(visuals: &Visuals, active: bool) -> Color32 {
+    pub fn nav_item_fill(visuals: &Visuals, active: bool) -> Color32 {
         if visuals.dark_mode {
             if active {
                 Color32::from_rgb(36, 62, 88)
@@ -51,7 +52,7 @@ impl UiThemeColors {
 
     /// Background fill for resource/about/scope navigation tiles.
     #[must_use]
-    pub(crate) fn navigation_tile_fill(
+    pub fn navigation_tile_fill(
         visuals: &Visuals,
         selected: bool,
         hovered: bool,
@@ -75,11 +76,7 @@ impl UiThemeColors {
 
     /// Row hover and selection background for inventory and reflected tables.
     #[must_use]
-    pub(crate) fn table_row_fill(
-        visuals: &Visuals,
-        selected: bool,
-        hovered: bool,
-    ) -> Option<Color32> {
+    pub fn table_row_fill(visuals: &Visuals, selected: bool, hovered: bool) -> Option<Color32> {
         if visuals.dark_mode {
             match (selected, hovered) {
                 (false, false) => None,
@@ -98,7 +95,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn table_divider_color(visuals: &Visuals) -> Color32 {
+    pub fn table_divider_color(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             Color32::from_gray(56)
         } else {
@@ -107,7 +104,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn split_divider_fill(visuals: &Visuals, highlighted: bool) -> Color32 {
+    pub fn split_divider_fill(visuals: &Visuals, highlighted: bool) -> Color32 {
         if highlighted {
             Color32::from_rgb(0, 120, 212)
         } else if visuals.dark_mode {
@@ -118,7 +115,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn subtle_card_fill(visuals: &Visuals) -> Color32 {
+    pub fn subtle_card_fill(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             Color32::from_rgb(34, 38, 45)
         } else {
@@ -127,7 +124,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn subtle_border_color(visuals: &Visuals) -> Color32 {
+    pub fn subtle_border_color(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             Color32::from_gray(64)
         } else {
@@ -136,7 +133,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn subtle_hover_fill(visuals: &Visuals) -> Color32 {
+    pub fn subtle_hover_fill(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             Color32::from_rgb(38, 46, 56)
         } else {
@@ -145,7 +142,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn input_bg_fill(visuals: &Visuals) -> Color32 {
+    pub fn input_bg_fill(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             visuals.extreme_bg_color
         } else {
@@ -154,7 +151,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn primary_ink(visuals: &Visuals) -> Color32 {
+    pub fn primary_ink(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             visuals.text_color()
         } else {
@@ -163,7 +160,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn input_border_color(visuals: &Visuals) -> Color32 {
+    pub fn input_border_color(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             Color32::from_gray(96)
         } else {
@@ -173,7 +170,7 @@ impl UiThemeColors {
 
     /// `(inactive, hovered, active)` fills for filter chips and query pills.
     #[must_use]
-    pub(crate) fn chip_fills(visuals: &Visuals) -> (Color32, Color32, Color32) {
+    pub fn chip_fills(visuals: &Visuals) -> (Color32, Color32, Color32) {
         if visuals.dark_mode {
             (
                 Color32::from_rgb(34, 52, 70),
@@ -189,9 +186,9 @@ impl UiThemeColors {
         }
     }
 
-    /// `(key, value)` fills for Azure tag key/value pill segments.
+    /// `(key, value)` fills for tag key/value pill segments.
     #[must_use]
-    pub(crate) fn tag_segment_fills(visuals: &Visuals) -> (Color32, Color32) {
+    pub fn tag_segment_fills(visuals: &Visuals) -> (Color32, Color32) {
         if visuals.dark_mode {
             (Color32::from_rgb(34, 52, 70), Color32::from_rgb(42, 48, 56))
         } else {
@@ -203,7 +200,7 @@ impl UiThemeColors {
     }
 
     #[must_use]
-    pub(crate) fn link_text_color(visuals: &Visuals) -> Color32 {
+    pub fn link_text_color(visuals: &Visuals) -> Color32 {
         if visuals.dark_mode {
             Color32::from_rgb(100, 181, 246)
         } else {

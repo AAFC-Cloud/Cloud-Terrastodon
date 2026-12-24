@@ -10,8 +10,9 @@
 //! - `full`: Enables all features listed below.
 //! - `pathing`, `config`, `azure`, `azure-types`, `azure-resource-types`,
 //!   `azure-devops`, `azure-devops-types`, `hcl`, `hcl-types`, `user-input`,
-//!   `command`, `software`, `zombies`, `relative-location`, `ui-ratatui`, `ui-egui`,
-//!   `azure-locations`, `auth`, `auth-types`, `execution`, `rest`, `source`, `source-types`.
+//!   `command`, `software`, `zombies`, `relative-location`, `ui-ratatui`, `ui-shell`,
+//!   `ui-egui`, `azure-locations`, `auth`, `auth-types`, `execution`, `rest`, `source`,
+//!   `source-types`.
 //! - `bmc-helix`, `bmc-helix-types`, `bmc-helix-cli`: BMC Helix SDK, models, and commands.
 //! - `ollama`, `ollama-types`, `ollama-cli`: Local Ollama SDK, models, and commands.
 //! - `shell`: Typed command pipelines for Cloud Terrastodon.
@@ -83,6 +84,8 @@ pub use cloud_terrastodon_source_types as source_types;
 pub use cloud_terrastodon_ui_egui as ui_egui;
 #[cfg(feature = "ui-ratatui")]
 pub use cloud_terrastodon_ui_ratatui as ui_ratatui;
+#[cfg(feature = "ui-shell")]
+pub use cloud_terrastodon_ui_shell as ui_shell;
 #[cfg(feature = "user-input")]
 pub use cloud_terrastodon_user_input as user_input;
 #[cfg(feature = "zombies")]

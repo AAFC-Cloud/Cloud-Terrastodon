@@ -18,7 +18,7 @@ use eframe::egui::WidgetType;
 
 /// Reserve a header for the horizontal expand/collapse toggle before laying out
 /// the sidebar's contents.
-pub(crate) fn sidebar_expansion_toggle(ui: &mut Ui, expanded: bool, label: &str) -> bool {
+pub fn sidebar_expansion_toggle(ui: &mut Ui, expanded: bool, label: &str) -> bool {
     Panel::top(ui.make_persistent_id("sidebar_expansion_toggle"))
         .exact_size(32.0)
         .resizable(false)
@@ -42,11 +42,7 @@ pub(crate) fn sidebar_expansion_toggle(ui: &mut Ui, expanded: bool, label: &str)
 
 /// Reserve a footer for the upward vertical-collapse toggle before laying out
 /// the sidebar's scrollable items.
-pub(crate) fn sidebar_vertical_collapse_toggle(
-    ui: &mut Ui,
-    collapsed_vertically: &mut bool,
-    label: &str,
-) {
+pub fn sidebar_vertical_collapse_toggle(ui: &mut Ui, collapsed_vertically: &mut bool, label: &str) {
     Panel::bottom(ui.make_persistent_id("sidebar_vertical_collapse_toggle"))
         .exact_size(28.0)
         .resizable(false)
@@ -89,7 +85,7 @@ pub(crate) fn sidebar_vertical_collapse_toggle(
 
 /// Compact downward-chevron button shown in the top-left header/breadcrumb area
 /// when a rail has been collapsed vertically out of the side layout.
-pub(crate) fn sidebar_vertical_expand_button(
+pub fn sidebar_vertical_expand_button(
     ui: &mut Ui,
     collapsed_vertically: &mut bool,
     label: &str,
@@ -110,12 +106,8 @@ pub(crate) fn sidebar_vertical_expand_button(
         ui.painter().rect_filled(rect, 4.0, fill);
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            4.0,
-            visuals.fg_stroke,
-            eframe::egui::StrokeKind::Inside,
-        );
+        ui.painter()
+            .rect_stroke(rect.shrink(1.0), 4.0, visuals.fg_stroke, StrokeKind::Inside);
     }
     paint_double_chevron(
         ui.painter(),

@@ -1,14 +1,12 @@
 use crate::inheritance::Inheritance;
 use crate::portal_pane::PortalPane;
 use crate::portal_tab_id::PortalTabId;
-use crate::portal_tab_open::PortalTabOpen;
-use crate::portal_theme_ui::show_appearance_menu_links;
 use crate::portal_window_id::PortalWindowId;
+use crate::shell_action_item::ShellActionItem;
+use crate::shell_appearance_preferences::ShellAppearancePreferences;
+use crate::shell_strings::ShellStrings;
 use crate::sidebar_presentation::SidebarPresentation;
 use crate::status_bar_presentation::StatusBarPresentation;
-use crate::ui_action_id::UiActionId;
-use crate::ui_action_surface::UiActionSurface;
-use crate::ui_appearance_preferences::UiAppearancePreferences;
 use crate::ui_appearance_scope::UiAppearanceScope;
 use crate::ui_element_visibility::UiElementVisibility;
 use eframe::egui::Checkbox;
@@ -24,7 +22,7 @@ use facet::Facet;
 /// Window preferences shared by the split menus, dock targets, status bar and
 /// browser controls. A change to the split defaults never rewrites existing panes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Facet)]
-pub(crate) struct PortalNavigationPreferences {
+pub struct PortalNavigationPreferences {
     pub browser_tabs: SidebarPresentation,
     pub main_navigation: SidebarPresentation,
     pub resource_navigation: SidebarPresentation,
@@ -75,7 +73,8 @@ impl Default for PortalNavigationPreferences {
 }
 
 impl PortalNavigationPreferences {
-    pub(crate) fn new_split(&self, active: PortalTabId) -> PortalPane {
+    #[must_use]
+    pub fn new_split(&self, active: PortalTabId) -> PortalPane {
         PortalPane {
             active,
             tabs_rail: self.browser_tabs.initial_state(),
@@ -84,13 +83,15 @@ impl PortalNavigationPreferences {
         }
     }
 
-    fn id() -> Id {
+    #[must_use]
+    pub fn id() -> Id {
         Id::new("portal-navigation-preferences-v1")
     }
 
     /// egui persists strings in its own layout memory. Cache the decoded
     /// preferences alongside it so painting each pane only needs a copy.
-    pub(crate) fn load(ctx: &Context) -> Self {
+    #[must_use]
+    pub fn load(ctx: &Context) -> Self {
         ctx.data_mut(|data| {
             let id = Self::id();
             if let Some(current) = data.get_temp::<Self>(id) {
@@ -111,7 +112,7 @@ impl PortalNavigationPreferences {
         })
     }
 
-    pub(crate) fn save(ctx: &Context, prefs: Self) {
+    pub fn save(ctx: &Context, prefs: Self) {
         ctx.data_mut(|data| {
             let id = Self::id();
             data.insert_temp(id, prefs);
@@ -123,38 +124,93 @@ impl PortalNavigationPreferences {
         ctx.request_repaint();
     }
 
+    /// Default generic toolbar action toggles for shell hosts that do not
+    /// supply host-specific actions (like Studio or Open in browser).
     #[must_use]
-    pub(crate) fn legacy_visibility_for(&self, action: UiActionId) -> Option<UiElementVisibility> {
-        let flag = match action {
-            UiActionId::ToolbarBack => self.back,
-            UiActionId::ToolbarForward => self.forward,
-            UiActionId::ToolbarRefresh => self.refresh,
-            UiActionId::ToolbarHome => self.home,
-            UiActionId::ToolbarStudio => self.studio,
-            UiActionId::ToolbarAddress => self.address,
-            UiActionId::ToolbarAddressFormat => self.address_format,
-            UiActionId::ToolbarOpenInBrowser => self.open_in_browser,
-            UiActionId::ToolbarHistory => self.history,
-            UiActionId::StatusBarWork => self.status_bar_work,
-            UiActionId::StatusBarLogs => self.status_bar_logs,
+    pub fn default_toolbar_actions(strings: &'static ShellStrings) -> [ShellActionItem; 6] {
+        [
+            ShellActionItem {
+                key: "toolbar.back",
+                label: strings.back,
+                default_visibility: UiElementVisibility::Always,
+            },
+            ShellActionItem {
+                key: "toolbar.forward",
+                label: strings.forward,
+                default_visibility: UiElementVisibility::Always,
+            },
+            ShellActionItem {
+                key: "toolbar.refresh",
+                label: strings.refresh,
+                default_visibility: UiElementVisibility::Always,
+            },
+            ShellActionItem {
+                key: "toolbar.home",
+                label: strings.home,
+                default_visibility: UiElementVisibility::Hidden,
+            },
+            ShellActionItem {
+                key: "toolbar.address",
+                label: strings.address_bar,
+                default_visibility: UiElementVisibility::Always,
+            },
+            ShellActionItem {
+                key: "toolbar.history",
+                label: strings.history,
+                default_visibility: UiElementVisibility::Always,
+            },
+        ]
+    }
+
+    /// Default status-bar action toggles.
+    #[must_use]
+    pub fn default_status_bar_actions(strings: &'static ShellStrings) -> [ShellActionItem; 2] {
+        [
+            ShellActionItem {
+                key: "status-bar.work",
+                label: strings.background_work,
+                default_visibility: UiElementVisibility::Always,
+            },
+            ShellActionItem {
+                key: "status-bar.logs",
+                label: strings.log_notices,
+                default_visibility: UiElementVisibility::Always,
+            },
+        ]
+    }
+
+    #[must_use]
+    pub fn legacy_visibility_by_key(&self, key: &str) -> Option<UiElementVisibility> {
+        let flag = match key {
+            "toolbar.back" => self.back,
+            "toolbar.forward" => self.forward,
+            "toolbar.refresh" => self.refresh,
+            "toolbar.home" => self.home,
+            "toolbar.studio" => self.studio,
+            "toolbar.address" => self.address,
+            "toolbar.address-format" => self.address_format,
+            "toolbar.open-in-browser" => self.open_in_browser,
+            "toolbar.history" => self.history,
+            "status-bar.work" => self.status_bar_work,
+            "status-bar.logs" => self.status_bar_logs,
             _ => return None,
         };
         Some(UiElementVisibility::from_legacy_bool(flag))
     }
 
-    pub(crate) fn set_legacy_visibility(&mut self, action: UiActionId, visible: bool) {
-        match action {
-            UiActionId::ToolbarBack => self.back = visible,
-            UiActionId::ToolbarForward => self.forward = visible,
-            UiActionId::ToolbarRefresh => self.refresh = visible,
-            UiActionId::ToolbarHome => self.home = visible,
-            UiActionId::ToolbarStudio => self.studio = visible,
-            UiActionId::ToolbarAddress => self.address = visible,
-            UiActionId::ToolbarAddressFormat => self.address_format = visible,
-            UiActionId::ToolbarOpenInBrowser => self.open_in_browser = visible,
-            UiActionId::ToolbarHistory => self.history = visible,
-            UiActionId::StatusBarWork => self.status_bar_work = visible,
-            UiActionId::StatusBarLogs => self.status_bar_logs = visible,
+    pub fn set_legacy_visibility_by_key(&mut self, key: &str, visible: bool) {
+        match key {
+            "toolbar.back" => self.back = visible,
+            "toolbar.forward" => self.forward = visible,
+            "toolbar.refresh" => self.refresh = visible,
+            "toolbar.home" => self.home = visible,
+            "toolbar.studio" => self.studio = visible,
+            "toolbar.address" => self.address = visible,
+            "toolbar.address-format" => self.address_format = visible,
+            "toolbar.open-in-browser" => self.open_in_browser = visible,
+            "toolbar.history" => self.history = visible,
+            "status-bar.work" => self.status_bar_work = visible,
+            "status-bar.logs" => self.status_bar_logs = visible,
             _ => {}
         }
     }
@@ -169,7 +225,8 @@ impl PortalNavigationPreferences {
     }
 
     fn placement(&mut self, ui: &mut Ui) {
-        let strings = UiAppearancePreferences::load(ui.ctx()).strings(PortalWindowId::ROOT, None);
+        let strings =
+            ShellAppearancePreferences::load(ui.ctx()).strings(PortalWindowId::ROOT, None);
         ui.checkbox(
             &mut self.toolbar_per_pane,
             strings.browser_toolbar_per_split,
@@ -181,13 +238,15 @@ impl PortalNavigationPreferences {
         );
     }
 
-    pub(crate) fn split_menu(ui: &mut Ui) {
-        let strings = UiAppearancePreferences::load(ui.ctx()).strings(PortalWindowId::ROOT, None);
+    pub fn split_menu(ui: &mut Ui) {
+        let strings =
+            ShellAppearancePreferences::load(ui.ctx()).strings(PortalWindowId::ROOT, None);
         ui.menu_button(strings.split_settings, Self::split_settings);
     }
 
-    pub(crate) fn split_settings(ui: &mut Ui) {
-        let strings = UiAppearancePreferences::load(ui.ctx()).strings(PortalWindowId::ROOT, None);
+    pub fn split_settings(ui: &mut Ui) {
+        let strings =
+            ShellAppearancePreferences::load(ui.ctx()).strings(PortalWindowId::ROOT, None);
         Self::edit(ui, |prefs, ui| {
             prefs.placement(ui);
             ui.separator();
@@ -210,34 +269,39 @@ impl PortalNavigationPreferences {
     /// The toolbar includes disabled controls and a text editor. Detect the
     /// secondary click within its bounds without intercepting normal edits,
     /// drag gestures or primary clicks on those child widgets.
-    pub(crate) fn toolbar_context_menu(
+    pub fn toolbar_context_menu_with(
         ui: &Ui,
         response: &Response,
         window_id: PortalWindowId,
         tab_id: Option<PortalTabId>,
-    ) -> Option<PortalTabOpen> {
+        actions: &[ShellActionItem],
+        extra_menu: impl FnOnce(&mut Ui),
+    ) {
         let open = ui.rect_contains_pointer(response.rect)
             && ui.input(|input| input.pointer.secondary_clicked());
-        let mut destination = None;
         Popup::menu(response)
             .at_pointer_fixed()
             .open_memory(open.then_some(true.into()))
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                let strings = UiAppearancePreferences::load(ui.ctx()).strings(window_id, tab_id);
+                let strings = ShellAppearancePreferences::load(ui.ctx()).strings(window_id, tab_id);
                 Self::edit(ui, |prefs, ui| {
                     ui.strong(strings.browser_toolbar);
-                    let mut appearance = UiAppearancePreferences::load(ui.ctx());
+                    let mut appearance = ShellAppearancePreferences::load(ui.ctx());
                     let before_appearance = appearance.clone();
-                    for descriptor in UiActionSurface::BrowserToolbar.actions() {
-                        let action = descriptor.id;
-                        let current =
-                            appearance.effective_visibility(action, window_id, tab_id, Some(prefs));
+                    for action in actions {
+                        let current = appearance.effective_visibility_by_key(
+                            action.key,
+                            action.default_visibility,
+                            window_id,
+                            tab_id,
+                            Some(prefs),
+                        );
                         let mut visible = current.is_always_inline();
-                        if ui.checkbox(&mut visible, action.label(strings)).changed() {
-                            prefs.set_legacy_visibility(action, visible);
-                            appearance.set_visibility(
-                                action,
+                        if ui.checkbox(&mut visible, action.label).changed() {
+                            prefs.set_legacy_visibility_by_key(action.key, visible);
+                            appearance.set_visibility_by_key(
+                                action.key,
                                 UiAppearanceScope::Global,
                                 Inheritance::Override(UiElementVisibility::from_legacy_bool(
                                     visible,
@@ -246,49 +310,51 @@ impl PortalNavigationPreferences {
                         }
                     }
                     if appearance != before_appearance {
-                        UiAppearancePreferences::save(ui.ctx(), &appearance);
+                        ShellAppearancePreferences::save(ui.ctx(), &appearance);
                     }
                     ui.separator();
                     prefs.placement(ui);
                 });
                 ui.separator();
-                if let Some(link) = show_appearance_menu_links(ui, window_id, tab_id, false) {
-                    destination = Some(link);
-                }
+                extra_menu(ui);
             });
-        destination
     }
 
     /// Configure status bar items, docked vs. floating presentation, and
     /// window vs. per-split placement from any secondary click on the bar.
-    pub(crate) fn status_bar_context_menu(
+    pub fn status_bar_context_menu_with(
         ui: &Ui,
         response: &Response,
         window_id: PortalWindowId,
         tab_id: Option<PortalTabId>,
-    ) -> Option<PortalTabOpen> {
+        actions: &[ShellActionItem],
+        extra_menu: impl FnOnce(&mut Ui),
+    ) {
         let open = ui.rect_contains_pointer(response.rect)
             && ui.input(|input| input.pointer.secondary_clicked());
-        let mut destination = None;
         Popup::menu(response)
             .at_pointer_fixed()
             .open_memory(open.then_some(true.into()))
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                let strings = UiAppearancePreferences::load(ui.ctx()).strings(window_id, tab_id);
+                let strings = ShellAppearancePreferences::load(ui.ctx()).strings(window_id, tab_id);
                 Self::edit(ui, |prefs, ui| {
                     ui.strong(strings.status_bar);
-                    let mut appearance = UiAppearancePreferences::load(ui.ctx());
+                    let mut appearance = ShellAppearancePreferences::load(ui.ctx());
                     let before_appearance = appearance.clone();
-                    for descriptor in UiActionSurface::StatusBar.actions() {
-                        let action = descriptor.id;
-                        let current =
-                            appearance.effective_visibility(action, window_id, tab_id, Some(prefs));
+                    for action in actions {
+                        let current = appearance.effective_visibility_by_key(
+                            action.key,
+                            action.default_visibility,
+                            window_id,
+                            tab_id,
+                            Some(prefs),
+                        );
                         let mut visible = current.is_always_inline();
-                        if ui.checkbox(&mut visible, action.label(strings)).changed() {
-                            prefs.set_legacy_visibility(action, visible);
-                            appearance.set_visibility(
-                                action,
+                        if ui.checkbox(&mut visible, action.label).changed() {
+                            prefs.set_legacy_visibility_by_key(action.key, visible);
+                            appearance.set_visibility_by_key(
+                                action.key,
                                 UiAppearanceScope::Global,
                                 Inheritance::Override(UiElementVisibility::from_legacy_bool(
                                     visible,
@@ -297,7 +363,7 @@ impl PortalNavigationPreferences {
                         }
                     }
                     if appearance != before_appearance {
-                        UiAppearancePreferences::save(ui.ctx(), &appearance);
+                        ShellAppearancePreferences::save(ui.ctx(), &appearance);
                     }
                     ui.separator();
                     for mode in [
@@ -311,11 +377,8 @@ impl PortalNavigationPreferences {
                     prefs.placement(ui);
                 });
                 ui.separator();
-                if let Some(link) = show_appearance_menu_links(ui, window_id, tab_id, false) {
-                    destination = Some(link);
-                }
+                extra_menu(ui);
             });
-        destination
     }
 }
 
@@ -411,7 +474,6 @@ mod tests {
         click("Shell", 0, PointerButton::Secondary);
         click("Folded", 1, PointerButton::Primary);
         click("Collapsed", 0, PointerButton::Primary);
-        // Read the persisted representation, excluding the live cache.
         context.data_mut(|data| {
             data.remove::<PortalNavigationPreferences>(PortalNavigationPreferences::id())
         });

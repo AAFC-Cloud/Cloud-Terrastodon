@@ -8,7 +8,7 @@ use eframe::egui::Ui;
 /// Independent horizontal (labels vs icons-only) and vertical (shown vs hidden)
 /// layout state for a navigation or browser tab rail.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct SidebarState {
+pub struct SidebarState {
     /// Whether labels are shown beside icons while the rail is visible.
     pub expanded: bool,
     /// Whether the vertical strip is collapsed upward out of the side layout.
@@ -16,14 +16,16 @@ pub(crate) struct SidebarState {
 }
 
 impl SidebarState {
-    pub(crate) const fn expanded() -> Self {
+    #[must_use]
+    pub const fn expanded() -> Self {
         Self {
             expanded: true,
             collapsed_vertically: false,
         }
     }
 
-    pub(crate) const fn icons_only() -> Self {
+    #[must_use]
+    pub const fn icons_only() -> Self {
         Self {
             expanded: false,
             collapsed_vertically: false,
@@ -32,7 +34,7 @@ impl SidebarState {
 
     /// Panel IDs are global in egui. Scope the resource rail to the containing
     /// pane and tab, independent of which page is being visited in that tab.
-    pub(crate) fn show_resource<R: Default>(
+    pub fn show_resource<R: Default>(
         &mut self,
         ui: &mut Ui,
         label: &str,
@@ -47,7 +49,7 @@ impl SidebarState {
     /// Keep a single resize handle across both presentations. egui remembers
     /// the expanded width separately from the icon strip and tracks the same
     /// pointer through collapse, expansion and release.
-    pub(crate) fn show<R: Default>(
+    pub fn show<R: Default>(
         &mut self,
         ui: &mut Ui,
         id: Id,
@@ -89,7 +91,8 @@ impl SidebarState {
         result.inner
     }
 
-    pub(crate) const fn collapsed_vertically(mut self) -> Self {
+    #[must_use]
+    pub const fn collapsed_vertically(mut self) -> Self {
         self.collapsed_vertically = true;
         self
     }

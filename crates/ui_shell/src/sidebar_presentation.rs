@@ -9,7 +9,7 @@ use facet::Facet;
 /// can resize it or hide it vertically without changing the split default.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Facet)]
 #[repr(u8)]
-pub(crate) enum SidebarPresentation {
+pub enum SidebarPresentation {
     Shown,
     #[default]
     Folded,
@@ -17,7 +17,8 @@ pub(crate) enum SidebarPresentation {
 }
 
 impl SidebarPresentation {
-    pub(crate) fn initial_state(self) -> SidebarState {
+    #[must_use]
+    pub fn initial_state(self) -> SidebarState {
         match self {
             Self::Shown => SidebarState::expanded(),
             Self::Folded => SidebarState::icons_only(),
@@ -25,7 +26,8 @@ impl SidebarPresentation {
         }
     }
 
-    fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Shown => "Shown",
             Self::Folded => "Folded",
@@ -33,7 +35,7 @@ impl SidebarPresentation {
         }
     }
 
-    pub(crate) fn picker(&mut self, ui: &mut Ui, label: &str) {
+    pub fn picker(&mut self, ui: &mut Ui, label: &str) {
         ui.label(label);
         // A ComboBox would replace the open context menu in egui's popup
         // memory. A submenu keeps the parent alive while choosing a mode.

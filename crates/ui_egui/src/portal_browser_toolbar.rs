@@ -220,8 +220,33 @@ fn toolbar_panel(
                 .inner_margin(Margin::symmetric(6, 2)),
         )
         .show(ui, controls);
-    let menu_open =
-        PortalNavigationPreferences::toolbar_context_menu(ui, &toolbar.response, window_id, tab_id);
+    let strings = UiAppearancePreferences::load(ui.ctx()).strings(window_id, tab_id);
+    let actions: Vec<_> = crate::ui_action_surface::UiActionSurface::BrowserToolbar
+        .actions()
+        .into_iter()
+        .map(
+            |descriptor| cloud_terrastodon_ui_shell::shell_action_item::ShellActionItem {
+                key: descriptor.id.key(),
+                label: descriptor.id.label(strings),
+                default_visibility: descriptor.default_visibility,
+            },
+        )
+        .collect();
+    let mut menu_open = None;
+    PortalNavigationPreferences::toolbar_context_menu_with(
+        ui,
+        &toolbar.response,
+        window_id,
+        tab_id,
+        &actions,
+        |ui| {
+            if let Some(link) =
+                crate::portal_theme_ui::show_appearance_menu_links(ui, window_id, tab_id, false)
+            {
+                menu_open = Some(link);
+            }
+        },
+    );
     (toolbar.response.rect, menu_open)
 }
 

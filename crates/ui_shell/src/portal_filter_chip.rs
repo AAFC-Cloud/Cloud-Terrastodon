@@ -11,7 +11,7 @@ use eframe::egui::containers::menu::MenuConfig;
 use std::sync::Arc;
 
 /// A filter menu that stays open while users choose multiple values.
-pub(crate) fn portal_filter_chip(
+pub fn portal_filter_chip(
     ui: &mut Ui,
     label: impl Into<WidgetText>,
     add_contents: impl FnOnce(&mut Ui),

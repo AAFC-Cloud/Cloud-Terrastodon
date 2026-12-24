@@ -1,10 +1,10 @@
-use crate::ui_strings::UiStrings;
+use crate::shell_strings::ShellStrings;
 use eframe::egui::Visuals;
 use facet::Facet;
 use std::fmt;
 use std::str::FromStr;
 
-/// Global or per-window theme mode for Cloud Terrastodon's egui interface.
+/// Global or per-window theme mode for a desktop egui shell interface.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Facet)]
 #[repr(u8)]
 pub enum UiThemeMode {
@@ -27,11 +27,12 @@ impl UiThemeMode {
     }
 
     #[must_use]
-    pub const fn label(self, strings: &UiStrings) -> &'static str {
+    pub fn label(self, strings: &(impl AsRef<ShellStrings> + ?Sized)) -> &'static str {
+        let shell = strings.as_ref();
         match self {
-            Self::Light => strings.theme_light,
-            Self::Dark => strings.theme_dark,
-            Self::System => strings.theme_system,
+            Self::Light => shell.theme_light,
+            Self::Dark => shell.theme_dark,
+            Self::System => shell.theme_system,
         }
     }
 
