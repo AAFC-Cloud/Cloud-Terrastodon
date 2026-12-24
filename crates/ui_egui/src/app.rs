@@ -103,6 +103,7 @@ pub struct MyApp {
     pub(crate) notebooks: NotebookRegistry,
     pub(crate) nav_worker: crate::nav_snapshot_worker::NavSnapshotWorker,
     pub(crate) mods: crate::mod_manager::ModManager,
+    mods_landing_checked: bool,
     pub(crate) operation_pages: HashMap<PortalTabId, crate::operation_page::OperationPage>,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
@@ -231,6 +232,7 @@ impl MyApp {
             notebooks: NotebookRegistry::default(),
             nav_worker: Default::default(),
             mods: Default::default(),
+            mods_landing_checked: false,
 
             operation_pages: Default::default(),
             azure_tab: tabs.active_id(),
@@ -866,6 +868,18 @@ impl App for MyApp {
         #[cfg(windows)]
         track_file_drop_position(ui.ctx(), _frame);
         self.mods.inventory(ui);
+        if !self.mods_landing_checked
+            && let Some(snapshot) = self.mods.snapshot.as_ref()
+        {
+            self.mods_landing_checked = true;
+            if snapshot.attention().needs_update()
+                && self.tabs.active() == &PortalTabTarget::Page(PortalPage::Home)
+                && self.tabs.history().0.len() == 1
+            {
+                self.tabs
+                    .replace_current(PortalTabTarget::Page(PortalPage::Mods));
+            }
+        }
         let pins = self
             .tabs
             .iter()

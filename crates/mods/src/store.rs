@@ -386,4 +386,18 @@ impl Store {
             Ok(())
         })
     }
+
+    /// Forget unselected registrations whose files are absent or incompatible with
+    /// this build, without deleting files on disk or discarding selected updates.
+    #[tracing::instrument(name = "prune_mods", skip_all)]
+    pub fn prune(&self) -> Result<Snapshot> {
+        self.transaction(|catalogue| {
+            let current = self.observe(catalogue.clone())?;
+            let edits = current.prune_changes();
+            if !edits.is_empty() {
+                catalogue.apply(&edits, &self.host.digest)?;
+            }
+            Ok(())
+        })
+    }
 }

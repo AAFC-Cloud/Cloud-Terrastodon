@@ -34,6 +34,10 @@ pub fn portal_home(app: &mut MyApp, ui: &mut Ui) {
         ui.shrink_clip_rect(content);
         ui.set_min_width(width);
         ui.add_space(24.0);
+        if let Some(open) = app.mods.home_update_banner(ui) {
+            open.apply(app);
+            return;
+        }
         let tab = app.tabs.active_id();
         app.account_page_header(ui, |_, ui| {
             ui.label(RichText::new("Azure services").strong().size(19.0));

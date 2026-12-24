@@ -6,6 +6,7 @@ use super::ModEventArgs;
 use super::ModInspectArgs;
 use super::ModListArgs;
 use super::ModPermitArgs;
+use super::ModPruneArgs;
 use super::ModRemoveArgs;
 use super::ModRevokeArgs;
 use facet::Facet;
@@ -31,6 +32,8 @@ pub enum ModCommand {
     Revoke(ModRevokeArgs),
     /// Forget external registrations without deleting files.
     Remove(ModRemoveArgs),
+    /// Remove stale unselected registrations whose files are no longer present.
+    Prune(ModPruneArgs),
     /// Observe local catalogue changes.
     Event(ModEventArgs),
 }

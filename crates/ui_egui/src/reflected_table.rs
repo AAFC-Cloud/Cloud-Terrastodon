@@ -727,10 +727,10 @@ impl<'a> ReflectedTable<'a> {
                     table = table.min_scrolled_height(body_height);
                 }
                 if self.selection_enabled {
-                    table = table.column(Column::exact(32.0));
+                    table = table.column(Column::exact(32.0).resizable(false));
                 }
                 if expandable {
-                    table = table.column(Column::exact(28.0));
+                    table = table.column(Column::exact(28.0).resizable(false));
                 }
                 for column in self.columns {
                     table = table.column(column.layout());
@@ -885,7 +885,11 @@ impl<'a> ReflectedTable<'a> {
                                 let mut toggle = |ui: &mut Ui| {
                                     let open = expanded.contains(&id);
                                     if ui
-                                        .add(Button::new(if open { "▾" } else { "▸" }).frame(false))
+                                        .add(
+                                            Button::new(if open { "▾" } else { "▸" })
+                                                .frame(false)
+                                                .min_size(Vec2::new(22.0, 22.0)),
+                                        )
                                         .tooltip_above(if open {
                                             "Collapse result"
                                         } else {

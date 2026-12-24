@@ -145,7 +145,7 @@ pub(crate) fn show_tree_work_items(
                 let mut table = table
                     .id_salt(id.with("tree-table"))
                     .max_scroll_height((height - 28.0).max(0.0))
-                    .column(Column::exact(32.0));
+                    .column(Column::exact(32.0).resizable(false));
                 for column in &WORK_ITEM_COLUMNS {
                     table = table.column(column.layout());
                 }

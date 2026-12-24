@@ -257,7 +257,7 @@ fn show_log_records(
                 .id_salt("log-records")
                 .stick_to_bottom(*follow_latest)
                 .max_scroll_height(height)
-                .column(Column::exact(32.0))
+                .column(Column::exact(32.0).resizable(false))
                 .column(Column::initial(96.0).at_least(80.0).clip(true))
                 .column(Column::initial(56.0).at_least(48.0).clip(true))
                 .column(Column::initial(156.0).at_least(80.0).clip(true))

@@ -287,3 +287,83 @@ fn executable_overlay_is_covered_by_streamed_integrity_check() -> Result<()> {
     assert!(build.verify("").is_err());
     Ok(())
 }
+
+#[test]
+fn attention_tracks_external_updates_and_prune_removes_only_unselected_absent_builds() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let old_host = host(root, "A")?;
+    let shell_a = format!("shell@{}", digest(b"A"));
+    let azure_a = format!("azure@{}", digest(b"A"));
+    old_host.change(&[
+        Change::Permit(shell_a.clone()),
+        Change::Activate(shell_a.clone()),
+        Change::Permit(azure_a.clone()),
+    ])?;
+
+    let exe = root.join("station.exe");
+    let build_v1 = provider(&exe, "station")?;
+    let weather_v1 = build_v1.key("weather");
+    old_host.add(&exe, true, None)?;
+    old_host.change(&[
+        Change::Permit(weather_v1.clone()),
+        Change::Activate(weather_v1.clone()),
+    ])?;
+
+    // Rebuild the host and the in-place external executable without running discover yet.
+    let new_host = host(root, "B")?;
+    let build_v2 = provider(&exe, "forecast")?;
+    let weather_v2 = build_v2.key("weather");
+
+    let before_discover = new_host.snapshot()?;
+    let summary = before_discover.attention();
+    assert!(summary.needs_update());
+    assert_eq!(summary.builtin_updates, 1);
+    assert_eq!(summary.external_updates, 0);
+    assert_eq!(summary.missing_selected_external, 1);
+    // `azure@A` and `other@v1` are unselected and absent; `shell@A` and `weather@v1` stay selected.
+    assert_eq!(summary.prunable_builds, 2);
+
+    // Pruning before updating removes unselected absent rows without losing selected pending updates.
+    let after_early_prune = new_host.prune()?;
+    assert!(after_early_prune.row(&azure_a).is_err());
+    assert!(after_early_prune.row(&build_v1.key("other")).is_err());
+    assert!(after_early_prune.row(&shell_a)?.selected);
+    assert!(after_early_prune.row(&weather_v1)?.selected);
+    assert_eq!(after_early_prune.attention().builtin_updates, 1);
+    assert_eq!(after_early_prune.attention().missing_selected_external, 1);
+    assert_eq!(after_early_prune.attention().prunable_builds, 0);
+
+    // Discover finds the rebuilt external executable; attention shifts from missing to update-ready.
+    let discovered = new_host.discover_in(vec![])?;
+    let after_discover = discovered.attention();
+    assert_eq!(after_discover.external_updates, 1);
+    assert_eq!(after_discover.missing_selected_external, 0);
+    let pairs = discovered.external_updates();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].0.key, weather_v1);
+    assert_eq!(pairs[0].1.key, weather_v2);
+
+    // Switching the selected external mod and built-in makes the old builds prunable.
+    let shell_b = format!("shell@{}", digest(b"B"));
+    new_host.change(&[
+        Change::Deactivate(shell_a.clone()),
+        Change::Permit(shell_b.clone()),
+        Change::Activate(shell_b.clone()),
+        Change::Deactivate(weather_v1.clone()),
+        Change::Permit(weather_v2.clone()),
+        Change::Activate(weather_v2.clone()),
+    ])?;
+    let after_update = new_host.snapshot()?;
+    assert!(!after_update.attention().needs_update());
+    assert_eq!(after_update.attention().prunable_builds, 2);
+
+    let pruned = new_host.prune()?;
+    assert_eq!(pruned.attention().prunable_builds, 0);
+    assert!(pruned.row(&shell_a).is_err());
+    assert!(pruned.row(&weather_v1).is_err());
+    pruned.require_active(&shell_b)?;
+    pruned.require_active(&weather_v2)?;
+    Ok(())
+}

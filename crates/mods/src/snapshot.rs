@@ -1,6 +1,8 @@
 use crate::Build;
 use crate::Catalogue;
+use crate::Change;
 use crate::InventoryRow;
+use crate::ModAttentionSummary;
 use crate::Origin;
 use crate::command_claim::CommandClaim;
 use cloud_terrastodon_ctmp::ModDescriptor;
@@ -53,6 +55,87 @@ impl Snapshot {
             (matches!(old.origin, Origin::BuiltIn) && matches!(current.origin, Origin::BuiltIn))
                 .then_some((previous.as_str(), row))
         })
+    }
+
+    /// Pair selected external mods with the newest present replacement candidate
+    /// when the selected build is missing/changed or a newer present build was discovered.
+    pub fn external_updates(&self) -> Vec<(&InventoryRow, &InventoryRow)> {
+        let mut updates = Vec::new();
+        for old in self.rows.iter().filter(|row| row.selected) {
+            let Ok((old_build, _)) = self.catalogue.resolve(&old.key) else {
+                continue;
+            };
+            if matches!(old_build.origin, Origin::BuiltIn) {
+                continue;
+            }
+            let newest = self
+                .rows
+                .iter()
+                .filter(|candidate| {
+                    candidate.id == old.id
+                        && candidate.key != old.key
+                        && candidate.present
+                        && self
+                            .catalogue
+                            .resolve(&candidate.key)
+                            .is_ok_and(|(build, _)| !matches!(build.origin, Origin::BuiltIn))
+                })
+                .max_by(|a, b| a.added_on.cmp(&b.added_on).then_with(|| a.key.cmp(&b.key)));
+            if let Some(candidate) = newest
+                && (!old.present || candidate.added_on > old.added_on)
+            {
+                updates.push((old, candidate));
+            }
+        }
+        updates
+    }
+
+    /// Selected external mods whose files changed or disappeared and have no present
+    /// replacement discovered in the catalogue yet.
+    pub fn missing_selected_external(&self) -> Vec<&InventoryRow> {
+        self.rows
+            .iter()
+            .filter(|row| {
+                row.selected
+                    && !row.present
+                    && self
+                        .catalogue
+                        .resolve(&row.key)
+                        .is_ok_and(|(build, _)| !matches!(build.origin, Origin::BuiltIn))
+                    && !self
+                        .rows
+                        .iter()
+                        .any(|candidate| candidate.id == row.id && candidate.present)
+            })
+            .collect()
+    }
+
+    /// Unselected absent registrations that can be pruned without disturbing active
+    /// mods or selected builds waiting for an update.
+    pub fn prunable_rows(&self) -> Vec<&InventoryRow> {
+        self.rows
+            .iter()
+            .filter(|row| !row.present && !row.selected)
+            .collect()
+    }
+
+    /// Build atomic `Remove` edits for every prunable stale registration.
+    pub fn prune_changes(&self) -> Vec<Change> {
+        self.prunable_rows()
+            .into_iter()
+            .map(|row| Change::Remove(row.key.clone()))
+            .collect()
+    }
+
+    /// Summarize actionable built-in updates, external updates, missing external builds,
+    /// and prunable stale registrations.
+    pub fn attention(&self) -> ModAttentionSummary {
+        ModAttentionSummary {
+            builtin_updates: self.builtin_updates().count(),
+            external_updates: self.external_updates().len(),
+            missing_selected_external: self.missing_selected_external().len(),
+            prunable_builds: self.prunable_rows().len(),
+        }
     }
 
     pub fn has_builtin(&self, id: &str) -> bool {

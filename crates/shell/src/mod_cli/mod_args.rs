@@ -28,6 +28,7 @@ impl ModArgs {
                     ModCommand::Deactivate(args) => args.run(true).map(CliOutput::facet),
                     ModCommand::Revoke(args) => args.run(true).map(CliOutput::facet),
                     ModCommand::Remove(args) => args.run(true).map(CliOutput::facet),
+                    ModCommand::Prune(args) => args.run(true).map(CliOutput::facet),
                     ModCommand::Event(_) => {
                         bail!("mod event watch requires the executor");
                     }

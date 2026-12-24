@@ -20,6 +20,7 @@ use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::RichText;
+use eframe::egui::Stroke;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eyre::Result;
@@ -165,6 +166,69 @@ impl ModManager {
         self.poll();
         self.refresh(ui);
         self.snapshot.as_deref()
+    }
+
+    /// Prominent Home-page callout whenever built-in or external mods need updating.
+    pub(crate) fn home_update_banner(&mut self, ui: &mut Ui) -> Option<PortalTabOpen> {
+        #[cfg(test)]
+        let enabled =
+            self.test_store.is_some() || cloud_terrastodon_shell::host_catalogue_enabled();
+        #[cfg(not(test))]
+        let enabled = cloud_terrastodon_shell::host_catalogue_enabled();
+        if !enabled {
+            return None;
+        }
+        self.poll();
+        self.refresh(ui);
+        let snapshot = self.snapshot.clone()?;
+        let attention = snapshot.attention();
+        if !attention.needs_update() {
+            return None;
+        }
+        let busy = self.pending.is_some();
+        let mut builtins = None;
+        let mut open = None;
+        let warn = ui.visuals().warn_fg_color;
+        Frame::new()
+            .fill(warn.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0, warn.gamma_multiply(0.45)))
+            .corner_radius(8)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Mod updates available").strong().color(warn));
+                    let mut parts = Vec::new();
+                    if attention.builtin_updates > 0 {
+                        parts.push(format!("{} built-in", attention.builtin_updates));
+                    }
+                    if attention.external_updates > 0 {
+                        parts.push(format!("{} external ready", attention.external_updates));
+                    }
+                    if attention.missing_selected_external > 0 {
+                        parts.push(format!(
+                            "{} external changed on disk",
+                            attention.missing_selected_external
+                        ));
+                    }
+                    ui.label(parts.join(" · "));
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if attention.builtin_updates > 0 {
+                        builtins = Self::update_builtins(ui, &snapshot, busy);
+                    }
+                    open = PortalTabOpen::from_navigation_response(
+                        &ui.add(primary("Update mods")),
+                        || PortalTabTarget::Page(PortalPage::Mods),
+                    );
+                });
+            });
+        if let Some((action, edits)) = builtins {
+            self.submit(ui, action, move |store| store.change(&edits));
+        }
+        ui.add_space(16.0);
+        open
     }
 
     fn update_builtins(
@@ -342,26 +406,56 @@ impl ModManager {
         }
         let mut add = None;
         let mut discover = false;
+        let mut prune = false;
         let mut builtins = None;
         let mut edits = Vec::new();
+        let mut custom_action: Option<&'static str> = None;
+        let attention = self.snapshot.as_deref().map(Snapshot::attention);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
             let button = ui.add_enabled(!busy, primary("Add mod"));
             add = PortalTabOpen::from_navigation_response(&button, || PortalTabTarget::ModAdd);
             if ui
                 .add_enabled(!busy, Button::new("Refresh").corner_radius(6))
+                .tooltip_above("Reload the catalogue and scan known sources for rebuilt binaries")
                 .clicked()
             {
-                self.refreshed = false;
                 self.error = None;
-                self.refresh(ui);
+                discover = true;
             }
-            discover = ui
+            discover |= ui
                 .add_enabled(!busy, Button::new("Check for updates").corner_radius(6))
                 .tooltip_above("Inspect known sources and matching names on PATH")
                 .clicked();
             if let Some(snapshot) = &self.snapshot {
-                builtins = Self::update_builtins(ui, snapshot, busy);
+                let pending_builtins = attention.as_ref().is_some_and(|a| a.builtin_updates > 0);
+                if !pending_builtins {
+                    builtins = Self::update_builtins(ui, snapshot, busy);
+                }
+                let prunable = attention
+                    .as_ref()
+                    .map_or(0, |summary| summary.prunable_builds);
+                let prune_label = if prunable > 0 {
+                    format!("Prune stale ({prunable})")
+                } else {
+                    "Prune stale".to_owned()
+                };
+                let prune_button = ui.add_enabled(
+                    !busy && prunable > 0,
+                    Button::new(prune_label).corner_radius(6),
+                );
+                if prunable == 0 {
+                    prune_button.disabled_tooltip_above(
+                        "No unselected absent or superseded builds to prune.",
+                    );
+                } else if prune_button
+                    .tooltip_above(format!(
+                        "Forget {prunable} unselected absent or superseded registration(s) without deleting files"
+                    ))
+                    .clicked()
+                {
+                    prune = true;
+                }
                 let active = snapshot.rows.iter().filter(|row| row.active).count();
                 ui.weak(format!(
                     "{active} active   /   {} builds",
@@ -371,6 +465,103 @@ impl ModManager {
         });
         if add.is_some() {
             return add;
+        }
+        if let Some(snapshot) = &self.snapshot
+            && let Some(summary) = &attention
+            && summary.needs_update()
+        {
+            ui.add_space(6.0);
+            let warn = ui.visuals().warn_fg_color;
+            Frame::new()
+                .fill(warn.gamma_multiply(0.10))
+                .stroke(Stroke::new(1.0, warn.gamma_multiply(0.45)))
+                .corner_radius(8)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Updates need review").strong().color(warn));
+                    if summary.builtin_updates > 0 {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} selected built-in mod(s) can move to this Cloud Terrastodon build.",
+                                summary.builtin_updates
+                            ));
+                            builtins = Self::update_builtins(ui, snapshot, busy);
+                        });
+                    }
+                    let external_updates = snapshot.external_updates();
+                    if !external_updates.is_empty() {
+                        let names = external_updates
+                            .iter()
+                            .map(|(old, _)| old.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} external mod(s) have newer builds ready: {names}",
+                                external_updates.len()
+                            ));
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    Button::new(format!(
+                                        "Permit & update external ({})",
+                                        external_updates.len()
+                                    ))
+                                    .corner_radius(6),
+                                )
+                                .tooltip_ui_above(|ui| {
+                                    ui.strong("Permit and switch to the latest discovered build");
+                                    for (old, newest) in &external_updates {
+                                        let short_digest = newest
+                                            .key
+                                            .split_once('@')
+                                            .map(|(_, digest)| &digest[..digest.len().min(12)])
+                                            .unwrap_or(&newest.key);
+                                        ui.label(format!(
+                                            "{}: {} → {} ({short_digest})",
+                                            old.id, old.version, newest.version
+                                        ));
+                                    }
+                                })
+                                .clicked()
+                            {
+                                for (old, newest) in &external_updates {
+                                    edits.push(Change::Deactivate(old.key.clone()));
+                                    edits.push(Change::Permit(newest.key.clone()));
+                                    edits.push(Change::Activate(newest.key.clone()));
+                                }
+                                custom_action = Some("update external mods");
+                            }
+                        });
+                    }
+                    let missing_external = snapshot.missing_selected_external();
+                    if !missing_external.is_empty() {
+                        let names = missing_external
+                            .iter()
+                            .map(|row| row.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} selected external mod(s) changed on disk: {names}",
+                                missing_external.len()
+                            ));
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    Button::new("Scan rebuilt mods").corner_radius(6),
+                                )
+                                .tooltip_above(
+                                    "Inspect known source executables on disk for rebuilt versions",
+                                )
+                                .clicked()
+                            {
+                                discover = true;
+                            }
+                        });
+                    }
+                });
         }
         ui.add_space(5.0);
         legend(ui);
@@ -394,16 +585,29 @@ impl ModManager {
                 .copied()
                 .filter(|row| self.checked.get(&Id::new(&row.key)) == Some(&true))
                 .collect::<Vec<_>>();
+            let all_selected_present =
+                !selected.is_empty() && selected.iter().all(|row| row.present);
+            const ABSENT_PERMIT_HINT: &str = "Absent or changed builds cannot be permitted or activated. Click Refresh to scan rebuilt executables, or Prune stale to remove old builds.";
             ui.horizontal_wrapped(|ui| {
                 ui.add_sized(
                     [92.0, 24.0],
                     eframe::egui::Label::new(format!("{} checked", selected.len())),
                 );
+                for (label, change) in [
+                    ("Permit", Change::Permit as fn(String) -> Change),
+                    ("Activate", Change::Activate),
+                ] {
+                    let response =
+                        ui.add_enabled(!busy && all_selected_present, Button::new(label));
+                    if !selected.is_empty() && !all_selected_present {
+                        response.disabled_tooltip_above(ABSENT_PERMIT_HINT);
+                    } else if response.clicked() {
+                        edits.extend(selected.iter().map(|r| change(r.key.clone())));
+                    }
+                }
                 ui.add_enabled_ui(!busy && !selected.is_empty(), |ui| {
                     for (label, change) in [
-                        ("Permit", Change::Permit as fn(String) -> Change),
-                        ("Activate", Change::Activate),
-                        ("Deactivate", Change::Deactivate),
+                        ("Deactivate", Change::Deactivate as fn(String) -> Change),
                         ("Revoke", Change::Revoke),
                         ("Remove", Change::Remove),
                     ] {
@@ -411,13 +615,19 @@ impl ModManager {
                             edits.extend(selected.iter().map(|r| change(r.key.clone())));
                         }
                     }
-                    if ui.button("Permit and activate").clicked() {
-                        for row in &selected {
-                            edits.push(Change::Permit(row.key.clone()));
-                            edits.push(Change::Activate(row.key.clone()));
-                        }
-                    }
                 });
+                let permit_activate = ui.add_enabled(
+                    !busy && all_selected_present,
+                    Button::new("Permit and activate"),
+                );
+                if !selected.is_empty() && !all_selected_present {
+                    permit_activate.disabled_tooltip_above(ABSENT_PERMIT_HINT);
+                } else if permit_activate.clicked() {
+                    for row in &selected {
+                        edits.push(Change::Permit(row.key.clone()));
+                        edits.push(Change::Activate(row.key.clone()));
+                    }
+                }
                 let single = match selected.as_slice() {
                     [row] if !busy => Some(*row),
                     _ => None,
@@ -425,7 +635,7 @@ impl ModManager {
                 if let Some(old) = &self.replace {
                     if ui
                         .add_enabled(
-                            single.is_some_and(|r| r.permitted && &r.key != old),
+                            single.is_some_and(|r| r.present && r.permitted && &r.key != old),
                             Button::new("Replace and activate"),
                         )
                         .tooltip_above(format!(
@@ -499,6 +709,7 @@ impl ModManager {
                 ReflectedTableColumn::new("Build", "key").with_width(280.0),
             ];
             let open = ReflectedTable::new("mod-versions", &columns)
+                .initially_grouped_by("provider")
                 .with_status(busy.then_some("Updating catalogue…"))
                 .with_search_hint("Search builds")
                 .show_explorable_with_details(
@@ -517,12 +728,16 @@ impl ModManager {
         }
         if discover {
             self.submit(ui, "check for mod updates", Store::discover);
+        } else if prune {
+            self.submit(ui, "prune stale mod builds", Store::prune);
         } else if let Some((action, edits)) = builtins {
             self.submit(ui, action, move |store| store.change(&edits));
         } else if !edits.is_empty() {
-            self.submit(ui, "apply the selected mod changes", move |store| {
-                store.change(&edits)
-            });
+            self.submit(
+                ui,
+                custom_action.unwrap_or("apply the selected mod changes"),
+                move |store| store.change(&edits),
+            );
         }
         None
     }
@@ -1177,5 +1392,96 @@ mod tests {
         page.focus(owner.to_owned());
         assert!(page.checked.is_empty());
         assert_eq!(page.focus.as_deref(), Some("shell"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn mods_page_groups_by_provider_prunes_stale_and_updates_rebuilt_external() -> Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let mut host = fixture_host();
+        let old_standard = host.key("standard");
+        let old_alternate = host.key("alternate");
+        let old_store = Store::new(root.path().join("mods"), host.clone())?;
+        old_store.change(&[
+            Change::Permit(old_standard.clone()),
+            Change::Activate(old_standard.clone()),
+            Change::Permit(old_alternate.clone()),
+        ])?;
+
+        let candidate = root.path().join("example-provider.exe");
+        std::fs::copy(std::env::current_exe()?, &candidate)?;
+        let mut manifest = fixture_host().manifest;
+        manifest.provider = "example".into();
+        manifest.version = "1.0.0".into();
+        manifest.mods.truncate(1);
+        manifest.mods[0].id = "example".into();
+        manifest.mods[0].commands = vec![cloud_terrastodon_ctmp::Command::new("example", &[])];
+        manifest.embed(&candidate)?;
+        let ext_v1 = cloud_terrastodon_mods::Build::inspect(&candidate)?;
+        let ext_v1_key = ext_v1.key("example");
+        old_store.add(&candidate, true, Some(&ext_v1.digest))?;
+        old_store.change(&[
+            Change::Permit(ext_v1_key.clone()),
+            Change::Activate(ext_v1_key.clone()),
+        ])?;
+
+        // Rebuild host and external executable in place.
+        host.digest = cloud_terrastodon_ctmp::digest(b"rebuilt-host");
+        manifest.version = "2.0.0".into();
+        manifest.embed(&candidate)?;
+        let ext_v2 = cloud_terrastodon_mods::Build::inspect(&candidate)?;
+        let ext_v2_key = ext_v2.key("example");
+
+        let store = std::sync::Arc::new(Store::new(root.path().join("mods"), host)?);
+        let mut page = ModManager {
+            test_store: Some(store.clone()),
+            ..Default::default()
+        };
+        page.accept(store.snapshot());
+        let ctx = Context::default();
+
+        // Grouped by provider by default, shows update banner and Prune stale (1) for unselected old_alternate.
+        let frame = draw_page(&mut page, &ctx, vec![], Modifiers::NONE);
+        text_pos(&frame, "▾ host (4)");
+        text_pos(&frame, "▾ example (1)");
+        text_pos(&frame, "Updates need review");
+        text_pos(&frame, "Prune stale (1)");
+        text_pos(&frame, "Scan rebuilt mods");
+
+        // Clicking Prune stale removes unselected absent builds without discarding selected updates.
+        click_row(&mut page, &ctx, "Prune stale (1)", Modifiers::NONE);
+        assert!(page.error.is_none(), "{:?}", page.error);
+        assert!(store.snapshot()?.row(&old_alternate).is_err());
+        assert!(store.snapshot()?.row(&old_standard)?.selected);
+        assert!(store.snapshot()?.row(&ext_v1_key)?.selected);
+
+        // Clicking Refresh scans known sources on disk and surfaces the rebuilt external build.
+        click_row(&mut page, &ctx, "Refresh", Modifiers::NONE);
+        assert!(page.error.is_none(), "{:?}", page.error);
+        let frame = draw_page(&mut page, &ctx, vec![], Modifiers::NONE);
+        text_pos(&frame, "Permit & update external (1)");
+
+        // Clicking Permit & update external switches atomically to v2, leaving v1 prunable.
+        click_row(
+            &mut page,
+            &ctx,
+            "Permit & update external (1)",
+            Modifiers::NONE,
+        );
+        assert!(page.error.is_none(), "{:?}", page.error);
+        let after_ext = store.snapshot()?;
+        after_ext.require_active(&ext_v2_key)?;
+        assert_eq!(after_ext.attention().external_updates, 0);
+        assert_eq!(after_ext.attention().missing_selected_external, 0);
+
+        // Home update banner still reflects the remaining built-in update until updated.
+        let mut home_frame = ctx.run_ui(RawInput::default(), |ui| {
+            let _ = page.home_update_banner(ui);
+        });
+        home_frame.textures_delta.clear();
+        text_pos(&home_frame, "Mod updates available");
+        text_pos(&home_frame, "Update mods");
+        Ok(())
     }
 }
