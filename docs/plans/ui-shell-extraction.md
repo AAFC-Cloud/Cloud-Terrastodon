@@ -1,6 +1,6 @@
 # Reusable Desktop Shell Extraction Plan (`cloud_terrastodon_ui_shell`)
 
-**Status:** Complete (Phases 1–4 complete; optional Phase 5 follow-up ready)
+**Status:** Complete (Phases 1–5 complete)
 **Primary root:** `feature/ctmp` in Cloud Terrastodon (`crates/ui_shell`, re-exported via `cloud_terrastodon`)
 **Last updated:** 2026-12-24
 
@@ -350,8 +350,35 @@ cargo clippy --offline --locked --all-targets -- -D warnings
 
 ---
 
-### Optional Follow-up (Phase 5 — after Phases 1–4 prove stable)
-- `[ ]` **5.1 Extract generic `ReflectedTable<R>` + `ReflectedValue`** from `crates/ui_egui` into `crates/ui_shell` (or `crates/ui_table`) once `PortalTabOpen<R>` is generic, so `teamy-git` (`Reviews`, `Workspace`) and `teamy-zerogrep` (`Sessions`, `Activity`) can reuse Cloud Terrastodon's Facet-backed searchable/groupable/filterable tables directly.
+### Phase 5 — Shared Facet-backed `ReflectedTable` across all three consumers
+
+#### [x] 5.1 Extract generic `ReflectedTable` + `ReflectedValue` into `cloud_terrastodon_ui_shell` and adopt across Cloud Terrastodon, Teamy ZeroGrep, and Teamy Git
+**Completion notes:**
+- **Cloud Terrastodon (`feature/ctmp` @ `64caa1bf`):**
+  - Added `egui_extras = { version = "0.36.2", default-features = false }` and `facet-reflect.workspace = true` to `crates/ui_shell/Cargo.toml` — zero optional `image`/`mime_guess2` bloat and zero Cloud Terrastodon domain crates (`cargo tree --offline --locked -p cloud_terrastodon_ui_shell --depth 2` verified).
+  - Extracted the full Facet-backed table engine into `crates/ui_shell/src/` (one production type per file): `inventory_table`, `table_row_background`, `stream_arrival`, `reflected_value` (adding `PathBuf` display and generic `show_generic_tree` inspector while preserving `#[facet(sensitive)]` enforcement), `reflected_table_link` (`ReflectedTableLink` for `()` and `ShellTabOpen<R>` with primary click, middle/Ctrl-click background open, and drag-to-tab/split), `reflected_table_semantics` + `default_reflected_table_semantics`, `reflected_table_sort`, `reflected_table_group`, `reflected_table_group_heading`, `reflected_table_rows`, `reflected_table_row_details`, `reflected_table_column` (supporting both `with_icon` for `ImageSource` and `with_shell_icon` for `ShellIcon`), `table_filter` (14 predicates), `reflected_table` (search, `+ Add filter`, `Group by`, left/right-click sorting, virtualization, sticky footer/status, optional selectable rows with header/group indeterminate checkboxes and Shift-range/Ctrl-toggle selection, `without_selection()`, expandable row details, and inline/cached modes), and `reflected_table_virtualization_tests`.
+  - Rewired `crates/ui_egui` via `CloudReflectedTableSemantics`, `impl ReflectedTableLink for PortalTabOpen`, `ReflectedValueCloudExt`, and type aliases `ReflectedTable<'a>` / `ReflectedTableColumn`, deleting 10 duplicate files from `crates/ui_egui/src/` with zero regressions across all 90+ CT pages.
+  - Verified:
+    - `cargo clippy --offline --locked -p cloud_terrastodon_ui_shell --tests -- -D warnings` — 0 warnings
+    - `cargo clippy --offline --locked -p cloud_terrastodon_ui_egui --lib -- -D warnings` — 0 warnings
+    - `cargo check --offline --locked --no-default-features --features ui-shell` — PASS
+    - `cargo check --offline --locked -p cloud_terrastodon_ui_egui --tests` — PASS
+    - `cargo test --offline --locked -p cloud_terrastodon_ui_shell` — **88 passed; 0 failed**
+    - `cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- reflected_table reflected_value reflected_shape reflected_output_table resource_group_filters resource_inventory_row rule_history_view shell_command_details mod_manager::tests notebook_result_tables azure_devops_work_item_tree` — **32 passed; 0 failed**
+- **Teamy ZeroGrep (`<teamy-zerogrep-root>`, `main` @ `54b337a`):**
+  - Added Facet-reflected row + detail views (`zerogrep_session_row`, `zerogrep_session_row_details`, `zerogrep_workspace_row`, `zerogrep_workspace_row_details`, `zerogrep_completed_query_row`, `zerogrep_completed_query_details`) and rewired `Sessions`, `Workspaces`, and `Activity` (recent completed/cancelled/failed queries beneath the live streaming stall-watchdog cards) onto `cloud_terrastodon_ui_shell::reflected_table::ReflectedTable` with search, `+ Add filter`, `Group by`, sorting, clickable `ShellTabOpen<ZeroGrepRoute>` links, `ShellIcon` column badges, and expandable row details.
+  - Verified:
+    - `rustup run nightly -- cargo fmt --all -- --check` — PASS
+    - `cargo clippy --offline --locked --all-targets --all-features --no-deps -- -D warnings` — 0 warnings
+    - `cargo test --offline --locked -j 4` — **261 passed; 0 failed** (138 unit including reflected table assertions across `Activity`, `Sessions`, and `Workspaces`, plus all integration suites)
+- **Teamy Git (`<teamy-git-root>`, `prototype/review-reader` @ `e293e45`):**
+  - Added Facet-reflected row + detail views (`teamy_git_review_row`, `teamy_git_review_row_details`, `teamy_git_workspace_repo_row`) and rewired `Reviews` onto `ReflectedTable` with **selectable rows enabled** (bulk `Archive selected` / `Restore selected` / `Clear selection`), search, `+ Add filter`, `Group by` (`Kind`, `Repository`, `Status`), sorting, clickable `ShellTabOpen<TeamyGitRoute>` links, and expandable comparison/archive details, plus rewired `Workspace` repositories onto a non-selectable `ReflectedTable` with `Group by` parent folder and row-click activation into `Create Review`.
+  - Verified:
+    - `rustup run nightly -- cargo fmt --all -- --check` — PASS
+    - `cargo clippy --offline --locked -p teamy-git-desktop --lib --no-deps -- -D warnings` — 0 warnings
+    - `cargo clippy --offline --locked -p teamy-git-desktop --tests --no-deps -- -D warnings` — 0 warnings
+    - `cargo test --offline --locked -p teamy-git-desktop -j 4` — **111 passed; 0 failed** (including reflected table assertions in `Reviews` and all legacy `launcher_input` tests)
+    - `cargo check --offline --locked --workspace` — PASS
 
 ---
 
