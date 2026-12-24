@@ -1,6 +1,6 @@
 # Reusable Desktop Shell Extraction Plan (`cloud_terrastodon_ui_shell`)
 
-**Status:** Active (Phases 1–3 complete; Phase 4 ready)
+**Status:** Complete (Phases 1–4 complete; optional Phase 5 follow-up ready)
 **Primary root:** `feature/ctmp` in Cloud Terrastodon (`crates/ui_shell`, re-exported via `cloud_terrastodon`)
 **Last updated:** 2026-12-24
 
@@ -315,7 +315,24 @@ cargo clippy --offline --locked -p teamy-git-desktop --tests -- -D warnings
 
 ### Phase 4 — Add `teamy-zerogrep` Daemon Tray + Shell Window (Consumer #3)
 
-#### [ ] 4.1 Expose live daemon activity snapshot and add optional `eframe` shell window + system tray
+#### [x] 4.1 Expose live daemon activity snapshot and add optional `eframe` shell window + system tray
+**Completion notes:**
+- Committed locally in `<teamy-zerogrep-root>` on `main` as `63ef098`.
+- **In-process observability snapshot & streaming hooks:**
+  - Added task-local `SubqProgressEvent` / `SubqProgressObserver` (`src/subq/subq_progress_event.rs`, `src/subq/subq_progress_observer.rs`) wired into `SavantClient`, `SavantResponse` (throttled streaming progress + live stall watchdog deadline), and `SnapClient`.
+  - Added lightweight `SessionStore::load_metadata` (`src/session/session_metadata_summary.rs`) reading only `session.json` without loading `base_snapshot.txt`.
+  - Added `DaemonActivityTracker` (with per-query `CancellationToken` cancellation and 64-entry recent ring buffer), `DaemonActiveQuery`, `DaemonCompletedQuery`, `DaemonSessionOverview`, `DaemonWorkspaceRootRef`, `DaemonWorkspaceSummary`, `DaemonObservabilitySnapshot`, `DaemonShowReport`, and `DaemonUiHost` in `src/daemon/`, plus `DaemonOperation::{ShowWindow, Snapshot}` and `DaemonClient::{show, snapshot}`.
+- **Native shared shell window + Windows system tray:**
+  - Added `cloud_terrastodon_ui_shell` + `eframe 0.36.2` (`glow` + `accesskit` + `persistence`) + `winit 0.30` (`default-features = false`) in `<teamy-zerogrep-root>/Cargo.toml` — resolves one unified graph with zero CT domain crates.
+  - Added `src/gui/` (`ZeroGrepRoute` with `Home`, `Activity`, `Sessions`, `Session(String)`, `Workspaces`; `ZeroGrepIcon` vector icons + embedded `main_icon` Win32 `WM_SETICON`; `ZeroGrepShellApp` implementing `PortalShellHost<ZeroGrepRoute>` + `WindowPlacementTracker` + `WindowsFocusSync` + hide-to-tray on close; `DaemonTray` Win32 `Shell_NotifyIconW` icon with `TaskbarCreated` recovery and context menu; and `DaemonDesktopController` lazily spawning the `eframe` UI thread on first show via `EventLoopBuilderExtWindows::with_any_thread(true)`).
+  - Added `teamy-zerogrep daemon show [--route <route>]` (`src/cli/daemon/show/daemon_show_cli.rs`) and `teamy-zerogrep daemon serve [--show] [--no-tray]` (`src/cli/daemon/serve/daemon_serve_cli.rs`), keeping headless `daemon serve` non-blocking until tray click or `daemon show`.
+- **Verified:**
+  - `rustup run nightly -- cargo fmt --all -- --check` — PASS
+  - `cargo clippy --offline --locked --all-targets --all-features --no-deps -- -D warnings` — 0 warnings
+  - `cargo build --offline --locked --all-features -j 4 --quiet` — PASS
+  - `cargo test --offline --locked -j 4 --quiet` — **261 passed; 0 failed** (138 unit including `daemon_activity_tracker`, `zerogrep_route`, and `shared_shell_renders_all_five_routes_live_activity_cancel_and_omnibar`; 2 `cache_cli`; 2 `cli_fuzzing`; 3 `config_auth`; 2 `ctmp_provider`; 7 `daemon` including `daemon_observability_snapshot_and_show_ipc_work_headlessly`; 16 `grounding`; 9 `mcp_server`; 15 `packer_session`; 66 `subq_clients`; 1 `version_output`)
+- *Publishing hygiene note:* `<teamy-zerogrep-root>/Cargo.toml` uses a machine-local path dependency to `crates/ui_shell` alongside its existing local `cloud_terrastodon_ctmp*` / `registry` path dependencies; replace with Git/registry coordinates before external publishing.
+
 **Work:**
 - In `<teamy-zerogrep-root>`, expose an in-process read-only observability snapshot from `daemon serve` tracking:
   - Active in-flight queries (tool/endpoint, session ID, elapsed time, streaming token/progress status, stall deadline countdown, cancellation trigger).
