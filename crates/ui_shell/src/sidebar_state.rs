@@ -96,6 +96,16 @@ impl SidebarState {
         self.collapsed_vertically = true;
         self
     }
+
+    /// Toggle between labeled and icons-only horizontal rail presentation.
+    pub const fn toggle_horizontal(&mut self) {
+        self.expanded = !self.expanded;
+    }
+
+    /// Toggle whether the rail is collapsed upward out of the side layout.
+    pub const fn toggle_vertical(&mut self) {
+        self.collapsed_vertically = !self.collapsed_vertically;
+    }
 }
 
 #[cfg(test)]
@@ -105,9 +115,17 @@ mod tests {
     #[test]
     fn vertical_collapse_preserves_horizontal_expansion_choice() {
         let mut expanded = SidebarState::expanded();
-        expanded.collapsed_vertically = true;
+        expanded.toggle_vertical();
         assert!(expanded.expanded);
         assert!(expanded.collapsed_vertically);
+
+        expanded.toggle_horizontal();
+        assert!(!expanded.expanded);
+        assert!(expanded.collapsed_vertically);
+
+        expanded.toggle_vertical();
+        assert!(!expanded.expanded);
+        assert!(!expanded.collapsed_vertically);
 
         let icons_only = SidebarState::icons_only().collapsed_vertically();
         assert!(!icons_only.expanded);

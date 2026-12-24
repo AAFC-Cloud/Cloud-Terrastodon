@@ -36,7 +36,7 @@ impl PortalBrowserControl {
             Self::Forward => "Forward",
             Self::Refresh => "Refresh this view",
             Self::Home => "Home",
-            Self::History => "History (Ctrl+H)",
+            Self::History => "History",
         }
     }
 

@@ -52,11 +52,14 @@ use eframe::egui::Color32;
 use eframe::egui::Context;
 use eframe::egui::CursorIcon;
 use eframe::egui::DragAndDrop;
+use eframe::egui::Event;
 use eframe::egui::FontId;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Image;
+use eframe::egui::InputState;
 use eframe::egui::Key;
+use eframe::egui::KeyboardShortcut;
 use eframe::egui::Layout;
 use eframe::egui::Margin;
 use eframe::egui::Modifiers;
@@ -90,6 +93,19 @@ use eframe::egui::text::CCursorRange;
 pub struct PortalShell;
 
 impl PortalShell {
+    /// Toggle horizontal collapse (labels vs icons-only) for the active pane's Tabs rail.
+    pub const TOGGLE_TABS_HORIZONTAL_SHORTCUT: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::CTRL, Key::B);
+    /// Toggle vertical collapse (shown vs hidden) for the active pane's Tabs rail.
+    pub const TOGGLE_TABS_VERTICAL_SHORTCUT: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::B);
+    /// Toggle horizontal collapse (labels vs icons-only) for the active pane's Resource nav rail.
+    pub const TOGGLE_RESOURCE_NAV_HORIZONTAL_SHORTCUT: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::CTRL, Key::H);
+    /// Toggle vertical collapse (shown vs hidden) for the active pane's Resource nav rail.
+    pub const TOGGLE_RESOURCE_NAV_VERTICAL_SHORTCUT: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::H);
+
     /// Draw the root window, any torn-off secondary OS viewports, and live cross-window drag state.
     pub fn draw<H, R, M>(host: &mut H, ui: &mut Ui)
     where
@@ -176,6 +192,7 @@ impl PortalShell {
         if focused && host.shortcuts_enabled() {
             host.handle_history_input(ui);
             Self::handle_tab_shortcuts(host, ui);
+            Self::handle_sidebar_shortcuts(host, ui);
         }
         let prefs = host.tabs().navigation;
         let system_dark = matches!(ui.ctx().system_theme(), Some(Theme::Dark));
@@ -761,6 +778,46 @@ impl PortalShell {
         if let Some(action) = action {
             host.apply_tab_action(ui, action);
         }
+    }
+
+    pub fn handle_sidebar_shortcuts<H, R, M>(host: &mut H, ui: &Ui)
+    where
+        H: PortalShellHost<R, M>,
+        R: PortalRoute + Send + Sync,
+        M: PortalTabMetadata<R>,
+    {
+        let (tabs_vertical, tabs_horizontal, resource_vertical, resource_horizontal) = ui
+            .input_mut(|input| {
+                (
+                    consume_exact_shortcut(input, &Self::TOGGLE_TABS_VERTICAL_SHORTCUT),
+                    consume_exact_shortcut(input, &Self::TOGGLE_TABS_HORIZONTAL_SHORTCUT),
+                    consume_exact_shortcut(input, &Self::TOGGLE_RESOURCE_NAV_VERTICAL_SHORTCUT),
+                    consume_exact_shortcut(input, &Self::TOGGLE_RESOURCE_NAV_HORIZONTAL_SHORTCUT),
+                )
+            });
+        if !(tabs_vertical || tabs_horizontal || resource_vertical || resource_horizontal) {
+            return;
+        }
+        let pane = host.tabs().active_pane();
+        if tabs_vertical || tabs_horizontal {
+            let mut sidebar = host.tabs().pane_tabs_rail(pane);
+            if tabs_vertical {
+                sidebar.toggle_vertical();
+            } else {
+                sidebar.toggle_horizontal();
+            }
+            host.tabs_mut().set_pane_tabs_rail(pane, sidebar);
+        }
+        if resource_vertical || resource_horizontal {
+            let mut sidebar = host.tabs().pane_resource_navigation(pane);
+            if resource_vertical {
+                sidebar.toggle_vertical();
+            } else {
+                sidebar.toggle_horizontal();
+            }
+            host.tabs_mut().set_pane_resource_navigation(pane, sidebar);
+        }
+        ui.ctx().request_repaint();
     }
 
     pub fn show_tabs_bar<H, R, M>(host: &mut H, ui: &mut Ui, pane: PortalPaneId)
@@ -1384,14 +1441,6 @@ impl PortalShell {
         R: PortalRoute + Send + Sync,
         M: PortalTabMetadata<R>,
     {
-        if let Some(history) = host.history_route()
-            && ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::H))
-        {
-            host.tabs_mut().navigate_current(history);
-            host.on_tabs_changed();
-            host.on_active_context_changed();
-            return;
-        }
         let split = host.tabs().is_split();
         let (back, forward) = ui.input_mut(|input| {
             let back = input.consume_key(Modifiers::ALT, Key::ArrowLeft)
@@ -2156,6 +2205,29 @@ impl PortalShell {
     }
 }
 
+fn consume_exact_shortcut(input: &mut InputState, shortcut: &KeyboardShortcut) -> bool {
+    let mut triggered = false;
+    input.events.retain(|event| {
+        if let Event::Key {
+            key,
+            modifiers,
+            pressed: true,
+            repeat,
+            ..
+        } = event
+            && *key == shortcut.logical_key
+            && modifiers.matches_exact(shortcut.modifiers)
+        {
+            if !repeat {
+                triggered = true;
+            }
+            return false;
+        }
+        true
+    });
+    triggered
+}
+
 fn paint_history_icon(painter: &Painter, rect: Rect, color: Color32) {
     PortalBrowserControl::History.paint(painter, rect.center(), Stroke::new(1.3, color));
 }
@@ -2629,5 +2701,129 @@ mod tests {
             app.resolve_omnibar("nonexistent"),
             ShellOmnibarResolution::Error(_)
         ));
+    }
+
+    #[test]
+    fn sidebar_shortcuts_toggle_tabs_and_resource_nav_horizontal_and_vertical() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 760.0));
+        let mut app = MockApp::default();
+        app.tabs.open(MockRoute::Detail {
+            id: 7,
+            section: "Files",
+        });
+        let pane = app.tabs.active_pane();
+        let press = |app: &mut MockApp, key: Key, modifiers: Modifiers| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    focused: true,
+                    events: vec![
+                        Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                        Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: false,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    PortalShell::draw(app, ui);
+                },
+            );
+            output.textures_delta.clear();
+        };
+
+        let initial_tabs = app.tabs.pane_tabs_rail(pane);
+        let initial_resource = app.tabs.pane_resource_navigation(pane);
+        assert_eq!(initial_tabs, SidebarState::expanded());
+        assert_eq!(initial_resource, SidebarState::expanded());
+
+        // Ctrl+B toggles Tabs horizontal collapse only.
+        press(&mut app, Key::B, Modifiers::CTRL);
+        assert_eq!(
+            app.tabs.pane_tabs_rail(pane),
+            SidebarState {
+                expanded: false,
+                collapsed_vertically: false,
+            }
+        );
+        assert_eq!(app.tabs.pane_resource_navigation(pane), initial_resource);
+
+        // Ctrl+Shift+B toggles Tabs vertical collapse without losing horizontal state.
+        press(&mut app, Key::B, Modifiers::CTRL | Modifiers::SHIFT);
+        assert_eq!(
+            app.tabs.pane_tabs_rail(pane),
+            SidebarState {
+                expanded: false,
+                collapsed_vertically: true,
+            }
+        );
+        assert_eq!(app.tabs.pane_resource_navigation(pane), initial_resource);
+
+        // Ctrl+H toggles Resource nav horizontal collapse only.
+        press(&mut app, Key::H, Modifiers::CTRL);
+        assert_eq!(
+            app.tabs.pane_resource_navigation(pane),
+            SidebarState {
+                expanded: false,
+                collapsed_vertically: false,
+            }
+        );
+        assert_eq!(
+            app.tabs.pane_tabs_rail(pane),
+            SidebarState {
+                expanded: false,
+                collapsed_vertically: true,
+            }
+        );
+
+        // Ctrl+Shift+H toggles Resource nav vertical collapse without losing horizontal state.
+        press(&mut app, Key::H, Modifiers::CTRL | Modifiers::SHIFT);
+        assert_eq!(
+            app.tabs.pane_resource_navigation(pane),
+            SidebarState {
+                expanded: false,
+                collapsed_vertically: true,
+            }
+        );
+
+        // Ctrl+Alt+B / Ctrl+Alt+H do not misfire into sidebar shortcuts.
+        press(&mut app, Key::B, Modifiers::CTRL | Modifiers::ALT);
+        press(&mut app, Key::H, Modifiers::CTRL | Modifiers::ALT);
+        assert_eq!(
+            app.tabs.pane_tabs_rail(pane),
+            SidebarState {
+                expanded: false,
+                collapsed_vertically: true,
+            }
+        );
+        assert_eq!(
+            app.tabs.pane_resource_navigation(pane),
+            SidebarState {
+                expanded: false,
+                collapsed_vertically: true,
+            }
+        );
+
+        // Pressing the same shortcuts again restores both rails cleanly.
+        press(&mut app, Key::B, Modifiers::CTRL | Modifiers::SHIFT);
+        press(&mut app, Key::B, Modifiers::CTRL);
+        press(&mut app, Key::H, Modifiers::CTRL | Modifiers::SHIFT);
+        press(&mut app, Key::H, Modifiers::CTRL);
+        assert_eq!(app.tabs.pane_tabs_rail(pane), SidebarState::expanded());
+        assert_eq!(
+            app.tabs.pane_resource_navigation(pane),
+            SidebarState::expanded()
+        );
     }
 }

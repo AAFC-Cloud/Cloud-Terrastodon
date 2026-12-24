@@ -30,10 +30,6 @@ use eframe::egui::Vec2;
 
 impl MyApp {
     pub(crate) fn handle_history_input(&mut self, ui: &Ui) {
-        if ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::H)) {
-            self.navigate_current_tab(PortalTabTarget::Page(PortalPage::History));
-            return;
-        }
         let (back, forward) = ui.input_mut(|input| {
             let back = input.consume_key(Modifiers::ALT, Key::ArrowLeft)
                 || (!self.tabs.is_split() && input.pointer.button_pressed(PointerButton::Extra1));

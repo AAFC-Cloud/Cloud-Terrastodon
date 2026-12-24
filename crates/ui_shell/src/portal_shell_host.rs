@@ -76,7 +76,7 @@ where
         Vec::new()
     }
 
-    /// Optional dedicated History route opened by the toolbar History control and `Ctrl+H`.
+    /// Optional dedicated History route opened by the toolbar History control.
     fn history_route(&self) -> Option<R> {
         None
     }
@@ -249,7 +249,7 @@ where
         PortalShell::apply_default_tab_open(self, ui, open)
     }
 
-    /// Handle window-level history keyboard/mouse shortcuts (`Alt+Left/Right`, `Ctrl+H`, side buttons).
+    /// Handle window-level history keyboard/mouse shortcuts (`Alt+Left/Right`, side buttons).
     fn handle_history_input(&mut self, ui: &Ui)
     where
         Self: Sized,
