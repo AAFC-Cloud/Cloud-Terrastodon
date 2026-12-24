@@ -1,6 +1,6 @@
 # Reusable Desktop Shell Extraction Plan (`cloud_terrastodon_ui_shell`)
 
-**Status:** Active (Phases 1–2 complete; Phase 3 in progress)
+**Status:** Active (Phases 1–3 complete; Phase 4 ready)
 **Primary root:** `feature/ctmp` in Cloud Terrastodon (`crates/ui_shell`, re-exported via `cloud_terrastodon`)
 **Last updated:** 2026-12-24
 
@@ -265,7 +265,13 @@ cargo clippy --offline --locked -p cloud_terrastodon_ui_shell -p cloud_terrastod
 
 ### Phase 3 — Adopt `cloud_terrastodon_ui_shell` in Teamy Git (Consumer #2)
 
-#### [~] 3.1 Align Teamy Git dependency pins and add `cloud_terrastodon_ui_shell`
+#### [x] 3.1 Align Teamy Git dependency pins and add `cloud_terrastodon_ui_shell`
+**Completion notes:**
+- Aligned `<teamy-git-root>/Cargo.toml` (`teamy-facet =0.50.0-rc.11`, `teamy-facet-json =0.50.0-rc.13`, `teamy-figue =6.0.0-rc.10`, `teamy-cancellation =0.8.5`, `teamy-tracing =0.3.1`, added `"persistence"` to `eframe`) and `crates/teamy-git-cli/Cargo.toml` (`teamy-facet-csv =0.50.0-rc.13`, `teamy-facet-pretty =0.50.0-rc.9`), and added `cloud_terrastodon_ui_shell` via local path dependency in `crates/teamy-git-desktop/Cargo.toml` (committed locally on `prototype/review-reader` as `a586aa4`).
+- Verified `cargo tree --offline --locked -p teamy-git-desktop --depth 2` resolves one unified `eframe 0.36.2` / `teamy-facet 0.50.0-rc.11` / `teamy-facet-json 0.50.0-rc.13` / `teamy-cancellation 0.8.5` graph with zero Cloud Terrastodon domain crates and zero `egui-wgpu` compilation on Windows.
+- Verified `cargo check --offline --locked --workspace` passes across all `teamy-git` workspace crates.
+- *Publishing hygiene note:* `crates/teamy-git-desktop/Cargo.toml` currently uses a machine-local path dependency to `crates/ui_shell` during local development; replace with a Git/registry coordinate before external publishing.
+
 **Work:**
 - In `<teamy-git-root>/Cargo.toml`, align `teamy-facet` (`=0.50.0-rc.11`), `teamy-facet-json` (`=0.50.0-rc.13`), `teamy-figue` (`=6.0.0-rc.10`), `teamy-cancellation` (`=0.8.5`), and `teamy-tracing` (`=0.3.1`) with Cloud Terrastodon's pins (`eframe` is already `0.36.2`).
 - Add `cloud_terrastodon_ui_shell` via path dependency in `crates/teamy-git-desktop/Cargo.toml` and verify offline compilation with zero Azure/CT-shell crates pulled into `cargo tree`.
@@ -277,7 +283,17 @@ cargo check --offline --locked -p teamy-git-desktop
 ```
 **Completion criteria:** `teamy-git-desktop` compiles cleanly with `cloud_terrastodon_ui_shell` and zero duplicate `eframe`/`egui`/`facet` versions.
 
-#### [ ] 3.2 Implement `TeamyGitRoute` + `PortalShellHost` matching the Teamy Git mockup
+#### [x] 3.2 Implement `TeamyGitRoute` + `PortalShellHost` matching the Teamy Git mockup
+**Completion notes:**
+- Added `teamy_git_review_section.rs`, `teamy_git_route.rs`, `teamy_git_shell_views.rs`, and `teamy_git_shell_host.rs` in `<teamy-git-root>/crates/teamy-git-desktop/src/gui/` implementing `PortalRoute` and `PortalShellHost<TeamyGitRoute>` for `ReviewGuiApp` (committed locally on `prototype/review-reader` as `a586aa4`).
+- Wired all 4 mockup views (`Home`, `Create Review` for Commits/Folders/JARs/GitHub, `Reviews`, `Workspace`) plus multi-review tabs, split panes, tear-off windows, vector `ReviewIcon` badges, CLI-addressable Omnibar routes, Resource nav (`Diff`/`Explorer`/`Drafts`/`Checks`), History/Hierarchy breadcrumbs, and docked Status bar, while keeping `ReviewGuiApp`'s IPC `LiveWindowSnapshot`/`WindowState` contract and legacy `launcher_input` test suite intact.
+- Replaced ad-hoc window geometry in `review_gui_launcher.rs` and `review_gui_app.rs` with `cloud_terrastodon_ui_shell`'s `clear_eframe_persisted_window_geometry`, physical-pixel `WindowPlacementTracker`, and `WindowsFocusSync`.
+- Verified:
+  - `cargo clippy --offline --locked -p teamy-git-desktop --lib --no-deps -- -D warnings` — 0 warnings
+  - `cargo clippy --offline --locked -p teamy-git-desktop --tests --no-deps -- -D warnings` — 0 warnings
+  - `cargo test --offline --locked -p teamy-git-desktop` — 111 passed; 0 failed (including `teamy_git_route::tests::*` and `shared_shell_renders_all_four_mockup_views_review_tab_splits_and_omnibar`)
+  - `cargo check --offline --locked --workspace` — PASS
+
 **Work:**
 - Define `TeamyGitRoute`: `Home`, `CreateReview { tab: CreateReviewSource }` (Commits / Folders / JARs / GitHub), `Reviews`, `Workspace`, and `Review(ReviewId)` (plus review sub-views for Resource nav).
 - Map each mockup screen onto existing `teamy-git-desktop` logic (`launcher_screen`, `launcher_form`, `launcher_workspace`, `launcher_folders`, `review_body`, `side_panels`) inside `PortalShellHost::show_view`:
