@@ -14,14 +14,14 @@ use egui_extras::TableBody;
 use egui_extras::TableRow;
 
 /// Draws a continuous hover and selection background behind a table's cells.
-pub(crate) struct TableRowBackground {
+pub struct TableRowBackground {
     painter: Painter,
     width: f32,
     half_spacing: Vec2,
 }
 
 impl TableRowBackground {
-    pub(crate) fn new(body: &mut TableBody<'_>) -> Self {
+    pub fn new(body: &mut TableBody<'_>) -> Self {
         let widths = body.widths();
         let column_width = widths.iter().sum::<f32>();
         let column_gaps = widths.len().saturating_sub(1);
@@ -42,13 +42,7 @@ impl TableRowBackground {
 
     /// Start in the first cell, but let a heading or detail use all columns.
     /// Keep the table viewport's clip and leave column sizing to the data rows.
-    pub(crate) fn spanning_ui(
-        &self,
-        first_cell: &mut Ui,
-        id: Id,
-        layout: Layout,
-        inset: Vec2,
-    ) -> Ui {
+    pub fn spanning_ui(&self, first_cell: &mut Ui, id: Id, layout: Layout, inset: Vec2) -> Ui {
         let rect = self.row_rect(first_cell).shrink2(inset);
         let mut child = first_cell.new_child(UiBuilder::new().id(id).max_rect(rect).layout(layout));
         child.set_clip_rect(self.painter.clip_rect().intersect(rect));
@@ -56,7 +50,7 @@ impl TableRowBackground {
     }
 
     /// The first cell supplies the row's position and its selection after handling input.
-    pub(crate) fn first_cell(
+    pub fn first_cell(
         &self,
         row: &mut TableRow<'_, '_>,
         add_contents: impl FnOnce(&mut Ui) -> bool,

@@ -3,6 +3,7 @@ use crate::azure_devops_work_item_row::AzureDevOpsWorkItemRow;
 use crate::azure_devops_work_item_table_ui::WORK_ITEM_FIELDS;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -44,7 +45,7 @@ impl<'a> AzureDevOpsWorkItemTree<'a> {
                     || WORK_ITEM_FIELDS.iter().any(|(_, field)| {
                         ReflectedValue::new(*row)
                             .column(field)
-                            .and_then(ReflectedValue::table_text)
+                            .and_then(ReflectedValueCloudExt::cloud_table_text)
                             .is_some_and(|text| text.to_lowercase().contains(&search))
                     })
             })
@@ -93,11 +94,11 @@ impl<'a> AzureDevOpsWorkItemTree<'a> {
                     if sort.from_right {
                         (
                             None,
-                            cell.table_text()
+                            cell.cloud_table_text()
                                 .map_or_else(String::new, |text| sort.text_key(&text)),
                         )
                     } else {
-                        cell.table_sort_key()
+                        cell.cloud_table_sort_key()
                     }
                 });
                 (key, row.item.id)

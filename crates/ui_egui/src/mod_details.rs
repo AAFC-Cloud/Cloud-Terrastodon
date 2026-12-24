@@ -224,7 +224,7 @@ fn registration(ui: &mut Ui, descriptor: &cloud_terrastodon_ctmp::ModDescriptor)
     );
 }
 
-impl<'row> ReflectedTableRowDetails<'row> for ModDetails<'_> {
+impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for ModDetails<'_> {
     fn height(&self, _: ReflectedValue<'row>) -> f32 {
         184.0
     }

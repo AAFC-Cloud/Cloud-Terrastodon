@@ -10,6 +10,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabsCloudExt;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExpressionSurface;
@@ -171,7 +172,7 @@ impl OperationPage {
     fn row(value: Peek<'_, 'static>) -> Row {
         let text = |field| {
             ReflectedValue::from_peek(field)
-                .table_text()
+                .cloud_table_text()
                 .unwrap_or_default()
         };
         if let Ok(record) = value.into_struct() {

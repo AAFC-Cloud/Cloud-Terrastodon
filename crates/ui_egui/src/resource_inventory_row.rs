@@ -2,6 +2,8 @@ use crate::app::MyApp;
 use crate::icons::resource_icon;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::reflected_value::ReflectedValue;
+#[cfg(test)]
+use crate::reflected_value::ReflectedValueCloudExt;
 use cloud_terrastodon_azure::AzureLocationName;
 use cloud_terrastodon_azure::AzureResourceGroupId;
 use cloud_terrastodon_azure::Resource;
@@ -149,7 +151,7 @@ mod tests {
         assert_eq!(
             ReflectedValue::new(&row)
                 .column("id")
-                .and_then(ReflectedValue::navigation_target),
+                .and_then(ReflectedValueCloudExt::navigation_target),
             Some(PortalTabTarget::Resource(Box::new(id)))
         );
     }

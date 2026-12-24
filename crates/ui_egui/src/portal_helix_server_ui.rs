@@ -17,6 +17,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::resource_detail_header::resource_detail_header;
 use crate::response_tooltip::ResponseTooltip;
 use crate::scope_navigation::navigation_tile;

@@ -131,6 +131,7 @@ impl ResourceGroupFilters {
 mod tests {
     use super::*;
     use crate::reflected_value::ReflectedValue;
+    use crate::reflected_value::ReflectedValueCloudExt;
     use cloud_terrastodon_azure::AzureResourceGroupId;
     use cloud_terrastodon_azure::AzureResourceGroupName;
 
@@ -175,18 +176,23 @@ mod tests {
             .insert(b.parse()?, groups[2].subscription_name.clone());
         let names: Vec<_> = filters
             .filter(groups.iter())
-            .filter_map(|group| ReflectedValue::new(group).column("name")?.table_text())
+            .filter_map(|group| {
+                ReflectedValue::new(group)
+                    .column("name")?
+                    .cloud_table_text()
+            })
             .collect();
         assert_eq!(names, ["sample-alpha", "sample-gamma"]);
         let row = ReflectedValue::new(&groups[0]);
         assert_eq!(
             row.column("subscription_name")
-                .and_then(ReflectedValue::table_text)
+                .and_then(ReflectedValueCloudExt::cloud_table_text)
                 .as_deref(),
             Some("Synthetic subscription")
         );
         assert_eq!(
-            row.column("location").and_then(ReflectedValue::table_text),
+            row.column("location")
+                .and_then(ReflectedValueCloudExt::cloud_table_text),
             Some(groups[0].location.to_string())
         );
         Ok(())

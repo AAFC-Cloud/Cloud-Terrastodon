@@ -18,6 +18,7 @@ use crate::reflected_output_table::ReflectedOutputTable;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::resource_output::format_label;
 use crate::response_tooltip::ResponseTooltip;
 use crate::stream_arrival::StreamArrival;
@@ -465,7 +466,7 @@ impl NotebookCellOutput {
                             |index| {
                                 rows.get(index)
                                     .map(ReflectedValue::from_peek)
-                                    .map(ReflectedValue::directory_payload)
+                                    .map(ReflectedValueCloudExt::directory_payload)
                                     .map(|row| row.with_arrival(self.arrivals.get(index)))
                             },
                             None,

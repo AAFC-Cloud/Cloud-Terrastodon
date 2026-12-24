@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::cloud_reflected_table_semantics::CloudReflectedTableSemantics;
 use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_split_side::PortalSplitSide;
@@ -10,6 +11,7 @@ use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
 use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_azure::SubscriptionName;
+use cloud_terrastodon_ui_shell::reflected_table_link::ReflectedTableLink;
 use eframe::egui::PointerButton;
 use eframe::egui::Response;
 
@@ -303,6 +305,17 @@ impl PortalTabOpen {
             app.account_picker.set_selection_error(tab, None);
             app.reset_azure_content_for_tab(tab);
         }
+    }
+}
+
+impl ReflectedTableLink for PortalTabOpen {
+    type DefaultSemantics = CloudReflectedTableSemantics;
+
+    fn from_link_response(
+        response: &Response,
+        build: impl FnOnce() -> Option<Self>,
+    ) -> Option<Self> {
+        Self::from_link_response(response, build)
     }
 }
 

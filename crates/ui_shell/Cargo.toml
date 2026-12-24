@@ -12,9 +12,11 @@ categories.workspace = true
 
 [dependencies]
 eframe.workspace = true
+egui_extras = { version = "0.36.2", default-features = false }
 eyre.workspace = true
 facet.workspace = true
 facet-json.workspace = true
+facet-reflect.workspace = true
 jiff.workspace = true
 tracing.workspace = true
 

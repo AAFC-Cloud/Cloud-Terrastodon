@@ -2,6 +2,7 @@ use crate::app::MyApp;
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::resource_inventory_row::ResourceInventoryRow;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::AzureActivityLogEvent;

@@ -1,7 +1,8 @@
 use eframe::egui::Id;
 
 /// The distinct identity and display label of a group in a reflected table.
-pub(crate) struct ReflectedTableGroup {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReflectedTableGroup {
     pub id: Id,
     pub label: String,
     /// Column containing the displayed group value, if the table exposes it.

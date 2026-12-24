@@ -6,6 +6,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::stream_arrival::StreamArrival;
 use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
@@ -86,7 +87,7 @@ impl NotebookMappedTable {
         // A bare GUID alone cannot identify which directory page to open.
         let kind = row
             .field("@odata.type")
-            .and_then(ReflectedValue::table_text);
+            .and_then(ReflectedValueCloudExt::cloud_table_text);
         let kind = kind.as_deref().or_else(|| {
             if ["userPrincipalName", "user_principal_name"]
                 .into_iter()
@@ -102,7 +103,7 @@ impl NotebookMappedTable {
                 None
             }
         })?;
-        let id = id.table_text()?;
+        let id = id.cloud_table_text()?;
         let target = match kind {
             "#microsoft.graph.user" => PortalTabTarget::EntraUser(id.parse::<EntraUserId>().ok()?),
             "#microsoft.graph.group" => {
@@ -213,7 +214,7 @@ impl NotebookMappedTable {
     }
 }
 
-impl<'row> ReflectedTableRowDetails<'row> for NotebookMappedTable {
+impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable {
     fn height(&self, row: ReflectedValue<'row>) -> f32 {
         row.field("value")
             .and_then(ReflectedValue::dynamic)

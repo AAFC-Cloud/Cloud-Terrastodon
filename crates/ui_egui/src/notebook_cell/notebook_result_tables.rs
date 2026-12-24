@@ -4,6 +4,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::stream_arrival::StreamArrival;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -114,7 +115,7 @@ impl<'a> NotebookResultTables<'a> {
     }
 }
 
-impl<'row> ReflectedTableRowDetails<'row> for NotebookResultTables<'_> {
+impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookResultTables<'_> {
     fn height(&self, _: ReflectedValue<'row>) -> f32 {
         180.0
     }

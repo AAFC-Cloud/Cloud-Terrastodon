@@ -5,6 +5,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use cloud_terrastodon_azure_devops::AzureDevOpsProject;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectState;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectVisibility;

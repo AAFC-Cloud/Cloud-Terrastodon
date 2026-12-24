@@ -381,7 +381,7 @@ impl RuleHistoryView {
     }
 }
 
-impl<'row> ReflectedTableRowDetails<'row> for RuleHistoryView {
+impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for RuleHistoryView {
     fn height(&self, _row: ReflectedValue<'row>) -> f32 {
         172.0
     }

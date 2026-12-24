@@ -2070,11 +2070,13 @@ name = "cloud_terrastodon_ui_shell"
 version = "0.38.0"
 dependencies = [
  "eframe",
+ "egui_extras",
  "eyre",
  "jiff",
  "raw-window-handle",
  "teamy-facet",
  "teamy-facet-json",
+ "teamy-facet-reflect",
  "tempfile",
  "tracing",
  "windows-sys 0.61.2",

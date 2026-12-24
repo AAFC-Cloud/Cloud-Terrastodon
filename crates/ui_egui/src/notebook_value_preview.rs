@@ -1,4 +1,5 @@
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use cloud_terrastodon_shell::NotebookCellExecutionSummary;
 use facet_reflect::Peek;
 
@@ -9,11 +10,11 @@ pub(crate) fn notebook_value_preview(peek: Peek<'_, 'static>) -> String {
     let text = if let Some(text) = peek.as_str() {
         NotebookCellExecutionSummary::bounded_preview(text)
     } else {
-        row.table_text()
+        row.cloud_table_text()
             .or_else(|| {
                 ["display_name", "name", "id", "value"]
                     .iter()
-                    .find_map(|field| row.field(field)?.table_text())
+                    .find_map(|field| row.field(field)?.cloud_table_text())
             })
             .or_else(|| row.table_compound_summary())
             .map(|text| NotebookCellExecutionSummary::bounded_preview(&text))

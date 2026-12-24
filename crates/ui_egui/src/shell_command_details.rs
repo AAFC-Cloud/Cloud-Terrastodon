@@ -66,7 +66,7 @@ impl ShellCommandDetails<'_> {
     }
 }
 
-impl<'row> ReflectedTableRowDetails<'row> for ShellCommandDetails<'_> {
+impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for ShellCommandDetails<'_> {
     fn height(&self, row: ReflectedValue<'row>) -> f32 {
         row.get::<ShellCommandRow>()
             .and_then(|r| self.help.get(r.path()))

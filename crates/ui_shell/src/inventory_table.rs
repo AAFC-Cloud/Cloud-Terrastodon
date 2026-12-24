@@ -12,7 +12,8 @@ use eframe::egui::Stroke;
 use eframe::egui::Ui;
 use egui_extras::TableBuilder;
 
-pub(crate) fn show_inventory_table(ui: &mut Ui, contents: impl FnOnce(TableBuilder<'_>)) {
+/// Configure a resizable, non-striped inventory table without idle column handles.
+pub fn show_inventory_table(ui: &mut Ui, contents: impl FnOnce(TableBuilder<'_>)) {
     // egui_extras uses this stroke for idle column handles. Use the same Ui
     // so the table retains its stored column widths and scroll position.
     let original_stroke = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -28,11 +29,12 @@ pub(crate) fn show_inventory_table(ui: &mut Ui, contents: impl FnOnce(TableBuild
 }
 
 /// Reserve a footer before the table consumes the remaining viewport height.
-pub(crate) fn show_inventory_result_count(ui: &mut Ui, id: impl AsId, shown: usize, total: usize) {
+pub fn show_inventory_result_count(ui: &mut Ui, id: impl AsId, shown: usize, total: usize) {
     show_inventory_footer(ui, id, shown, total, None);
 }
 
-pub(crate) fn show_inventory_footer(
+/// Reserve a footer showing the visible count and optional background progress.
+pub fn show_inventory_footer(
     ui: &mut Ui,
     id: impl AsId,
     shown: usize,

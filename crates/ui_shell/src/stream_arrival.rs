@@ -2,7 +2,8 @@ use crate::reflected_table_column::ReflectedTableColumn;
 use jiff::Timestamp;
 
 /// Display metadata stays separate from the Facet payload passed to later stages.
-pub(crate) struct StreamArrival {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamArrival {
     pub ordinal: usize,
     pub received_at: Timestamp,
 }
@@ -11,7 +12,7 @@ impl StreamArrival {
     pub const ORDINAL: &str = "@stream.ordinal";
     pub const RECEIVED: &str = "@stream.received_at";
 
-    pub fn prepend_columns(columns: &mut Vec<ReflectedTableColumn>, arrivals: &[Self]) {
+    pub fn prepend_columns<O>(columns: &mut Vec<ReflectedTableColumn<O>>, arrivals: &[Self]) {
         if !arrivals.is_empty() {
             columns.splice(
                 ..0,

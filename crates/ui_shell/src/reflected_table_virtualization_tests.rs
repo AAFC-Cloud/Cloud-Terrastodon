@@ -1,4 +1,3 @@
-use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
@@ -40,7 +39,7 @@ fn record_draw(ui: &Ui, value: ReflectedValue<'_>) -> Option<ImageSource<'static
 #[test]
 fn cached_inventory_draws_only_viewport_rows_as_it_scrolls() {
     let context = Context::default();
-    let columns = [ReflectedTableColumn::new("Name", "index").with_icon(record_draw)];
+    let columns = [ReflectedTableColumn::<()>::new("Name", "index").with_icon(record_draw)];
     let table = ReflectedTable::new("virtual-inventory", &columns);
     let rows: Vec<_> = (0..10_000).map(|index| InventoryRow { index }).collect();
     let mut order = None;
@@ -103,17 +102,12 @@ fn cached_inventory_draws_only_viewport_rows_as_it_scrolls() {
 fn expanded_inline_table_keeps_its_height_above_the_notebook_viewport() {
     struct Details<'a>(&'a mut bool);
 
-    impl<'row> ReflectedTableRowDetails<'row> for Details<'_> {
+    impl<'row> ReflectedTableRowDetails<'row, ()> for Details<'_> {
         fn height(&self, _row: ReflectedValue<'row>) -> f32 {
             120.0
         }
 
-        fn show(
-            &mut self,
-            ui: &mut Ui,
-            _row: ReflectedValue<'row>,
-            _height: f32,
-        ) -> Option<PortalTabOpen> {
+        fn show(&mut self, ui: &mut Ui, _row: ReflectedValue<'row>, _height: f32) -> Option<()> {
             *self.0 = true;
             ui.label("Expanded details");
             None
@@ -123,7 +117,7 @@ fn expanded_inline_table_keeps_its_height_above_the_notebook_viewport() {
     let context = Context::default();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 240.0));
     let rows = [InventoryRow { index: 0 }, InventoryRow { index: 1 }];
-    let columns = [ReflectedTableColumn::new("Name", "index")];
+    let columns = [ReflectedTableColumn::<()>::new("Name", "index")];
     let table_id = "inline-notebook-result";
     let frame = |offset| {
         let mut measured = (0.0, 0.0, 0.0, false);

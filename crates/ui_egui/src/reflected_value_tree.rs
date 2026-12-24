@@ -2,6 +2,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_tree_expansion::ReflectedTreeExpansion;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use cloud_terrastodon_azure::EntraDirectoryObject;
 use cloud_terrastodon_shell::ShellShapeType;
 use eframe::egui::CollapsingHeader;
@@ -351,7 +352,11 @@ impl ReflectedValueTree<'_> {
             .or_else(|| {
                 ["display_name", "displayName", "name"]
                     .into_iter()
-                    .filter_map(|field| value.field(field).and_then(ReflectedValue::table_text))
+                    .filter_map(|field| {
+                        value
+                            .field(field)
+                            .and_then(ReflectedValueCloudExt::cloud_table_text)
+                    })
                     .find(|name| !name.trim().is_empty())
             })
     }

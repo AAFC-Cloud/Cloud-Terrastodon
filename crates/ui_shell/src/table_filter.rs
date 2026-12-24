@@ -1,4 +1,6 @@
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::reflected_table_link::ReflectedTableLink;
+use crate::reflected_table_semantics::ReflectedTableSemantics;
 use crate::reflected_value::ReflectedValue;
 use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Button;
@@ -7,8 +9,9 @@ use eframe::egui::Id;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct TableFilter {
+/// A column predicate filter evaluated against Facet-reflected table rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableFilter {
     field: &'static str,
     predicate: &'static str,
     value: String,
@@ -32,8 +35,24 @@ impl TableFilter {
         "<=",
     ];
 
+    #[must_use]
     pub fn matches(&self, row: ReflectedValue<'_>) -> bool {
-        let text = row.column(self.field).and_then(ReflectedValue::table_text);
+        self.matches_text(row.column(self.field).and_then(ReflectedValue::table_text))
+    }
+
+    #[must_use]
+    pub fn matches_with<O, S>(&self, row: ReflectedValue<'_>, semantics: &S) -> bool
+    where
+        O: ReflectedTableLink,
+        S: ReflectedTableSemantics<O>,
+    {
+        self.matches_text(
+            row.column(self.field)
+                .and_then(|value| semantics.table_text(value)),
+        )
+    }
+
+    fn matches_text(&self, text: Option<String>) -> bool {
         let Some(text) = text else {
             return self.predicate == "is empty";
         };
@@ -65,7 +84,11 @@ impl TableFilter {
         }
     }
 
-    pub fn controls(ui: &mut Ui, id: Id, columns: &[ReflectedTableColumn]) -> (Vec<Self>, bool) {
+    pub fn controls<O>(
+        ui: &mut Ui,
+        id: Id,
+        columns: &[ReflectedTableColumn<O>],
+    ) -> (Vec<Self>, bool) {
         let Some(first) = columns.first() else {
             return (vec![], false);
         };

@@ -8,6 +8,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::preview_resize_grip::show_preview_resize_grip;
 use crate::reflected_output_table::ReflectedOutputTable;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::resource_output::format_label;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::CliOutput;

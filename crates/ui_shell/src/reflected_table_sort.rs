@@ -5,8 +5,8 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 
 /// The selected sort key and direction of an inventory table.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ReflectedTableSort {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReflectedTableSort {
     pub column: usize,
     pub descending: bool,
     pub from_right: bool,
@@ -90,6 +90,7 @@ impl ReflectedTableSort {
         }
     }
 
+    #[must_use]
     pub fn text_key(self, text: &str) -> String {
         let text = text.to_lowercase();
         if self.from_right {

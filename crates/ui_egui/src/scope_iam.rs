@@ -3,6 +3,7 @@ use crate::portal_section_tabs::portal_section_tabs;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::scope_iam_comparison::compare_scope_iam;
 use crate::scope_iam_denies::load_scope_iam_denies;
 use crate::scope_iam_denies::show_scope_iam_denies;

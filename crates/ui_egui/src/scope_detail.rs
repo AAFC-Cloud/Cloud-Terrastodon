@@ -9,6 +9,7 @@ use crate::portal_section_tabs::portal_section_tabs;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::resource_azure_essentials::show_azure_essentials;
 use crate::resource_detail_header::resource_detail_header;
 use crate::resource_essentials::resource_essentials_ui;

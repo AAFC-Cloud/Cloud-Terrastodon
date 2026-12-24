@@ -8,6 +8,7 @@ use crate::entra_directory_ui::loaded;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_section_tabs::portal_section_tabs;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::resource_detail_header::resource_detail_header;
 use crate::resource_output::format_label;
 use cloud_terrastodon_app::CliOutput;

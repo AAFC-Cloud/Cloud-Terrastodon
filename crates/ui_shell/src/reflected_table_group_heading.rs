@@ -12,7 +12,8 @@ use egui_extras::TableRow;
 use std::ops::Range;
 
 /// The header row and visible descendants for one group in a reflected table.
-pub(crate) struct ReflectedTableGroupHeading {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReflectedTableGroupHeading {
     pub group: ReflectedTableGroup,
     pub display_index: usize,
     pub visible_rows: Range<usize>,
@@ -21,6 +22,7 @@ pub(crate) struct ReflectedTableGroupHeading {
 }
 
 impl ReflectedTableGroupHeading {
+    #[must_use]
     pub fn expansion_id(table_id: Id, group_id: Id) -> Id {
         table_id.with(("group-expansion", group_id))
     }

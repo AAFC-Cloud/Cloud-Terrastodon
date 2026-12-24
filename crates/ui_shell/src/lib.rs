@@ -7,9 +7,11 @@
 pub mod bundled_window_icon;
 pub mod cross_window_drop_target;
 pub mod cross_window_tab_drag;
+pub mod default_reflected_table_semantics;
 #[cfg(windows)]
 mod dpi_change_guard;
 pub mod inheritance;
+pub mod inventory_table;
 pub mod locale;
 pub mod monitor_work_area;
 #[cfg(windows)]
@@ -41,6 +43,18 @@ pub mod portal_typography;
 pub mod portal_window;
 pub mod portal_window_id;
 pub mod portal_window_pane_geometry;
+pub mod reflected_table;
+pub mod reflected_table_column;
+pub mod reflected_table_group;
+pub mod reflected_table_group_heading;
+pub mod reflected_table_link;
+pub mod reflected_table_row_details;
+pub mod reflected_table_rows;
+pub mod reflected_table_semantics;
+pub mod reflected_table_sort;
+#[cfg(test)]
+mod reflected_table_virtualization_tests;
+pub mod reflected_value;
 pub mod response_tooltip;
 pub mod screen_rect;
 pub mod shell_action_item;
@@ -59,6 +73,9 @@ pub mod sidebar_expansion_toggle;
 pub mod sidebar_presentation;
 pub mod sidebar_state;
 pub mod status_bar_presentation;
+pub mod stream_arrival;
+pub mod table_filter;
+pub mod table_row_background;
 pub mod ui_appearance_scope;
 pub mod ui_element_visibility;
 pub mod ui_rgb_color;

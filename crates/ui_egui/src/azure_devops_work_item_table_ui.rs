@@ -8,6 +8,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::reflected_value::ReflectedValue;
+use crate::reflected_value::ReflectedValueCloudExt;
 use crate::response_tooltip::ResponseTooltip;
 use crate::table_row_background::TableRowBackground;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
@@ -201,7 +202,7 @@ pub(crate) fn show_tree_work_items(
                                 display_row.col(|ui| {
                                     let text = reflected
                                         .column(field)
-                                        .and_then(ReflectedValue::table_text)
+                                        .and_then(ReflectedValueCloudExt::cloud_table_text)
                                         .map_or_else(
                                             || "—".to_owned(),
                                             |value| escape_display(&value),

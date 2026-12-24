@@ -121,7 +121,7 @@ impl NotebookVariableDetails<'_> {
     }
 }
 
-impl<'row> ReflectedTableRowDetails<'row> for NotebookVariableDetails<'_> {
+impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookVariableDetails<'_> {
     fn height(&self, row: ReflectedValue<'row>) -> f32 {
         row.get::<NotebookVariableRow>()
             .and_then(|row| self.heights.get(&Id::new(&row.name)).copied())

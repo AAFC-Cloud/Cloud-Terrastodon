@@ -23,6 +23,13 @@ impl<R> ShellTabOpen<R> {
     }
 
     #[must_use]
+    pub fn into_target(self) -> R {
+        match self {
+            Self::Current(target) | Self::Background(target) | Self::Split { target, .. } => target,
+        }
+    }
+
+    #[must_use]
     pub fn in_background(self) -> Self {
         match self {
             Self::Current(target) => Self::Background(target),
