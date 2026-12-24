@@ -9,8 +9,8 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 
 /// The position of a split divider within its containing pane layout.
-#[derive(Clone, Copy)]
-pub(crate) struct PortalSplitHandle {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortalSplitHandle {
     pub marker: PortalPaneId,
     pub bounds: Rect,
     pub rect: Rect,
@@ -36,7 +36,7 @@ impl PortalSplitHandle {
 }
 
 /// Register corner handles after the ordinary dividers so they take precedence at the joint.
-pub(crate) fn show_split_junctions(
+pub fn show_split_junctions(
     ui: &mut Ui,
     handles: &[PortalSplitHandle],
     mut resize: impl FnMut(PortalPaneId, Rect, Pos2),
@@ -62,8 +62,6 @@ pub(crate) fn show_split_junctions(
             if response.drag_started_by(PointerButton::Primary)
                 && let Some(origin) = ui.input(|input| input.pointer.press_origin())
             {
-                // Keep the starting offsets and membership through the gesture. If two
-                // dividers meet at a crossing, both resize with the shared divider.
                 let offsets = std::iter::once(parent)
                     .chain(descendants.iter().copied().filter(|&handle| {
                         parent

@@ -2,6 +2,7 @@ use crate::app::MyApp;
 use crate::local_path_preview::LocalPathPreview;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabsCloudExt;
 use cloud_terrastodon_command::app_work::Loadable;
 use cloud_terrastodon_command::app_work::LoadableWorkBuilder;
 use eframe::egui::ScrollArea;

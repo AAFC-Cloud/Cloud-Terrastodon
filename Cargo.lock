@@ -2070,7 +2070,6 @@ name = "cloud_terrastodon_ui_shell"
 version = "0.38.0"
 dependencies = [
  "eframe",
- "egui_extras",
  "eyre",
  "jiff",
  "raw-window-handle",

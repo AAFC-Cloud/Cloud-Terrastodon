@@ -2,7 +2,8 @@ use crate::portal_tab_group_id::PortalTabGroupId;
 use eframe::egui::Color32;
 
 /// Presentation shared by a contiguous set of tabs in the tab rail.
-pub(crate) struct PortalTabGroup {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PortalTabGroup {
     pub id: PortalTabGroupId,
     pub name: String,
     pub color: Color32,
@@ -21,6 +22,7 @@ impl PortalTabGroup {
         Color32::from_rgb(71, 95, 112),
     ];
 
+    #[must_use]
     pub fn new(id: PortalTabGroupId) -> Self {
         Self {
             id,
@@ -30,6 +32,7 @@ impl PortalTabGroup {
         }
     }
 
+    #[must_use]
     pub fn label(&self) -> &str {
         if self.name.trim().is_empty() {
             "Tab group"

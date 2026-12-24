@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::portal_tabs::PortalTabs;
+use crate::portal_tabs::PortalTabsCloudExt;
 use crate::storage_explorer_container_row::StorageExplorerContainerRow;
 use cloud_terrastodon_azure::AzureStorageAccountBlobContainer;
 use cloud_terrastodon_azure::AzureStorageAccountBlobContainerGetRequest;

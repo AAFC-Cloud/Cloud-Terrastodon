@@ -1,10 +1,12 @@
 //! Reusable desktop browser-style `egui` shell foundation: Win32 physical-pixel
 //! window placement, mixed-DPI minimum track-size guards, focus synchronization,
 //! bundled typography, theme tokens, cascading `Inheritance<T>` preferences,
-//! and shared chrome widgets.
+//! generic tab/split/group/multi-window topology, and shared chrome widgets.
 
 #[cfg(windows)]
 pub mod bundled_window_icon;
+pub mod cross_window_drop_target;
+pub mod cross_window_tab_drag;
 #[cfg(windows)]
 mod dpi_change_guard;
 pub mod inheritance;
@@ -12,20 +14,47 @@ pub mod locale;
 pub mod monitor_work_area;
 #[cfg(windows)]
 mod placement_restore_guard;
+pub mod portal_browser_control;
 pub mod portal_filter_chip;
 pub mod portal_navigation_preferences;
 pub mod portal_pane;
 pub mod portal_pane_id;
+pub mod portal_pane_layout;
+pub mod portal_route;
 pub mod portal_search;
+pub mod portal_shell;
+pub mod portal_shell_host;
+pub mod portal_split;
+pub mod portal_split_handle;
+pub mod portal_split_side;
+pub mod portal_tab;
+pub mod portal_tab_action;
+pub mod portal_tab_drag;
+pub mod portal_tab_group;
 pub mod portal_tab_group_id;
+pub mod portal_tab_group_ui;
 pub mod portal_tab_id;
+pub mod portal_tab_menu;
+pub mod portal_tab_metadata;
+pub mod portal_tabs;
 pub mod portal_typography;
+pub mod portal_window;
 pub mod portal_window_id;
+pub mod portal_window_pane_geometry;
 pub mod response_tooltip;
 pub mod screen_rect;
 pub mod shell_action_item;
 pub mod shell_appearance_preferences;
+pub mod shell_breadcrumbs;
+pub mod shell_icon;
+pub mod shell_nav_item;
+pub mod shell_navigation_drag;
+pub mod shell_navigation_tile;
+pub mod shell_omnibar_resolution;
+pub mod shell_omnibar_state;
 pub mod shell_strings;
+pub mod shell_tab_open;
+pub mod shell_workspace;
 pub mod sidebar_expansion_toggle;
 pub mod sidebar_presentation;
 pub mod sidebar_state;

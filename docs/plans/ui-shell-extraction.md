@@ -1,6 +1,6 @@
 # Reusable Desktop Shell Extraction Plan (`cloud_terrastodon_ui_shell`)
 
-**Status:** Active (Phase 1 complete; Phase 2 starting)
+**Status:** Active (Phases 1–2 complete; Phase 3 in progress)
 **Primary root:** `feature/ctmp` in Cloud Terrastodon (`crates/ui_shell`, re-exported via `cloud_terrastodon`)
 **Last updated:** 2026-12-24
 
@@ -210,7 +210,13 @@ cargo clippy --offline --locked -p cloud_terrastodon_ui_shell -p cloud_terrastod
 
 ### Phase 2 — Genericize the Shell Chrome (`PortalRoute` + `PortalShellHost`)
 
-#### [~] 2.1 Extract generic `PortalTabs<R, Meta>`, splits, groups, history, and cross-window tear-off
+#### [x] 2.1 Extract generic `PortalTabs<R, Meta>`, splits, groups, history, and cross-window tear-off
+**Completion notes:**
+- Defined `PortalRoute` (`crates/ui_shell/src/portal_route.rs`) and `PortalTabMetadata<R>` (`crates/ui_shell/src/portal_tab_metadata.rs`) and moved `portal_split*`, `portal_pane_layout`, `portal_tab_group*`, `portal_window*`, `portal_tab`, `portal_tabs`, `portal_tab_action`, `portal_tab_drag`, `portal_tab_menu`, and `cross_window_*` into `crates/ui_shell`, parameterized by `<R: PortalRoute, M: PortalTabMetadata<R> = ()>`.
+- Slimmed `crates/ui_egui/src/portal_tab.rs` and `crates/ui_egui/src/portal_tabs.rs` to thin domain adapters (`PortalTabCloudExt`, `PortalTabsCloudExt`) implementing `PortalRoute for PortalTabTarget` and `PortalTabMetadata<PortalTabTarget> for PortalTabUiState`, and deleted the 11 moved duplicate files from `crates/ui_egui/src/`.
+- Removed unused `egui_extras` from `crates/ui_shell/Cargo.toml`; re-verified `cargo tree --offline --locked -p cloud_terrastodon_ui_shell --depth 2` shows zero domain crate dependencies.
+- Verified 68/68 unit tests passing in `cloud_terrastodon_ui_shell` (including all 15 `portal_tabs` tests, 7 `portal_tab_drag` tests, `portal_split_handle`, and `cross_window_tab_drag`).
+
 **Work:**
 - Define `PortalRoute` and move `portal_tab_id`, `portal_pane_id`, `portal_tab_group_id`, `portal_window_id`, `portal_split*`, `portal_pane*`, `portal_tab_group*`, `portal_window*`, `portal_tab`, `portal_tabs`, `portal_tab_open`, `portal_tab_action`, `portal_tab_drag`, `portal_history*`, and `cross_window_*` into `crates/ui_shell` parameterized by `<R: PortalRoute, Meta>`.
 - Move `has_local_path` and `has_storage_account` and Azure-specific `PortalTabOpen` seeding helpers into `crates/ui_egui`.
@@ -223,7 +229,18 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- portal_tabs
 ```
 **Completion criteria:** All tab/group/split/window/history/tear-off tests pass in `cloud_terrastodon_ui_shell`, and `crates/ui_egui` uses `PortalTabs<PortalTabTarget, PortalTabUiState>` with zero regressions.
 
-#### [ ] 2.2 Extract the 7 shell chrome renderers behind `PortalShellHost`
+#### [x] 2.2 Extract the 7 shell chrome renderers behind `PortalShellHost`
+**Completion notes:**
+- Added `ShellIcon` (`Image`, `Vector`, `Glyph`), `ShellTabOpen<R>`, `ShellNavigationDrag<R>`, `ShellNavItem<R>`, `navigation_tile`, `PortalBrowserControl`, `ShellOmnibarResolution<R>`, `ShellOmnibarState`, `shell_breadcrumbs` (`scroll_breadcrumbs`, `show_visit_breadcrumbs`, `show_hierarchy_breadcrumbs`), `shell_workspace`, `PortalShellHost<R, M>`, and `PortalShell` in `crates/ui_shell/src/`.
+- Implemented `PortalShellHost<PortalTabTarget, PortalTabUiState>` for `MyApp` in `crates/ui_egui/src/draw_app.rs` so Cloud Terrastodon drives its multi-window viewports, cross-window tab tear-off, split workspace, divider/junction drags, vertical Tabs rail, tab shortcuts, and drag previews through `PortalShell::draw` while keeping CT's `PortalOmnibox`, `PortalNavigationDrag`, `PortalLogToast`, `window_control`, and `work_item_leave` guards intact.
+- Added headless 4-route mock integration test `portal_shell::tests::four_route_mock_shell_renders_all_seven_regions_navigates_and_splits` in `crates/ui_shell`.
+- Verified:
+  - `cargo check --offline --locked --no-default-features --features ui-shell` — PASS
+  - `cargo test --offline --locked -p cloud_terrastodon_ui_shell` — 68 passed; 0 failed
+  - `cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- portal_tabs portal_workspace portal_breadcrumbs portal_browser_toolbar portal_navigation portal_address portal_toasts operation_page mod_manager::tests durable_review_tests` — 49 passed; 0 failed
+  - `cargo clippy --offline --locked -p cloud_terrastodon_ui_shell --tests -- -D warnings` — 0 warnings
+  - `cargo clippy --offline --locked -p cloud_terrastodon_ui_egui --lib -- -D warnings` — 0 warnings
+
 **Work:**
 - Define `PortalShellHost` and `PortalShell` in `crates/ui_shell`, extracting:
   1. **Omnibar** (`portal_browser_control`, `portal_browser_toolbar`, generic `Omnibar` address/search input + host toolbar slot)
@@ -248,7 +265,7 @@ cargo clippy --offline --locked -p cloud_terrastodon_ui_shell -p cloud_terrastod
 
 ### Phase 3 — Adopt `cloud_terrastodon_ui_shell` in Teamy Git (Consumer #2)
 
-#### [ ] 3.1 Align Teamy Git dependency pins and add `cloud_terrastodon_ui_shell`
+#### [~] 3.1 Align Teamy Git dependency pins and add `cloud_terrastodon_ui_shell`
 **Work:**
 - In `<teamy-git-root>/Cargo.toml`, align `teamy-facet` (`=0.50.0-rc.11`), `teamy-facet-json` (`=0.50.0-rc.13`), `teamy-figue` (`=6.0.0-rc.10`), `teamy-cancellation` (`=0.8.5`), and `teamy-tracing` (`=0.3.1`) with Cloud Terrastodon's pins (`eframe` is already `0.36.2`).
 - Add `cloud_terrastodon_ui_shell` via path dependency in `crates/teamy-git-desktop/Cargo.toml` and verify offline compilation with zero Azure/CT-shell crates pulled into `cargo tree`.

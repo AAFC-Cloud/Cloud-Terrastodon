@@ -12,7 +12,7 @@ const TEAR_OFF_MARGIN_PTS: f32 = 16.0;
 
 /// Active cross-OS-window tab drag state tracked across all open viewports.
 #[derive(Clone, Debug)]
-pub(crate) struct CrossWindowTabDrag {
+pub struct CrossWindowTabDrag {
     pub source_window: PortalWindowId,
     pub drag: PortalTabDrag,
     pub left_source_window: bool,
@@ -23,6 +23,7 @@ pub(crate) struct CrossWindowTabDrag {
 }
 
 impl CrossWindowTabDrag {
+    #[must_use]
     pub fn begin(source_window: PortalWindowId, drag: PortalTabDrag) -> Self {
         Self {
             source_window,
@@ -50,6 +51,7 @@ impl CrossWindowTabDrag {
 
     /// Compute the initial logical screen position for a newly torn-off OS window
     /// anchored under the physical cursor position.
+    #[must_use]
     pub fn tear_off_position_points(&self, windows: &[PortalWindow]) -> Option<Pos2> {
         let cursor_px = self.cursor_screen_px?;
         let ppp = windows
@@ -63,6 +65,7 @@ impl CrossWindowTabDrag {
     }
 
     #[cfg(windows)]
+    #[must_use]
     pub fn query_os_cursor_px() -> Option<Pos2> {
         use windows_sys::Win32::Foundation::POINT;
         use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -74,11 +77,13 @@ impl CrossWindowTabDrag {
     }
 
     #[cfg(not(windows))]
+    #[must_use]
     pub fn query_os_cursor_px() -> Option<Pos2> {
         None
     }
 
     #[cfg(windows)]
+    #[must_use]
     pub fn query_os_primary_button_down() -> Option<bool> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON;
@@ -89,6 +94,7 @@ impl CrossWindowTabDrag {
     }
 
     #[cfg(not(windows))]
+    #[must_use]
     pub fn query_os_primary_button_down() -> Option<bool> {
         None
     }
@@ -97,7 +103,8 @@ impl CrossWindowTabDrag {
 /// Hit-test `cursor_px` against every open OS window other than `source_window`.
 ///
 /// Returns `(hovered_target, hovered_pane_bounds, outside_all_windows)`.
-pub(crate) fn resolve_drop_target(
+#[must_use]
+pub fn resolve_drop_target(
     windows: &[PortalWindow],
     source_window: PortalWindowId,
     cursor_px: Pos2,
@@ -183,7 +190,6 @@ mod tests {
 
     #[test]
     fn resolves_live_cross_window_join_and_split_across_mixed_dpi_monitors() {
-        // Root window on 200% HiDPI monitor (0..800 logical = 0..1600 physical)
         let root = sample_window(
             PortalWindowId::ROOT,
             PortalPaneId(0),
@@ -191,7 +197,6 @@ mod tests {
             Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 600.0)),
             2.0,
         );
-        // Secondary window on 100% side monitor (2000..2800 physical)
         let secondary = sample_window(
             PortalWindowId(1),
             PortalPaneId(1),
@@ -201,7 +206,6 @@ mod tests {
         );
         let windows = [root, secondary];
 
-        // Hovering center of secondary window -> live Join drop preview
         let (target, bounds, outside) =
             resolve_drop_target(&windows, PortalWindowId::ROOT, Pos2::new(2400.0, 400.0));
         assert!(!outside);
@@ -211,7 +215,6 @@ mod tests {
         assert_eq!(target.pane, PortalPaneId(1));
         assert!(target.join);
 
-        // Hovering right edge of secondary window -> live Split Right drop preview
         let (target, _, outside) =
             resolve_drop_target(&windows, PortalWindowId::ROOT, Pos2::new(2780.0, 400.0));
         assert!(!outside);
@@ -225,14 +228,12 @@ mod tests {
             })
         );
 
-        // Dragging into empty desktop space -> tear-off candidate
         let (target, bounds, outside) =
             resolve_drop_target(&windows, PortalWindowId::ROOT, Pos2::new(1800.0, 400.0));
         assert!(target.is_none());
         assert!(bounds.is_none());
         assert!(outside);
 
-        // Staying inside source window -> neither cross-window nor tear-off
         let (target, _, outside) =
             resolve_drop_target(&windows, PortalWindowId::ROOT, Pos2::new(800.0, 600.0));
         assert!(target.is_none());

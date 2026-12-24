@@ -27,6 +27,7 @@ use crate::portal_split_side::PortalSplitSide;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
+use crate::portal_tabs::PortalTabsCloudExt;
 use crate::portal_work_item_leave::PortalWorkItemLeave;
 use crate::sidebar_state::SidebarState;
 use crate::win32_window::MIN_WINDOW_INNER_SIZE;
@@ -123,6 +124,7 @@ pub struct MyApp {
     pub(crate) log_toast_cursor: usize,
     pub(crate) log_toasts: Vec<PortalLogToast>,
     pub(crate) active_work_snapshot: Vec<ActiveAppWork>,
+    pub(crate) activity_now: Instant,
     pub(crate) pending_log_jumps: HashMap<PortalTabId, usize>,
     pub(crate) tabs: PortalTabs,
     pub(crate) cross_window_drag: Option<CrossWindowTabDrag>,
@@ -238,6 +240,7 @@ impl MyApp {
             log_toast_cursor,
             log_toasts: Vec::new(),
             active_work_snapshot: Vec::new(),
+            activity_now: Instant::now(),
             pending_log_jumps: HashMap::new(),
             tabs,
             cross_window_drag: None,

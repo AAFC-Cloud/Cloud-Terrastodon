@@ -5,13 +5,14 @@ use eframe::egui::Rect;
 const DIVIDER_WIDTH: f32 = 6.0;
 
 /// Geometry of an adjustable vertical or horizontal workspace divider.
-#[derive(Clone, Copy)]
-pub(crate) struct PortalSplit {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortalSplit {
     horizontal: bool,
     fraction: f32,
 }
 
 impl PortalSplit {
+    #[must_use]
     pub fn new(side: PortalSplitSide) -> Self {
         Self {
             horizontal: matches!(side, PortalSplitSide::Left | PortalSplitSide::Right),
@@ -19,6 +20,7 @@ impl PortalSplit {
         }
     }
 
+    #[must_use]
     pub fn horizontal(self) -> bool {
         self.horizontal
     }
@@ -35,6 +37,7 @@ impl PortalSplit {
         }
     }
 
+    #[must_use]
     pub fn layout(self, bounds: Rect) -> (Rect, Rect, Rect) {
         let mut first = bounds;
         let mut divider = bounds;

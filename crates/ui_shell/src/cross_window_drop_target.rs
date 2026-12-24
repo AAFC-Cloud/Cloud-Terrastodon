@@ -4,7 +4,7 @@ use crate::portal_window_id::PortalWindowId;
 
 /// Live drop target resolved inside another OS window while dragging a tab across viewports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CrossWindowDropTarget {
+pub struct CrossWindowDropTarget {
     pub window: PortalWindowId,
     pub pane: PortalPaneId,
     pub side: PortalSplitSide,

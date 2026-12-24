@@ -1497,6 +1497,7 @@ impl MyApp {
 mod tests {
     use super::*;
     use crate::portal_browser_control::PortalBrowserControl;
+    use crate::portal_browser_control::PortalBrowserControlCloudExt;
     use crate::portal_tabs::PortalTabs;
     use cloud_terrastodon_auth_types::AzureBearerAuthSource;
     use cloud_terrastodon_azure::AzureResourceGroupId;
@@ -1536,13 +1537,13 @@ mod tests {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         centers[0] = PortalBrowserControl::Back
-                            .show(ui, true, &tabs)
+                            .show_ct(ui, true, &tabs)
                             .rect
                             .center()
                             .y;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             centers[1] = PortalBrowserControl::History
-                                .show(ui, true, &tabs)
+                                .show_ct(ui, true, &tabs)
                                 .rect
                                 .center()
                                 .y;

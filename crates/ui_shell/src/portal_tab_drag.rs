@@ -1,9 +1,11 @@
 use crate::portal_pane_id::PortalPaneId;
+use crate::portal_route::PortalRoute;
 use crate::portal_tab::PortalTab;
 use crate::portal_tab_action::PortalTabAction;
 use crate::portal_tab_group::PortalTabGroup;
 use crate::portal_tab_group_id::PortalTabGroupId;
 use crate::portal_tab_id::PortalTabId;
+use crate::portal_tab_metadata::PortalTabMetadata;
 use crate::portal_tabs::PortalTabs;
 use eframe::egui::Color32;
 use eframe::egui::DragAndDrop;
@@ -16,7 +18,7 @@ use eframe::egui::Ui;
 
 /// The tab, selection, or contiguous group being repositioned in the workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PortalTabDrag {
+pub enum PortalTabDrag {
     Tab(PortalTabId),
     PinnedTab(PortalTabId),
     Tabs(PortalTabId),
@@ -24,6 +26,7 @@ pub(crate) enum PortalTabDrag {
 }
 
 impl PortalTabDrag {
+    #[must_use]
     pub fn tab_id(self) -> Option<PortalTabId> {
         match self {
             Self::Tab(tab) | Self::PinnedTab(tab) | Self::Tabs(tab) => Some(tab),
@@ -31,7 +34,11 @@ impl PortalTabDrag {
         }
     }
 
-    pub fn tabs(self, tabs: &PortalTabs) -> Vec<PortalTabId> {
+    #[must_use]
+    pub fn tabs<R: PortalRoute, M: PortalTabMetadata<R>>(
+        self,
+        tabs: &PortalTabs<R, M>,
+    ) -> Vec<PortalTabId> {
         match self {
             Self::Tab(id) | Self::PinnedTab(id) => vec![id],
             Self::Tabs(anchor) => tabs.dragged_tabs(anchor),
@@ -39,7 +46,11 @@ impl PortalTabDrag {
         }
     }
 
-    fn transfer(self, tabs: &PortalTabs, target: PortalPaneId) -> Option<PortalTabAction> {
+    fn transfer<R: PortalRoute, M: PortalTabMetadata<R>>(
+        self,
+        tabs: &PortalTabs<R, M>,
+        target: PortalPaneId,
+    ) -> Option<PortalTabAction> {
         let crosses_panes = match self {
             Self::Tab(id) | Self::PinnedTab(id) => {
                 tabs.tab(id).is_some_and(|tab| tab.pane != target)
@@ -53,11 +64,11 @@ impl PortalTabDrag {
         crosses_panes.then_some(PortalTabAction::MoveToPane(self, target))
     }
 
-    pub(crate) fn drop_on_tab(
+    pub fn drop_on_tab<R: PortalRoute, M: PortalTabMetadata<R>>(
         ui: &Ui,
         response: &Response,
-        target: &PortalTab,
-        tabs: &PortalTabs,
+        target: &PortalTab<R, M>,
+        tabs: &PortalTabs<R, M>,
     ) -> Option<PortalTabAction> {
         let source = *response.dnd_hover_payload::<Self>()?;
         if let Some(transfer) = source.transfer(tabs, target.pane) {
@@ -103,12 +114,12 @@ impl PortalTabDrag {
         response.dnd_release_payload::<Self>().map(|_| action)
     }
 
-    pub(crate) fn drop_on_group(
+    pub fn drop_on_group<R: PortalRoute, M: PortalTabMetadata<R>>(
         ui: &Ui,
         response: &Response,
         target: &PortalTabGroup,
         first_member: PortalTabId,
-        tabs: &PortalTabs,
+        tabs: &PortalTabs<R, M>,
     ) -> Option<PortalTabAction> {
         let source = *response.dnd_hover_payload::<Self>()?;
         if let Some(transfer) = source.transfer(tabs, tabs.group_pane(target.id)?) {
@@ -136,7 +147,11 @@ impl PortalTabDrag {
         response.dnd_release_payload::<Self>().map(|_| action)
     }
 
-    fn end_action(self, tabs: &PortalTabs, pane: PortalPaneId) -> Option<PortalTabAction> {
+    fn end_action<R: PortalRoute, M: PortalTabMetadata<R>>(
+        self,
+        tabs: &PortalTabs<R, M>,
+        pane: PortalPaneId,
+    ) -> Option<PortalTabAction> {
         if let Some(transfer) = self.transfer(tabs, pane) {
             return Some(transfer);
         }
@@ -155,11 +170,11 @@ impl PortalTabDrag {
         }
     }
 
-    pub(crate) fn drop_at_end(
+    pub fn drop_at_end<R: PortalRoute, M: PortalTabMetadata<R>>(
         ui: &Ui,
         viewport: Rect,
         end_y: f32,
-        tabs: &PortalTabs,
+        tabs: &PortalTabs<R, M>,
         pane: PortalPaneId,
     ) -> Option<PortalTabAction> {
         let source = DragAndDrop::payload::<Self>(ui.ctx())?;
@@ -225,9 +240,7 @@ fn show_drop_edge(ui: &Ui, response: &Response, before: bool, stroke: Stroke) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::portal_page::PortalPage;
     use crate::portal_split_side::PortalSplitSide;
-    use crate::portal_tab_target::PortalTabTarget;
     use eframe::egui::Button;
     use eframe::egui::Context;
     use eframe::egui::Event;
@@ -235,6 +248,21 @@ mod tests {
     use eframe::egui::Pos2;
     use eframe::egui::RawInput;
     use eframe::egui::Sense;
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    enum TestRoute {
+        Home,
+        Logs,
+        About,
+    }
+
+    impl PortalRoute for TestRoute {
+        fn home() -> Self {
+            Self::Home
+        }
+    }
+
+    type TestTabs = PortalTabs<TestRoute>;
 
     fn drag_to(
         source: PortalTabDrag,
@@ -280,9 +308,9 @@ mod tests {
 
     #[test]
     fn pinned_icons_use_horizontal_drag_positions() {
-        let mut tabs = PortalTabs::default();
+        let mut tabs = TestTabs::default();
         let first = tabs.active_id();
-        tabs.open_kept(PortalTabTarget::Page(PortalPage::About));
+        tabs.open_kept(TestRoute::About);
         let last = tabs.active_id();
         tabs.set_pinned(first, true);
         tabs.set_pinned(last, true);
@@ -305,10 +333,10 @@ mod tests {
 
     #[test]
     fn dragging_cannot_move_tabs_between_pinned_and_regular_sections() {
-        let mut tabs = PortalTabs::default();
+        let mut tabs = TestTabs::default();
         let pinned_id = tabs.active_id();
         tabs.set_pinned(pinned_id, true);
-        tabs.open_kept(PortalTabTarget::Page(PortalPage::About));
+        tabs.open_kept(TestRoute::About);
         let regular_id = tabs.active_id();
         let mut entries = tabs.iter().map(|(_, tab, _)| tab);
         let pinned = entries.next().unwrap();
@@ -345,7 +373,7 @@ mod tests {
 
     #[test]
     fn dragging_from_a_pinned_icon_transfers_the_entire_selection() {
-        let mut tabs = PortalTabs::default();
+        let mut tabs = TestTabs::default();
         let pinned = tabs.active_id();
         tabs.set_pinned(pinned, true);
         tabs.open_new_tab();
@@ -358,7 +386,7 @@ mod tests {
         let destination = tabs.active_pane();
 
         tabs.select(tabs.index_of(pinned).unwrap());
-        tabs.open_kept(PortalTabTarget::Page(PortalPage::About));
+        tabs.open_kept(TestRoute::About);
         let regular = tabs.active_id();
         tabs.select_from_rail(pinned, Modifiers::CTRL);
         let target = tabs.tab(destination_tab).unwrap();
@@ -382,9 +410,9 @@ mod tests {
 
     #[test]
     fn dropping_on_a_regular_tab_distinguishes_the_center_from_the_edge() {
-        let mut tabs = PortalTabs::default();
+        let mut tabs = TestTabs::default();
         let home = tabs.active_id();
-        tabs.open_kept(PortalTabTarget::Page(PortalPage::About));
+        tabs.open_kept(TestRoute::About);
         let about = tabs.active_id();
         let target = tabs.iter().next().unwrap().1;
         let source = PortalTabDrag::Tab(about);
@@ -408,9 +436,9 @@ mod tests {
 
     #[test]
     fn dragging_to_the_ungrouped_area_dissolves_a_two_tab_group() {
-        let mut tabs = PortalTabs::default();
+        let mut tabs = TestTabs::default();
         let home = tabs.active_id();
-        tabs.open_kept(PortalTabTarget::Page(PortalPage::About));
+        tabs.open_kept(TestRoute::About);
         let about = tabs.active_id();
         tabs.group_tabs(about, home);
 
@@ -437,10 +465,10 @@ mod tests {
 
     #[test]
     fn splitting_a_cross_pane_selection_uses_the_new_pane_preference() {
-        let mut tabs = PortalTabs::default();
+        let mut tabs = TestTabs::default();
         let home = tabs.active_id();
         let left = tabs.active_pane();
-        tabs.open_kept(PortalTabTarget::Page(PortalPage::Logs));
+        tabs.open_kept(TestRoute::Logs);
         let logs = tabs.active_id();
         tabs.split_tabs(&[logs], left, PortalSplitSide::Right);
         let right = tabs.active_pane();
@@ -459,10 +487,10 @@ mod tests {
 
     #[test]
     fn dropping_in_blank_rail_space_moves_a_tab_to_the_end_of_the_destination_pane() {
-        let mut tabs = PortalTabs::default();
+        let mut tabs = TestTabs::default();
         let home = tabs.active_id();
         let destination = tabs.active_pane();
-        tabs.open_kept(PortalTabTarget::Page(PortalPage::Logs));
+        tabs.open_kept(TestRoute::Logs);
         let logs = tabs.active_id();
         tabs.split_tabs(&[logs], destination, PortalSplitSide::Right);
 

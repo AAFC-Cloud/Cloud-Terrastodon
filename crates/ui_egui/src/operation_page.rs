@@ -8,6 +8,7 @@ use crate::notebook_registry::NotebookRegistry;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabsCloudExt;
 use crate::reflected_value::ReflectedValue;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -744,7 +745,7 @@ mod tests {
             let mut frame = ctx.run_ui(Default::default(), |ui| {
                 for id in [first, second] {
                     let page = OperationPage::for_tab(&mut pages, id, "test", &address);
-                    let state = &mut tabs.tab_mut(id).unwrap().ui;
+                    let state = &mut tabs.tab_mut(id).unwrap().meta;
                     page.show_rows(ui, state);
                     assert!(page.pending.is_none() && page.result.is_none());
                     assert_eq!(state.scroll.offset_y, if id == first { 400. } else { 0. });
@@ -793,7 +794,7 @@ mod tests {
                             page.pending = Some((receive, CancellationToken::new()));
                         }
                         assert_eq!(page.draft.as_ref().unwrap().table.search, owner);
-                        page.show_rows(column, &mut tabs.tab_mut(id).unwrap().ui);
+                        page.show_rows(column, &mut tabs.tab_mut(id).unwrap().meta);
                     }
                 });
             });
@@ -885,7 +886,7 @@ mod tests {
                     pages
                         .get_mut(&tab)
                         .unwrap()
-                        .show_rows(&mut pane, &mut tabs.tab_mut(tab).unwrap().ui);
+                        .show_rows(&mut pane, &mut tabs.tab_mut(tab).unwrap().meta);
                 }
             });
             output.textures_delta.clear();

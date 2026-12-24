@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::portal_browser_control::PortalBrowserControl;
+use crate::portal_browser_control::PortalBrowserControlCloudExt;
 use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_omnibox::PortalOmnibox;
 use crate::portal_page::PortalPage;
@@ -132,7 +133,7 @@ impl MyApp {
             self.tabs.active_id(),
             self.tabs
                 .tab(self.tabs.active_id())
-                .map(|tab| tab.ui.generation),
+                .map(|tab| tab.meta.generation),
         ));
         let mut omnibox = ui
             .data_mut(|d| d.remove_temp::<PortalOmnibox>(id))
@@ -182,7 +183,7 @@ impl MyApp {
         if !matches!(control, PortalBrowserControl::Refresh)
             && PortalTabOpen::opens_in_background(&response)
         {
-            if let Some(destination) = control.destination(&self.tabs) {
+            if let Some(destination) = control.ct_destination(&self.tabs) {
                 self.open_background_tab(destination);
             }
             return;
@@ -301,7 +302,7 @@ fn browser_toolbar_row(
             ),
         ] {
             if visible {
-                let response = control.show(ui, enabled, tabs);
+                let response = control.show_ct(ui, enabled, tabs);
                 if response.clicked() || response.middle_clicked() {
                     action = Some((control, response));
                 }
@@ -340,7 +341,7 @@ fn browser_toolbar_row(
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     if show_history {
-                        let response = PortalBrowserControl::History.show(
+                        let response = PortalBrowserControl::History.show_ct(
                             ui,
                             *target != PortalTabTarget::Page(PortalPage::History),
                             tabs,
@@ -414,14 +415,17 @@ mod tests {
                             assert!(address.width() > 150.0, "address {address:?}");
                             if tab == left {
                                 assert_eq!(
-                                    PortalBrowserControl::Back.destination(&tabs),
+                                    PortalBrowserControl::Back.ct_destination(&tabs),
                                     Some(PortalTabTarget::Page(PortalPage::Home))
                                 );
-                                assert_eq!(PortalBrowserControl::Forward.destination(&tabs), None);
-                            } else {
-                                assert_eq!(PortalBrowserControl::Back.destination(&tabs), None);
                                 assert_eq!(
-                                    PortalBrowserControl::Forward.destination(&tabs),
+                                    PortalBrowserControl::Forward.ct_destination(&tabs),
+                                    None
+                                );
+                            } else {
+                                assert_eq!(PortalBrowserControl::Back.ct_destination(&tabs), None);
+                                assert_eq!(
+                                    PortalBrowserControl::Forward.ct_destination(&tabs),
                                     Some(PortalTabTarget::Page(PortalPage::BackgroundWork))
                                 );
                             }

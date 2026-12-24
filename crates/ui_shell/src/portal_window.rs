@@ -10,7 +10,8 @@ use eframe::egui::Rect;
 use eframe::egui::Vec2;
 
 /// Layout, active tab, and live screen-space viewport metrics for one OS window.
-pub(crate) struct PortalWindow {
+#[derive(Clone, Debug)]
+pub struct PortalWindow {
     pub id: PortalWindowId,
     pub layout: PortalPaneLayout,
     pub active: PortalTabId,
@@ -33,6 +34,7 @@ pub(crate) struct PortalWindow {
 impl PortalWindow {
     pub const DEFAULT_SECONDARY_SIZE: Vec2 = Vec2::new(1080.0, 720.0);
 
+    #[must_use]
     pub fn root(active: PortalTabId) -> Self {
         Self {
             id: PortalWindowId::ROOT,
@@ -48,6 +50,7 @@ impl PortalWindow {
         }
     }
 
+    #[must_use]
     pub fn secondary(
         id: PortalWindowId,
         pane: PortalPaneId,
@@ -69,6 +72,7 @@ impl PortalWindow {
         }
     }
 
+    #[must_use]
     pub fn is_split(&self) -> bool {
         matches!(self.layout, PortalPaneLayout::Split { .. })
     }
@@ -90,18 +94,21 @@ impl PortalWindow {
         }
     }
 
+    #[must_use]
     pub fn outer_rect_px(&self) -> Option<Rect> {
         let rect = self.outer_rect.or(self.inner_rect)?;
         let ppp = self.pixels_per_point.max(0.1);
         Some(Rect::from_min_max(rect.min * ppp, rect.max * ppp))
     }
 
+    #[must_use]
     pub fn inner_rect_px(&self) -> Option<Rect> {
         let rect = self.inner_rect.or(self.outer_rect)?;
         let ppp = self.pixels_per_point.max(0.1);
         Some(Rect::from_min_max(rect.min * ppp, rect.max * ppp))
     }
 
+    #[must_use]
     pub fn contains_screen_px(&self, cursor_px: Pos2, margin_pts: f32) -> bool {
         let Some(rect_px) = self.outer_rect_px() else {
             return false;
@@ -112,6 +119,7 @@ impl PortalWindow {
 
     /// Map a physical screen-space cursor position into this window's local logical coordinates
     /// when the cursor lies inside its inner content rectangle.
+    #[must_use]
     pub fn screen_px_to_local(&self, cursor_px: Pos2) -> Option<Pos2> {
         let inner_px = self.inner_rect_px()?;
         if !inner_px.contains(cursor_px) {

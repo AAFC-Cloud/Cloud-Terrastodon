@@ -9,16 +9,15 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
+use cloud_terrastodon_ui_shell::shell_breadcrumbs::scroll_breadcrumbs;
 use eframe::egui::Button;
 use eframe::egui::CursorIcon;
 use eframe::egui::Frame;
 use eframe::egui::Image;
 use eframe::egui::Margin;
-use eframe::egui::ScrollArea;
 use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
-use eframe::egui::style::ScrollStyle;
 use std::borrow::Cow;
 
 impl MyApp {
@@ -193,18 +192,4 @@ impl MyApp {
             PortalTabOpen::from_response(&response, || target.clone())
         }
     }
-}
-
-fn scroll_breadcrumbs<R>(ui: &mut Ui, id_salt: &str, breadcrumbs: impl FnOnce(&mut Ui) -> R) -> R {
-    // The enclosing horizontal row gives this scrollbar its own local style.
-    ui.spacing_mut().scroll = ScrollStyle {
-        bar_width: 4.0,
-        bar_inner_margin: 3.0,
-        ..ScrollStyle::solid()
-    };
-    ScrollArea::horizontal()
-        .id_salt(id_salt)
-        .stick_to_right(true)
-        .show(ui, |ui| ui.horizontal(breadcrumbs).inner)
-        .inner
 }

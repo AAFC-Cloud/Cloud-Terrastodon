@@ -3,7 +3,7 @@ use eframe::egui::Rect;
 
 /// The side of the destination pane that receives a dragged tab.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PortalSplitSide {
+pub enum PortalSplitSide {
     Left,
     Right,
     Top,
@@ -11,6 +11,7 @@ pub(crate) enum PortalSplitSide {
 }
 
 impl PortalSplitSide {
+    #[must_use]
     pub fn nearest(rect: Rect, pointer: Pos2) -> Self {
         // Compare distances relative to the pane's dimensions. Dropping in the
         // center of a wide pane still offers a side-by-side split.

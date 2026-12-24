@@ -1,8 +1,10 @@
+use crate::portal_route::PortalRoute;
 use crate::portal_tab_action::PortalTabAction;
 use crate::portal_tab_drag::PortalTabDrag;
 use crate::portal_tab_group::PortalTabGroup;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_menu::menu_item;
+use crate::portal_tab_metadata::PortalTabMetadata;
 use crate::portal_tabs::PortalTabs;
 use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Atom;
@@ -16,13 +18,13 @@ use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-pub(crate) fn show_tab_group_header(
+pub fn show_tab_group_header<R: PortalRoute, M: PortalTabMetadata<R>>(
     ui: &mut Ui,
     group: &PortalTabGroup,
     first_member: PortalTabId,
     expanded: bool,
     contains_active: bool,
-    tabs: &PortalTabs,
+    tabs: &PortalTabs<R, M>,
     action: &mut Option<PortalTabAction>,
 ) {
     ui.push_id(group.id, |ui| {

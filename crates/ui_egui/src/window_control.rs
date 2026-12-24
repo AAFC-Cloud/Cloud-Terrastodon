@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::chat_view::ChatView;
 use crate::portal_page::PortalPage;
+use crate::portal_tab::PortalTabCloudExt;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::registry_view::RegistryView;
@@ -225,11 +226,11 @@ impl MyApp {
                 match action {
                     WindowAction::TabPatch { patch_json, .. } => {
                         let patch: PortalTabUiPatch = facet_json::from_str(&patch_json)?;
-                        tab.ui.apply(patch)?;
+                        tab.meta.apply(patch)?;
                     }
                     WindowAction::TabInvoke { action_json, .. } => {
                         let a: SemanticAction = facet_json::from_str(&action_json)?;
-                        if let Err(stale) = a.validate(tab.ui.generation, tab.ui.revision) {
+                        if let Err(stale) = a.validate(tab.meta.generation, tab.meta.revision) {
                             bail!("{}", facet_json::to_string(&stale)?);
                         }
                         let projection = tab
@@ -242,7 +243,7 @@ impl MyApp {
                             .position(|n| n.id == a.node_id && n.actions.contains(&a.kind))
                             .ok_or_else(|| eyre::eyre!("action unavailable"))?;
                         match a.kind {
-                            SemanticActionKind::Scroll => tab.ui.apply(PortalTabUiPatch {
+                            SemanticActionKind::Scroll => tab.meta.apply(PortalTabUiPatch {
                                 scroll_fraction_y: Some(
                                     a.value
                                         .ok_or_else(|| eyre::eyre!("fraction required"))?
@@ -252,14 +253,14 @@ impl MyApp {
                             })?,
                             SemanticActionKind::Expand | SemanticActionKind::Collapse => {
                                 let cell = tab
-                                    .ui
+                                    .meta
                                     .semantics
                                     .as_ref()
                                     .and_then(|t| t.nodes.get(index))
                                     .ok_or_else(|| eyre::eyre!("cell unavailable"))?
                                     .id
                                     .clone();
-                                tab.ui
+                                tab.meta
                                     .set_expanded(&cell, a.kind == SemanticActionKind::Expand);
                             }
                             _ => {

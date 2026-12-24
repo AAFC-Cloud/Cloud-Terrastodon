@@ -5,8 +5,8 @@ use crate::portal_split_side::PortalSplitSide;
 use eframe::egui::Rect;
 
 /// A workspace is a pane or a pair of workspaces separated by a divider.
-#[derive(Clone)]
-pub(crate) enum PortalPaneLayout {
+#[derive(Clone, Debug)]
+pub enum PortalPaneLayout {
     Pane(PortalPaneId),
     Split {
         /// The pane created by this split also identifies its divider.
@@ -17,6 +17,7 @@ pub(crate) enum PortalPaneLayout {
 }
 
 impl PortalPaneLayout {
+    #[must_use]
     pub fn contains_pane(&self, target: PortalPaneId) -> bool {
         match self {
             Self::Pane(id) => *id == target,
@@ -26,6 +27,7 @@ impl PortalPaneLayout {
         }
     }
 
+    #[must_use]
     pub fn first_pane(&self) -> PortalPaneId {
         match self {
             Self::Pane(id) => *id,
@@ -98,6 +100,7 @@ impl PortalPaneLayout {
         }
     }
 
+    #[must_use]
     pub fn retain(self, contains: impl Fn(PortalPaneId) -> bool + Copy) -> Option<Self> {
         match self {
             Self::Pane(id) => contains(id).then_some(Self::Pane(id)),

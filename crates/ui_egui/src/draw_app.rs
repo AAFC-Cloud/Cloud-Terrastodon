@@ -4,6 +4,7 @@ use crate::azure_tags_inventory_ui::azure_tags_inventory_ui;
 use crate::cross_window_tab_drag::CrossWindowTabDrag;
 use crate::entra_directory_ui::show_entra_directory;
 use crate::file_drag_and_drop::ui_file_drag_and_drop;
+use crate::icons::portal_target_icon_in;
 use crate::notebook_ui::show_notebook;
 use crate::notebook_ui::show_notebooks_section;
 use crate::portal_about::show_portal_about;
@@ -17,24 +18,27 @@ use crate::portal_azure_devops_work_item::show_azure_devops_work_item;
 use crate::portal_helix_server_ui::show_helix_server;
 use crate::portal_helix_servers_ui::show_helix_servers;
 use crate::portal_home::portal_home;
-use crate::portal_navigation_preferences::PortalNavigationPreferences;
+use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
+use crate::portal_pane_id::PortalPaneId;
 use crate::portal_pim::show_portal_pim;
 use crate::portal_resource_scope::PortalResourceScope;
-use crate::portal_tab_drag::PortalTabDrag;
+use crate::portal_tab_action::PortalTabAction;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
-use crate::portal_window::PortalWindow;
+use crate::portal_tabs::PortalTabs;
 use crate::portal_window_id::PortalWindowId;
+use crate::portal_workspace::navigation_drop;
 use crate::registry_view::RegistryView;
 use crate::resource_output_ui::resource_output_ui;
 use crate::scope_detail::scope_detail_ui;
+use crate::scope_tags_browser::refresh_tagged_inventories;
 use crate::shell_command_details::ShellCommandDetails;
 use crate::shell_navigation::show_shell_navigation;
 use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
-use crate::status_bar_presentation::StatusBarPresentation;
+use crate::sidebar_state::SidebarState;
 use crate::storage_explorer_ui::storage_container_ui;
 use crate::ui_appearance_preferences::UiAppearancePreferences;
-use crate::ui_theme_colors::UiThemeColors;
 use crate::windows::azure_devops_organizations_window::azure_devops_organizations_ui;
 use crate::windows::dir_window::local_path_ui;
 use crate::windows::management_groups_window::management_groups_ui;
@@ -45,212 +49,265 @@ use crate::windows::selected_items_window::selected_items_ui;
 use crate::windows::starting_points_window::starting_points_ui;
 use crate::windows::work_dirs_window::DNDResponse;
 use crate::windows::work_dirs_window::work_dirs_ui;
+use cloud_terrastodon_shell::PortalTabUiState;
+use cloud_terrastodon_ui_shell::portal_shell::PortalShell;
+use cloud_terrastodon_ui_shell::portal_shell_host::PortalShellHost;
+use cloud_terrastodon_ui_shell::shell_icon::ShellIcon;
+use eframe::egui::Area;
 use eframe::egui::CentralPanel;
 use eframe::egui::Context;
 use eframe::egui::DragAndDrop;
 use eframe::egui::Frame;
+use eframe::egui::Id;
+use eframe::egui::Image;
 use eframe::egui::Margin;
+use eframe::egui::Order;
+use eframe::egui::Pos2;
+use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::Ui;
-use eframe::egui::ViewportBuilder;
-use eframe::egui::ViewportCommand;
+use eframe::egui::Vec2;
+use eframe::egui::Visuals;
+use std::borrow::Cow;
 use std::time::Instant;
 
-impl MyApp {
-    pub fn draw_app(&mut self, ui: &mut Ui) {
+impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
+    fn tabs(&self) -> &PortalTabs {
+        &self.tabs
+    }
+
+    fn tabs_mut(&mut self) -> &mut PortalTabs {
+        &mut self.tabs
+    }
+
+    fn cross_window_drag(&self) -> Option<&CrossWindowTabDrag> {
+        self.cross_window_drag.as_ref()
+    }
+
+    fn cross_window_drag_mut(&mut self) -> &mut Option<CrossWindowTabDrag> {
+        &mut self.cross_window_drag
+    }
+
+    fn app_title(&self) -> &str {
+        "Cloud Terrastodon"
+    }
+
+    fn route_title<'a>(
+        &'a self,
+        tab: Option<PortalTabId>,
+        route: &'a PortalTabTarget,
+    ) -> Cow<'a, str> {
+        self.tab_rail_title_for(tab, route)
+    }
+
+    fn route_icon(&self, tab: Option<PortalTabId>, route: &PortalTabTarget) -> ShellIcon {
+        ShellIcon::from_image(portal_target_icon_in(
+            tab.and_then(|id| self.azure_content_for_tab(id)),
+            route,
+        ))
+    }
+
+    fn can_refresh(&self, tab: PortalTabId, route: &PortalTabTarget) -> bool {
+        self.azure_content_for_tab(tab)
+            .is_some_and(|content| self.can_refresh_portal_view_in(route, tab, content))
+    }
+
+    fn root_main_navigation(&self) -> SidebarState {
+        self.navigation
+    }
+
+    fn set_root_main_navigation(&mut self, state: SidebarState) {
+        self.navigation = state;
+    }
+
+    fn visuals_for_window(
+        &self,
+        ctx: &Context,
+        window: PortalWindowId,
+        system_dark: bool,
+    ) -> Visuals {
+        UiAppearancePreferences::load(ctx)
+            .effective_theme(window)
+            .visuals(system_dark)
+    }
+
+    fn shortcuts_enabled(&self) -> bool {
+        self.work_item_leave.is_none()
+    }
+
+    fn on_frame_begin(&mut self, ui: &mut Ui) {
         self.poll_agent_chat(ui.ctx());
         crate::notebook_ui::poll_notebook_runs(self, ui.ctx());
-        // Keep placement consistent across all panes and windows for this frame, even
-        // when a menu changes the preference midway through rendering.
-        self.tabs.navigation = PortalNavigationPreferences::load(ui.ctx());
-        let appearance = UiAppearancePreferences::load(ui.ctx());
-        let system_dark = matches!(ui.ctx().system_theme(), Some(eframe::egui::Theme::Dark));
-        ui.ctx().set_visuals(appearance.theme.visuals(system_dark));
-        let activity_now = Instant::now();
-        self.prepare_activity_frame(activity_now);
+        self.activity_now = Instant::now();
+        self.prepare_activity_frame(self.activity_now);
+    }
 
-        let focused_window = self.tabs.active_window();
-        self.draw_portal_window(ui, PortalWindowId::ROOT, activity_now);
-        ui_file_drag_and_drop(self, ui.ctx());
+    fn on_root_window_after(&mut self, ctx: &Context) {
+        ui_file_drag_and_drop(self, ctx);
+    }
 
-        let secondary_ids = self.tabs.secondary_window_ids();
-        let mut closing_windows = Vec::new();
-        for window_id in secondary_ids {
-            let Some((title, initial_position, initial_size)) =
-                self.tabs.window(window_id).map(|window| {
-                    let active_title = self.tabs.tab(window.active).map_or_else(
-                        || window_id.label(),
-                        |tab| self.portal_tab_title(tab.target()).into_owned(),
-                    );
-                    (
-                        format!("{active_title} — Cloud Terrastodon"),
-                        window.initial_position,
-                        window.initial_size,
-                    )
-                })
-            else {
-                continue;
-            };
-            let mut builder = ViewportBuilder::default()
-                .with_title(title)
-                .with_inner_size(initial_size)
-                .with_min_inner_size([320.0, 240.0]);
-            if let Some(pos) = initial_position {
-                builder = builder.with_position(pos);
-            }
-            ui.ctx()
-                .show_viewport_immediate(window_id.viewport_id(), builder, |ui, _class| {
-                    self.draw_portal_window(ui, window_id, activity_now);
-                    if ui.input(|input| input.viewport().close_requested()) {
-                        closing_windows.push(window_id);
-                    }
-                });
-        }
-        for window_id in closing_windows {
-            self.close_secondary_window(window_id);
-        }
-
-        // Restore the last active window if it still exists so host window-control
-        // queries see the user's focused window cleanly.
-        if self.tabs.window(focused_window).is_some() {
-            self.tabs.set_active_window_for_render(focused_window);
-            self.sync_azure_content();
-        }
-
-        self.update_cross_window_tab_drag(ui.ctx());
+    fn on_frame_end(&mut self, ctx: &Context) {
         self.agent_chat.retain_visible_editors(&self.tabs);
         self.operation_pages.retain(|tab, page| {
             self.tabs
                 .tab(*tab)
-                .is_some_and(|t| t.ui.generation == page.generation)
+                .is_some_and(|t| t.meta.generation == page.generation)
         });
-        self.finish_activity_frame(ui.ctx(), activity_now);
+        self.finish_activity_frame(ctx, self.activity_now);
     }
 
-    fn draw_portal_window(
+    fn on_active_context_changed(&mut self) {
+        self.sync_azure_content();
+    }
+
+    fn on_before_render_tab(&mut self, pane: PortalPaneId, _tab: PortalTabId) {
+        self.sync_azure_content();
+        self.azure
+            .resource_inventories
+            .retain(|&candidate, _| candidate == pane);
+        refresh_tagged_inventories(self);
+    }
+
+    fn on_after_render_tab(&mut self, _pane: PortalPaneId, _tab: PortalTabId) {
+        self.sync_azure_content();
+    }
+
+    fn close_secondary_window(&mut self, window: PortalWindowId) {
+        self.close_secondary_window(window);
+    }
+
+    fn apply_tab_action(&mut self, ui: &mut Ui, action: PortalTabAction) {
+        self.apply_portal_tab_action(ui, action);
+    }
+
+    fn handle_history_input(&mut self, ui: &Ui) {
+        self.handle_history_input(ui);
+    }
+
+    fn handle_pane_history_buttons(&mut self, ui: &Ui, tab: PortalTabId) {
+        self.handle_pane_history_buttons(ui, tab);
+    }
+
+    fn show_omnibar(&mut self, ui: &mut Ui, _window: PortalWindowId, focused: bool) -> Rect {
+        self.portal_browser_toolbar(ui, focused)
+    }
+
+    fn show_main_nav(&mut self, ui: &mut Ui, _window: PortalWindowId, _pane: PortalPaneId) {
+        self.portal_navigation(ui);
+    }
+
+    fn show_status_bar(
         &mut self,
         ui: &mut Ui,
-        window_id: PortalWindowId,
-        activity_now: Instant,
+        _window: PortalWindowId,
+        _pane: Option<PortalPaneId>,
     ) {
-        if let Some(window) = self.tabs.window_mut(window_id) {
-            window.update_viewport_metrics(ui.ctx());
-        }
-        self.tabs.set_active_window_for_render(window_id);
-        self.sync_azure_content();
-        let focused = ui.input(|input| input.focused);
-        if focused && self.work_item_leave.is_none() {
-            self.handle_history_input(ui);
-            self.handle_portal_tab_shortcuts(ui);
-        }
-        let status_bar = self.tabs.navigation.status_bar;
-        let status_bar_per_pane = self.tabs.navigation.status_bar_per_pane;
-        let appearance = UiAppearancePreferences::load(ui.ctx());
-        let system_dark = matches!(ui.ctx().system_theme(), Some(eframe::egui::Theme::Dark));
-        let window_visuals = appearance.effective_theme(window_id).visuals(system_dark);
-        let central_fill = UiThemeColors::central_panel_fill(&window_visuals);
-        ui.push_id(("portal-window", window_id), |ui| {
-            ui.style_mut().visuals = window_visuals;
-            if !self.tabs.navigation.toolbar_per_pane {
-                self.portal_browser_toolbar(ui, focused);
+        self.show_status_bar(ui, self.activity_now);
+    }
+
+    fn show_floating_status(&mut self, ui: &mut Ui) {
+        self.show_floating_toasts(ui, self.activity_now);
+    }
+
+    fn show_pane_content(
+        &mut self,
+        ui: &mut Ui,
+        _window: PortalWindowId,
+        _pane: PortalPaneId,
+        _tab: PortalTabId,
+        route: &PortalTabTarget,
+    ) {
+        let margin = match route {
+            PortalTabTarget::Page(page)
+                if !matches!(page, PortalPage::Home | PortalPage::History)
+                    && !page.is_entra()
+                    && !page.is_about_section()
+                    && !page.is_audit_section()
+                    && !page.is_pim_section()
+                    && !page.is_shell_section() =>
+            {
+                Margin::symmetric(16, 12)
             }
-            if !self.tabs.navigation.main_per_pane {
-                self.portal_navigation(ui);
+            PortalTabTarget::ResourcesOfType(_) | PortalTabTarget::LocalPath(_) => {
+                Margin::symmetric(16, 12)
             }
-            if status_bar == StatusBarPresentation::Docked && !status_bar_per_pane {
-                self.show_status_bar(ui, activity_now);
-            }
-            let central = CentralPanel::default()
-                .frame(Frame::new().fill(central_fill))
-                .show(ui, |ui| {
-                    self.show_portal_workspace(ui, window_id, activity_now)
-                });
-            let mut background_open = None;
-            central.response.context_menu(|ui| {
-                background_open = crate::portal_theme_ui::show_appearance_menu_links(
-                    ui,
-                    window_id,
-                    Some(self.tabs.active_id()),
-                    false,
-                );
-            });
-            if let Some(open) = background_open {
-                open.apply(self);
-            }
-            self.show_portal_tab_drag_preview(ui);
-            if status_bar == StatusBarPresentation::Floating && window_id.is_root() {
-                self.show_floating_toasts(ui, activity_now);
-            }
+            _ => Margin::ZERO,
+        };
+        Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            self.show_portal_tab(ui, route.clone());
         });
     }
 
-    fn update_cross_window_tab_drag(&mut self, ctx: &Context) {
-        let active_payload = DragAndDrop::payload::<PortalTabDrag>(ctx).map(|drag| *drag);
-        let primary_down = CrossWindowTabDrag::query_os_primary_button_down()
-            .unwrap_or_else(|| ctx.input(|input| input.pointer.primary_down()));
-        let cursor_px = CrossWindowTabDrag::query_os_cursor_px();
+    fn show_view(
+        &mut self,
+        ui: &mut Ui,
+        _window: PortalWindowId,
+        _pane: PortalPaneId,
+        _tab: PortalTabId,
+        route: &PortalTabTarget,
+    ) {
+        self.show_portal_tab(ui, route.clone());
+    }
 
-        if let Some(payload) = active_payload {
-            let state = self.cross_window_drag.get_or_insert_with(|| {
-                let source_window = payload
-                    .tabs(&self.tabs)
-                    .first()
-                    .and_then(|id| self.tabs.tab_window(*id))
-                    .unwrap_or(PortalWindowId::ROOT);
-                CrossWindowTabDrag::begin(source_window, payload)
-            });
-            state.drag = payload;
-            if let Some(cursor_px) = cursor_px {
-                state.update_cursor(self.tabs.windows(), cursor_px);
-            }
-            if primary_down {
-                // Keep every open OS viewport painting live drop previews while dragging.
-                for window in self.tabs.windows() {
-                    ctx.request_repaint_of(window.id.viewport_id());
-                }
-                return;
-            }
-        } else if let Some(state) = self.cross_window_drag.as_mut() {
-            if let Some(cursor_px) = cursor_px {
-                state.update_cursor(self.tabs.windows(), cursor_px);
-            }
-        } else {
-            return;
+    fn show_background_context_menu(&mut self, ui: &mut Ui, window_id: PortalWindowId) {
+        if let Some(open) = crate::portal_theme_ui::show_appearance_menu_links(
+            ui,
+            window_id,
+            Some(self.tabs.active_id()),
+            false,
+        ) {
+            open.apply(self);
         }
+    }
 
-        // Primary button released (or drag ended): apply cross-window drop or tear-off.
-        let Some(state) = self.cross_window_drag.take() else {
-            return;
+    fn show_extra_drag_preview(&self, ui: &mut Ui, pointer: Pos2) {
+        if let Some(drag) = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx()) {
+            Area::new(Id::new("portal-nav-drag-preview"))
+                .order(Order::Tooltip)
+                .current_pos(pointer + Vec2::new(12.0, 10.0))
+                .interactable(false)
+                .fade_in(false)
+                .show(ui, |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                Image::new(drag.icon.clone()).fit_to_exact_size(Vec2::splat(16.0)),
+                            );
+                            ui.label(&drag.title);
+                        });
+                    });
+                });
+        }
+    }
+
+    fn handle_custom_workspace_drop(
+        &mut self,
+        ui: &Ui,
+        destination: PortalPaneId,
+        bounds: Rect,
+        content: Rect,
+        pointer: Pos2,
+    ) -> bool {
+        let Some((drag, split)) =
+            navigation_drop(ui, bounds, content, pointer, self.tabs.is_split())
+        else {
+            return false;
         };
-        if let Some(target) = state.hovered_target {
-            let _ = DragAndDrop::take_payload::<PortalTabDrag>(ctx);
-            let moving = state.drag.tabs(&self.tabs);
-            if !moving.is_empty() {
-                if target.join {
-                    self.tabs.move_tabs_to_pane(&moving, target.pane);
-                } else {
-                    self.tabs.split_tabs(&moving, target.pane, target.side);
-                }
-                self.sync_azure_content();
-                ctx.send_viewport_cmd_to(target.window.viewport_id(), ViewportCommand::Focus);
-                ctx.request_repaint();
-            }
-        } else if state.outside_all_windows && state.left_source_window {
-            let moving = state.drag.tabs(&self.tabs);
-            if self.tabs.can_tear_off(&moving) {
-                let _ = DragAndDrop::take_payload::<PortalTabDrag>(ctx);
-                let position = state.tear_off_position_points(self.tabs.windows());
-                let size = self
-                    .tabs
-                    .window(state.source_window)
-                    .and_then(|window| window.inner_rect.map(|rect| rect.size()))
-                    .unwrap_or(PortalWindow::DEFAULT_SECONDARY_SIZE);
-                if self.tabs.tear_off_tabs(&moving, position, size).is_some() {
-                    self.sync_azure_content();
-                    ctx.request_repaint();
-                }
-            }
+        let target = drag.open.target().clone();
+        let configure = |app: &mut MyApp, tab| drag.seed_tab(app, tab);
+        if let Some(side) = split {
+            self.open_split_tab_with(target, destination, side, drag.source_tab, configure);
+        } else {
+            self.open_pane_tab_with(target, destination, drag.source_tab, configure);
         }
+        ui.ctx().request_repaint();
+        true
+    }
+}
+
+impl MyApp {
+    pub fn draw_app(&mut self, ui: &mut Ui) {
+        PortalShell::draw(self, ui);
     }
 
     fn close_secondary_window(&mut self, window_id: PortalWindowId) {

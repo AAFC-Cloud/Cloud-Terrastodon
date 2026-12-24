@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::portal_tabs::PortalTabs;
+use crate::portal_tabs::PortalTabsCloudExt;
 use crate::storage_account_inspection::StorageAccountInspection;
 use cloud_terrastodon_azure::AzureStorageAccountGetRequest;
 use cloud_terrastodon_azure::AzureStorageAccountId;
