@@ -92,6 +92,34 @@ async fn settle(
 }
 
 #[tokio::test]
+async fn collapsed_images_never_enqueue_a_texture_or_read_the_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    // A valid 10 × 10 SVG shared by four collapsed image elements.
+    let json = r#"{
+        "type":"excalidraw", "version":2,
+        "elements":[
+            {"id":"a","type":"image","fileId":"f","x":0,"y":0,"width":0,"height":12},
+            {"id":"b","type":"image","fileId":"f","x":0,"y":0,"width":8,"height":0},
+            {"id":"c","type":"image","fileId":"f","x":0,"y":0,"width":0,"height":0},
+            {"id":"d","type":"image","fileId":"f","x":0,"y":0,"width":1e-80,"height":12}
+        ],
+        "files":{"f":{"id":"f","mimeType":"image/svg+xml","created":1,
+            "dataURL":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIvPg=="}}
+    }"#;
+    let scene = CanvasScene::import_excalidraw(json, &assets)?;
+    assert!(scene.asset("f").unwrap().digest().is_some());
+    let doc = CanvasDocument::open(scene)?;
+    assert_eq!(doc.drawing().elements.len(), 4);
+    layout(&ctx, &mut textures, &assets, &[(&doc, 1.)], 0.);
+    assert_eq!(textures.requests(), 0);
+    assert!(textures.settled());
+    Ok(())
+}
+
+#[tokio::test]
 async fn overview_and_detail_paint_distinct_levels_without_reloading_the_source() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
@@ -187,6 +215,40 @@ async fn relieved_pressure_withdraws_a_pending_shrink_before_it_can_replace_nati
     assert_eq!(textures.get(image.digest()), Some(original));
     assert_eq!(textures.requests(), requests + 1);
     assert_eq!(textures.uploads(), uploads);
+
+    // Repeat with an intermediate resident level. After pressure clears,
+    // native detail must be the very next publication, with no blur first.
+    let medium = image.place(&empty, [0., 0.], Some(2048.))?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    settle(&ctx, &mut textures, &assets, &[(&medium, 1.)]).await?;
+    assert_eq!(
+        textures.resident(image.digest()).unwrap().size,
+        [2048, 1152]
+    );
+    let requests = textures.requests();
+    let uploads = textures.uploads();
+    assert_eq!(
+        layout(&ctx, &mut textures, &assets, &[(&overview, 1.)], 0.),
+        0
+    );
+    assert_eq!(textures.requests(), requests + 1);
+    assert_eq!(
+        layout(&ctx, &mut textures, &assets, &[(&detail, 1.)], 0.),
+        0
+    );
+    assert_eq!(
+        textures.requests(),
+        requests + 2,
+        "Expected an immediate upgrade"
+    );
+    settle(&ctx, &mut textures, &assets, &[(&detail, 1.)]).await?;
+    assert_eq!(
+        textures.resident(image.digest()).unwrap().size,
+        [2560, 1440]
+    );
+    assert_eq!(textures.requests(), requests + 2);
+    assert_eq!(textures.uploads(), uploads + 1);
     Ok(())
 }
 

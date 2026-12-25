@@ -403,6 +403,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - On a nonexistent drawing, a missing head file used to hide an unknown icon, nonpositive image widths and non-finite coordinates. Validate those CLI fields through the same Facet proxies as offline JSON. Exact keys come only from the linked constructor and artwork registry. Fuzzy queries remain separate.
 - Four entrypoint tests, 144 regular document tests and 76 headless editor tests passed, including negative and fractional coordinates through the registered Figue parser. Scoped Clippy passed. The rebuilt executable returned placement or key errors for all five originally misleading commands. `tools/verify-canvas.ps1` passed against a fresh nine-drawing profile, rejecting the same invalid arguments with both existing and missing IDs and preserving the asset directory and revision number.
 
+### Preserve detail while an obsolete downgrade is pending
+
+- Reproduced the case from Neon's review where a 2,048-pixel resident image had a pending 256-pixel replacement, the neighbors disappeared and the user requested native detail. Before the fix the queue kept the shrink. A non-shrinking frame now accepts only improvements over the resident level. A pressure replacement must fit in the per-frame reserve.
+- The headless fixture checks an immediate new request and just one additional publication, at 2,560 × 1,440. A separate import with zero-area and screen-collapsed elements previously queued an image read. Now it requests none. All 78 regular headless canvas tests and both larger pressure tests passed. Six sources in split panes peaked at 123.078 MiB with up to 8 MiB uploaded in a frame and no neighboring evictions.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

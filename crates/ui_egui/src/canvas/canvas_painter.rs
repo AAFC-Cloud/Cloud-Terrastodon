@@ -149,6 +149,9 @@ impl CanvasPainter {
             );
             let fill = ink(&item.fill, item.opacity, Color32::TRANSPARENT);
             if item.kind == CanvasElementKind::Image {
+                if !rect.is_positive() {
+                    continue;
+                }
                 let asset = item.file_id.as_deref().and_then(|id| doc.scene().asset(id));
                 let key = asset.and_then(|a| a.digest());
                 let error = key.is_none_or(|key| textures.error(key).is_some());

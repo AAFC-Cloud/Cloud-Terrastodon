@@ -173,14 +173,12 @@ impl CanvasTextures {
         }
         let mut reclaiming = false;
         self.pending.retain(|key, job| {
-            // A requested shrink can become obsolete even when the job
-            // is smaller than the new demand. Never replace sufficient
-            // detail after a neighboring image leaves the viewport.
+            // A pressure-driven shrink can become obsolete before upload.
+            // Without pressure, preserve the current level until a sharper
+            // replacement is ready, even if we still need more detail.
             if self.plan.visible.get(key).is_some_and(|d| {
-                let satisfied = self
-                    .loaded
-                    .get(key)
-                    .is_some_and(|r| r.sufficient(d.side, d.shrink));
+                let resident = self.loaded.get(key);
+                let satisfied = resident.is_some_and(|r| r.sufficient(d.side, d.shrink));
                 if job.target == CanvasTextureTarget::Overview {
                     satisfied
                         && !d.wait
@@ -188,7 +186,10 @@ impl CanvasTextures {
                         && job.side == d.smallest
                         && d.smallest_delay.is_zero()
                 } else {
-                    !d.wait && job.side <= d.side && !satisfied
+                    !d.wait
+                        && job.side <= d.side
+                        && !satisfied
+                        && (d.shrink || resident.is_none_or(|r| job.side > r.side))
                 }
             }) {
                 return true;

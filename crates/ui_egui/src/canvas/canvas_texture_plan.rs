@@ -11,6 +11,11 @@ use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::time::Duration;
 
+// A pressure-driven replacement must fit into one frame of staging
+// while the previous level is still visible. The square is the worst case.
+const _: () =
+    assert!((CanvasAssets::MAX_CACHED_SIDE as usize).pow(2) * 4 <= CanvasTextures::PER_FRAME);
+
 /// A frame is planned after the portal has painted every visible pane.
 /// No view inherits a previous frame's scale or visibility decisions.
 #[derive(Default)]
