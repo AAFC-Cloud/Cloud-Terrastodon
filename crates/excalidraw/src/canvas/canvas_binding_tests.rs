@@ -203,6 +203,63 @@ fn fixed_segment() -> FixedSegment {
 }
 
 #[test]
+fn moving_boxes_preserves_local_elbow_geometry_and_segment_constraints() -> Result<()> {
+    use crate::interactive_scene_fields::set;
+    let points = CanvasDocument::open(elbow_fixture()?)?.drawing().elements[0]
+        .points
+        .clone();
+    let original = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([-106., -40.], [-6., 40.]),
+        },
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([145., 20.15], [245., 100.15]),
+        },
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points,
+            curved: false,
+            bind: true,
+        },
+    ])?;
+    let mut scene = original.scene().clone();
+    set(&mut scene.elements[2], "elbowed", &true)?;
+    set(&mut scene.elements[2], "fixedSegments", &[fixed_segment()])?;
+    let doc = CanvasDocument::open(scene)?;
+    let arrow = &doc.drawing().elements[2];
+    assert!(arrow.bindings.iter().all(Option::is_some));
+    let delta = [30., -18.25];
+    let both = CanvasAction::Select {
+        ids: doc.drawing().elements[..2]
+            .iter()
+            .map(|e| e.id.clone())
+            .collect(),
+    };
+    let moved = doc.apply(&[both, CanvasAction::Move { delta }])?;
+    let route = &moved.drawing().elements[2];
+    assert_eq!(route.bounds, arrow.bounds.translated(delta));
+    for key in ["points", "fixedSegments", "startBinding", "endBinding"] {
+        assert_eq!(moved.scene().elements[2][key], doc.scene().elements[2][key]);
+    }
+    for edit in [
+        CanvasAction::Move { delta },
+        CanvasAction::Resize {
+            bounds: CanvasRect::between([-106., -40.], [-11., 55.]),
+        },
+    ] {
+        let error = doc.apply(&[select(&doc, 0), edit]).unwrap_err();
+        assert!(error.to_string().contains("route"), "{error}");
+    }
+    // Moving the route explicitly still detaches unselected targets.
+    let detached = doc.apply(&[select(&doc, 2), CanvasAction::Move { delta }])?;
+    assert_eq!(detached.drawing().elements[2].bindings, [None, None]);
+    assert!(backrefs(&detached, 0)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn elbows_cut_only_the_local_corner_even_with_empty_constraints() -> Result<()> {
     use crate::interactive_scene_fields::set;
 

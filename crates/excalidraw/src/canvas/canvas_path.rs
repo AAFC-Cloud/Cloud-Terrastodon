@@ -4,6 +4,7 @@ use super::CanvasRect;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use std::array::from_fn;
 use std::borrow::Cow;
 
 // Keep long, tight bends smooth on high-density displays. Sampling
@@ -32,8 +33,8 @@ impl CanvasElement {
         let midpoint = |p: [f64; 2], q: [f64; 2]| [p[0].midpoint(q[0]), p[1].midpoint(q[1])];
         for i in 0..self.points.len() - 1 {
             let [a, b, c, d] = span(&self.points, i);
-            let left = std::array::from_fn(|j| b[j] + (c[j] - a[j]) / 6.);
-            let right = std::array::from_fn(|j| c[j] - (d[j] - b[j]) / 6.);
+            let left = from_fn(|j| b[j] + (c[j] - a[j]) / 6.);
+            let right = from_fn(|j| c[j] - (d[j] - b[j]) / 6.);
             if bounds.contains(left) && bounds.contains(right) {
                 continue;
             }
@@ -137,8 +138,7 @@ pub(super) fn path_position(path: &[[f64; 2]], fraction: f64) -> Option<([f64; 2
     for pair in path.windows(2) {
         let length = distance(pair);
         if length > 0. && length >= left {
-            let at =
-                std::array::from_fn(|i| pair[0][i] + (pair[1][i] - pair[0][i]) * (left / length));
+            let at = from_fn(|i| pair[0][i] + (pair[1][i] - pair[0][i]) * (left / length));
             return Some((at, total));
         }
         left -= length;
@@ -146,10 +146,63 @@ pub(super) fn path_position(path: &[[f64; 2]], fraction: f64) -> Option<([f64; 2
     Some((*path.last()?, total))
 }
 
+// Upstream packages/element/tests/shape.test.ts, including a jog created by
+// lining up a fixed segment. Only the visible stroke is simplified.
+#[test]
+fn elbow_jogs_rounding_and_short_turns() {
+    let route = elbow_path(&[
+        [0., 0.],
+        [44., 0.],
+        [44., -1e-12],
+        [195., -1e-12],
+        [195., 34.],
+    ]);
+    assert!(route.iter().all(|p| (p[0] - 44.).abs() > 1.));
+    assert!(
+        route
+            .iter()
+            .any(|p| (p[0] - 191.).abs() < 1e-9 && (p[1] - 4.).abs() < 1e-9)
+    );
+    for end in [[100.5, 0.5], [0., 0.5]] {
+        let path = elbow_path(&[[0., 0.], [100., 0.], [100., 0.5], end, [end[0], 50.]]);
+        assert!(path.contains(&[99.75, 0.]));
+        assert!(path.contains(&[100., 0.25]));
+        assert!(
+            path.iter()
+                .any(|p| p[0] == end[0] && p[1] > 0.5 && p[1] < 50.)
+        );
+        assert!(path.windows(2).all(|p| p[0] != p[1]));
+    }
+}
+
+/// Excalidraw hides a subpixel jog between longer segments travelling in
+/// the same direction. Keep short U-turns and runs of short segments.
+fn elbow_vertices(points: &[[f64; 2]]) -> Cow<'_, [[f64; 2]]> {
+    let mut kept = Vec::new();
+    let mut from = 0;
+    for (i, &[a, b, c, d]) in points.array_windows::<4>().enumerate() {
+        if (b[0] - c[0]).hypot(b[1] - c[1]) >= 1. {
+            continue;
+        }
+        let [x, y] = [b[0] - a[0], b[1] - a[1]];
+        let [u, v] = [d[0] - c[0], d[1] - c[1]];
+        if x.hypot(y) >= 1. && u.hypot(v) >= 1. && x * u + y * v > 0. {
+            kept.extend_from_slice(&points[from..i + 1]);
+            from = i + 3;
+        }
+    }
+    if from == 0 {
+        return Cow::Borrowed(points);
+    }
+    kept.extend_from_slice(&points[from..]);
+    Cow::Owned(kept)
+}
+
 /// Excalidraw shape.ts trims each elbow by up to 16 world units. Never
 /// consume more than half of either leg or change the stored route.
 fn elbow_path(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     const STEPS: u32 = 12;
+    let points = elbow_vertices(points);
     let mut path = vec![points[0]];
     for triple in points.windows(3) {
         let [x, y] = triple[1];
@@ -159,7 +212,10 @@ fn elbow_path(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
         let before = a[0].hypot(a[1]);
         let after = b[0].hypot(b[1]);
         let radius = 16_f64.min(0.5 * before).min(0.5 * after);
-        if radius == 0. || a[0] * b[0] + a[1] * b[1] != 0. {
+        // Use the cosine, so small coordinate drift on long and short
+        // legs doesn't turn a right angle into a sharp point.
+        let dot = |i: usize| (a[i] / before) * (b[i] / after);
+        if radius == 0. || !(-1e-6..=1e-6).contains(&(dot(0) + dot(1))) {
             // Preserve degenerate or non-orthogonal imported vertices.
             path.push([x, y]);
             continue;
@@ -175,6 +231,7 @@ fn elbow_path(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
         }
     }
     path.push(points[points.len() - 1]);
+    path.dedup();
     path
 }
 

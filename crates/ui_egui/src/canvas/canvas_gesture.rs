@@ -97,9 +97,9 @@ impl CanvasGesture {
                 ..item.clone()
             });
         }
-        if !doc.selection.contains(&item.id)
-            || item.json_edge && matches!(self, Self::Move { copy: false, .. })
-        {
+        let moving = matches!(self, Self::Move { copy: false, .. });
+        let carried = moving && item.carries_route(|target| doc.selection.contains(target));
+        if !doc.selection.contains(&item.id) && !carried || item.json_edge && moving {
             if item.kind != CanvasElementKind::Arrow {
                 return None;
             }

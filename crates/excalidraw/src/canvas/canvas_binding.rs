@@ -130,7 +130,7 @@ impl CanvasDrawing {
         arrow: &CanvasElement,
         transform: impl Fn(&ExcalidrawElementId, CanvasRect) -> Option<CanvasRect>,
     ) -> Option<CanvasElement> {
-        if arrow.angle != 0. || arrow.points.len() < 2 {
+        if arrow.fixed_route || arrow.angle != 0. || arrow.points.len() < 2 {
             return None;
         }
         let mut changed = None;

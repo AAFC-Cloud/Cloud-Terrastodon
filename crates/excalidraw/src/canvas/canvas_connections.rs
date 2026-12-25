@@ -7,6 +7,8 @@ use super::CanvasElement;
 use super::CanvasScene;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::path_geometry;
+use super::canvas_document::translate;
+use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::edit;
@@ -14,11 +16,22 @@ use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
+use eyre::ensure;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 
 impl CanvasElement {
+    /// A constrained route can travel with both attached targets. Its
+    /// vertices and fixed segment positions are local to the first point.
+    pub fn carries_route(&self, moves: impl Fn(&ExcalidrawElementId) -> bool) -> bool {
+        (self.fixed_route || self.angle != 0.)
+            && self
+                .bindings
+                .iter()
+                .all(|b| b.as_ref().is_some_and(|b| moves(&b.element_id)))
+    }
+
     pub(super) fn adjust_connections(
         &self,
         fields: &mut SceneFields,
@@ -36,6 +49,33 @@ impl CanvasElement {
                 })?;
             }
             CanvasAction::Move { .. } | CanvasAction::Resize { .. } => {
+                if self.fixed_route || self.angle != 0. {
+                    let moving = |target: &ExcalidrawElementId| {
+                        selected.contains(target.0.as_str())
+                            && match action {
+                                CanvasAction::Move { delta } => *delta != [0., 0.],
+                                CanvasAction::Resize { bounds } => {
+                                    drawing.element(target).is_some_and(|b| b.bounds != *bounds)
+                                }
+                                _ => false,
+                            }
+                    };
+                    if let CanvasAction::Move { delta } = action
+                        && self.carries_route(moving)
+                    {
+                        edit(fields, |fields| translate(fields, *delta))?;
+                        return Ok(());
+                    }
+                    ensure!(
+                        !self
+                            .bindings
+                            .iter()
+                            .flatten()
+                            .any(|b| moving(&b.element_id)),
+                        "Cannot reshape a fixed or rotated route. Move the arrow and both targets together, or move the arrow separately to detach it."
+                    );
+                    return Ok(());
+                }
                 if let Some(arrow) = drawing.follow_targets(self, |target, b| {
                     if !selected.contains(target.0.as_str()) {
                         return None;
