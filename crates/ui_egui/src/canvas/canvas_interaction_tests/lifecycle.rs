@@ -87,6 +87,11 @@ async fn rename_uses_the_real_menu_and_keeps_the_selection_tool_and_next_undo() 
 
             open_name(&mut canvas);
             canvas.frame(vec![Event::Text("   ".into())]);
+            let output = canvas.frame(Vec::new());
+            assert!(output.shapes.iter().any(|part| matches!(&part.shape,
+                eframe::egui::Shape::Text(t)
+                    if t.galley.text() == "Give the canvas a name" && part.clip_rect.contains(t.pos)
+            )));
             canvas.key(Key::Enter, Modifiers::NONE);
             assert!(canvas.editor.dialog.is_some());
             canvas.frame(vec![Event::Text("  Dispatch ✓  ".into())]);

@@ -5,6 +5,7 @@ use super::canvas_tool::CanvasTool;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
+use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use eframe::egui::CursorIcon;
 use eframe::egui::Key;
 use eframe::egui::Modifiers;
@@ -35,16 +36,10 @@ impl CanvasEditor {
             }
         }
         let over = response.contains_pointer() && surface.area.contains(pos);
-        let (primary, middle, double, space, m, scroll, zoom) = ui.input(|i| {
+        let (primary, middle, space, m, scroll, zoom) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
                 i.pointer.button_pressed(PointerButton::Middle),
-                // egui counts a fast double-click after deselecting elsewhere
-                // as three clicks. Still drill into the selected group.
-                i.pointer.button_double_clicked(PointerButton::Primary)
-                    || (self.doc.selection.len() > 1
-                        && matches!(self.gesture, Some(CanvasGesture::Move { .. }))
-                        && i.pointer.button_triple_clicked(PointerButton::Primary)),
                 i.key_down(Key::Space),
                 i.modifiers,
                 i.smooth_scroll_delta(),
@@ -204,8 +199,50 @@ impl CanvasEditor {
             .is_some_and(|gesture| ui.input(|i| i.pointer.button_released(gesture.button())))
             && let Some(gesture) = self.gesture.take()
         {
+            let double = self.double_click(ui, response, &gesture, pos);
             self.release(surface, gesture, at, double, m);
         }
+    }
+
+    /// Count pairs within this canvas and target. A fast click elsewhere
+    /// can turn a pair into an egui triple click, or make an unrelated
+    /// second click look like a request to edit the item.
+    fn double_click(
+        &self,
+        ui: &Ui,
+        response: &Response,
+        gesture: &CanvasGesture,
+        pos: Pos2,
+    ) -> bool {
+        let key = response.id.with(("canvas-primary-click", self.summary.id));
+        let last = ui.data_mut(|d| d.remove_temp::<(Option<ExcalidrawElementId>, Pos2, f64)>(key));
+        let target = match gesture {
+            CanvasGesture::Move { target, .. } => Some(target.clone()),
+            CanvasGesture::Box { .. } => None,
+            _ => return ui.input(|i| i.pointer.button_double_clicked(PointerButton::Primary)),
+        };
+        let Some(now) = ui.input(|i| {
+            (i.pointer.primary_clicked()
+                && !i.modifiers.shift
+                && !i.modifiers.command
+                && !i.modifiers.ctrl)
+                .then_some(i.time)
+        }) else {
+            return false;
+        };
+        let (delay, distance) = ui.ctx().options(|o| {
+            (
+                o.input_options.max_double_click_delay,
+                o.input_options.max_click_dist,
+            )
+        });
+        if last.is_some_and(|(id, point, time)| {
+            id == target && now - time < delay && point.distance(pos) < distance
+        }) {
+            return true;
+        }
+        ui.data_mut(|d| d.insert_temp(key, (target, pos, now)));
+        false
     }
 
     fn begin(&mut self, surface: &CanvasPainter, pos: Pos2, m: Modifiers) {
@@ -254,8 +291,9 @@ impl CanvasEditor {
                         }
                     }
                 }
-                let mut ids = self.doc.selection.clone();
                 if let Some(hit) = self.doc.drawing().hit(at, surface.view.zoom) {
+                    let mut ids = self.doc.selection.clone();
+                    let target = hit.id.clone();
                     let direct = m.command || m.ctrl;
                     let selected = ids.contains(&hit.id);
                     if m.shift || !selected || (direct && ids.len() > 1) {
@@ -282,6 +320,7 @@ impl CanvasEditor {
                     self.gesture = Some(CanvasGesture::Move {
                         start: at,
                         delta: [0.; 2],
+                        target,
                         copy: m.alt,
                         integer: self
                             .doc
@@ -294,13 +333,12 @@ impl CanvasEditor {
                     });
                 } else {
                     if !m.shift {
-                        ids.clear();
                         self.act(CanvasAction::Select { ids: Vec::new() });
                     }
                     self.gesture = Some(CanvasGesture::Box {
                         start: at,
                         end: at,
-                        initial: ids,
+                        extend: m.shift,
                     });
                 }
             }
@@ -379,7 +417,12 @@ impl CanvasEditor {
                 }
                 self.add_path(CanvasElementKind::Freedraw, points, false);
             }
-            CanvasGesture::Move { delta, copy, .. } => {
+            CanvasGesture::Move {
+                delta,
+                copy,
+                target,
+                ..
+            } => {
                 if moved(delta) {
                     self.act(if copy {
                         CanvasAction::Duplicate { delta }
@@ -390,37 +433,24 @@ impl CanvasEditor {
                     if m.alt {
                         self.text(at, false);
                     } else if self.doc.selection.len() > 1
-                        && let Some(hit) = self.doc.drawing().hit(at, surface.view.zoom)
-                        && !hit.group_ids.is_empty()
+                        && self
+                            .doc
+                            .drawing()
+                            .element(&target)
+                            .is_some_and(|hit| !hit.group_ids.is_empty())
                     {
-                        self.act(CanvasAction::Select {
-                            ids: vec![hit.id.clone()],
-                        });
+                        self.act(CanvasAction::Select { ids: vec![target] });
                     } else {
                         self.edit_text(at);
                     }
                 }
             }
-            CanvasGesture::Box {
-                start,
-                end,
-                mut initial,
-            } => {
+            CanvasGesture::Box { start, end, extend } => {
                 if moved([start[0] - end[0], start[1] - end[1]]) {
-                    let rect = CanvasRect::between(start, end);
-                    let mut seen = initial.iter().cloned().collect::<HashSet<_>>();
-                    for item in &self.doc.drawing().elements {
-                        if !item.locked
-                            && rect.intersects(item.visible_bounds())
-                            && seen.insert(item.id.clone())
-                        {
-                            initial.push(item.id.clone());
-                        }
-                    }
-                    self.act(if m.command || m.ctrl {
-                        CanvasAction::Select { ids: initial }
-                    } else {
-                        CanvasAction::SelectGroups { ids: initial }
+                    self.act(CanvasAction::SelectArea {
+                        bounds: CanvasRect::between(start, end),
+                        extend,
+                        individual: m.command || m.ctrl,
                     });
                 } else if double && !m.shift {
                     self.text(at, false);

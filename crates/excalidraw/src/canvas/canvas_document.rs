@@ -257,6 +257,32 @@ impl CanvasDocument {
                 }
                 return Ok(());
             }
+            CanvasAction::SelectArea {
+                bounds,
+                extend,
+                individual,
+            } => {
+                bounds.validate()?;
+                let mut ids = if *extend {
+                    self.selection.clone()
+                } else {
+                    Vec::new()
+                };
+                ids.extend(
+                    self.drawing
+                        .elements
+                        .iter()
+                        .filter(|e| !e.locked && bounds.intersects(e.visible_bounds()))
+                        .map(|e| e.id.clone()),
+                );
+                // A label may intersect the box even though its owner is
+                // locked. Normalize the same way as reopening a selection.
+                self.restore_selection(&ids);
+                if !*individual {
+                    self.drawing.include_groups(&mut self.selection);
+                }
+                return Ok(());
+            }
             CanvasAction::SelectAll => {
                 self.selection = self
                     .drawing

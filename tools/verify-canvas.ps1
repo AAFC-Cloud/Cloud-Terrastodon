@@ -244,6 +244,13 @@ try {
     $prior = Get-Content -LiteralPath $reverted -Raw | ConvertFrom-Json
     if ($prior.nodes[0].label -ne $original.nodes[0].label -or $prior.edges[0].label) {throw 'JSON Canvas caption undo did not restore both labels'}
     $grouped = Invoke-CanvasFixture edit $imported.id --actions '[{"op":"select_all"},{"op":"group"}]'
+    # Only the heading group covers this corner, outside the logo and Markdown nodes.
+    $one = Invoke-CanvasFixture edit $imported.id --actions '[{"op":"select_area","bounds":{"x":-293,"y":-453,"width":4,"height":4},"individual":true}]'
+    $area = Invoke-CanvasFixture edit $imported.id --actions '[{"op":"select_area","bounds":{"x":-293,"y":-453,"width":4,"height":4}}]'
+    if ($one.selection.Count -ne 1 -or $one.selection[0] -cne $original.nodes[0].id -or
+            $area.selection.Count -ne $grouped.elements -or $area.revision.number -ne $grouped.revision.number) {
+        throw 'Area selection should respect individual and group modes without recording edits'
+    }
     $choose = ConvertTo-Json -Depth 4 -Compress -InputObject @(
         @{op='select_groups'; ids=@($original.nodes[0].id)}
     )

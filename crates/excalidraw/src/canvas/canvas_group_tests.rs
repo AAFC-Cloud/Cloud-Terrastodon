@@ -182,6 +182,137 @@ fn grouping_never_rewrites_locked_members_unreadable_ids_or_a_different_frame() 
 }
 
 #[test]
+fn unreadable_membership_does_not_block_other_layers_or_rewrite_the_source() -> Result<()> {
+    use super::CanvasLayerMove;
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0.),
+        rectangle(200.),
+        rectangle(400.),
+    ])?;
+    let ids = ids(&base);
+    let mut scene = base.scene().clone();
+    set(&mut scene.elements[1], "groupIds", &42)?;
+    let original = scene.elements[1].clone();
+    let loaded = CanvasDocument::open(scene)?;
+    assert!(loaded.drawing().elements[1].locked);
+    let front = loaded.apply(&[
+        CanvasAction::Select {
+            ids: vec![ids[0].clone()],
+        },
+        CanvasAction::Layer {
+            direction: CanvasLayerMove::Front,
+        },
+    ])?;
+    assert_eq!(front.scene().elements[0], original);
+    assert_eq!(front.drawing().elements[2].id, ids[0]);
+    Ok(())
+}
+
+#[test]
+fn invalid_group_names_stay_opaque_and_new_labels_inherit_existing_groups() -> Result<()> {
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0.),
+        rectangle(200.),
+        CanvasAction::SelectAll,
+        CanvasAction::Group,
+    ])?;
+    let labeled = base.apply(&[
+        CanvasAction::Select {
+            ids: vec![base.selection[0].clone()],
+        },
+        CanvasAction::Label {
+            text: "Review".to_owned(),
+        },
+    ])?;
+    assert_eq!(
+        labeled.drawing().elements[1].group_ids,
+        base.drawing().elements[0].group_ids
+    );
+    let split = labeled.apply(&[
+        CanvasAction::SelectGroups {
+            ids: vec![labeled.drawing().elements[1].id.clone()],
+        },
+        CanvasAction::Ungroup,
+    ])?;
+    assert!(
+        split
+            .drawing()
+            .elements
+            .iter()
+            .all(|item| item.group_ids.is_empty())
+    );
+    for broken in ["", "  "] {
+        let mut scene = base.scene().clone();
+        set(&mut scene.elements[0], "groupIds", &[broken])?;
+        let loaded = CanvasDocument::open(scene.clone())?;
+        assert!(loaded.drawing().elements[0].locked);
+        assert!(loaded.drawing().elements[0].group_ids.is_empty());
+        assert!(
+            loaded
+                .drawing()
+                .warnings
+                .iter()
+                .any(|item| item.contains("groupIds"))
+        );
+        assert_eq!(loaded.scene(), &scene);
+    }
+    Ok(())
+}
+
+#[test]
+fn area_selection_preserves_opaque_group_ids_and_skips_locked_owners() -> Result<()> {
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0.),
+        rectangle(200.),
+        rectangle(400.),
+        rectangle(600.),
+        CanvasAction::Label {
+            text: "Locked".into(),
+        },
+    ])?;
+    let ids = ids(&base);
+    let mut scene = base.scene().clone();
+    for (i, group) in [" g ", "g", " g "].iter().enumerate() {
+        set(&mut scene.elements[i], "groupIds", &[*group])?;
+    }
+    set(&mut scene.elements[3], "locked", &true)?;
+    let doc = CanvasDocument::open(scene.clone())?;
+    let first = CanvasRect::between([11., 3.], [85., 23.]);
+    let area = |bounds, extend, individual| CanvasAction::SelectArea {
+        bounds,
+        extend,
+        individual,
+    };
+    let expanded = doc.apply(&[area(first, false, false)])?;
+    assert_eq!(expanded.selection, [ids[0].clone(), ids[2].clone()]);
+    let single = expanded.apply(&[area(first, false, true)])?;
+    assert_eq!(single.selection, ids[..1]);
+    let more = single.apply(&[area(first.translated([200., 0.]), true, true)])?;
+    assert_eq!(more.selection, ids[..2]);
+    let all = more.apply(&[area(CanvasRect::between([0.; 2], [800., 80.]), true, true)])?;
+    assert_eq!(all.selection, ids[..3]);
+    assert_eq!(all.scene(), &scene);
+    assert!(
+        all.apply(&[area(
+            CanvasRect {
+                width: -1.,
+                ..first
+            },
+            false,
+            false
+        )])
+        .is_err()
+    );
+    assert!(
+        doc.apply(&[CanvasAction::Select {
+            ids: ids[4..].to_vec()
+        }])
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn json_canvas_group_nodes_are_distinct_from_excalidraw_membership() -> Result<()> {
     let raw = include_str!("../../tests/fixtures/jsoncanvas/sample.canvas");
     let base = CanvasDocument::open(JsonCanvas::import(raw)?)?;

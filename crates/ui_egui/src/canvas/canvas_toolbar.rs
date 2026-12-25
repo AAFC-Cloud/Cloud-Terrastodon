@@ -380,8 +380,9 @@ impl CanvasEditor {
                     format!("{count} {unit}  ·  r{}", self.summary.revision.number)
                 } else if self.doc.selection.len() > 1 {
                     format!(
-                        "{} selected  ·  Ctrl+click for one",
-                        self.doc.selection.len()
+                        "{} selected  ·  {}+click for one",
+                        self.doc.selection.len(),
+                        ui.ctx().format_modifiers(eframe::egui::Modifiers::COMMAND)
                     )
                 } else {
                     format!(

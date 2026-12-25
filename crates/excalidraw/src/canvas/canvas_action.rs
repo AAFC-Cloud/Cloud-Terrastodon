@@ -53,6 +53,15 @@ pub enum CanvasAction {
     SelectGroups {
         ids: Vec<ExcalidrawElementId>,
     },
+    /// Select intersecting elements in a world-space rectangle. By default
+    /// include other unlocked members of the selected outer groups.
+    SelectArea {
+        bounds: CanvasRect,
+        #[facet(default)]
+        extend: bool,
+        #[facet(default)]
+        individual: bool,
+    },
     SelectAll,
     Group,
     Ungroup,

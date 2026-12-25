@@ -27,11 +27,12 @@ pub(super) enum CanvasGesture {
     Box {
         start: [f64; 2],
         end: [f64; 2],
-        initial: Vec<ExcalidrawElementId>,
+        extend: bool,
     },
     Move {
         start: [f64; 2],
         delta: [f64; 2],
+        target: ExcalidrawElementId,
         copy: bool,
         integer: bool,
         // The selection stays fixed until release. Index it once, including

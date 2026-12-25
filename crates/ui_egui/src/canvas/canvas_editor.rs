@@ -157,6 +157,7 @@ impl CanvasEditor {
                             action,
                             CanvasAction::Select { .. }
                                 | CanvasAction::SelectGroups { .. }
+                                | CanvasAction::SelectArea { .. }
                                 | CanvasAction::SelectAll
                         )
                     })

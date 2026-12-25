@@ -164,15 +164,15 @@ impl<'a> CanvasGroupSelection<'a> {
             {
                 continue;
             }
-            positions.push(index);
+            positions.push((index, item));
         }
-        let Some(&last) = positions.last() else {
+        let Some(&(last, _)) = positions.last() else {
             eyre::bail!("No group members are available");
         };
-        let reordered = outer.is_some() && positions[0] + positions.len() != last + 1;
-        for &index in &positions {
+        let reordered = outer.is_some() && positions[0].0 + positions.len() != last + 1;
+        for &(index, item) in &positions {
             let fields = &mut scene.elements[index];
-            let mut groups = CanvasGroupId::read(fields)?;
+            let mut groups = item.group_ids.clone();
             if let Some(id) = &outer {
                 groups.push(id.clone());
             } else {
@@ -188,7 +188,7 @@ impl<'a> CanvasGroupSelection<'a> {
         }
         if reordered {
             let mut i = 0;
-            let mut selected = positions.into_iter().peekable();
+            let mut selected = positions.into_iter().map(|(index, _)| index).peekable();
             let moved = scene
                 .elements
                 .extract_if(..=last, |_| {

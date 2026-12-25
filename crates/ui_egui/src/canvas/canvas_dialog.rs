@@ -212,7 +212,13 @@ impl CanvasEditor {
                             )));
                             output.state.store(ui.ctx(), output.response.id);
                         }
-                        rename = value.parse::<CanvasTitle>().ok().filter(|title| title != &self.summary.title);
+                        match value.parse::<CanvasTitle>() {
+                            Ok(title) if title != self.summary.title => rename = Some(title),
+                            Ok(_) => {}
+                            Err(error) => {
+                                ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                            }
+                        }
                         ready = rename.is_some();
                         output.response.response
                     }

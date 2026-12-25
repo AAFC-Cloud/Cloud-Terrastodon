@@ -60,14 +60,16 @@ impl CanvasLibrary {
                 || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
                 && self.job.is_none()
             {
-                let name = self.name.clone();
-                self.submit(worker, "Creating canvas", move |store| {
-                    Ok(CanvasResult::Opened(Box::new(store.create(
-                        CanvasTitle::with_fallback(&name, "Untitled canvas")?,
-                        None,
-                        CanvasScene::blank()?,
-                    )?)))
-                });
+                match CanvasTitle::with_fallback(&self.name, "Untitled canvas") {
+                    Ok(name) => self.submit(worker, "Creating canvas", move |store| {
+                        Ok(CanvasResult::Opened(Box::new(store.create(
+                            name,
+                            None,
+                            CanvasScene::blank()?,
+                        )?)))
+                    }),
+                    Err(error) => self.error = Some(format!("{error:#}")),
+                }
             }
             ui.add_space(6.);
             let field = ui.add(

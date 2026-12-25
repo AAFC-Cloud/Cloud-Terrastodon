@@ -161,6 +161,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `set_reference` | `address` | Change one selected CT reference. File and URL nodes stay read-only |
 | `select` | `ids` | Select specific members, or pass an empty array to clear the selection |
 | `select_groups` | `ids` | Include the other unlocked members of each outermost group |
+| `select_area` | `bounds`, optional `extend` and `individual` | Select items intersecting the box. Use `extend` to add to the current selection and `individual` to omit other group members |
 | `group`, `ungroup` | — | Group whole items or remove one outer grouping level |
 | `align` | `direction` | Align to `left`, `right`, `top`, `bottom`, `horizontal_center` (shared x) or `vertical_center` (shared y) |
 | `select_all` | — | Select all unlocked elements |

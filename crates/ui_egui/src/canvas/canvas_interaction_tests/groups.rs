@@ -56,10 +56,18 @@ async fn group_shortcuts_menus_and_member_selection_share_the_same_undo_chain() 
             canvas.key(Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
             assert_eq!(canvas.editor.doc.selection.len(), 1);
 
+            // The first and second group clicks are too far apart to be a
+            // double-click, even with a quick preceding click on blank space.
+            canvas.click(blank);
+            canvas.click(left);
+            canvas.time += 0.21;
+            canvas.click(left);
+            assert_eq!(canvas.editor.doc.selection.len(), 2);
             for gap in [0., 0.7] {
                 canvas.click(blank);
                 canvas.time += gap;
                 canvas.click(left);
+                assert_eq!(canvas.editor.doc.selection, group.selection);
                 canvas.click(left);
                 assert_eq!(canvas.editor.doc.selection, group.selection[..1]);
                 assert!(canvas.editor.dialog.is_none());
@@ -103,6 +111,58 @@ async fn group_shortcuts_menus_and_member_selection_share_the_same_undo_chain() 
             canvas.key(Key::Y, Modifiers::COMMAND);
             canvas.drain().await?;
             assert!(canvas.editor.doc.grouping().can_group());
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn marquee_ignores_an_unlocked_label_on_a_locked_owner() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let store = CanvasStore::new(temp.path().to_owned());
+            let mut canvas = Drawing::new(&scope, store.clone())?;
+            canvas.frame(Vec::new());
+            for center in [pos2(210., 285.), pos2(490., 285.)] {
+                canvas.key(Key::R, Modifiers::NONE);
+                let half = vec2(80., 48.);
+                canvas.drag(center - half, center + half, PointerButton::Primary);
+            }
+            canvas.key(Key::A, Modifiers::COMMAND);
+            canvas.key(Key::G, Modifiers::COMMAND);
+            canvas.drain().await?;
+            let doc = &canvas.editor.doc;
+            let both = doc.selection.clone();
+            let labeled = doc.apply(&[
+                CanvasAction::Select {
+                    ids: both[..1].to_vec(),
+                },
+                CanvasAction::Label {
+                    text: "Locked".into(),
+                },
+            ])?;
+            let membership = facet_json::to_string(&labeled.drawing().elements[0].group_ids)?;
+            let source = labeled.scene().excalidraw_json(&store.assets())?;
+            // Corrupt only the first rectangle. Its bound label is still valid.
+            let broken = source.replacen(
+                &format!(r#""groupIds":{membership}"#),
+                r#""groupIds":42"#,
+                1,
+            );
+            let scene = CanvasScene::import_excalidraw(&broken, &store.assets())?;
+            let base = store.create("Imported diagram".parse()?, None, scene)?;
+            assert!(base.document.drawing().elements[0].locked);
+            assert!(!base.document.drawing().elements[1].locked);
+            let mut doc = base.document.clone();
+            doc.viewport = labeled.viewport;
+            canvas.editor = CanvasEditor::new(store.save_editor_view(&base, doc)?);
+            canvas.frame(Vec::new());
+            canvas.drag(pos2(90., 150.), pos2(660., 425.), PointerButton::Primary);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.selection, both[1..]);
+            assert_eq!(canvas.editor.summary.revision.number, 0);
+            assert_eq!(canvas.editor.doc.scene(), base.document.scene());
             Ok(())
         })
         .await
