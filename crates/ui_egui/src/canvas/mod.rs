@@ -36,6 +36,7 @@ mod canvas_texture_band;
 mod canvas_texture_demand;
 mod canvas_texture_plan;
 mod canvas_texture_request;
+mod canvas_texture_target;
 mod canvas_textures;
 mod canvas_timeline;
 mod canvas_tool;

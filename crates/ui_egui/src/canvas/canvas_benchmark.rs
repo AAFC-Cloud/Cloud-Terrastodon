@@ -297,7 +297,7 @@ async fn switching_between_overview_and_detail_reuses_resident_source() -> Resul
     }
     assert_eq!(textures.requests(), 2);
     assert_eq!(textures.source_decodes(), 1);
-    assert_eq!(textures.bytes(), 1280 * 720 * 4);
+    assert_eq!(textures.bytes(), (1280 * 720 + 128 * 72) * 4);
     Ok(())
 }
 
@@ -354,7 +354,7 @@ async fn zoom_sharpens_after_a_pause_and_ignores_an_obsolete_background_read() -
         assert_eq!(textures.requests(), reads);
     }
     wait(&mut textures, view).await?;
-    assert_eq!(textures.bytes(), 1280 * 720 * 4);
+    assert_eq!(textures.bytes(), (1280 * 720 + 256 * 144) * 4);
     assert_eq!(textures.source_decodes(), 1);
     assert_ne!(textures.get(image.digest()), Some(preview));
     Ok(())

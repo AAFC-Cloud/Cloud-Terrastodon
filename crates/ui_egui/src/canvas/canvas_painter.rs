@@ -133,7 +133,9 @@ impl CanvasPainter {
         let bounds = self.view.bounds();
         self.paint
             .rect_filled(self.area, 0, ink(&drawing.background, 1., Color32::WHITE));
-        textures.observe(self, doc);
+        let delay = textures.observe(self);
+        let scale = self.view.zoom * f64::from(self.paint.ctx().pixels_per_point());
+        let max_side = self.paint.ctx().input(|i| i.max_texture_side);
         for item in &drawing.elements {
             let preview = gesture.and_then(|g| g.preview(doc, item));
             let item = preview.as_ref().unwrap_or(item);
@@ -147,11 +149,8 @@ impl CanvasPainter {
             );
             let fill = ink(&item.fill, item.opacity, Color32::TRANSPARENT);
             if item.kind == CanvasElementKind::Image {
-                let key = item
-                    .file_id
-                    .as_deref()
-                    .and_then(|id| doc.scene().asset(id))
-                    .and_then(|a| a.digest());
+                let asset = item.file_id.as_deref().and_then(|id| doc.scene().asset(id));
+                let key = asset.and_then(|a| a.digest());
                 let error = key.is_none_or(|key| textures.error(key).is_some());
                 if error {
                     issues.push(CanvasImageIssue {
@@ -159,7 +158,10 @@ impl CanvasPainter {
                         digest: key.copied(),
                     });
                 }
-                if let Some(level) = key.and_then(|key| textures.resident(key)) {
+                let source = item.image_source_bounds();
+                let pixels = source.width.max(source.height) * scale;
+                if let Some(level) = asset.and_then(|a| textures.sample(a, pixels, max_side, delay))
+                {
                     level.paint(&self.paint, rect, item.uv, item.angle, item.opacity);
                 } else {
                     self.paint.rect_filled(

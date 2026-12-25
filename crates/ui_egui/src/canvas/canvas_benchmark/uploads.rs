@@ -63,12 +63,14 @@ async fn a_4k_detail_upload_keeps_the_preview_and_respects_the_budget_across_pas
     let ctx = Context::default();
     let mut textures = CanvasTextures::default();
     let mut upload_frames = 0;
+    let mut submitted = 0;
     let mut preview = None;
     let mut displayed_preview_while_uploading = false;
     timeout(Duration::from_secs(30), async {
         loop {
             let bytes = panes(&ctx, &mut textures, &assets, &doc);
             if bytes != 0 {
+                submitted += bytes;
                 upload_frames += 1;
             }
             let key = image.digest();
@@ -80,12 +82,20 @@ async fn a_4k_detail_upload_keeps_the_preview_and_respects_the_budget_across_pas
                         CanvasTextureBand::split(resident.size).count()
                     );
                     assert_eq!(resident.bytes, CanvasTextureBand::bytes(resident.size));
-                    assert_eq!(textures.bytes(), resident.bytes);
-                    break;
+                    if textures.settled() {
+                        // The second pane is 3% of the source. Only one
+                        // filtered level should be submitted for that pane.
+                        assert_eq!(textures.bytes(), resident.bytes + 128 * 72 * 4);
+                        assert_eq!(submitted, textures.bytes() + 512 * 288 * 4);
+                        assert_eq!(textures.requests(), 3);
+                        assert_eq!(textures.uploads(), 3);
+                        break;
+                    }
+                } else {
+                    let current = textures.get(key).unwrap();
+                    assert_eq!(*preview.get_or_insert(current), current);
+                    displayed_preview_while_uploading |= textures.bytes() > resident.bytes;
                 }
-                let current = textures.get(key).unwrap();
-                assert_eq!(*preview.get_or_insert(current), current);
-                displayed_preview_while_uploading |= textures.bytes() > resident.bytes;
             } else {
                 assert!(preview.is_none(), "Preview disappeared during the upload");
             }

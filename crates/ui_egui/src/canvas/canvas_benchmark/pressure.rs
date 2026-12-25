@@ -14,6 +14,18 @@ fn layout(
     views: &[(&CanvasDocument, f64)],
     offset: f32,
 ) -> usize {
+    painted_layout(ctx, textures, assets, views, offset).0
+}
+
+fn painted_layout(
+    ctx: &Context,
+    textures: &mut CanvasTextures,
+    assets: &CanvasAssets,
+    views: &[(&CanvasDocument, f64)],
+    offset: f32,
+) -> (usize, Vec<TextureId>) {
+    use eframe::egui::epaint::Primitive;
+
     let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 640.))),
@@ -47,8 +59,17 @@ fn layout(
     assert_eq!(actual, textures.bytes());
     assert!(actual <= CanvasTextures::BUDGET);
     output.textures_delta.clear();
-    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
-    uploaded
+    let displayed = ctx
+        .tessellate(output.shapes, output.pixels_per_point)
+        .into_iter()
+        .filter_map(|clipped| match clipped.primitive {
+            Primitive::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
+                Some(mesh.texture_id)
+            }
+            _ => None,
+        })
+        .collect();
+    (uploaded, displayed)
 }
 
 async fn settle(
@@ -67,6 +88,54 @@ async fn settle(
         }
     })
     .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn overview_and_detail_paint_distinct_levels_without_reloading_the_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let raw = CanvasRaster::from_rgba(1280, 720, [30, 70, 125, 255].repeat(1280 * 720))?;
+    let image = CanvasImage::paste(&assets, &raw)?;
+    let doc = image.place(
+        &CanvasDocument::open(CanvasScene::blank()?)?,
+        [0., 0.],
+        Some(1280.),
+    )?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let full = (&doc, 1.);
+    let small = (&doc, 0.1);
+    settle(&ctx, &mut textures, &assets, &[full]).await?;
+    let native = textures.get(image.digest()).unwrap();
+    let initial = textures.requests();
+    // Do not fetch new levels for every intermediate step of a pinch.
+    for zoom in [0.5, 0.25, 0.1] {
+        assert_eq!(layout(&ctx, &mut textures, &assets, &[(&doc, zoom)], 0.), 0);
+        assert_eq!(textures.requests(), initial);
+    }
+    settle(&ctx, &mut textures, &assets, &[small]).await?;
+    let (bytes, tiny) = painted_layout(&ctx, &mut textures, &assets, &[small], 0.);
+    assert_eq!(bytes, 0);
+    assert_eq!(tiny.len(), 1);
+    assert_ne!(
+        tiny[0], native,
+        "Overview still samples the full-size texture"
+    );
+    assert_eq!(
+        ctx.tex_manager().read().meta(tiny[0]).unwrap().size,
+        [128, 72]
+    );
+    let both = [small, full];
+    settle(&ctx, &mut textures, &assets, &both).await?;
+    for _ in 0..10 {
+        let (bytes, ids) = painted_layout(&ctx, &mut textures, &assets, &both, 0.);
+        assert_eq!(ids, [tiny[0], native]);
+        assert_eq!(bytes, 0);
+    }
+    assert_eq!(textures.source_decodes(), 1);
+    assert_eq!(textures.requests(), initial + 1);
+    assert_eq!(textures.bytes(), (1280 * 720 + 128 * 72) * 4);
     Ok(())
 }
 
@@ -374,6 +443,12 @@ async fn large_upgrades_keep_every_visible_neighbor() -> Result<()> {
         let mut warm = images[0].place(&blank, [0., 0.], Some(2048.))?;
         let mut neighbors = blank.clone();
         let mut full = focus.clone();
+        if count == 6 {
+            // This second, visible copy merits a 1 MiB filtered level while
+            // warm. Upgrading the first copy will leave less than that free.
+            warm = images[0].place(&warm, [0., 0.], Some(512.))?;
+            neighbors = images[0].place(&neighbors, [0., 0.], Some(512.))?;
+        }
         let mut expected = CanvasTextureBand::bytes([4096; 2]);
         for (i, image) in images.iter().enumerate().take(count).skip(1) {
             let size = if i <= 3 { [2048, 2048] } else { [1024, 896] };
@@ -389,6 +464,16 @@ async fn large_upgrades_keep_every_visible_neighbor() -> Result<()> {
         settle(&ctx, &mut textures, &assets, &[(&warm, 1.)]).await?;
         let key = images[0].digest();
         assert_eq!(textures.resident(key).unwrap().size, [2048; 2]);
+        if count == 6 {
+            let other = images[1..count]
+                .iter()
+                .map(|item| textures.resident(item.digest()).unwrap().bytes)
+                .sum::<usize>();
+            assert_eq!(
+                textures.bytes(),
+                other + textures.resident(key).unwrap().bytes + 512 * 512 * 4
+            );
+        }
         let stable = images[1..count]
             .iter()
             .map(|image| (image.digest(), textures.get(image.digest()).unwrap()))

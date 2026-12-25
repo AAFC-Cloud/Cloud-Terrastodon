@@ -11,6 +11,8 @@ pub(super) struct CanvasTextureDemand {
     pub shrink: bool,
     pub wait: bool,
     pub failed: bool,
+    pub smallest: u32,
+    pub smallest_delay: Duration,
     pub settled: u32,
     pub delay: Duration,
 }
@@ -23,6 +25,8 @@ impl CanvasTextureDemand {
             shrink: false,
             wait: false,
             failed: false,
+            smallest: u32::MAX,
+            smallest_delay: Duration::MAX,
             settled: 0,
             delay: Duration::MAX,
         }
@@ -30,6 +34,12 @@ impl CanvasTextureDemand {
 
     pub fn include(&mut self, side: u32, delay: Duration) {
         self.side = self.side.max(side);
+        if side < self.smallest {
+            self.smallest = side;
+            self.smallest_delay = delay;
+        } else if side == self.smallest {
+            self.smallest_delay = self.smallest_delay.min(delay);
+        }
         if delay.is_zero() {
             self.settled = self.settled.max(side);
         } else {

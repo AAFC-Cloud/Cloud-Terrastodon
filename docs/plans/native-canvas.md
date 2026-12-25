@@ -379,6 +379,14 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A second regression queued an unnecessary shrink after leaving a crowded overview. Withdraw the pending replacement when current detail once again meets demand. The original texture ID stays live and no new upload is needed.
 - Scoped Clippy, 75 regular desktop tests and both explicit pressure tests passed. Six visible sources peaked at 123.08 MiB, 8 MiB submitted per frame at most, with no neighbor evictions. Five rejoined views settled in 529 ms with zero further reads over 20 idle frames.
 
+### Paint a filtered overview beside native detail
+
+- The narrow 64-image capture exposed dark, jagged strokes on the four previously enlarged screenshots. A regression inspecting tessellated mesh IDs reproduced both a 10% overview and a 100% pane sampling the same 1280 × 720 texture. A filtered 128 × 72 level now serves the small view while the other pane preserves its native ID.
+- Collect resolution demand while painting instead of traversing the scene a second time. Keep at most one filtered overview per asset, reuse matching earlier views, request uncached levels after motion settles and release supplemental levels before primary images. All levels and partial uploads share the existing 128 MiB budget and 8 MiB per frame upload allowance.
+- Scoped Clippy and all 76 regular desktop tests passed. The split-view regression accounts for one 512-pixel preview, one 4K upload and one 36 KiB thumbnail, followed by 12 frames with zero uploads. In the explicit six-source pressure test the optional 1 MiB texture yielded to full detail. Peak residency was 123.08 MiB, settled usage 119.34 MiB, no visible neighbor eviction or idle reads.
+- The real debug `-ImageBenchmark -Sizes 1640x900,980x650` run used 64 distinct 4K screenshots. A prepared fit at 4.23% was ready in 55 ms at 1× (9 MiB) and 127 ms at 2× (36 MiB). Warm CPU frame p95 was 0.343 and 0.359 ms. The 116-frame zoom sweep reached p95 0.455 ms and max 0.581 ms with zero missing frames, reads or uploads. Timings include tessellation and exclude GPU presentation. The same portable drawing without generated previews took 5.34 s to display all 64 originals on first open. Reopening took 53 ms and decoded no originals.
+- Reviewed the offscreen CT captures. The upper-left four screenshots now match adjacent tiles after zooming back out at 980 × 650. The saved Overview shows the two chosen detail crops next to a fitted drawing. The script also checked persisted centers, sizes and zoom at both window sizes.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

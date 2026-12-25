@@ -1,11 +1,13 @@
 use super::canvas_painter::CanvasPainter;
 use super::canvas_resident::CanvasResident;
 use super::canvas_texture_band::CanvasTextureBand;
+use super::canvas_texture_demand::CanvasTextureDemand;
 use super::canvas_texture_plan::CanvasTexturePlan;
 use super::canvas_texture_request::CanvasTextureRequest;
+use super::canvas_texture_target::CanvasTextureTarget;
+use cloud_terrastodon_excalidraw::CanvasAsset;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
-use cloud_terrastodon_excalidraw::CanvasDocument;
 use eframe::egui::ColorImage;
 use eframe::egui::Context;
 use eframe::egui::TextureHandle;
@@ -17,14 +19,17 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::time::Duration;
 
-/// One shared image level per distinct source across tabs and Overview. At most
+/// One primary level per source and, when space allows, a filtered overview
+/// for small panes. Both share the same upload and residency limits. At most
 /// three workers decode unrestricted images. Extra workers can serve
 /// budgeted previews within the same frame of read-ahead.
 /// All file reads, downsampling and color conversion run on blocking workers.
 #[derive(Default)]
 pub(super) struct CanvasTextures {
     loaded: HashMap<CanvasAssetDigest, CanvasResident>,
+    overviews: HashMap<CanvasAssetDigest, CanvasResident>,
     pending: HashMap<CanvasAssetDigest, CanvasTextureRequest>,
     plan: CanvasTexturePlan,
     deferred: bool,
@@ -91,8 +96,39 @@ impl CanvasTextures {
         self.plan.active() || !self.pending.is_empty()
     }
 
-    pub fn observe(&mut self, surface: &CanvasPainter, doc: &CanvasDocument) {
-        self.plan.observe(surface, doc);
+    pub fn observe(&mut self, surface: &CanvasPainter) -> Duration {
+        self.plan.observe(surface)
+    }
+
+    /// Collect demand as each visible image is drawn. A cropped or mirrored
+    /// image asks for the size of the full source at this pane's scale.
+    pub fn sample(
+        &mut self,
+        asset: &CanvasAsset,
+        pixels: f64,
+        max_side: usize,
+        delay: Duration,
+    ) -> Option<&CanvasResident> {
+        let key = asset.digest()?;
+        // Fit the actual aspect ratio once the preview reports its size.
+        let ceiling = 1u32 << max_side.clamp(1, CanvasTextureBand::MAX_WIDTH).ilog2();
+        let side = (pixels.ceil().max(1.) as u32)
+            .min(ceiling)
+            .next_power_of_two();
+        self.plan
+            .visible
+            .entry(*key)
+            .or_insert_with(|| CanvasTextureDemand::new(asset.is_svg()))
+            .include(side, delay);
+        if let Some(small) = self.overviews.get_mut(key)
+            && small.side >= side
+        {
+            small.seen = self.tick;
+            return Some(small);
+        }
+        let level = self.loaded.get_mut(key)?;
+        level.matched |= level.side == side;
+        Some(level)
     }
 
     fn begin_frame(&mut self, ctx: &Context) {
@@ -119,6 +155,7 @@ impl CanvasTextures {
                 })
             })
         {
+            self.prepare_overviews(ctx, assets);
             self.plan.finish(self.tick);
             return;
         }
@@ -140,12 +177,19 @@ impl CanvasTextures {
             // is smaller than the new demand. Never replace sufficient
             // detail after a neighboring image leaves the viewport.
             if self.plan.visible.get(key).is_some_and(|d| {
-                !d.wait
-                    && job.side <= d.side
-                    && !self
-                        .loaded
-                        .get(key)
-                        .is_some_and(|r| r.sufficient(d.side, d.shrink))
+                let satisfied = self
+                    .loaded
+                    .get(key)
+                    .is_some_and(|r| r.sufficient(d.side, d.shrink));
+                if job.target == CanvasTextureTarget::Overview {
+                    satisfied
+                        && !d.wait
+                        && !d.shrink
+                        && job.side == d.smallest
+                        && d.smallest_delay.is_zero()
+                } else {
+                    !d.wait && job.side <= d.side && !satisfied
+                }
             }) {
                 return true;
             }
@@ -200,7 +244,11 @@ impl CanvasTextures {
                     key,
                     side,
                     demand.svg,
-                    first,
+                    if first {
+                        CanvasTextureTarget::FirstPaint
+                    } else {
+                        CanvasTextureTarget::Replacement
+                    },
                     Arc::clone(&self.source_decodes),
                 );
                 self.pending.insert(*key, job);
@@ -210,7 +258,61 @@ impl CanvasTextures {
             self.deferred = true;
             ctx.request_repaint();
         }
+        if self.pending.is_empty() && !self.deferred {
+            self.prepare_overviews(ctx, assets);
+        }
         self.plan.finish(self.tick);
+    }
+
+    /// egui's linear sampler cannot filter a whole screenshot into a tiny
+    /// rectangle. Once motion and primary work settle, seek the matching
+    /// filtered level. Never evict another image to make room for this one.
+    fn prepare_overviews(&mut self, ctx: &Context, assets: &CanvasAssets) {
+        let mut available = CanvasTexturePlan::WORKING
+            .saturating_sub(self.bytes)
+            .min(Self::PER_FRAME);
+        let mut wake = Duration::MAX;
+        for (key, demand) in &self.plan.visible {
+            let side = demand.smallest;
+            if demand.failed || side > CanvasAssets::MAX_CACHED_SIDE {
+                continue;
+            }
+            let Some(primary) = self.loaded.get(key) else {
+                continue;
+            };
+            if primary.size.into_iter().max().unwrap_or_default() <= (side * 2) as usize
+                || self
+                    .overviews
+                    .get(key)
+                    .is_some_and(|small| small.side == side)
+            {
+                continue;
+            }
+            let cost = CanvasTextureRequest::reservation(side);
+            if cost > available {
+                continue;
+            }
+            if !demand.smallest_delay.is_zero() {
+                wake = wake.min(demand.smallest_delay);
+                continue;
+            }
+            available -= cost;
+            self.requests += 1;
+            let job = CanvasTextureRequest::start(
+                ctx,
+                assets,
+                key,
+                side,
+                demand.svg,
+                CanvasTextureTarget::Overview,
+                Arc::clone(&self.source_decodes),
+            );
+            self.pending.insert(*key, job);
+        }
+        if wake != Duration::MAX {
+            self.deferred = true;
+            ctx.request_repaint_after_for(wake, ViewportId::ROOT);
+        }
     }
 
     #[cfg(test)]
@@ -252,6 +354,16 @@ impl CanvasTextures {
             // one multi-frame upload can hold the staging reserve at a time.
             let outstanding =
                 CanvasTextureBand::bytes(texture.resident.size) - texture.resident.bytes;
+            let overview = self
+                .pending
+                .get(&key)
+                .is_some_and(|job| job.target == CanvasTextureTarget::Overview);
+            if overview && self.bytes + outstanding > CanvasTexturePlan::WORKING {
+                // A new primary upload may have consumed the headroom.
+                self.bytes -= texture.resident.bytes;
+                self.pending.remove(&key);
+                continue;
+            }
             let predecessor = self.loaded.get(&key).map_or(0, |r| r.bytes);
             if !partial {
                 if !self.make_room(outstanding, predecessor) {
@@ -289,7 +401,11 @@ impl CanvasTextures {
             if texture.remaining.is_empty() {
                 self.pending.remove(&key);
                 self.uploads += 1;
-                self.publish(key, texture.resident);
+                if overview {
+                    self.keep_overview(key, texture.resident);
+                } else {
+                    self.publish(key, texture.resident);
+                }
                 ctx.request_repaint();
             } else if let Some(job) = self.pending.get_mut(&key) {
                 partial |= texture.resident.bytes != 0;
@@ -333,7 +449,31 @@ impl CanvasTextures {
 
     fn publish(&mut self, key: CanvasAssetDigest, mut level: CanvasResident) {
         level.seen = self.tick;
+        let side = level.side;
+        if self
+            .overviews
+            .get(&key)
+            .is_some_and(|small| small.side >= side)
+            && let Some(small) = self.overviews.remove(&key)
+        {
+            self.bytes -= small.bytes;
+        }
         if let Some(old) = self.loaded.insert(key, level) {
+            if old.matched
+                && old.side < side
+                && old.side <= CanvasAssets::MAX_CACHED_SIDE
+                && self.bytes <= CanvasTexturePlan::WORKING
+            {
+                self.keep_overview(key, old);
+            } else {
+                self.bytes -= old.bytes;
+            }
+        }
+    }
+
+    fn keep_overview(&mut self, key: CanvasAssetDigest, mut level: CanvasResident) {
+        level.seen = self.tick;
+        if let Some(old) = self.overviews.insert(key, level) {
             self.bytes -= old.bytes;
         }
     }
@@ -345,6 +485,24 @@ impl CanvasTextures {
     fn make_room(&mut self, incoming: usize, retiring: usize) -> bool {
         let ceiling = CanvasTexturePlan::WORKING + retiring.min(Self::PER_FRAME);
         while self.bytes + incoming > ceiling {
+            // Optional filtered levels yield to every primary, even if their
+            // pane is still visible. Its primary is always a usable fallback.
+            if let Some(key) = self
+                .overviews
+                .iter()
+                .min_by_key(|(key, level)| {
+                    (
+                        self.plan.visible.contains_key(*key),
+                        level.seen,
+                        Reverse(level.bytes),
+                    )
+                })
+                .map(|(&key, _)| key)
+                && let Some(old) = self.overviews.remove(&key)
+            {
+                self.bytes -= old.bytes;
+                continue;
+            }
             let Some(oldest) = self
                 .loaded
                 .iter()

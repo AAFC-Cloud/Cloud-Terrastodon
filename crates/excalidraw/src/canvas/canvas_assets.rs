@@ -27,6 +27,9 @@ pub struct CanvasAssets {
 }
 
 impl CanvasAssets {
+    /// Largest level supported by the local pyramid for fast scale changes.
+    pub const MAX_CACHED_SIDE: u32 = CanvasPyramid::DETAIL_SIDE;
+
     pub(super) fn path(&self, digest: &CanvasAssetDigest) -> PathBuf {
         self.directory.join(digest.to_string())
     }

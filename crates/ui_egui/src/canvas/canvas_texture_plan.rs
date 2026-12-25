@@ -1,11 +1,10 @@
 use super::canvas_motion::CanvasMotion;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_resident::CanvasResident;
-use super::canvas_texture_band::CanvasTextureBand;
 use super::canvas_texture_demand::CanvasTextureDemand;
 use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
-use cloud_terrastodon_excalidraw::CanvasDocument;
+use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use eframe::egui::Id;
 use std::collections::BinaryHeap;
@@ -28,36 +27,8 @@ impl CanvasTexturePlan {
         !self.cameras.is_empty()
     }
 
-    pub fn observe(&mut self, surface: &CanvasPainter, doc: &CanvasDocument) {
-        let ctx = surface.paint.ctx();
-        let delay = CanvasMotion::observe(&mut self.cameras, surface);
-        let visible = surface.view.bounds();
-        let ppp = f64::from(ctx.pixels_per_point());
-        let max_side = ctx.input(|i| i.max_texture_side);
-        // Fit the actual aspect ratio after the preview reports its size.
-        // A panorama may be much wider than a square of equal cost.
-        let ceiling = 1u32 << max_side.clamp(1, CanvasTextureBand::MAX_WIDTH).ilog2();
-        for item in &doc.drawing().elements {
-            let Some(file) = item.file_id.as_deref() else {
-                continue;
-            };
-            if !item.visible_bounds().intersects(visible) {
-                continue;
-            }
-            let Some(asset) = doc.scene().asset(file) else {
-                continue;
-            };
-            let Some(&key) = asset.digest() else { continue };
-            let source = item.image_source_bounds();
-            let pixels = source.width.max(source.height) * surface.view.zoom * ppp;
-            let side = (pixels.ceil().max(1.) as u32)
-                .min(ceiling)
-                .next_power_of_two();
-            self.visible
-                .entry(key)
-                .or_insert_with(|| CanvasTextureDemand::new(asset.is_svg()))
-                .include(side, delay);
-        }
+    pub fn observe(&mut self, surface: &CanvasPainter) -> Duration {
+        CanvasMotion::observe(&mut self.cameras, surface)
     }
 
     pub fn finish(&mut self, tick: u64) {
@@ -187,7 +158,7 @@ impl CanvasTexturePlan {
                 && !old.sufficient(demand.side, false);
             if oversized || overlap {
                 if overlap || active + wanted > CanvasTextures::BUDGET {
-                    demand.side = demand.side.min(1024);
+                    demand.side = demand.side.min(CanvasAssets::MAX_CACHED_SIDE);
                 }
                 demand.shrink = true;
                 shrinking = true;

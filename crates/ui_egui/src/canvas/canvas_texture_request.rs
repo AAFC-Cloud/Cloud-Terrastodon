@@ -1,4 +1,5 @@
 use super::canvas_texture::CanvasTexture;
+use super::canvas_texture_target::CanvasTextureTarget;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasRaster;
@@ -32,6 +33,7 @@ static EXTRA_PREVIEWS: LazyLock<Semaphore> = LazyLock::new(|| {
 
 pub(super) struct CanvasTextureRequest {
     pub side: u32,
+    pub target: CanvasTextureTarget,
     result: oneshot::Receiver<Result<CanvasTexture>>,
     pub staged: Option<CanvasTexture>,
 }
@@ -45,7 +47,7 @@ impl CanvasTextureRequest {
         digest: &CanvasAssetDigest,
         side: u32,
         svg: bool,
-        first: bool,
+        target: CanvasTextureTarget,
         source_decodes: Arc<AtomicU64>,
     ) -> Self {
         let (mut send, result) = oneshot::channel();
@@ -53,6 +55,7 @@ impl CanvasTextureRequest {
         let key = *digest;
         let ctx = ctx.clone();
         tokio::spawn(async move {
+            let first = target == CanvasTextureTarget::FirstPaint;
             let mut small = first && !svg && side <= CanvasRaster::PREVIEW_SIDE;
             let read = loop {
                 let (permit, limited) = tokio::select! {
@@ -100,6 +103,7 @@ impl CanvasTextureRequest {
         Self {
             side,
             result,
+            target,
             staged: None,
         }
     }

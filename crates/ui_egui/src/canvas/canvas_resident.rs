@@ -12,6 +12,9 @@ use eframe::egui::emath::Rot2;
 pub(super) struct CanvasResident {
     pub side: u32,
     pub seen: u64,
+    /// Keep a useful zoom level across an upgrade, skipping intermediate
+    /// previews that were never the right size for a visible pane.
+    pub matched: bool,
     pub size: [usize; 2],
     pub original: Option<[u32; 2]>,
     pub bytes: usize,
@@ -23,6 +26,7 @@ impl CanvasResident {
         Self {
             side,
             seen: 0,
+            matched: false,
             size,
             original,
             bytes: 0,
