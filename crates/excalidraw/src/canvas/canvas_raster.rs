@@ -205,11 +205,34 @@ impl CanvasRaster {
         };
         let horizontal = edges(width, w);
         let vertical = edges(height, h);
-        for (row, y) in dest.chunks_exact_mut(width).zip(vertical.windows(2)) {
+        // Screenshots often repeat full rows of text backgrounds and
+        // flat panels. If every scanline in this band is identical, its
+        // repetition count cancels out of both coverage averages.
+        let mut previous: Option<(&[u8], &[[u8; 4]])> = None;
+        for (row, &[top, bottom]) in dest
+            .chunks_exact_mut(width)
+            .zip(vertical.array_windows::<2>())
+        {
+            let band = source[top * w..bottom * w].as_flattened();
+            let stride = w * 4;
+            let uniform = band
+                .get(stride..)
+                .is_some_and(|rest| rest == &band[..rest.len()]);
+            let end = if uniform {
+                if let Some((last, result)) = previous
+                    && last == &band[..stride]
+                {
+                    row.copy_from_slice(result);
+                    continue;
+                }
+                top + 1
+            } else {
+                bottom
+            };
             for (pixel, x) in row.iter_mut().zip(horizontal.windows(2)) {
-                let count = ((y[1] - y[0]) * (x[1] - x[0])) as u64;
+                let count = ((end - top) * (x[1] - x[0])) as u64;
                 let (mut red, mut green, mut blue, mut alpha) = (0u64, 0u64, 0u64, 0u64);
-                for sy in y[0]..y[1] {
+                for sy in top..end {
                     for &[r, g, b, a] in &source[sy * w + x[0]..sy * w + x[1]] {
                         let a = u64::from(a);
                         red += u64::from(r) * a;
@@ -228,6 +251,7 @@ impl CanvasRaster {
                     ];
                 }
             }
+            previous = uniform.then(|| (&band[..stride], &*row));
         }
         Self { pixels: image }
     }
@@ -302,6 +326,27 @@ mod tests {
         let small = image.reduce([2, 1]);
         assert_eq!(small.bytes(), &[0, 100, 60, 255, 8, 18, 240, 128]);
         assert_eq!(image.reduce([1, 1]).bytes(), &[4, 59, 150, 170]);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_rows_keep_coverage_and_stop_repeating_at_a_changed_band() -> Result<()> {
+        let a = [[12, 153, 44, 255], [222, 12, 251, 0]];
+        let b = [[255, 96, 15, 0], [76, 7, 98, 255]];
+        // The first two output rows take identical lines in groups of
+        // two and three. A mixed band separates two more runs.
+        let lines = [a, a, a, a, a, a, b, a, a, a];
+        let source = CanvasRaster::from_rgba(2, 10, lines.as_flattened().as_flattened().to_vec())?;
+        let small = source.reduce([1, 4]);
+        assert_eq!(
+            small.bytes().as_chunks::<4>().0,
+            [
+                [12, 153, 44, 128],
+                [12, 153, 44, 128],
+                [44, 80, 71, 128],
+                [12, 153, 44, 128],
+            ]
+        );
         Ok(())
     }
 

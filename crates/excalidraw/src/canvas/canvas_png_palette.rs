@@ -149,13 +149,17 @@ impl CanvasPngPalette {
         let row = reader
             .next_row()?
             .ok_or_else(|| eyre!("Truncated indexed PNG"))?;
+        self.expand(row.data(), output)
+    }
+
+    fn expand(&self, indices: &[u8], output: &mut [u8]) -> Result<()> {
         let (dest, tail) = output.as_chunks_mut::<4>();
         ensure!(
-            tail.is_empty() && dest.len() == row.data().len(),
+            tail.is_empty() && dest.len() == indices.len(),
             "Invalid indexed PNG row"
         );
         let colors = &self.entries[..self.len];
-        for (pixel, &i) in dest.iter_mut().zip(row.data()) {
+        for (pixel, &i) in dest.iter_mut().zip(indices) {
             let Some(&color) = colors.get(usize::from(i)) else {
                 return Err(eyre!("Pixel index outside the PNG palette"));
             };
@@ -184,9 +188,30 @@ impl CanvasPngPalette {
         limits.reserve_buffer(width, height, image::ColorType::Rgba8)?;
         let stride = width as usize * 4;
         let mut output = vec![0; stride * height as usize];
-        for row in output.chunks_exact_mut(stride) {
-            palette.read_row(&mut reader, row)?;
+        // Borrow the final, still unwritten scanline as scratch space.
+        // This keeps the extra preview workers within their one RGBA
+        // buffer allowance, including for extremely wide sources.
+        let mut rows = output.chunks_exact_mut(stride);
+        let last = rows
+            .next_back()
+            .ok_or_else(|| eyre!("Missing indexed PNG rows"))?;
+        let indices = &mut last[..width as usize];
+        let mut previous: Option<&[u8]> = None;
+        for dest in rows {
+            let row = reader
+                .next_row()?
+                .ok_or_else(|| eyre!("Truncated indexed PNG"))?;
+            if let Some(rgba) = previous
+                && row.data() == indices
+            {
+                dest.copy_from_slice(rgba);
+            } else {
+                palette.expand(row.data(), dest)?;
+                indices.copy_from_slice(row.data());
+                previous = Some(dest);
+            }
         }
+        palette.read_row(&mut reader, last)?;
         reader.finish()?;
         Ok(Some(CanvasRaster::from_rgba(width, height, output)?))
     }
@@ -236,6 +261,33 @@ mod tests {
             let expected = if alpha == 255 { None } else { Some(&[81][..]) };
             assert_eq!(reader.info().trns.as_deref(), expected);
             assert_eq!(CanvasRaster::decode(&bytes)?.0.bytes(), rgba);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_index_rows_preserve_transparency_and_validate_later_changes() -> Result<()> {
+        for index in [1, 2] {
+            let mut bytes = Vec::new();
+            let mut encoder = Encoder::new(&mut bytes, 2, 5);
+            encoder.set_color(ColorType::Indexed);
+            encoder.set_depth(BitDepth::Eight);
+            encoder.set_palette([7, 0, 85, 161, 15, 84].as_slice());
+            encoder.set_trns([0, 128].as_slice());
+            let mut writer = encoder.write_header()?;
+            writer.write_image_data(&[0, 1, 0, 1, index, 0, 1, 0, 0, 0])?;
+            writer.finish()?;
+            let decoded = CanvasRaster::decode(&bytes);
+            if index == 1 {
+                let a = [7, 0, 85, 0];
+                let b = [161, 15, 84, 128];
+                assert_eq!(
+                    decoded?.0.bytes().as_chunks::<4>().0,
+                    [a, b, a, b, b, a, b, a, a, a]
+                );
+            } else {
+                assert!(decoded.is_err());
+            }
         }
         Ok(())
     }
