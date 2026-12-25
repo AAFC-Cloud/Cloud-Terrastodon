@@ -115,8 +115,9 @@ if ($PasteBurst) {
 }
 $inputs = (New-Item -ItemType Directory -Path (Join-Path $root 'inputs')).FullName
 $catalog = Invoke-CanvasTransfer $source 0 'list' @('list')
-if ($catalog.errors.Count -or $catalog.documents.Count -ne 3) {throw 'Use a clean 4K review fixture.'}
-foreach ($count in 1,16,64) {
+$sizes = if ($catalog.documents.Count -eq 4) { 1,16,64,256 } else { 1,16,64 }
+if ($catalog.errors.Count -or $catalog.documents.Count -ne $sizes.Count) {throw 'Use a clean 4K review fixture.'}
+foreach ($count in $sizes) {
     $title = if ($count -eq 1) {'1 screenshot'} else {"$count screenshots"}
     $rows = @($catalog.documents | Where-Object {
         $_.elements -eq $count -and $_.title -eq $title -and $_.revision.change -eq 'Paste fixture' -and !$_.source
@@ -128,13 +129,39 @@ foreach ($count in 1,16,64) {
         $null = Invoke-CanvasTransfer $source $count 'svg' @('export', $rows[0].id, $svg)
         $null = Invoke-CanvasTransfer $source $count 'png' @('export', $rows[0].id, $png)
         # Read only the dimensions. Loading the entire flattened drawing
-        # into a desktop bitmap could itself need more than two GiB.
+        # into a desktop bitmap can need more than eight GiB.
         $xml = [Xml.XmlReader]::Create($svg)
         try {
             $null = $xml.MoveToContent()
             if ($xml.LocalName -ne 'svg') {throw 'Missing SVG root.'}
             $width = [int]$xml.GetAttribute('width')
             $height = [int]$xml.GetAttribute('height')
+
+            # Check the full-resolution embedded PNGs in stacking order.
+            # Read one attribute at a time, keeping the rest on disk.
+            $row = $rows[0]
+            if ($row.id -cnotmatch '^[0-9a-f-]{36}$' -or $row.revision.scene -ne 1) {
+                throw 'Unexpected fixture revision.'
+            }
+            $scenePath = Join-Path $source "config/canvases/documents/$($row.id)/scene-1.json"
+            $scene = Get-Content -LiteralPath $scenePath -Raw | ConvertFrom-Json -AsHashtable
+            $index = 0
+            $prefix = 'data:image/png;base64,'
+            while ($xml.ReadToFollowing('image', 'http://www.w3.org/2000/svg')) {
+                $uri = $xml.GetAttribute('href', 'http://www.w3.org/1999/xlink')
+                if (!$uri -or !$uri.StartsWith($prefix, [StringComparison]::Ordinal) -or $index -ge $count) {
+                    throw "Unexpected SVG image for $title"
+                }
+                $id = $scene.files[$scene.elements[$index].fileId].digest
+                if (!$id -or $id -cnotmatch '^[a-f0-9]{64}$') {throw 'Unexpected asset name.'}
+                $original = Get-FileHash -LiteralPath (Join-Path $source "config/canvases/assets/$id")
+                $data = [Convert]::FromBase64String($uri.Substring($prefix.Length))
+                if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data)) -cne $original.Hash) {
+                    throw "Changed SVG image $index in $title"
+                }
+                $index++
+            }
+            if ($index -ne $count) {throw "Missing SVG images for $title"}
         } finally { $xml.Dispose() }
         $file = [IO.File]::OpenRead($png)
         try {
@@ -214,8 +241,9 @@ if ($StaticExports) {
     $staticFiles | Export-Csv -LiteralPath (Join-Path $root 'exports.csv') -NoTypeInformation -NoClobber
 } else {
     $null = Invoke-CanvasTransfer $profilePath 0 'add-folder' @('add-folder', $inputs)
-    $scan = Invoke-CanvasTransfer $profilePath 81 'discover' @('discover')
-    if ($scan.errors.Count -or (($scan.files.elements | Sort-Object) -join ',') -ne '1,16,64') {
+    $total = ($sizes | Measure-Object -Sum).Sum
+    $scan = Invoke-CanvasTransfer $profilePath $total 'discover' @('discover')
+    if ($scan.errors.Count -or (($scan.files.elements | Sort-Object) -join ',') -ne ($sizes -join ',')) {
         throw 'Discovery missed a synthetic scene.'
     }
 }

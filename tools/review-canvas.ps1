@@ -6,6 +6,7 @@ param(
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-review-" + [guid]::NewGuid())),
     [string[]] $Sizes = @('1280x800','900x610'),
     [switch] $ImageBenchmark,
+    [switch] $Include256,
     [switch] $JsonCanvas,
     [switch] $References,
     [switch] $Bends
@@ -14,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
+if ($Include256 -and !$ImageBenchmark) {throw 'Use -Include256 together with -ImageBenchmark.'}
 if (@($ImageBenchmark, $JsonCanvas, $References, $Bends | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
@@ -82,7 +84,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             }
             if ($entry.Key -eq '4K-Saved-Views') {
                 # The first and last drawings are now zoomed to details. Keep
-                # the middle one fitted for a direct comparison in Overview.
+                # middle drawings fitted for a direct comparison in Overview.
                 if ($details.Count -ne 2) {throw 'Expected both detail views.'}
                 $latest = Invoke-ReviewCanvasCommand list
                 foreach ($id in $details.Keys) {
@@ -173,7 +175,8 @@ try {
         Push-Location (Join-Path $PSScriptRoot '..')
         try {
             $env:CT_CANVAS_BENCHMARK_PROFILE = $env:CLOUD_TERRASTODON_PROFILE
-            cargo test --quiet --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::distinct_4k_screenshots --ignored --nocapture --test-threads=1
+            $test = if ($Include256) {'canvas_benchmark::large_4k_contact_sheet'} else {'canvas_benchmark::distinct_4k_screenshots'}
+            cargo test --quiet --locked --offline -p cloud_terrastodon_ui_egui --lib -- $test --ignored --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) {throw '4K canvas benchmark failed.'}
         } finally {
             Pop-Location
@@ -183,14 +186,15 @@ try {
         if ($catalog.errors.Count) {throw ($catalog.errors -join [Environment]::NewLine)}
         $drawings = @($catalog.documents)
         $pages = [ordered]@{}
-        foreach ($count in 64,16,1) {
+        $counts = if ($Include256) { 256,64,16,1 } else { 64,16,1 }
+        foreach ($count in $counts) {
             $drawing = @($drawings | Where-Object { $_.elements -eq $count })
             if ($drawing.Count -ne 1) {throw "Expected one drawing containing $count screenshots"}
             $pages["4K-$count"] = "excalidraw/$($drawing[0].id)"
         }
         $pages['4K-Overview'] = 'excalidraw'
         $pages['4K-Detail'] = $pages['4K-1']
-        $pages['4K-Junction'] = $pages['4K-64']
+        $pages['4K-Junction'] = $pages["4K-$($counts[0])"]
         $pages['4K-Saved-Views'] = 'excalidraw'
         foreach ($size in $Sizes) {
             Save-ReviewCanvasLayouts $size $pages

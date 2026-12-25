@@ -472,7 +472,7 @@ async fn distinct_4k_screenshots() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Extended 256-image 4K canvas stress run, including cold portable import."]
 async fn large_4k_contact_sheet() -> Result<()> {
-    measure_grids(&[256]).await
+    measure_grids(&[1, 16, 64, 256]).await
 }
 
 async fn measure_grids(counts: &[usize]) -> Result<()> {
