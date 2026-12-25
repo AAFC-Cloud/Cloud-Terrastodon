@@ -75,6 +75,8 @@ For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script
 
 Use `./tools/measure-canvas-transfer.ps1 -PasteBurst` for concurrent paste and save timing. Optionally supply `-Counts 1,16,16,16,64` to include repeat runs. Each count runs the headless desktop test in a fresh process with distinct synthetic 4K images. `measurements.csv` includes first visible image, halfway and final save times, frame percentiles and memory. CPU frame time includes egui tessellation. Clipboard capture and GPU presentation are excluded.
 
+For full-color images, add `-FullColor` to `./tools/review-canvas.ps1 -ImageBenchmark` or `./tools/measure-canvas-transfer.ps1 -PasteBurst`. Each dashboard includes four dithered heat maps. The view benchmark reports how many source PNGs are indexed and how many are full color. It checks the image hashes on a portable round trip and compares a decoded image with the original pixels at each count. With `-Include256` the review keeps all four drawings. Use `-Counts 1,16,64,256` to measure the matching paste bursts.
+
 ## Start a drawing
 
 ```powershell

@@ -6,6 +6,7 @@ param(
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-review-" + [guid]::NewGuid())),
     [string[]] $Sizes = @('1280x800','900x610'),
     [switch] $ImageBenchmark,
+    [switch] $FullColor,
     [switch] $Include256,
     [switch] $JsonCanvas,
     [switch] $References,
@@ -16,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
-if ($Include256 -and !$ImageBenchmark) {throw 'Use -Include256 together with -ImageBenchmark.'}
+if (($Include256 -or $FullColor) -and !$ImageBenchmark) {throw 'Use -Include256 and -FullColor only with -ImageBenchmark.'}
 if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
@@ -98,7 +99,8 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
                     }
                 }
             }
-            $path = Join-Path $root "CT-Excalidraw-$($entry.Key)-$Size.png"
+            $variant = if ($FullColor) {'FullColor-'} else {''}
+            $path = Join-Path $root "CT-Excalidraw-$variant$($entry.Key)-$Size.png"
             $null = & $Executable agent window capture $path --pid $process.Id
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $path)) {throw "Capture failed for $($entry.Key)"}
             Write-Output $path
@@ -224,7 +226,15 @@ try {
         Push-Location (Join-Path $PSScriptRoot '..')
         try {
             $env:CT_CANVAS_BENCHMARK_PROFILE = $env:CLOUD_TERRASTODON_PROFILE
-            $test = if ($Include256) {'canvas_benchmark::large_4k_contact_sheet'} else {'canvas_benchmark::distinct_4k_screenshots'}
+            $test = if ($FullColor -and $Include256) {
+                'canvas_benchmark::full_color_4k_contact_sheet'
+            } elseif ($FullColor) {
+                'canvas_benchmark::full_color_4k_screenshots'
+            } elseif ($Include256) {
+                'canvas_benchmark::large_4k_contact_sheet'
+            } else {
+                'canvas_benchmark::distinct_4k_screenshots'
+            }
             cargo test --quiet --locked --offline -p cloud_terrastodon_ui_egui --lib -- $test --ignored --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) {throw '4K canvas benchmark failed.'}
         } finally {

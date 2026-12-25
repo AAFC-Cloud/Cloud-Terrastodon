@@ -93,6 +93,57 @@ pub(super) fn screenshot(index: usize) -> Result<CanvasRaster> {
     CanvasRaster::from_rgba(WIDTH as u32, HEIGHT as u32, pixels)
 }
 
+/// A full-color counterpart to the indexed dashboard. Four distinct
+/// heat maps have smooth gradients and fine dither, leaving the sidebar,
+/// table and image dimensions identical. Build the source tile only once
+/// so a timed paste mainly pays for transferring the screenshot pixels.
+pub(super) fn full_color_screenshot(index: usize) -> Result<CanvasRaster> {
+    use std::f64::consts::TAU;
+    use std::sync::OnceLock;
+
+    const W: usize = 704;
+    const H: usize = 264;
+    static SURFACE: OnceLock<Vec<u8>> = OnceLock::new();
+    let pixels = SURFACE.get_or_init(|| {
+        let mut data = Vec::with_capacity(W * 2 * H * 4);
+        let mut noise = 17_u32;
+        for y in 0..H {
+            let line = data.len();
+            let v = y as f64 / H as f64;
+            for x in 0..W {
+                let u = TAU * x as f64 / W as f64;
+                let wave = 0.5
+                    + (2. * u + 5. * v).sin() * 0.26
+                    + (3. * u - 8. * v).cos() * 0.17
+                    + (5. * u + 16. * v).sin() * 0.07;
+                noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
+                let grain = |bits: u32| f64::from((noise >> bits) & 15) - 7.;
+                data.extend_from_slice(&[
+                    (35. + 202. * wave.powi(3) + grain(8)) as u8,
+                    (38. + 184. * wave + grain(16)) as u8,
+                    (104. + 92. * (wave * 3.8).sin() + grain(24)) as u8,
+                    255,
+                ]);
+            }
+            // Adjacent copies allow a horizontal offset with no per-pixel
+            // arithmetic in the paste worker.
+            data.extend_from_within(line..);
+        }
+        data
+    });
+    let mut rgba = screenshot(index)?.into_bytes();
+    for col in 0..4 {
+        let x = 595 + col * 807;
+        let shift = (index * 47 + col * 137) % W;
+        for y in 0..H {
+            let start = ((256 + y) * WIDTH + x) * 4;
+            let from = (y * 2 * W + shift) * 4;
+            rgba[start..start + W * 4].copy_from_slice(&pixels[from..from + W * 4]);
+        }
+    }
+    CanvasRaster::from_rgba(WIDTH as u32, HEIGHT as u32, rgba)
+}
+
 /// Surface-only CPU time includes egui layout, scene traversal, texture
 /// submission and tessellation. A headless frame has no GPU presentation.
 fn frame(
@@ -466,16 +517,31 @@ async fn measure_transitions(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Synthetic 4K paste and draw benchmark. See docs/native-canvas.md."]
 async fn distinct_4k_screenshots() -> Result<()> {
-    measure_grids(&[1, 16, 64]).await
+    measure_grids(&[1, 16, 64], screenshot).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Extended 256-image 4K canvas stress run, including cold portable import."]
 async fn large_4k_contact_sheet() -> Result<()> {
-    measure_grids(&[1, 16, 64, 256]).await
+    measure_grids(&[1, 16, 64, 256], screenshot).await
 }
 
-async fn measure_grids(counts: &[usize]) -> Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Distinct full-color 4K dashboards with dithered heat maps."]
+async fn full_color_4k_screenshots() -> Result<()> {
+    measure_grids(&[1, 16, 64], full_color_screenshot).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Extended full-color 4K stress run, including portable import."]
+async fn full_color_4k_contact_sheet() -> Result<()> {
+    measure_grids(&[1, 16, 64, 256], full_color_screenshot).await
+}
+
+async fn measure_grids(
+    counts: &[usize],
+    generate: fn(usize) -> Result<CanvasRaster>,
+) -> Result<()> {
     let dir = tempfile::tempdir()?;
     // An explicit, create-only review directory makes the identical test
     // drawings available to the real desktop CLI after the benchmark exits.
@@ -489,11 +555,13 @@ async fn measure_grids(counts: &[usize]) -> Result<()> {
     let assets = store.assets();
     let mut images = Vec::new();
     let mut compressed = 0;
+    let mut indexed = 0;
+    let mut originals = HashSet::new();
     let mut paste_ms = Vec::new();
     let mut display_ms = Vec::new();
     for &count in counts {
         while images.len() < count {
-            let raw = screenshot(images.len())?;
+            let raw = generate(images.len())?;
             let start = Instant::now();
             let image = CanvasImageInput::from(raw).save_with_preview(&assets, |pixels| {
                 let preview = eframe::egui::ColorImage::from_rgba_unmultiplied(
@@ -504,7 +572,20 @@ async fn measure_grids(counts: &[usize]) -> Result<()> {
                 display_ms.push(start.elapsed().as_secs_f64() * 1000.);
             })?;
             paste_ms.push(start.elapsed().as_secs_f64() * 1000.);
-            compressed += assets.read(image.digest())?.len();
+            let encoded = assets.read(image.digest())?;
+            compressed += encoded.len();
+            // The PNG IHDR color type distinguishes indexed and full-color
+            // input. Check source pixels outside the measured interval.
+            indexed += usize::from(encoded[25] == 3);
+            assert!(originals.insert(*image.digest()));
+            if images.len() + 1 == count {
+                let restored = CanvasRaster::decode(&encoded)?.0;
+                assert_eq!(restored.size(), [WIDTH as u32, HEIGHT as u32]);
+                ensure!(
+                    restored.bytes() == generate(images.len())?.bytes(),
+                    "Original screenshot pixels changed"
+                );
+            }
             images.push(image);
             if images.len().is_multiple_of(8) {
                 println!("CTCANVAS prepared={}", images.len());
@@ -531,6 +612,10 @@ async fn measure_grids(counts: &[usize]) -> Result<()> {
         doc.viewport.fit(doc.drawing().bounds().unwrap(), false);
         doc.selection.clear();
         let fixture = store.commit(&base, doc, "Paste fixture")?;
+        println!(
+            "CTCANVAS sources={count} indexed={indexed} full_color={}",
+            count - indexed
+        );
         println!("CTCANVAS drawing={} count={count}", base.summary.id);
         let start = Instant::now();
         let doc = store.open(base.summary.id)?.document;
@@ -598,6 +683,24 @@ async fn measure_grids(counts: &[usize]) -> Result<()> {
             "CTCANVAS count={count} portable_mib={:.2} import_ms={:.2}",
             size as f64 / MIB,
             started.elapsed().as_secs_f64() * 1000.
+        );
+        let transferred = imported
+            .document
+            .drawing()
+            .elements
+            .iter()
+            .filter_map(|item| {
+                imported
+                    .document
+                    .scene()
+                    .asset(item.file_id.as_deref()?)?
+                    .digest()
+                    .copied()
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            transferred, originals,
+            "Portable import changed the original files"
         );
         let destination = other.assets();
         assert!(!destination.preview_directory().exists());

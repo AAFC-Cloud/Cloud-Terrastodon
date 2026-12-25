@@ -170,13 +170,28 @@ impl Drawing {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Real editor queue and headless frames while preparing a burst of 4K images."]
 async fn burst_pastes_keep_the_surface_interactive() -> Result<()> {
+    use super::canvas_benchmark::screenshot;
+
     CancellationToken::new()
-        .with_async_scope(async |scope| run_image_burst(&scope).await)
+        .with_async_scope(async |scope| run_image_burst(&scope, screenshot).await)
         .await
 }
 
-async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
-    use super::canvas_benchmark::screenshot;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Sustained editor input while saving full-color 4K dashboards."]
+async fn full_color_burst_keeps_the_surface_interactive() -> Result<()> {
+    use super::canvas_benchmark::full_color_screenshot;
+
+    drop(full_color_screenshot(0)?); // Prepare the reusable heat map before timing.
+    CancellationToken::new()
+        .with_async_scope(async |scope| run_image_burst(&scope, full_color_screenshot).await)
+        .await
+}
+
+async fn run_image_burst(
+    scope: &CancellationScope,
+    screenshot: fn(usize) -> Result<cloud_terrastodon_excalidraw::CanvasRaster>,
+) -> Result<()> {
     use std::collections::HashSet;
     use std::env;
     use std::env::VarError;

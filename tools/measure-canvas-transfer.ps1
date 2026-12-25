@@ -8,6 +8,7 @@ param(
     [Parameter(ParameterSetName='Files')] [switch] $StaticExports,
     [Parameter(ParameterSetName='Files')] [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
     [Parameter(Mandatory, ParameterSetName='Paste')] [switch] $PasteBurst,
+    [Parameter(ParameterSetName='Paste')] [switch] $FullColor,
     [Parameter(ParameterSetName='Paste')] [ValidateRange(1, [int]::MaxValue)] [int[]] $Counts = @(1,16,64),
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-transfer-" + [guid]::NewGuid()))
 )
@@ -89,10 +90,15 @@ if ($PasteBurst) {
             ForEach-Object { $_ | ConvertFrom-Json -Depth 32 } |
             Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'cloud_terrastodon_ui_egui' -and $_.executable -and $_.profile.test })
         if ($LASTEXITCODE -ne 0 -or $artifacts.Count -ne 1) {throw 'Could not identify the CT editor test executable.'}
-        $test = 'canvas::canvas_interaction_tests::burst_pastes_keep_the_surface_interactive'
+        $test = if ($FullColor) {
+            'canvas::canvas_interaction_tests::full_color_burst_keeps_the_surface_interactive'
+        } else {
+            'canvas::canvas_interaction_tests::burst_pastes_keep_the_surface_interactive'
+        }
+        $operation = if ($FullColor) { 'full-color-burst' } else { 'paste-burst' }
         $arguments = @('--ignored', '--exact', $test, '--nocapture', '--test-threads=1')
         foreach ($count in $Counts) {
-            $output = Measure-CanvasProcess $artifacts[0].executable $profilePath $count 'paste-burst' $arguments
+            $output = Measure-CanvasProcess $artifacts[0].executable $profilePath $count $operation $arguments
             $run = [regex]::Match($output, 'CTCANVAS (burst=[^\r\n]+)')
             if (!$run.Success -or $output -notmatch '1 passed; 0 failed') {
                 throw "Missing editor measurement. $output"
