@@ -340,7 +340,7 @@ impl CanvasLibrary {
             }
             if editor.saving {
                 let previous = editor.summary.revision.number;
-                editor.poll(&worker.ctx, &mut self.textures);
+                editor.poll(&mut self.textures);
                 // The writer already has the new summary. Never rescan all
                 // drawings just to update a selected element or camera.
                 if previous != editor.summary.revision.number || !editor.saving {

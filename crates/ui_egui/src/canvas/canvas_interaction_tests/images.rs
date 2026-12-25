@@ -129,7 +129,7 @@ async fn portable_paste_and_failed_cut_use_the_editor_queue_without_os_clipboard
             canvas.frame(vec![]);
             timeout(Duration::from_secs(12), async {
                 while canvas.editor.saving {
-                    canvas.editor.poll(&canvas.worker.ctx, &mut canvas.textures);
+                    canvas.editor.poll(&mut canvas.textures);
                     tokio::task::yield_now().await;
                 }
             })

@@ -123,7 +123,7 @@ async fn file_drops_are_pane_local_and_keep_originals_in_input_order() -> Result
             editor.zoom(2., None);
             timeout(Duration::from_secs(10), async {
                 while editor.saving {
-                    editor.poll(&worker.ctx, &mut textures);
+                    editor.poll(&mut textures);
                     tokio::task::yield_now().await;
                 }
             })
@@ -264,7 +264,7 @@ async fn mixed_formats_land_inside_the_receiving_pane_without_replacing_the_acti
             assert!(!editor.focus);
             timeout(Duration::from_secs(8), async {
                 while editor.saving {
-                    editor.poll(&worker.ctx, &mut textures);
+                    editor.poll(&mut textures);
                     tokio::task::yield_now().await;
                 }
             })

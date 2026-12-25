@@ -4,6 +4,7 @@ use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use eframe::egui::Context;
+use eframe::egui::ViewportId;
 use eyre::Result;
 use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
@@ -46,16 +47,17 @@ impl CanvasWorker {
                 // App work can cancel this individual job. Keep the sender
                 // with the blocking task so an admitted write can still
                 // report its result even as the wrapper is shutting down.
-                tokio::task::spawn_blocking(move || {
+                let operation = child.clone();
+                let handle = tokio::task::spawn_blocking(move || {
                     span.in_scope(|| {
-                        let result = child.with_scope(|job| task(&store, &job));
+                        let result = operation.with_scope(|job| task(&store, &job));
                         let cancellation = result
                             .as_ref()
                             .err()
                             .and_then(CancellationErrorExt::as_cancellation)
                             .cloned();
                         let delivery = tx.send(result);
-                        ctx.request_repaint();
+                        ctx.request_repaint_of(ViewportId::ROOT);
                         // File errors delivered to a live editor are handled
                         // there. An undelivered failure belongs to the tracker.
                         if let Err(undelivered) = delivery {
@@ -69,8 +71,13 @@ impl CanvasWorker {
                         }
                         Ok(())
                     })
-                })
-                .await?
+                });
+                // A blocking thread cannot be aborted by dropping its handle.
+                // Protect only the join. The task still sees cancellation on
+                // its original child and can stop before publication.
+                child
+                    .finish_required("Joining the canvas worker", async move |_| handle.await?)
+                    .await
             },
         )?;
         Ok(rx)

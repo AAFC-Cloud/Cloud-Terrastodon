@@ -80,7 +80,7 @@ impl Drawing {
         };
         let ctx = &self.worker.ctx;
         AgentChatAttachment::note_paste_shortcut(ctx, &raw);
-        self.editor.poll(ctx, &mut self.textures);
+        self.editor.poll(&mut self.textures);
         let mut output = ctx.run_ui(raw, |ui| {
             self.area = self.editor.draw(ui, &self.worker, &mut self.textures, true);
             self.textures.finish_pass(ctx, &self.worker.store.assets());
@@ -132,7 +132,7 @@ impl Drawing {
         timeout(Duration::from_secs(12), async {
             loop {
                 self.worker.tracker.prune()?;
-                self.editor.poll(&self.worker.ctx, &mut self.textures);
+                self.editor.poll(&mut self.textures);
                 if !self.editor.saving && self.worker.tracker.is_empty()? {
                     break;
                 }
@@ -215,7 +215,7 @@ async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
                 ..Default::default()
             },
             |ui| {
-                canvas.editor.poll(&canvas.worker.ctx, &mut canvas.textures);
+                canvas.editor.poll(&mut canvas.textures);
                 canvas
                     .editor
                     .draw(ui, &canvas.worker, &mut canvas.textures, true);

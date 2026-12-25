@@ -1,5 +1,6 @@
 use super::canvas_writer::CanvasWriter;
 use eframe::egui::Context;
+use eframe::egui::ViewportId;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -31,10 +32,10 @@ impl Drop for CanvasWriteGuard {
         let Some(shared) = self.writer.take() else {
             return;
         };
-        match shared.lock() {
+        match CanvasWriter::lock(&shared) {
             Ok(mut writer) => writer.interrupt(self.publishing_edit),
-            Err(_) => tracing::error!("Canvas writer lock was poisoned during cleanup"),
+            Err(error) => tracing::error!(?error, "Cannot interrupt canvas writer during cleanup"),
         }
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(ViewportId::ROOT);
     }
 }

@@ -274,9 +274,7 @@ async fn cancelling_while_waiting_for_image_preparation_releases_the_queue() -> 
             );
             drain_tracked_work(&drawing.worker).await?;
             assert!(prepared.is_closed());
-            drawing
-                .editor
-                .poll(&drawing.worker.ctx, &mut drawing.textures);
+            drawing.editor.poll(&mut drawing.textures);
             assert!(!drawing.editor.pending_save());
             assert!(drawing.editor.conflict.is_none());
             assert!(drawing.editor.error.take().unwrap().contains("stopped"));
@@ -334,9 +332,7 @@ async fn cancelling_during_cut_completes_the_cut_without_starting_the_next_chang
             );
             resume.send(())?;
             drain_tracked_work(&drawing.worker).await?;
-            drawing
-                .editor
-                .poll(&drawing.worker.ctx, &mut drawing.textures);
+            drawing.editor.poll(&mut drawing.textures);
             assert!(!drawing.editor.pending_save());
             assert!(drawing.editor.conflict.is_none());
             assert!(drawing.editor.error.take().unwrap().contains("stopped"));
@@ -345,6 +341,110 @@ async fn cancelling_during_cut_completes_the_cut_without_starting_the_next_chang
             let stored = drawing.worker.store.open(drawing.editor.summary.id)?;
             assert_eq!(stored.summary, drawing.editor.summary);
             drawing.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pending_save_wakes_on_worker_updates_without_a_polling_timer() -> Result<()> {
+    use eframe::egui::ViewportId;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let mut drawing = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            drawing.editor.act(CanvasAction::Text {
+                at: [0., 0.],
+                text: "Wait".into(),
+            });
+            drawing.editor.finish(&drawing.worker);
+            let ctx = drawing.worker.ctx.clone();
+            let mut delay = Duration::ZERO;
+            for _ in 0..5 {
+                let mut output = ctx.run_ui(RawInput::default(), |_| {
+                    drawing.editor.poll(&mut drawing.textures);
+                });
+                delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+                output.textures_delta.clear();
+            }
+            assert!(drawing.editor.saving);
+            assert_eq!(delay, Duration::MAX);
+            drain_tracked_work(&drawing.worker).await?;
+            assert!(ctx.has_requested_repaint_for(&ViewportId::ROOT));
+            drawing.drain().await?;
+            assert_eq!(drawing.editor.summary.elements, 1);
+            drawing.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn polling_before_submission_keeps_each_paste_with_its_own_preview() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let mut drawing = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            let worker = &drawing.worker;
+            let editor = &mut drawing.editor;
+            editor.paste_from(worker, [10., 15.], || {
+                CanvasRaster::from_rgba(2, 2, [240, 0, 0, 255].repeat(4))
+            });
+            editor.finish(worker);
+            editor.paste_from(worker, [35., 40.], || {
+                CanvasRaster::from_rgba(2, 2, [0, 100, 0, 255].repeat(4))
+            });
+            // The close path and split-pane poll may run before the second
+            // paste has entered the ordered writer.
+            editor.poll(&mut drawing.textures);
+            assert_eq!(editor.pastes.len(), 2);
+            drain_tracked_work(worker).await?;
+            editor.poll(&mut drawing.textures);
+            assert_eq!(editor.summary.elements, 1);
+            assert!(editor.busy);
+            assert_eq!(editor.pastes.len(), 1);
+            editor.finish(worker);
+            drawing.drain().await?;
+            assert!(drawing.editor.pastes.is_empty());
+            let elements = &drawing.editor.doc.drawing().elements;
+            assert_eq!(elements[0].bounds.center(), [10., 15.]);
+            assert_eq!(elements[1].bounds.center(), [35., 40.]);
+            drawing.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn shutdown_owns_a_cancelled_blocking_job_until_its_last_result() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let Drawing { worker, .. } =
+                Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            let (ready, wait) = tokio::sync::oneshot::channel();
+            let (resume, block) = std::sync::mpsc::sync_channel(1);
+            let (observed, cancelled) = tokio::sync::oneshot::channel();
+            let result = worker.launch::<()>("Synthetic blocked transfer", move |_, job| {
+                ready.send(()).unwrap();
+                block.recv_timeout(Duration::from_secs(8))?;
+                observed.send(job.is_cancelled()).unwrap();
+                Err(eyre::eyre!("Failure while draining the blocked transfer"))
+            })?;
+            timeout(Duration::from_secs(5), wait).await??;
+            drop(result);
+            let drain = worker.tracker.finish(&scope);
+            tokio::pin!(drain);
+            let early = timeout(Duration::from_millis(80), &mut drain).await;
+            resume.send(())?;
+            assert!(
+                early.is_err(),
+                "The blocking worker was detached: {early:?}"
+            );
+            assert!(timeout(Duration::from_secs(5), cancelled).await??);
+            let error = timeout(Duration::from_secs(5), drain).await?.unwrap_err();
+            assert!(format!("{error:#}").contains("Failure while draining the blocked transfer"));
+            Ok(())
         })
         .await
 }
@@ -503,7 +603,7 @@ async fn cancelled_capture_releases_the_next_pending_paste() -> Result<()> {
                     .cancel(first.work_id, "Skip the first capture")?
             );
             drain_tracked_work(worker).await?;
-            editor.poll(&worker.ctx, &mut drawing.textures);
+            editor.poll(&mut drawing.textures);
             assert!(!editor.busy);
             assert!(!editor.saving);
             assert!(editor.pastes.is_empty());

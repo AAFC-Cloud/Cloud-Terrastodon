@@ -16,7 +16,6 @@ use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasSummary;
 use cloud_terrastodon_excalidraw::CanvasViewport;
-use eframe::egui::Context;
 use eframe::egui::Id;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -295,23 +294,33 @@ impl CanvasEditor {
         }
     }
 
-    pub fn poll(&mut self, ctx: &Context, textures: &mut CanvasTextures) {
+    pub fn poll(&mut self, textures: &mut CanvasTextures) {
         if !self.saving {
             return;
         }
-        let Ok(mut writer) = self.writer.lock() else {
-            tracing::error!(drawing = %self.summary.id, "Canvas save worker stopped while holding its state lock");
-            self.conflict = Some("Save worker stopped".into());
-            self.saving = false;
-            self.busy = false;
-            return;
+        let mut writer = match CanvasWriter::lock(&self.writer) {
+            Ok(writer) => writer,
+            Err(error) => {
+                tracing::error!(drawing = %self.summary.id, ?error, "Canvas save worker stopped");
+                self.conflict = Some(format!("{error:#}"));
+                self.saving = false;
+                self.busy = false;
+                return;
+            }
         };
         self.saving = writer.active;
-        self.busy = writer.exclusive > 0;
+        self.busy = writer.exclusive > 0 || self.changes.iter().any(CanvasChange::queued_command);
         if !self.saving && self.changes.is_empty() {
             self.history_hint = None;
         }
-        while self.pastes.len() > writer.pastes
+        // Polling can precede the next submission, including on close.
+        // Preserve previews owned by changes that have not left this editor.
+        let here = self
+            .changes
+            .iter()
+            .filter(|change| matches!(change, CanvasChange::Paste(_)))
+            .count();
+        while self.pastes.len() > writer.pastes + here
             && let Some(preview) = self.pastes.pop_front()
         {
             preview.handoff(textures);
@@ -355,8 +364,5 @@ impl CanvasEditor {
         } else {
             CanvasRefresh::fresh()
         };
-        if self.saving {
-            ctx.request_repaint_after(Duration::from_millis(120));
-        }
     }
 }

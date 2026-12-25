@@ -5,12 +5,14 @@ use cloud_terrastodon_command::CancellationErrorExt;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasWriteFailure;
+use eframe::egui::ViewportId;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use tokio::runtime::Handle;
 
 /// Serialize edit gestures without waiting for sync_all on the UI thread.
@@ -67,12 +69,18 @@ impl CanvasWriter {
         self.stop();
     }
 
+    pub(super) fn lock(shared: &Mutex<Self>) -> Result<MutexGuard<'_, Self>> {
+        shared
+            .lock()
+            .map_err(|_| eyre!("Canvas writer lock was poisoned by a panic while it was held"))
+    }
+
     pub fn submit(
         shared: &Arc<Mutex<Self>>,
         worker: &CanvasWorker,
         change: CanvasChange,
     ) -> Result<()> {
-        let mut writer = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
+        let mut writer = Self::lock(shared)?;
         ensure!(
             writer.conflict.is_none(),
             "Resolve the save conflict before making further changes"
@@ -109,13 +117,12 @@ impl CanvasWriter {
             async move |scope| {
                 loop {
                     let (base, change) = {
-                        let mut state =
-                            shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
+                        let mut state = Self::lock(&shared)?;
                         let Some(change) = state.queue.pop_front() else {
                             state.active = false;
                             guard.complete();
                             drop(state);
-                            ctx.request_repaint();
+                            ctx.request_repaint_of(ViewportId::ROOT);
                             return Ok(());
                         };
                         (state.head.clone(), change)
@@ -132,7 +139,7 @@ impl CanvasWriter {
                         return result.map(drop);
                     }
                     guard.publishing_edit = false;
-                    let mut state = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
+                    let mut state = Self::lock(&shared)?;
                     if command {
                         state.exclusive -= 1;
                     }
@@ -171,12 +178,12 @@ impl CanvasWriter {
                             state.stop();
                             guard.complete();
                             drop(state);
-                            ctx.request_repaint();
+                            ctx.request_repaint_of(ViewportId::ROOT);
                             return Ok(());
                         }
                     }
                     drop(state);
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(ViewportId::ROOT);
                 }
             },
         )

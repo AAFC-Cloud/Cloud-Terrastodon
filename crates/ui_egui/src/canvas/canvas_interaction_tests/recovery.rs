@@ -10,9 +10,7 @@ async fn finish_writes(drawing: &mut Drawing) -> Result<()> {
     drawing.editor.finish(&drawing.worker);
     timeout(Duration::from_secs(10), async {
         while drawing.editor.saving {
-            drawing
-                .editor
-                .poll(&drawing.worker.ctx, &mut drawing.textures);
+            drawing.editor.poll(&mut drawing.textures);
             tokio::task::yield_now().await;
         }
     })

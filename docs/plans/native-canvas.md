@@ -367,6 +367,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - At 12.5% the 64-image run queued in 1.32 ms and first showed an image in 61 ms. Half saved in 11.12 s, all in 21.83 s. Across 1,370 frames p50/p95/p99 were 1.22/1.90/2.86 ms, one frame took 31.55 ms. Submitted 11.25 MiB overall, at most 0.42 MiB per frame. Peak texture residency was 2.36 MiB and peak process working set 168.86 MiB. This excludes clipboard capture and GPU presentation.
 - The separate debug CLI transfer check passed for 1, 16 and 64 images. All six PNG and SVG hashes matched the earlier export run, including the 64-image PNG in 51.90 s.
 
+### Keep outstanding work visible through close
+
+- Reproduced three issues from Neon's review. Polling between two submissions evicted one of two previews. Shutdown returned before a cancelled blocking job had finished, losing its late error. An otherwise idle editor requested another frame after 103 ms while a save was pending.
+- Account for local and submitted pastes and commands separately. Have workers wake the root window on progress and completion. Use required cleanup only to join a dispatched blocking worker. Its own operation still observes cancellation before publication. Report a poisoned writer lock and log undelivered image errors.
+- Scoped Clippy and all 73 regular desktop tests passed, including the three new regressions, cancellation before publication, protected cut completion and tab close. The tests use temporary libraries and an egui context.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

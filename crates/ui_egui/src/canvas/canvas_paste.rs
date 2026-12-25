@@ -10,6 +10,7 @@ use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasImage;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasViewport;
+use eframe::egui::ViewportId;
 use eyre::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -188,7 +189,7 @@ impl CanvasEditor {
                             if let Some(sample) = CanvasPastePreview::prepare(bounds, pixels)
                                 && preview.send(sample).is_ok()
                             {
-                                ctx.request_repaint();
+                                ctx.request_repaint_of(ViewportId::ROOT);
                             }
                         })?;
                         let _ = key.set(*image.digest());
@@ -196,7 +197,9 @@ impl CanvasEditor {
                     },
                 )
                 .await;
-            let _ = complete.send(output);
+            if let Err(Err(error)) = complete.send(output) {
+                tracing::warn!(?error, "Canvas image preparation lost its receiver");
+            }
             Ok(())
         };
         if let Err(error) = worker.tracker.spawn(

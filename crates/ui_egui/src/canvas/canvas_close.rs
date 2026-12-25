@@ -77,7 +77,7 @@ impl CanvasLibrary {
     pub(super) fn prepare_close(&mut self, worker: &CanvasWorker) -> CanvasClose {
         let mut pending = self.job.is_some();
         for editor in self.editors.values_mut() {
-            editor.poll(&worker.ctx, &mut self.textures);
+            editor.poll(&mut self.textures);
             editor.flush_view(worker);
             pending |= editor.saving || editor.busy;
         }
