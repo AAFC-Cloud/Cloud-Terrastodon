@@ -41,7 +41,20 @@ impl CanvasSource {
     }
 
     pub(super) fn inspect(path: &Path, format: CanvasFormat) -> Result<Option<CanvasFile>> {
-        let Some(source) = Self::read(path, format)? else {
+        let source = if path
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("json"))
+        {
+            let json = fs::read_to_string(path)?;
+            let json = json.trim_start_matches('\u{feff}').trim_start();
+            if !json.starts_with('{') {
+                return Ok(None);
+            }
+            ExcalidrawInteractiveDocument::from_json_if_scene(json)?.map(Self::Drawing)
+        } else {
+            Self::read(path, format)?
+        };
+        let Some(source) = source else {
             return Ok(None);
         };
         let elements = match &source {
@@ -62,7 +75,12 @@ impl CanvasStore {
     pub fn import(&self, path: &Path) -> Result<CanvasSnapshot> {
         let format = CanvasFormat::for_path(path)
             .ok_or_else(|| eyre!("Expected .excalidraw, .json, .canvas, .png or .svg"))?;
-        ensure!(path.is_file(), "Select a drawing file");
+        ensure!(
+            fs::metadata(path)
+                .wrap_err_with(|| format!("Opening drawing {}", path.display()))?
+                .is_file(),
+            "Select a drawing file"
+        );
         let source = CanvasSource::read(path, format)
             .wrap_err_with(|| format!("Reading {}", path.display()))?
             .ok_or_else(|| eyre!("Image does not contain an Excalidraw scene"))?;

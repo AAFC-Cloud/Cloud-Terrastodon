@@ -87,7 +87,9 @@ try {
             Pop-Location
             $env:CT_CANVAS_BENCHMARK_PROFILE = $previousBenchmarkProfile
         }
-        $drawings = @(Invoke-ReviewCanvasCommand list)
+        $catalog = Invoke-ReviewCanvasCommand list
+        if ($catalog.errors.Count) {throw ($catalog.errors -join [Environment]::NewLine)}
+        $drawings = @($catalog.documents)
         $pages = [ordered]@{}
         foreach ($count in 64,16,1) {
             $drawing = @($drawings | Where-Object { $_.elements -eq $count })

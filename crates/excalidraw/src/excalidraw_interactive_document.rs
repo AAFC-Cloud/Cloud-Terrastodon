@@ -50,17 +50,24 @@ impl ExcalidrawInteractiveDocument {
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
+        Self::from_json_if_scene(json)?
+            .ok_or_else(|| eyre::eyre!("expected an Excalidraw JSON scene (type = excalidraw)"))
+    }
+
+    /// Discovery can distinguish an unrelated object from an unreadable
+    /// drawing while still parsing a large file only once.
+    pub(crate) fn from_json_if_scene(json: &str) -> Result<Option<Self>> {
         let mut fields: SceneFields = facet_json::from_str(json.trim_start_matches('\u{feff}'))
             .wrap_err("reading Excalidraw document object")?;
         if string(&fields, "type").as_deref() != Some("excalidraw") {
-            bail!("expected an Excalidraw JSON scene (type = excalidraw)");
+            return Ok(None);
         }
         let elements = fields
             .remove("elements")
             .ok_or_else(|| eyre::eyre!("drawing has no elements array"))?;
         let elements =
             facet_json::from_str(elements.as_str()).wrap_err("reading Excalidraw elements")?;
-        Ok(Self { fields, elements })
+        Ok(Some(Self { fields, elements }))
     }
 
     pub fn to_json(&self) -> Result<String> {

@@ -3,6 +3,7 @@ use super::CanvasAssets;
 use super::CanvasDocument;
 use super::CanvasHistoryAction;
 use super::CanvasId;
+use super::CanvasInventory;
 use super::CanvasRevision;
 use super::CanvasScene;
 use super::CanvasSnapshot;
@@ -17,6 +18,7 @@ use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
@@ -127,26 +129,43 @@ impl CanvasStore {
         Ok(CanvasSnapshot { summary, document })
     }
 
-    pub fn list(&self) -> Result<Vec<CanvasSummary>> {
+    pub fn list(&self) -> Result<CanvasInventory> {
         let root = self.directory.join("documents");
+        let mut inventory = CanvasInventory::default();
         if !root.try_exists()? {
-            return Ok(Vec::new());
+            return Ok(inventory);
         }
-        let mut rows = Vec::new();
-        for entry in fs::read_dir(root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
+        for entry in fs::read_dir(&root).wrap_err_with(|| format!("Listing {}", root.display()))? {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    inventory.errors.push(format!("{} · {e}", root.display()));
+                    continue;
+                }
+            };
             let Ok(id) = entry.file_name().to_string_lossy().parse::<CanvasId>() else {
                 continue;
             };
-            if entry.path().join("head.json").try_exists()? {
-                rows.push(self.summary(id)?);
+            match self.list_entry(entry, id) {
+                Ok(Some(item)) => inventory.documents.push(item),
+                Ok(None) => {}
+                Err(e) => inventory.errors.push(format!("{id} · {e:#}")),
             }
         }
-        rows.sort_by_key(|item| Reverse((item.revision.saved_at, item.id)));
-        Ok(rows)
+        inventory
+            .documents
+            .sort_by_key(|item| Reverse((item.revision.saved_at, item.id)));
+        inventory.errors.sort();
+        Ok(inventory)
+    }
+
+    fn list_entry(&self, entry: fs::DirEntry, id: CanvasId) -> Result<Option<CanvasSummary>> {
+        // A create in progress has no head until the first scene and revision
+        // are durable. Do not mistake that publication window for corruption.
+        if !entry.file_type()?.is_dir() || !entry.path().join("head.json").try_exists()? {
+            return Ok(None);
+        }
+        self.summary(id).map(Some)
     }
 
     pub fn summary(&self, id: CanvasId) -> Result<CanvasSummary> {
@@ -176,25 +195,23 @@ impl CanvasStore {
         // An older CT head can contain a directly selected bound label.
         // Normalize it for editing while retaining the exact stored summary
         // as the concurrency token until the next successful commit.
-        if !summary.selection.is_empty()
-            && document
+        if !summary.selection.is_empty() {
+            let editable = document
                 .drawing()
                 .elements
                 .iter()
-                .any(|item| item.label.is_some())
-        {
+                .filter(|item| !item.locked)
+                .map(|item| (&item.id, item.selection_id()))
+                .collect::<HashMap<_, _>>();
             let mut seen = HashSet::new();
             document.selection = summary
                 .selection
                 .iter()
                 .filter_map(|id| {
-                    let target = document.drawing().element(id)?.selection_id();
-                    let owner = document.drawing().element(target)?;
-                    (!owner.locked && seen.insert(target)).then(|| target.clone())
+                    let &owner = editable.get(id)?;
+                    (editable.contains_key(owner) && seen.insert(owner)).then(|| owner.clone())
                 })
                 .collect();
-        } else {
-            document.selection.clone_from(&summary.selection);
         }
         if previous.is_some() {
             summary.elements = document.drawing().elements.len();
@@ -221,16 +238,13 @@ impl CanvasStore {
             .collect()
     }
 
-    fn lock_current(&self, base: &CanvasSummary) -> Result<Option<File>> {
-        let file = lock(&self.document_dir(base.id).join("writer.lock"))?;
-        let head = self.summary(base.id)?;
-        Ok(head.same_head(base).then_some(file))
-    }
-
     fn lock(&self, base: &CanvasSummary) -> Result<File> {
-        self.lock_current(base)?.ok_or_else(|| {
-            eyre!("The canvas has changed in another editor. Refresh before editing again.")
-        })
+        let file = lock(&self.document_dir(base.id).join("writer.lock"))?;
+        ensure!(
+            self.summary(base.id)?.same_head(base),
+            "The canvas has changed in another editor. Refresh before editing again."
+        );
+        Ok(file)
     }
 
     /// Layout follows the active pane automatically. A stale preview must
@@ -254,19 +268,15 @@ impl CanvasStore {
             return self.commit(base, doc, "View");
         }
         doc.viewport.validate()?;
-        let _file = match self.lock_current(&base.summary) {
-            Ok(Some(file)) => file,
-            Ok(None) => return Ok(base.clone()),
-            Err(e)
-                if matches!(
-                    e.downcast_ref::<TryLockError>(),
-                    Some(TryLockError::WouldBlock)
-                ) =>
-            {
-                return Ok(base.clone());
-            }
-            Err(e) => return Err(e),
-        };
+        let file = open_lock(&self.document_dir(base.summary.id).join("writer.lock"))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(base.clone()),
+            Err(TryLockError::Error(e)) => return Err(e).wrap_err("Saving canvas layout"),
+        }
+        if !self.summary(base.summary.id)?.same_head(&base.summary) {
+            return Ok(base.clone());
+        }
         self.commit_head(base.summary.clone(), doc)
     }
 
@@ -359,15 +369,22 @@ fn next_step(current: &CanvasRevision) -> Result<u64> {
         .ok_or_else(|| eyre!("No further canvas revisions available"))
 }
 
-pub(super) fn lock(path: &Path) -> Result<File> {
-    let file = OpenOptions::new()
+fn open_lock(path: &Path) -> Result<File> {
+    OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)?;
-    file.try_lock()
-        .wrap_err("Another writer is saving. Try again after that save completes.")?;
+        .open(path)
+        .wrap_err_with(|| format!("Opening canvas lock {}", path.display()))
+}
+
+/// Serialize user writes on their blocking worker. A brief overlap alone
+/// does not lose an edit. Compare the actual head after acquiring the lock.
+pub(super) fn lock(path: &Path) -> Result<File> {
+    let file = open_lock(path)?;
+    file.lock()
+        .wrap_err_with(|| format!("Locking {}", path.display()))?;
     Ok(file)
 }
 

@@ -1,7 +1,7 @@
 use super::canvas_operation::register_canvas_operation;
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_excalidraw::CanvasInventory;
 use cloud_terrastodon_excalidraw::CanvasStore;
-use cloud_terrastodon_excalidraw::CanvasSummary;
 use eyre::Result;
 use facet::Facet;
 
@@ -10,13 +10,9 @@ use facet::Facet;
 pub struct ExcalidrawListArgs {}
 
 impl ExcalidrawListArgs {
-    fn perform(
-        self,
-        store: &CanvasStore,
-        _scope: &CancellationScope,
-    ) -> Result<Vec<CanvasSummary>> {
+    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasInventory> {
         store.list()
     }
 }
 
-register_canvas_operation!(ExcalidrawListArgs, Vec<CanvasSummary>, [Read]);
+register_canvas_operation!(ExcalidrawListArgs, CanvasInventory, [Read]);

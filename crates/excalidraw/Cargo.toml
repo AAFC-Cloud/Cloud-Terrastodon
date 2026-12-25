@@ -17,6 +17,7 @@ cloud_terrastodon_auth_types.workspace = true
 cloud_terrastodon_pathing.workspace = true
 crc32fast = "1.5.0"
 flate2 = "1.0.35"
+dunce = "1.0.5"
 epaint_default_fonts = "0.36.2"
 png = "0.18.1"
 skrifa = { version = "0.44.0", default-features = false, features = ["std"] }

@@ -139,7 +139,9 @@ PNG and SVG draw the complete scene by default. Use `--current-view` for the sav
 
 ## Find and exchange drawings
 
-`folders` starts empty. Use `add-folder PATH`, `discover` and `remove-folder PATH`. Discovery recurses within the configured roots, skips symlinks and Windows reparse points, and reads the scene payload to distinguish editable images from normal ones. Removing a folder only changes the list. Use `import PATH` to import a file directly.
+`ct excalidraw list` returns `documents` in last-edit order and reports any unreadable entries under `errors`. Expand the warning in **Overview** for details. Healthy drawings remain available. Refresh after fixing a damaged file.
+
+`folders` starts empty. Use `add-folder PATH`, `discover` and `remove-folder PATH`. Discovery recurses only inside those folders. CT records the resolved path, including any links or junctions in it. A saved location that later points elsewhere needs to be selected again. Scans skip nested links and junctions. Windows files or directories marked for recall are counted and skipped to avoid downloading them. Other local files are inspected for a scene. Unrelated JSON objects are ignored, and unreadable or malformed drawing objects are reported. Removing a folder only changes the list. Use `import PATH` to import a file directly.
 
 - **Excalidraw** (`.excalidraw`, `.json`) preserves unmodeled properties, unsupported element records, original image bytes and tombstones. Review the full file before sharing. Hidden records and their assets may still be present. The separate CT revision history is omitted.
 - **JSON Canvas** (`.canvas`) preserves the node and edge records from imported [JSON Canvas 1.0 files](https://jsoncanvas.org/spec/1.0/). File paths, backgrounds and URLs remain references. Their targets are never loaded automatically. Converting a drawing with other shapes, free endpoints or fractional coordinates requires `--allow-lossy`. Nodes use integer geometry, paths are rerouted, and unsupported styles may be lost. Keep the exported `.canvas.assets` directory alongside its drawing.

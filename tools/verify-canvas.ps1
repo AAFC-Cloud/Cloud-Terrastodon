@@ -120,7 +120,42 @@ try {
     if ($results.files.Count -ne 5) {throw "Expected four embedded scenes and one JSON Canvas"}
     $null = Invoke-CanvasFixture remove-folder (Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures')
     if (@(Invoke-CanvasFixture folders).Count -ne 0) {throw "Root removal failed"}
-    [pscustomobject]@{Profile=$env:CLOUD_TERRASTODON_PROFILE; Root=$root; Canvas=$id; Documents=@(Invoke-CanvasFixture list).Count}
+    # This tree contains only synthetic drawings. An explicitly chosen junction
+    # resolves once, and the nested junction must never expand discovery.
+    if ($IsWindows) {
+        $chosen = (New-Item -ItemType Directory -Path (Join-Path $root 'Chosen')).FullName
+        $outside = (New-Item -ItemType Directory -Path (Join-Path $root 'Adjacent')).FullName
+        Copy-Item -LiteralPath $copy -Destination (Join-Path $chosen 'visible.json')
+        Copy-Item -LiteralPath $copy -Destination (Join-Path $outside 'outside.json')
+        $null = New-Item -ItemType Junction -Path (Join-Path $chosen 'nested') -Target $outside
+        $aliasPath = (New-Item -ItemType Junction -Path (Join-Path $root 'alias') -Target $chosen).FullName
+        $null = Invoke-CanvasFixture add-folder $aliasPath
+        $scoped = Invoke-CanvasFixture discover
+        if ($scoped.errors.Count -or $scoped.files.Count -ne 1 -or !(($scoped.files[0].path).EndsWith('visible.json'))) {
+            throw 'An explicit junction must discover only its target, without following nested links'
+        }
+        $null = Invoke-CanvasFixture remove-folder (Join-Path $root 'ALIAS')
+        $local = (New-Item -ItemType Directory -Path (Join-Path $chosen 'subfolder')).FullName
+        $null = Invoke-CanvasFixture add-folder (Join-Path $aliasPath 'subfolder')
+        $pinned = @(Invoke-CanvasFixture folders)
+        if ($pinned.Count -ne 1 -or $pinned[0] -ne $local) {
+            throw 'A root inside a junction must retain the actual selected location'
+        }
+        $null = Invoke-CanvasFixture remove-folder $local
+        if (@(Invoke-CanvasFixture folders).Count) {throw 'Case-variant root removal failed'}
+    }
+    $library = Invoke-CanvasFixture list
+    if ($library.errors.Count -or $library.documents.Count -ne 7) {throw 'Unexpected drawing inventory'}
+    $damagedId = [guid]::NewGuid()
+    $damaged = Join-Path $env:CLOUD_TERRASTODON_PROFILE "config/canvases/documents/$damagedId"
+    $null = New-Item -ItemType Directory -Path $damaged
+    Set-Content -LiteralPath (Join-Path $damaged 'head.json') -Value '{'
+    $partial = Invoke-CanvasFixture list
+    if ($partial.documents.Count -ne 7 -or $partial.errors.Count -ne 1 -or !$partial.errors[0].Contains("$damagedId")) {
+        throw 'A broken head should be reported separately from readable drawings'
+    }
+    $null = Invoke-CanvasFixture show $id
+    [pscustomobject]@{Profile=$env:CLOUD_TERRASTODON_PROFILE; Root=$root; Canvas=$id; Documents=$library.documents.Count}
 }
 finally {
     $env:CLOUD_TERRASTODON_PROFILE = $previousProfile

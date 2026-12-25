@@ -11,6 +11,7 @@ use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_excalidraw::CanvasDiscovery;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasId;
+use cloud_terrastodon_excalidraw::CanvasInventory;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use cloud_terrastodon_excalidraw::CanvasSummary;
@@ -22,7 +23,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use std::time::Instant;
 
-type Inventory = (Vec<CanvasSummary>, Vec<PathBuf>);
+type Inventory = (CanvasInventory, Result<Vec<PathBuf>>);
 type Task<T> = Option<Receiver<Result<T>>>;
 
 pub(crate) struct CanvasLibrary {
@@ -31,6 +32,7 @@ pub(crate) struct CanvasLibrary {
     pub(super) editors: HashMap<CanvasId, CanvasEditor>,
     pub(super) textures: CanvasTextures,
     pub(super) rows: Vec<CanvasSummary>,
+    pub(super) read_errors: Vec<String>,
     pub(super) folders: Vec<PathBuf>,
     pub(super) discovery: Option<CanvasDiscovery>,
     pub(super) scanning: Task<CanvasDiscovery>,
@@ -61,6 +63,7 @@ impl CanvasLibrary {
             editors: HashMap::new(),
             textures: CanvasTextures::default(),
             rows: Vec::new(),
+            read_errors: Vec::new(),
             folders: Vec::new(),
             discovery: None,
             scanning: None,
@@ -131,7 +134,7 @@ impl CanvasLibrary {
         if self.inventory.is_none() && self.next_refresh.is_none_or(|when| now >= when) {
             let store = self.store.clone();
             self.inventory = Some(background_load::launch_context(ctx, move || {
-                Ok((store.list()?, store.folders()?))
+                Ok((store.list()?, store.folders()))
             }));
             self.next_refresh = Some(now + Duration::from_secs(3));
         }
@@ -204,7 +207,9 @@ impl CanvasLibrary {
     pub(super) fn receive(&mut self, worker: &CanvasWorker) -> Option<CanvasId> {
         if let Some(result) = background_load::receive(&mut self.inventory) {
             match result {
-                Ok((rows, folders)) => {
+                Ok((inventory, folders)) => {
+                    self.read_errors = inventory.errors;
+                    let rows = inventory.documents;
                     for row in &rows {
                         if let Some(editor) = self.editors.get(&row.id)
                             && editor.clean()
@@ -214,12 +219,17 @@ impl CanvasLibrary {
                             self.editors.remove(&row.id);
                         }
                     }
-                    if self.folders != folders {
-                        self.discovery = None;
-                        self.scanning = None;
-                    }
                     self.rows = rows;
-                    self.folders = folders;
+                    match folders {
+                        Ok(folders) => {
+                            if self.folders != folders {
+                                self.discovery = None;
+                                self.scanning = None;
+                            }
+                            self.folders = folders;
+                        }
+                        Err(e) => self.error = Some(format!("Reading drawing folders · {e:#}")),
+                    }
                 }
                 Err(e) => self.error = Some(format!("{e:#}")),
             }

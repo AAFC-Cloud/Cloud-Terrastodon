@@ -90,6 +90,27 @@ impl CanvasLibrary {
         });
         ui.add_space(6.);
         ui.weak("Drop a .canvas, .excalidraw or scene JSON here, or enter its path. PNG and SVG need an embedded scene.");
+        if !self.read_errors.is_empty() {
+            ui.add_space(8.);
+            let message = if self.read_errors.len() == 1 {
+                "One drawing could not be listed".to_owned()
+            } else {
+                format!("{} problems reading drawings", self.read_errors.len())
+            };
+            ui.collapsing(
+                RichText::new(message).color(ui.visuals().error_fg_color),
+                |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("drawing-read-errors")
+                        .max_height(ui.available_height() * 0.3)
+                        .show(ui, |ui| {
+                            for problem in &self.read_errors {
+                                ui.label(problem);
+                            }
+                        });
+                },
+            );
+        }
         ui.add_space(18.);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Recently edited").size(18.).strong());
@@ -326,6 +347,9 @@ impl CanvasLibrary {
             ui.weak("Choose Scan folders to look for editable drawings.");
             return;
         };
+        if data.skipped_online_only > 0 {
+            ui.weak(format!("Skipped {} online-only files or folders. Make them available locally to include them.", data.skipped_online_only));
+        }
         if !data.errors.is_empty() {
             ui.collapsing(
                 format!(

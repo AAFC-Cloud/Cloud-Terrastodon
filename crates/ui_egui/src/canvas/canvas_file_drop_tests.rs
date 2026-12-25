@@ -193,7 +193,7 @@ async fn dropping_a_folder_only_fills_the_field_and_overview_requires_a_real_sce
                     .unwrap()
                     .contains("does not contain")
             );
-            assert!(store.list()?.is_empty());
+            assert!(store.list()?.documents.is_empty());
             drop_into(
                 &mut library,
                 &fixtures().join("smiley_embedded_v2.png"),
@@ -201,7 +201,7 @@ async fn dropping_a_folder_only_fills_the_field_and_overview_requires_a_real_sce
             );
             let id = wait(&mut library).await?.unwrap();
             assert!(store.open(id)?.summary.elements > 0);
-            assert_eq!(store.list()?.len(), 1);
+            assert_eq!(store.list()?.documents.len(), 1);
             worker.tracker.finish(&scope).await?;
             Ok(())
         })

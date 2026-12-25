@@ -752,7 +752,7 @@ async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protec
             different_size.viewport.size = [888., 500.];
             worker.store.save_editor_view(&external, different_size)?;
             let (tx, rx) = std::sync::mpsc::channel();
-            tx.send(Ok((worker.store.list()?, vec![])))?;
+            tx.send(Ok((worker.store.list()?, Ok(vec![]))))?;
             library.inventory = Some(rx);
             library.receive(&worker);
             assert_eq!(library.editors[&id].doc.viewport, viewport);

@@ -26,6 +26,7 @@ mod canvas_image;
 mod canvas_image_input;
 mod canvas_image_level;
 mod canvas_inspection;
+mod canvas_inventory;
 mod canvas_label;
 #[cfg(test)]
 mod canvas_label_tests;
@@ -72,6 +73,7 @@ pub use canvas_image::*;
 pub use canvas_image_input::*;
 pub use canvas_image_level::*;
 pub use canvas_inspection::*;
+pub use canvas_inventory::*;
 pub use canvas_label::*;
 pub use canvas_paint::*;
 pub use canvas_raster::*;

@@ -20,11 +20,82 @@ fn demo_drawing_history_and_roots_stay_in_the_selected_library() -> Result<()> {
     assert_eq!(reopened.folders()?.len(), 1);
     for account in [None, Some(other)] {
         let store = base.clone().for_account(account);
-        assert!(store.list()?.is_empty());
+        assert!(store.list()?.documents.is_empty());
         assert!(store.open(doc.summary.id).is_err());
         assert!(store.folders()?.is_empty());
         assert_ne!(store.assets().directory, demo.assets().directory);
     }
+    Ok(())
+}
+
+#[test]
+fn one_damaged_head_leaves_other_drawings_available_and_reports_the_problem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = CanvasStore::new(root.path().to_owned());
+    let good = store.create("Editable".into(), None, CanvasScene::blank()?)?;
+    let bad = store.create("Broken".into(), None, CanvasScene::blank()?)?;
+    let path = store.document_dir(bad.summary.id).join("head.json");
+    fs::write(&path, "{")?;
+    let current = store.list()?;
+    assert_eq!(current.documents, std::slice::from_ref(&good.summary));
+    assert_eq!(current.errors.len(), 1);
+    assert!(current.errors[0].contains(&bad.summary.id.to_string()));
+    assert!(current.errors[0].contains("head.json"));
+    assert_eq!(fs::read_to_string(&path)?, "{");
+    store.apply(&good, &[box_action()])?;
+    save(&path, &bad.summary)?;
+    let recovered = store.list()?;
+    assert!(recovered.errors.is_empty());
+    assert_eq!(recovered.documents.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn stale_selection_is_normalized_without_weakening_the_head_comparison() -> Result<()> {
+    use crate::ExcalidrawElementId;
+    let root = tempfile::tempdir()?;
+    let store = CanvasStore::new(root.path().to_owned());
+    let blank = store.create("Selection".into(), None, CanvasScene::blank()?)?;
+    let drawn = store.apply(&blank, &[box_action()])?;
+    let mut summary = drawn.summary;
+    let original = summary.selection[0].clone();
+    summary
+        .selection
+        .extend([ExcalidrawElementId("missing".into()), original.clone()]);
+    save(&store.document_dir(summary.id).join("head.json"), &summary)?;
+    let open = store.open(summary.id)?;
+    assert_eq!(open.document.selection, [original]);
+    assert_eq!(open.summary, summary);
+    let moved = store.apply(&open, &[CanvasAction::Move { delta: [12., 5.] }])?;
+    assert_eq!(moved.summary.selection, open.document.selection);
+    assert!(store.apply(&open, &[box_action()]).is_err());
+    Ok(())
+}
+
+#[test]
+fn explicit_edits_wait_out_an_overlapping_layout_save() -> Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let root = tempfile::tempdir()?;
+    let store = CanvasStore::new(root.path().to_owned());
+    let doc = store.create("Wait for writer".into(), None, CanvasScene::blank()?)?;
+    let held = store.lock(&doc.summary)?;
+    let (started, start) = mpsc::sync_channel(0);
+    let (finished, finish) = mpsc::sync_channel(1);
+    let id = doc.summary.id;
+    let writer = store.clone();
+    let thread = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        finished.send(writer.apply(&doc, &[box_action()])).unwrap();
+    });
+    start.recv()?;
+    let early = finish.recv_timeout(Duration::from_millis(50));
+    drop(held);
+    thread.join().unwrap();
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    let saved = finish.recv()??;
+    assert_eq!(saved.summary.elements, 1);
+    assert_eq!(store.summary(id)?, saved.summary);
     Ok(())
 }
 
@@ -65,7 +136,7 @@ fn actions_are_atomic_and_restore_branches_across_reopen() -> Result<()> {
     };
     let viewed = store.apply(&two, &[CanvasAction::View { viewport: view }])?;
     assert_eq!(viewed.summary.revision, two.summary.revision);
-    assert_eq!(store.list()?[0].viewport, view);
+    assert_eq!(store.list()?.documents[0].viewport, view);
     let back = store.change_history(&store.open(id)?, CanvasHistoryAction::Undo)?;
     assert_eq!(back.summary.elements, 1);
     assert_eq!(back.document.viewport, view);
