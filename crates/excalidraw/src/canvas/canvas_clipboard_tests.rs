@@ -328,6 +328,35 @@ fn unrelated_json_is_text_and_unknown_element_fields_survive_a_scene_paste() -> 
 }
 
 #[test]
+fn nonfinite_paste_positions_fail_before_extracting_clipboard_assets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = CanvasStore::new(dir.path().join("source"));
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.insert_image(
+        &source.assets(),
+        include_bytes!("../../tests/fixtures/excalidraw/smiley.png"),
+        CanvasImageMime::Png,
+        CanvasRect::between([0., 0.], [16., 16.]),
+    )?;
+    let text = CanvasClipboard::copy(&doc)?.to_text(&source.assets())?;
+    let destination = CanvasStore::new(dir.path().join("target"));
+    let base = destination.create("Empty".into(), None, CanvasScene::blank()?)?;
+    for at in [[f64::NAN, 0.], [0., f64::INFINITY]] {
+        assert!(destination.paste_text(&base, text.clone(), at).is_err());
+        assert!(
+            CancellationToken::new()
+                .with_scope(|scope| { destination.paste_elements(&base, &text, at, &scope) })
+                .is_err()
+        );
+        assert!(!destination.assets().directory.exists());
+        assert_eq!(destination.open(base.summary.id)?.summary, base.summary);
+    }
+    let saved = destination.paste_text(&base, text, [7., 8.])?;
+    assert_eq!(saved.summary.elements, 1);
+    assert_eq!(saved.document.selected().unwrap().bounds.center(), [7., 8.]);
+    Ok(())
+}
+
+#[test]
 fn null_extensions_survive_copy_paste_without_creating_a_json_canvas_graph() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

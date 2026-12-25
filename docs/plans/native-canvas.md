@@ -354,6 +354,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Both new regression cases reproduced an import failure when an Excalidraw element carried a null `ctJsonEdge` or `ctJsonNode` extension. An absent or null extension now contributes no graph data. The stored value and unrelated custom properties survive edits and clipboard operations. A malformed non-null graph record still produces a diagnostic. Excalidraw export also warns about JSON Canvas references when the drawing contains cards or edges but an external editor omitted its header.
 - Scoped Clippy and 135 core tests passed. Verified loss opt-in on plain shapes, preservation of nulls and a 64-bit extension through copy, paste, duplicate, export and re-import, and independent connections after duplicating and moving the pinned JSON Canvas sample.
 
+### Validate placement before storing assets
+
+- Reproduced the coordinate concern from Neon using four real CLI calls in one new drawing. A NaN paste destination, zero-width PNG and icon, and an infinite image coordinate all returned errors on the earlier binary. Three files were still written to the asset store. The rebuilt binary reported the invalid coordinates or width, left zero asset files and kept revision zero. The fixture verifies those failures before normal image insertion.
+- Resolve optional coordinates against the saved center and reject nonfinite points before CLI source reads. Validate the full placement before saving images and registry SVGs. Prepared pastes now commit the exact original preview bounds without reconstructing the center and aspect ratio. The clipboard rejects nonfinite placement before extracting originals. A disk or conflict failure after a valid placement can still leave an unreferenced original.
+- Passed 137 core and 68 desktop tests, scoped Clippy including the entrypoint, and `./tools/verify-canvas.ps1` in a new local profile. The tests cover partial coordinates, overflow, a zero-height result after floating point underflow and successful retry after rejected clipboard coordinates.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

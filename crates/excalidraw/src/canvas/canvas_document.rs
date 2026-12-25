@@ -581,7 +581,7 @@ impl CanvasDocument {
     }
 }
 
-fn validate_box(bounds: CanvasRect) -> Result<()> {
+pub(super) fn validate_box(bounds: CanvasRect) -> Result<()> {
     bounds.validate()?;
     ensure!(
         bounds.width > 0. && bounds.height > 0.,

@@ -1,5 +1,8 @@
 use super::CanvasAssets;
 use super::CanvasImage;
+use super::CanvasImageMime;
+use super::CanvasSnapshot;
+use super::CanvasStore;
 use cloud_terrastodon_iconography::registered_svg_functions;
 use cloud_terrastodon_iconography_azure as _;
 use cloud_terrastodon_iconography_azure_devops as _;
@@ -112,6 +115,29 @@ impl CanvasIcon {
             })
     }
 
+    pub fn insert(
+        store: &CanvasStore,
+        base: &CanvasSnapshot,
+        key: &str,
+        center: [f64; 2],
+        width: Option<f64>,
+    ) -> Result<CanvasSnapshot> {
+        let svg = Self::svg(key)?;
+        let bounds = CanvasImage::placement(
+            CanvasImage::vector_size(svg)?,
+            base.document.viewport,
+            center,
+            width.or(Some(CanvasImage::ICON_WIDTH)),
+        )?;
+        let next = base.document.insert_image(
+            &store.assets(),
+            svg.as_bytes(),
+            CanvasImageMime::Svg,
+            bounds,
+        )?;
+        store.commit(base, next, "Insert icon")
+    }
+
     pub fn prepare(assets: &CanvasAssets, key: &str) -> Result<CanvasImage> {
         CanvasImage::vector(assets, Self::svg(key)?)
     }
@@ -125,7 +151,6 @@ mod tests {
     use crate::CanvasElementKind;
     use crate::CanvasRaster;
     use crate::CanvasScene;
-    use crate::CanvasStore;
 
     #[test]
     fn registry_search_inserts_portable_vector_artwork() -> Result<()> {

@@ -8,6 +8,7 @@ use super::CanvasRect;
 use super::CanvasSnapshot;
 use super::CanvasStore;
 use super::CanvasViewport;
+use super::canvas_document::validate_box;
 use eyre::Result;
 use eyre::ensure;
 use std::path::Path;
@@ -22,6 +23,8 @@ pub struct CanvasImage {
 }
 
 impl CanvasImage {
+    pub(super) const ICON_WIDTH: f64 = 80.;
+
     pub(super) fn save(
         assets: &CanvasAssets,
         pixels: &CanvasRaster,
@@ -47,9 +50,13 @@ impl CanvasImage {
         Self::save(assets, pixels, &pixels.png()?, CanvasImageMime::Png)
     }
 
-    pub(super) fn vector(assets: &CanvasAssets, svg: &str) -> Result<Self> {
+    pub(super) fn vector_size(svg: &str) -> Result<[u32; 2]> {
         let tree = CanvasRaster::tree(svg.as_bytes())?;
-        let (size, _) = CanvasRaster::svg_dimensions(&tree, 256);
+        Ok(CanvasRaster::svg_dimensions(&tree, 256).0)
+    }
+
+    pub(super) fn vector(assets: &CanvasAssets, svg: &str) -> Result<Self> {
+        let size = Self::vector_size(svg)?;
         Ok(Self {
             digest: assets.store(svg.as_bytes())?,
             mime: CanvasImageMime::Svg,
@@ -71,9 +78,19 @@ impl CanvasImage {
         center: [f64; 2],
         width: Option<f64>,
     ) -> Result<CanvasDocument> {
-        let width = width.or_else(|| (self.mime == CanvasImageMime::Svg).then_some(80.));
-        let bounds = Self::placement(self.size, doc.viewport, center, width)?;
+        let bounds = self.bounds(doc.viewport, center, width)?;
         doc.place_image(self.digest, self.mime, bounds)
+    }
+
+    fn bounds(
+        &self,
+        view: CanvasViewport,
+        center: [f64; 2],
+        width: Option<f64>,
+    ) -> Result<CanvasRect> {
+        let width =
+            width.or_else(|| (self.mime == CanvasImageMime::Svg).then_some(Self::ICON_WIDTH));
+        Self::placement(self.size, view, center, width)
     }
 
     /// Both the live preview and the final insertion use the view at paste time.
@@ -99,7 +116,7 @@ impl CanvasImage {
             width,
             height,
         };
-        bounds.validate()?;
+        validate_box(bounds)?;
         Ok(bounds)
     }
 
@@ -111,8 +128,19 @@ impl CanvasImage {
         y: Option<f64>,
         width: Option<f64>,
     ) -> Result<CanvasSnapshot> {
-        let [cx, cy] = base.document.viewport.center;
-        let next = self.place(&base.document, [x.unwrap_or(cx), y.unwrap_or(cy)], width)?;
+        let view = base.document.viewport;
+        let bounds = self.bounds(view, view.insertion_point(x, y)?, width)?;
+        self.insert_at(store, base, bounds)
+    }
+
+    /// Preserve the exact rectangle used by the preview, even after a pan.
+    pub fn insert_at(
+        &self,
+        store: &CanvasStore,
+        base: &CanvasSnapshot,
+        bounds: CanvasRect,
+    ) -> Result<CanvasSnapshot> {
+        let next = base.document.place_image(self.digest, self.mime, bounds)?;
         store.commit(
             base,
             next,
@@ -122,5 +150,32 @@ impl CanvasImage {
                 "Insert image"
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_rejects_empty_or_overflowed_geometry_and_resolves_partial_centers() -> Result<()> {
+        let view = CanvasViewport {
+            center: [-73., 451.],
+            ..Default::default()
+        };
+        assert_eq!(view.insertion_point(Some(8.), None)?, [8., 451.]);
+        assert_eq!(view.insertion_point(None, Some(0.))?, [-73., 0.]);
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(view.insertion_point(Some(invalid), None).is_err());
+            assert!(view.insertion_point(None, Some(invalid)).is_err());
+        }
+        for width in [0., -1., f64::NAN, f64::INFINITY, f64::from_bits(1)] {
+            assert!(CanvasImage::placement([8, 2], view, view.center, Some(width)).is_err());
+        }
+        assert!(CanvasImage::placement([2, 8], view, view.center, Some(f64::MAX)).is_err());
+        let bounds = CanvasImage::placement([6, 4], view, view.center, Some(120.))?;
+        assert_eq!(bounds.center(), view.center);
+        assert_eq!([bounds.width, bounds.height], [120., 80.]);
+        Ok(())
     }
 }

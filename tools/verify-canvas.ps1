@@ -83,8 +83,33 @@ try {
     if (@(Invoke-CanvasFixture history $id).Count -ne 4) {throw "Unexpected history"}
     $hits = @(Invoke-CanvasFixture icons 'strg acct')
     if ($hits[0].name -ne 'Storage account') {throw "Fuzzy icon search failed"}
-    $null = Invoke-CanvasFixture icon $id $hits[0].key --x 285 --y 0 --width 84
+    # A rejected placement must not write an original, a preview or a revision.
     $source = Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures/excalidraw/smiley.png'
+    $invalid = Join-Path $root 'invalid-position.json'
+    $uri = 'data:image/png;base64,' + [Convert]::ToBase64String([IO.File]::ReadAllBytes($source))
+    @{
+        type = 'excalidraw/clipboard'
+        elements = @(@{id='image'; type='image'; fileId='file'; x=0; y=0; width=100; height=100})
+        files = @{file=@{id='file'; mimeType='image/png'; dataURL=$uri; created=1}}
+    } | ConvertTo-Json -Depth 7 -Compress | Set-Content -LiteralPath $invalid -Encoding utf8
+    $assets = Join-Path $env:CLOUD_TERRASTODON_PROFILE 'config/canvases/assets'
+    $head = (Invoke-CanvasFixture show $id).summary.revision.number
+    foreach ($placement in @(
+        @('paste-elements', $id, $invalid, '--x', 'NaN'),
+        @('image', $id, $source, '--width', '0'),
+        @('icon', $id, $hits[0].key, '--width', '0'),
+        @('image', $id, $source, '--y', 'inf')
+    )) {
+        $failure = & $Executable --output-format json excalidraw @placement 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $failure -notmatch 'positive image width|coordinates must be finite') {
+            throw "Expected a placement error for $($placement[0]). $failure"
+        }
+        if ((Test-Path -LiteralPath $assets) -and @(Get-ChildItem -LiteralPath $assets -File -Recurse).Count) {
+            throw "Rejected $($placement[0]) wrote image data"
+        }
+    }
+    if ((Invoke-CanvasFixture show $id).summary.revision.number -ne $head) {throw 'Invalid placement advanced the revision'}
+    $null = Invoke-CanvasFixture icon $id $hits[0].key --x 285 --y 0 --width 84
     $image = Invoke-CanvasFixture image $id $source --x 400 --y 0 --width 64
     if ($image.elements -ne 7) {throw "Image or vector insertion failed"}
     $null = Invoke-CanvasFixture edit $id --actions '[{"op":"select","ids":[]},{"op":"fit"}]'

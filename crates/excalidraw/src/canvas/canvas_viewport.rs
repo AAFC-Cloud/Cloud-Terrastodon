@@ -33,6 +33,21 @@ impl CanvasViewport {
         self.bounds().validate()
     }
 
+    /// Resolve partially specified paste coordinates before reading a source.
+    pub fn insertion_point(self, x: Option<f64>, y: Option<f64>) -> Result<[f64; 2]> {
+        let point = [x.unwrap_or(self.center[0]), y.unwrap_or(self.center[1])];
+        Self::validate_point(point)?;
+        Ok(point)
+    }
+
+    pub(super) fn validate_point(point: [f64; 2]) -> Result<()> {
+        ensure!(
+            point.into_iter().all(f64::is_finite),
+            "Canvas coordinates must be finite"
+        );
+        Ok(())
+    }
+
     pub fn bounds(self) -> CanvasRect {
         let width = self.size[0] / self.zoom;
         let height = self.size[1] / self.zoom;

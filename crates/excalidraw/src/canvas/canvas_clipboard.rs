@@ -5,6 +5,7 @@ use super::CanvasDocument;
 use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasStore;
+use super::CanvasViewport;
 use super::canvas_assets::publish_output;
 use super::canvas_assets::stage_output;
 use super::canvas_binding::BINDING_KEYS;
@@ -353,6 +354,7 @@ impl CanvasStore {
         text: String,
         at: [f64; 2],
     ) -> Result<CanvasSnapshot> {
+        CanvasViewport::validate_point(at)?;
         if let Some(clip) = CanvasClipboard::read(&text, &self.assets())? {
             self.commit(base, clip.paste(&base.document, at)?, "Paste elements")
         } else {
@@ -367,6 +369,7 @@ impl CanvasStore {
         at: [f64; 2],
         scope: &CancellationScope,
     ) -> Result<CanvasSnapshot> {
+        CanvasViewport::validate_point(at)?;
         // The CLI explicitly named a selection file. Keep the parser's
         // diagnostics, unlike the editor's ordinary text fallback.
         let header = facet_json::from_str_borrowed(text.trim_start_matches('\u{feff}'))

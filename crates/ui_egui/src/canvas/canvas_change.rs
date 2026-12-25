@@ -67,13 +67,11 @@ impl CanvasChange {
                     // egui had already handled a text paste on key-down.
                     return Ok(base);
                 };
-                let [x, y] = bounds.center();
-                Box::new(move || image.insert(&store, &base, Some(x), Some(y), Some(bounds.width)))
+                Box::new(move || image.insert_at(&store, &base, bounds))
             }
-            Self::Icon(key, [x, y]) => Box::new(move || {
-                let image = CanvasIcon::prepare(&store.assets(), &key)?;
-                image.insert(&store, &base, Some(x), Some(y), None)
-            }),
+            Self::Icon(key, center) => {
+                Box::new(move || CanvasIcon::insert(&store, &base, &key, center, None))
+            }
         };
         // Protect this one dispatched mutation. Waiting for a prepared
         // image or starting the next queued action remains cancellable.
