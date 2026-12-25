@@ -1,13 +1,16 @@
 use super::canvas_texture::CanvasTexture;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
+use cloud_terrastodon_excalidraw::CanvasRaster;
 use eframe::egui::Context;
 use eframe::egui::ViewportId;
 use eyre::Result;
 use eyre::eyre;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::thread;
 use tokio::sync::Semaphore;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -15,6 +18,17 @@ use tokio::sync::oneshot::error::TryRecvError;
 /// Each permit covers the source bytes, decode, resize and pixel conversion.
 /// Queued previews wait asynchronously without occupying a blocking thread.
 static IMAGE_READERS: Semaphore = Semaphore::const_new(CanvasTextureRequest::PARALLEL);
+
+// Eight workers filled the cold 64-image view in 5.3s instead of 12.1s.
+// Keep the three unrestricted workers. On larger machines use up to five
+// extra slots for one 4K RGBA buffer and its compressed PNG per slot.
+const PREVIEW_SOURCE_BYTES: usize = 40 * 1024 * 1024;
+const EXTRA_SOURCE_BUDGET: usize = 200 * 1024 * 1024;
+static EXTRA_PREVIEWS: LazyLock<Semaphore> = LazyLock::new(|| {
+    let processors = thread::available_parallelism().map_or(1, |n| n.get());
+    let extra = (processors / 4).saturating_sub(CanvasTextureRequest::PARALLEL);
+    Semaphore::new(extra.min(EXTRA_SOURCE_BUDGET / PREVIEW_SOURCE_BYTES))
+});
 
 pub(super) struct CanvasTextureRequest {
     pub side: u32,
@@ -34,32 +48,51 @@ impl CanvasTextureRequest {
         first: bool,
         source_decodes: Arc<AtomicU64>,
     ) -> Self {
-        let (send, result) = oneshot::channel();
+        let (mut send, result) = oneshot::channel();
         let source = assets.clone();
         let key = *digest;
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            let Ok(permit) = IMAGE_READERS.acquire().await else {
-                return;
-            };
-            // The drawing may have scrolled out of view or been closed.
-            if send.is_closed() {
-                return;
-            }
-            let read = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                let level = if first {
-                    source.first_raster(&key, svg, side)
-                } else {
-                    source.raster(&key, svg, side)
-                }?;
-                if level.decoded_source {
-                    source_decodes.fetch_add(1, Ordering::Relaxed);
+            let mut small = first && !svg && side <= CanvasRaster::PREVIEW_SIDE;
+            let read = loop {
+                let (permit, limited) = tokio::select! {
+                    biased;
+                    _ = send.closed() => return,
+                    permit = IMAGE_READERS.acquire() => (permit, false),
+                    permit = EXTRA_PREVIEWS.acquire(), if small => (permit, true),
+                };
+                let Ok(permit) = permit else { return };
+                let source = source.clone();
+                let decodes = Arc::clone(&source_decodes);
+                let attempt = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let level = if limited {
+                        let Some(level) =
+                            source.preview_with_budget(&key, side, PREVIEW_SOURCE_BYTES)?
+                        else {
+                            return Ok(None);
+                        };
+                        level
+                    } else if first {
+                        source.first_raster(&key, svg, side)?
+                    } else {
+                        source.raster(&key, svg, side)?
+                    };
+                    if level.decoded_source {
+                        decodes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(Some(CanvasTexture::from(level)))
+                })
+                .await
+                .unwrap_or_else(|e| Err(eyre!("Image worker stopped: {e}")));
+                match attempt {
+                    Ok(Some(texture)) => break Ok(texture),
+                    Err(error) => break Err(error),
+                    // Unrecognized format or larger than one preview slot.
+                    // Wait for a regular worker without holding a permit.
+                    Ok(None) => small = false,
                 }
-                Ok(CanvasTexture::from(level))
-            })
-            .await
-            .unwrap_or_else(|e| Err(eyre!("Image worker stopped: {e}")));
+            };
             if send.send(read).is_ok() {
                 ctx.request_repaint_of(ViewportId::ROOT);
             }

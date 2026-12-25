@@ -19,7 +19,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 /// One shared image level per distinct source across tabs and Overview. At most
-/// three workers decode images, with a frame of read-ahead for small mips.
+/// three workers decode unrestricted images. Extra workers can serve
+/// budgeted previews within the same frame of read-ahead.
 /// All file reads, downsampling and color conversion run on blocking workers.
 #[derive(Default)]
 pub(super) struct CanvasTextures {

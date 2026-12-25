@@ -7,7 +7,12 @@ use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use std::fs;
+use std::fs::File;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Cursor;
 use std::io::ErrorKind;
+use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -27,7 +32,11 @@ impl CanvasAssets {
 
     pub fn read(&self, digest: &CanvasAssetDigest) -> Result<Vec<u8>> {
         let bytes = fs::read(self.path(digest))
-            .wrap_err_with(|| format!("Missing original image {digest}"))?;
+            .wrap_err_with(|| format!("Could not read original image {digest}"))?;
+        Self::verified(digest, bytes)
+    }
+
+    fn verified(digest: &CanvasAssetDigest, bytes: Vec<u8>) -> Result<Vec<u8>> {
         ensure!(
             CanvasAssetDigest::of(&bytes) == *digest,
             "Original canvas image {digest} failed integrity verification"
@@ -109,7 +118,7 @@ impl CanvasAssets {
                 Ok(None)
             }
             Err(error) => {
-                tracing::debug!(%digest, side, error = %format_args!("{error:#}"), "Canvas preview unavailable, falling back to the original");
+                tracing::warn!(%digest, side, error = %format_args!("{error:#}"), "Canvas preview unavailable, falling back to the original");
                 Err(error)
             }
         }
@@ -169,13 +178,72 @@ impl CanvasAssets {
         self.read_original(digest, side, false)
     }
 
+    /// Extra preview workers may use a cached mip, or decode a PNG whose
+    /// compressed and decoded buffers fit their allowance. The regular queue
+    /// handles every other image. Never infer this cost from a displayed box.
+    pub fn preview_with_budget(
+        &self,
+        digest: &CanvasAssetDigest,
+        side: u32,
+        allowance: usize,
+    ) -> Result<Option<CanvasImageLevel>> {
+        ensure!(
+            side.is_power_of_two() && side <= CanvasRaster::PREVIEW_SIDE,
+            "Expected a power-of-two preview level"
+        );
+        let repair = match self.cached_level(digest, side) {
+            Ok(Some(level)) => return Ok(Some(level)),
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        let file = File::open(self.path(digest))
+            .wrap_err_with(|| format!("Could not read original image {digest}"))?;
+        let len = file.metadata()?.len();
+        if len > allowance as u64 {
+            return Ok(None);
+        }
+        // Peek at the PNG header in the buffer that will serve this read.
+        // A short read or unsupported format goes to the regular decoder.
+        let mut reader = BufReader::new(file);
+        let mut decoder = png::Decoder::new(Cursor::new(reader.fill_buf()?));
+        let Ok(header) = decoder.read_header_info() else {
+            return Ok(None);
+        };
+        // RGBA8 already has the final layout. Other formats may need a
+        // separate conversion buffer. Include 16-bit source pixels too.
+        let per_pixel = match (header.color_type, header.bit_depth) {
+            (_, png::BitDepth::Sixteen) => 12,
+            (png::ColorType::Rgba, png::BitDepth::Eight) => 4,
+            _ => 8,
+        };
+        let pixels = u64::from(header.width) * u64::from(header.height);
+        if pixels.saturating_mul(per_pixel) > allowance as u64 - len {
+            return Ok(None);
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        reader.take(len).read_to_end(&mut bytes)?;
+        let bytes = Self::verified(digest, bytes)?;
+        self.decode_original(digest, side, repair, bytes).map(Some)
+    }
+
     fn read_original(
         &self,
         digest: &CanvasAssetDigest,
         side: u32,
         repair: bool,
     ) -> Result<CanvasImageLevel> {
-        let (image, _) = CanvasRaster::decode(&self.read(digest)?)?;
+        self.decode_original(digest, side, repair, self.read(digest)?)
+    }
+
+    fn decode_original(
+        &self,
+        digest: &CanvasAssetDigest,
+        side: u32,
+        repair: bool,
+        bytes: Vec<u8>,
+    ) -> Result<CanvasImageLevel> {
+        let (image, _) = CanvasRaster::decode(&bytes)?;
+        drop(bytes);
         let original = Some(image.size());
         let pixels = if side <= CanvasRaster::PREVIEW_SIDE
             || (side == CanvasPyramid::DETAIL_SIDE && image.size().into_iter().any(|n| n > side))

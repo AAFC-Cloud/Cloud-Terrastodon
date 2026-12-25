@@ -2,6 +2,56 @@ use super::*;
 use crate::CanvasStore;
 
 #[test]
+fn preview_workers_budget_actual_source_pixels_and_reuse_verified_levels() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let source = CanvasRaster::from_rgba(800, 600, [32, 78, 225, 255].repeat(800 * 600))?;
+    let encoded = source.png()?;
+    let required = source.bytes().len() + encoded.len();
+    let digest = assets.store(&encoded)?;
+    // A 32px thumbnail of a large source still requires a full first decode.
+    assert!(
+        assets
+            .preview_with_budget(&digest, 32, required - 1)?
+            .is_none()
+    );
+    assert!(!assets.preview_path(&digest).exists());
+    let first = assets.preview_with_budget(&digest, 32, required)?.unwrap();
+    assert!(first.decoded_source);
+    assert_eq!(first.original, Some([800, 600]));
+    let cached = assets.preview_with_budget(&digest, 32, 0)?.unwrap();
+    assert!(!cached.decoded_source);
+    assert_eq!(cached.pixels.bytes(), first.pixels.bytes());
+
+    let path = assets.preview_path(&digest);
+    fs::write(&path, b"broken preview")?;
+    assert!(
+        assets
+            .preview_with_budget(&digest, 32, required)?
+            .unwrap()
+            .decoded_source
+    );
+    assert!(CanvasPyramid::read(&path, 32)?.is_some());
+    fs::write(&path, b"broken again")?;
+    let mut modified = encoded;
+    *modified.last_mut().unwrap() ^= 1;
+    fs::write(assets.path(&digest), modified)?;
+    let error = assets
+        .preview_with_budget(&digest, 32, required)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("integrity"));
+    let unknown = assets.store(b"unknown format")?;
+    assert!(
+        assets
+            .preview_with_budget(&unknown, 32, required)?
+            .is_none()
+    );
+    assert!(assets.first_raster(&unknown, false, 32).is_err());
+    Ok(())
+}
+
+#[test]
 fn mip_levels_keep_aspect_and_distinguish_full_resolution_images() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
