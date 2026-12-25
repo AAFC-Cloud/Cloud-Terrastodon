@@ -5,6 +5,7 @@ use super::CanvasElementKind;
 use super::CanvasImageMime;
 use super::CanvasRect;
 use super::canvas_document::new_record;
+use super::canvas_portable_json::CanvasPortableJson;
 use crate::ExcalidrawAppState;
 use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::SceneFieldViews;
@@ -85,18 +86,18 @@ impl CanvasScene {
     }
 
     pub fn import_excalidraw(json: &str, assets: &CanvasAssets) -> Result<Self> {
-        Self::read_excalidraw(json, assets, None)
+        Self::read_excalidraw(&CanvasPortableJson::memory(json), assets, None)
     }
 
     pub(super) fn read_excalidraw(
-        json: &str,
+        input: &CanvasPortableJson<'_>,
         assets: &CanvasAssets,
         scope: Option<&CancellationScope>,
     ) -> Result<Self> {
         let ExcalidrawSceneView {
             mut header,
             elements,
-        } = ExcalidrawSceneView::read(json)?;
+        } = ExcalidrawSceneView::read(input.as_str())?;
         let mut files = BTreeMap::new();
         // Upstream accepts a null file map as empty (data/blob.ts).
         // Keep an explicit null distinct from an absent field until an edit
@@ -111,7 +112,7 @@ impl CanvasScene {
                 if let Some(scope) = scope {
                     scope.bail_if_cancelled()?;
                 }
-                let file = CanvasAsset::extract(metadata, assets, scope)
+                let file = CanvasAsset::extract(metadata, input, assets, scope)
                     .wrap_err_with(|| format!("Importing image {id}"))?;
                 files.insert(id, file);
             }

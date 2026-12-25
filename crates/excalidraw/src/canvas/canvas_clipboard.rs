@@ -9,6 +9,7 @@ use super::CanvasViewport;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::nonce;
 use super::canvas_document::translate;
+use super::canvas_portable_json::CanvasPortableJson;
 use super::canvas_publish::publish_output;
 use super::canvas_publish::publish_when_ready;
 use super::canvas_publish::stage_output;
@@ -108,11 +109,12 @@ impl CanvasClipboard {
         let Ok(header) = facet_json::from_str_borrowed::<SceneFieldViews<'_>>(text) else {
             return Ok(None);
         };
-        Self::from_header(header, assets, None)
+        Self::from_header(header, &CanvasPortableJson::memory(text), assets, None)
     }
 
     fn from_header(
         mut header: SceneFieldViews<'_>,
+        input: &CanvasPortableJson<'_>,
         assets: &CanvasAssets,
         scope: Option<&CancellationScope>,
     ) -> Result<Option<Self>> {
@@ -150,7 +152,7 @@ impl CanvasClipboard {
                     .ok_or_else(|| eyre!("Missing clipboard image {id}"))?;
                 let metadata = facet_json::from_str_borrowed(file.as_str())
                     .wrap_err_with(|| format!("Reading metadata for clipboard image {id}"))?;
-                let file = CanvasAsset::extract(metadata, assets, scope)
+                let file = CanvasAsset::extract(metadata, input, assets, scope)
                     .wrap_err_with(|| format!("Importing clipboard image {id}"))?;
                 clip.scene.files.insert(id, file);
             }
@@ -369,11 +371,35 @@ impl CanvasStore {
         scope: &CancellationScope,
     ) -> Result<CanvasSnapshot> {
         CanvasViewport::validate_point(at)?;
+        self.paste_portable(base, &CanvasPortableJson::memory(text), at, scope)
+    }
+
+    pub fn paste_elements_from_file(
+        &self,
+        base: &CanvasSnapshot,
+        path: &Path,
+        at: [f64; 2],
+        scope: &CancellationScope,
+    ) -> Result<CanvasSnapshot> {
+        CanvasViewport::validate_point(at)?;
+        let input = CanvasPortableJson::open(path, Some(scope))
+            .wrap_err_with(|| format!("Reading {}", path.display()))?;
+        scope.bail_if_cancelled()?;
+        self.paste_portable(base, &input, at, scope)
+    }
+
+    fn paste_portable(
+        &self,
+        base: &CanvasSnapshot,
+        input: &CanvasPortableJson<'_>,
+        at: [f64; 2],
+        scope: &CancellationScope,
+    ) -> Result<CanvasSnapshot> {
         // The CLI explicitly named a selection file. Keep the parser's
         // diagnostics, unlike the editor's ordinary text fallback.
-        let header = facet_json::from_str_borrowed(text.trim_start_matches('\u{feff}'))
+        let header = facet_json::from_str_borrowed(input.as_str().trim_start_matches('\u{feff}'))
             .wrap_err("Parsing the selection file")?;
-        let clip = CanvasClipboard::from_header(header, &self.assets(), Some(scope))?
+        let clip = CanvasClipboard::from_header(header, input, &self.assets(), Some(scope))?
             .ok_or_else(|| eyre!("Expected Excalidraw clipboard data or an Excalidraw scene"))?;
         let next = clip.paste(&base.document, at)?;
         scope.with_deferral("Pasting canvas elements", |_| {

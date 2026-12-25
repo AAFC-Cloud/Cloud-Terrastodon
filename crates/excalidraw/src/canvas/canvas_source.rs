@@ -6,6 +6,7 @@ use super::CanvasSnapshot;
 use super::CanvasStore;
 use super::EmbeddedScene;
 use super::JsonCanvas;
+use super::canvas_portable_json::CanvasPortableJson;
 use super::canvas_publish::publish_when_ready;
 use super::json_canvas_companions::JsonCanvasCompanions;
 use crate::excalidraw_scene_view::ExcalidrawSceneView;
@@ -21,31 +22,42 @@ use std::path::Path;
 use teamy_cancellation::CancellationScope;
 
 pub(super) enum CanvasSource {
-    Drawing(String),
+    Drawing(CanvasPortableJson<'static>),
     JsonCanvas(CanvasScene),
 }
 
 impl CanvasSource {
-    fn read(path: &Path, format: CanvasFormat) -> Result<Option<Self>> {
+    fn read(
+        path: &Path,
+        format: CanvasFormat,
+        scope: Option<&CancellationScope>,
+    ) -> Result<Option<Self>> {
         let json = match format {
             CanvasFormat::Png => EmbeddedScene::from_png(BufReader::new(File::open(path)?))?,
             CanvasFormat::Svg => EmbeddedScene::from_svg(&fs::read_to_string(path)?)?,
-            CanvasFormat::Excalidraw => Some(fs::read_to_string(path)?),
+            CanvasFormat::Excalidraw => {
+                return Ok(Some(Self::Drawing(CanvasPortableJson::open(path, scope)?)));
+            }
             CanvasFormat::JsonCanvas => {
                 return Ok(Some(Self::JsonCanvas(JsonCanvas::import(
                     &fs::read_to_string(path)?,
                 )?)));
             }
         };
-        Ok(json.map(Self::Drawing))
+        Ok(json.map(|text| Self::Drawing(CanvasPortableJson::memory(text))))
     }
 
-    pub(super) fn inspect(path: &Path, format: CanvasFormat) -> Result<Option<CanvasFile>> {
-        let Some(source) = Self::read(path, format)? else {
+    pub(super) fn inspect(
+        path: &Path,
+        format: CanvasFormat,
+        scope: &CancellationScope,
+    ) -> Result<Option<CanvasFile>> {
+        let Some(source) = Self::read(path, format, Some(scope))? else {
             return Ok(None);
         };
         let elements = match source {
-            Self::Drawing(json) => {
+            Self::Drawing(input) => {
+                let json = input.as_str();
                 if path
                     .extension()
                     .is_some_and(|v| v.eq_ignore_ascii_case("json"))
@@ -59,7 +71,7 @@ impl CanvasSource {
                     };
                     view.elements
                 } else {
-                    ExcalidrawSceneView::read(&json)?.elements
+                    ExcalidrawSceneView::read(json)?.elements
                 }
             }
             Self::JsonCanvas(scene) => scene.elements,
@@ -97,7 +109,7 @@ impl CanvasStore {
                 .is_file(),
             "Select a drawing file"
         );
-        let source = CanvasSource::read(path, format)
+        let source = CanvasSource::read(path, format, scope)
             .wrap_err_with(|| format!("Reading {}", path.display()))?
             .ok_or_else(|| eyre!("Image does not contain an Excalidraw scene"))?;
         if let Some(scope) = scope {

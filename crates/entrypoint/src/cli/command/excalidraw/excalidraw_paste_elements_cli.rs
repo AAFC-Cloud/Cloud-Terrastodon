@@ -4,10 +4,8 @@ use cloud_terrastodon_excalidraw::CanvasCoordinate;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use cloud_terrastodon_excalidraw::CanvasSummary;
-use eyre::Context;
 use eyre::Result;
 use facet::Facet;
-use std::fs;
 use std::path::PathBuf;
 
 /// Insert the visible elements from a clipboard file as one undoable edit.
@@ -31,10 +29,9 @@ impl ExcalidrawPasteElementsArgs {
         let base = store.open(self.id)?;
         let at = base.document.viewport.insertion_point(self.x, self.y)?;
         scope.bail_if_cancelled()?;
-        let text = fs::read_to_string(&self.path)
-            .wrap_err_with(|| format!("Reading {}", self.path.display()))?;
-        scope.bail_if_cancelled()?;
-        Ok(store.paste_elements(&base, &text, at, scope)?.summary)
+        Ok(store
+            .paste_elements_from_file(&base, &self.path, at, scope)?
+            .summary)
     }
 }
 

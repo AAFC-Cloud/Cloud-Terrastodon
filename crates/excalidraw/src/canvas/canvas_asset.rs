@@ -3,6 +3,7 @@ use super::CanvasAssets;
 use super::CanvasImageMime;
 use super::canvas_asset_payload::CanvasAssetPayload;
 use super::canvas_asset_record::CanvasAssetRecord;
+use super::canvas_portable_json::CanvasPortableJson;
 use super::canvas_publish::publish_when_ready;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
@@ -22,7 +23,6 @@ use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
-use std::borrow::Cow;
 use teamy_cancellation::CancellationScope;
 
 /// Original encoded bytes live outside revisions. The asset metadata retains
@@ -71,6 +71,7 @@ impl CanvasAsset {
 
     pub(super) fn extract(
         mut metadata: SceneFieldViews<'_>,
+        input: &CanvasPortableJson<'_>,
         assets: &CanvasAssets,
         scope: Option<&CancellationScope>,
     ) -> Result<Self> {
@@ -91,8 +92,7 @@ impl CanvasAsset {
                 payload: None,
             });
         };
-        let url: Cow<'_, str> =
-            facet_json::from_str_borrowed(raw.as_str()).wrap_err("Reading image dataURL")?;
+        let url = input.data_url(raw.as_str())?;
         let (prefix, payload) = url
             .split_once(',')
             .map_or((url.as_ref(), None), |(p, data)| (p, Some(data)));
@@ -117,7 +117,7 @@ impl CanvasAsset {
         })
     }
 
-    fn is_base64_image(prefix: &str) -> bool {
+    pub(super) fn is_base64_image(prefix: &str) -> bool {
         Self::image_prefix(prefix).is_some()
             && !prefix.contains(',')
             && prefix

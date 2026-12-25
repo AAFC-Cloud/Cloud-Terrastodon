@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+use teamy_cancellation::CancellationError;
 use teamy_cancellation::CancellationScope;
 
 /// Discovery only visits explicit roots. Ordinary images and unrelated JSON
@@ -156,9 +157,12 @@ impl CanvasStore {
                     } else if info.is_file()
                         && let Some(format) = CanvasFormat::for_path(&path)
                     {
-                        match CanvasSource::inspect(&path, format) {
+                        match CanvasSource::inspect(&path, format, scope) {
                             Ok(Some(row)) => result.files.push(row),
                             Ok(None) => {}
+                            Err(e) if e.downcast_ref::<CancellationError>().is_some() => {
+                                return Err(e);
+                            }
                             Err(e) => result.errors.push(format!("{} · {e:#}", path.display())),
                         }
                     }
