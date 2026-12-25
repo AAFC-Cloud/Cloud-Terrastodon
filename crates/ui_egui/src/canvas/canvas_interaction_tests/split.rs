@@ -119,6 +119,101 @@ async fn one_selected_pane_owns_both_the_release_and_the_saved_view() -> Result<
             tabs.open_in_new_window(target, None, vec2(420., 490.));
             assert!(owns_editor(&tabs, true));
             assert!(!owns_editor(&tabs, false));
+            let secondary = tabs.active_id();
+            let secondary_window = tabs.active_window();
+            tabs.set_active_window_for_render(
+                cloud_terrastodon_ui_shell::portal_window_id::PortalWindowId::ROOT,
+            );
+            tabs.navigate_current(PortalTabTarget::CanvasFolders);
+            tabs.set_active_for_render(secondary);
+            assert!(owns_editor(&tabs, false));
+            tabs.set_active_window_for_render(secondary_window);
+            assert!(owns_editor(&tabs, false));
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[test]
+fn middle_panel_press_requires_a_recent_hit_on_the_same_drawing() -> Result<()> {
+    use crate::canvas::canvas_surface::CanvasSurface;
+
+    let temp = tempfile::tempdir()?;
+    let store = CanvasStore::new(temp.path().to_owned());
+    let snapshot = store.create("Pan".into(), None, CanvasScene::blank()?)?;
+    let id = snapshot.summary.id;
+    let mut library = CanvasLibrary::new(store);
+    library.editors.insert(id, CanvasEditor::new(snapshot));
+    let target = CanvasView::Editor.target(id);
+    let other = CanvasView::History.target(id);
+    let tabs = PortalTabs::default();
+    let pane = tabs.active_pane();
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(850., 530.));
+    let area = screen.shrink(68.);
+    let ctx = Context::default();
+    for (pointer, hit, remember) in [
+        (area.center(), false, true),
+        (area.center(), true, true),
+        (pos2(40., 115.), false, true),
+        (pos2(300., 35.), false, true),
+        (area.center(), true, false),
+        (area.center(), false, false),
+    ] {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                events: vec![Event::PointerMoved(pointer)],
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(library.pan_target(ui, pane, &target), hit);
+                assert!(!library.pan_target(ui, pane, &other));
+                if remember {
+                    CanvasSurface::remember(ui, pane, id, area);
+                }
+            },
+        );
+        output.textures_delta.clear();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn hidden_or_conflicted_drawing_cancels_only_the_live_pointer_gesture() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.flush_view(&canvas.worker);
+            canvas.drain().await?;
+            let a = canvas.area.center();
+            let b = a + vec2(120., 60.);
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.pointer(a, PointerButton::Primary, true);
+            canvas.frame(vec![Event::PointerMoved(b)]);
+            assert!(canvas.editor.gesture.is_some());
+            canvas.editor.conflict = Some("Concurrent edit".into());
+            canvas.pointer(b, PointerButton::Primary, false);
+            assert!(canvas.editor.gesture.is_none());
+            assert!(canvas.editor.doc.drawing().elements.is_empty());
+            canvas.editor.conflict = None;
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.click(a);
+            let path = canvas.editor.path.clone();
+            assert!(!path.is_empty());
+            canvas.pointer(b, PointerButton::Middle, true);
+            let id = canvas.editor.summary.id;
+            let mut library = CanvasLibrary::new(canvas.worker.store.clone());
+            library.editors.insert(id, canvas.editor);
+            library.finish_frame(&canvas.worker.ctx);
+            assert!(library.editors[&id].gesture.is_some());
+            // The next pass visits History instead of Editor.
+            library.finish_frame(&canvas.worker.ctx);
+            let editor = &library.editors[&id];
+            assert!(editor.gesture.is_none());
+            assert!(editor.gesture_surface.is_none());
+            assert_eq!(editor.path, path);
+            assert!(editor.doc.drawing().elements.is_empty());
             canvas.worker.tracker.finish(&scope).await
         })
         .await

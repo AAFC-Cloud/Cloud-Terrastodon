@@ -28,6 +28,11 @@ use std::time::Instant;
 
 type Task<T> = Option<Receiver<Result<T>>>;
 
+/// Several newly opened splits can each need a full scene parse. Bound the
+/// simultaneous reads. No document is rejected and completion wakes the
+/// remaining visible panes so they get the next free slot.
+const CONCURRENT_OPENS: usize = 3;
+
 pub(crate) struct CanvasLibrary {
     pub(super) store: CanvasStore,
     pub(super) closing: bool,
@@ -93,7 +98,12 @@ impl CanvasLibrary {
 
     /// The portal calls this once after all root and secondary panes have
     /// painted. No individual view owns the shared image queue.
-    pub(crate) fn finish_images(&mut self, ctx: &Context) {
+    pub(crate) fn finish_frame(&mut self, ctx: &Context) {
+        for editor in self.editors.values_mut() {
+            if editor.finish_gesture_pass() {
+                ctx.request_repaint();
+            }
+        }
         if self.textures.has_work() {
             self.textures.finish_pass(ctx, &self.store.assets());
         }
@@ -175,7 +185,7 @@ impl CanvasLibrary {
         }
         if self.load_error.contains_key(&id)
             || self.loading.contains_key(&id)
-            || self.loading.len() >= 3
+            || self.loading.len() >= CONCURRENT_OPENS
         {
             return;
         }
@@ -318,6 +328,7 @@ impl CanvasLibrary {
                     let mut editor = CanvasEditor::new(*snapshot);
                     if let Some(previous) = self.editors.remove(&original) {
                         editor.resume_input(previous);
+                        editor.finish(worker);
                     }
                     self.editors.insert(id, editor);
                     return Some(id);

@@ -1,5 +1,6 @@
 use super::canvas_library::CanvasLibrary;
 use super::canvas_painter::ACCENT;
+use super::canvas_surface::CanvasSurface;
 use super::canvas_worker::CanvasWorker;
 use crate::app::MyApp;
 use crate::portal_tabs::PortalTabs;
@@ -12,10 +13,8 @@ use eframe::egui::Align2;
 use eframe::egui::Color32;
 use eframe::egui::DragAndDrop;
 use eframe::egui::FontId;
-use eframe::egui::Id;
 use eframe::egui::PointerButton;
 use eframe::egui::Pos2;
-use eframe::egui::Rect;
 use eframe::egui::Stroke;
 use eframe::egui::StrokeKind;
 use eframe::egui::Ui;
@@ -30,11 +29,6 @@ struct CanvasTabDrop {
     actions: Vec<CanvasAction>,
 }
 
-pub(super) fn mark_surface(ui: &Ui, pane: PortalPaneId, id: CanvasId, area: Rect) {
-    let pass = ui.ctx().cumulative_pass_nr();
-    ui.data_mut(|data| data.insert_temp(Id::new(("canvas-surface", pane)), (pass, id, area)));
-}
-
 impl CanvasTabDrop {
     fn claim(
         ui: &Ui,
@@ -47,15 +41,10 @@ impl CanvasTabDrop {
         let Some(payload) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) else {
             return Ok(None);
         };
-        let Some((pass, id, area)) = ui
-            .data(|data| data.get_temp::<(u64, CanvasId, Rect)>(Id::new(("canvas-surface", pane))))
-        else {
+        let Some(CanvasSurface { id, area, .. }) = CanvasSurface::current(ui, pane) else {
             return Ok(None);
         };
-        if pass != ui.ctx().cumulative_pass_nr()
-            || !area.contains(pointer)
-            || payload.tab_id().is_none()
-        {
+        if !area.contains(pointer) || payload.tab_id().is_none() {
             return Ok(None);
         }
         let Some(editor) = library.editors.get(&id) else {
@@ -66,24 +55,43 @@ impl CanvasTabDrop {
         view.size = [f64::from(area.width()), f64::from(area.height())];
         let center = view.world([f64::from(dest.x), f64::from(dest.y)]);
         let released = ui.input(|i| i.pointer.button_released(PointerButton::Primary));
+        let blocked = editor.drop_blocker().or_else(|| {
+            editor
+                .busy
+                .then_some("Wait for the pending edit before dropping a tab.")
+        });
+        let color = if blocked.is_some() {
+            Color32::from_rgb(152, 73, 20)
+        } else {
+            ACCENT
+        };
         let paint = ui.painter().with_clip_rect(area);
-        paint.rect_stroke(area, 4, Stroke::new(2., ACCENT), StrokeKind::Inside);
-        let pill = Rect::from_center_size(area.center_top() + vec2(0., 30.), vec2(238., 34.));
-        paint.rect_filled(pill, 7, ACCENT);
-        paint.text(
-            pill.center(),
-            Align2::CENTER_CENTER,
-            "Drop a reference · keep tab open",
+        paint.rect_stroke(area, 4, Stroke::new(2., color), StrokeKind::Inside);
+        let message = paint.layout(
+            blocked
+                .unwrap_or("Drop a reference · keep tab open")
+                .to_owned(),
             FontId::proportional(13.),
             Color32::WHITE,
+            (area.width() - 44.).max(1.),
         );
+        let pill = Align2::CENTER_TOP.anchor_size(
+            area.center_top() + vec2(0., 12.),
+            message.size() + vec2(22., 16.),
+        );
+        paint.rect_filled(pill, 7, color);
+        paint.galley(pill.min + vec2(11., 8.), message, Color32::WHITE);
 
         let mut actions = Vec::new();
         if released {
+            // Claim a blocked drop too, so the shell cannot move or split the source.
             DragAndDrop::take_payload::<PortalTabDrag>(ui.ctx());
+            if let Some(reason) = blocked {
+                return Err(eyre!(reason));
+            }
             for tab in payload.tabs(tabs) {
                 let address =
-                    address(tab).ok_or_else(|| eyre!("This tab has no address to insert."))?;
+                    address(tab).ok_or_else(|| eyre!("Tab {} has no address to insert.", tab.0))?;
                 let at = [center[0], center[1] + actions.len() as f64 * 32.];
                 actions.push(CanvasAction::Reference { at, address });
             }
@@ -109,17 +117,8 @@ pub(crate) fn tab_drop(app: &mut MyApp, ui: &Ui, pane: PortalPaneId, pointer: Po
     }
     let worker = CanvasWorker::new(app, ui.ctx());
     if let Some(editor) = app.canvases.editors.get_mut(&drop.id) {
-        if editor.busy
-            || editor.conflict.is_some()
-            || editor.dialog.is_some()
-            || editor.gesture.is_some()
-            || !editor.path.is_empty()
-        {
-            editor.error = Some("Finish the previous edit before dropping a tab.".into());
-        } else {
-            editor.actions(&drop.actions);
-            editor.finish(&worker);
-        }
+        editor.actions(&drop.actions);
+        editor.finish(&worker);
     }
     ui.ctx().request_repaint();
     true
@@ -138,6 +137,7 @@ mod tests {
     use eframe::egui::Event;
     use eframe::egui::Modifiers;
     use eframe::egui::RawInput;
+    use eframe::egui::Rect;
     use eframe::egui::pos2;
 
     #[test]
@@ -189,7 +189,7 @@ mod tests {
                         .unwrap()
                         .is_none()
                 );
-                mark_surface(ui, pane, id, area);
+                CanvasSurface::remember(ui, pane, id, area);
                 assert!(
                     CanvasTabDrop::claim(ui, pane, Pos2::ZERO, &library, &tabs, resolve)
                         .unwrap()
@@ -216,6 +216,45 @@ mod tests {
         assert_eq!(tabs.tab(tab).unwrap().target(), &source);
         assert_eq!(tabs.active(), &target);
         assert_eq!(tabs.active_pane(), pane);
+        // A rejected drop is still consumed. The portal must not turn it
+        // into a move, and the address resolver must never be invoked.
+        library.editors.get_mut(&id).unwrap().conflict = Some("Concurrent edit".into());
+        for pressed in [true, false] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 800.))),
+                events: vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if pressed {
+                    DragAndDrop::set_payload(&ctx, PortalTabDrag::Tab(tab));
+                }
+                CanvasSurface::remember(ui, pane, id, area);
+                let claim = CanvasTabDrop::claim(ui, pane, pos, &library, &tabs, |_| {
+                    panic!("blocked drops must not resolve addresses")
+                });
+                if pressed {
+                    assert!(claim.unwrap().unwrap().actions.is_empty());
+                } else {
+                    assert!(claim.err().unwrap().to_string().contains("save conflict"));
+                }
+                assert_eq!(
+                    DragAndDrop::has_payload_of_type::<PortalTabDrag>(&ctx),
+                    pressed
+                );
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(library.editors[&id].doc.drawing().elements.len(), 1);
+        assert_eq!(tabs.tab(tab).unwrap().target(), &source);
         Ok(())
     }
 }

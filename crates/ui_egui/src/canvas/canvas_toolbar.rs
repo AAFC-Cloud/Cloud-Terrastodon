@@ -184,6 +184,16 @@ impl CanvasEditor {
     ) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
+            // Reading a diagnostic or retrying a texture never edits the scene.
+            if self.conflict.is_some() {
+                CanvasImageIssue::menu(ui, issues, textures);
+                ui.weak("Resolve the save conflict above.");
+                return;
+            }
+            let issues_first = ui.available_width() < 420.;
+            if issues_first && CanvasImageIssue::menu(ui, issues, textures) {
+                self.focus = true;
+            }
             if ui
                 .button("−")
                 .on_hover_text("Zoom out  ·  Ctrl+−")
@@ -242,7 +252,7 @@ impl CanvasEditor {
             {
                 self.history_action(CanvasHistoryAction::Redo);
             }
-            if CanvasImageIssue::menu(ui, issues, textures) {
+            if !issues_first && CanvasImageIssue::menu(ui, issues, textures) {
                 self.focus = true;
             }
             if !self.busy && !self.doc.selection.is_empty() && ui.available_width() > 70. {

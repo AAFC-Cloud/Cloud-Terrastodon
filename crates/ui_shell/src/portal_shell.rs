@@ -351,12 +351,16 @@ impl PortalShell {
         let Some(target) = host.tabs().tab(tab).map(|tab| tab.target().clone()) else {
             return;
         };
-        let pressed = pane.input(|input| {
-            input.pointer.any_pressed() && !input.pointer.button_pressed(PointerButton::Middle)
+        let (pressed, middle) = pane.input(|input| {
+            (
+                input.pointer.any_pressed(),
+                input.pointer.button_pressed(PointerButton::Middle),
+            )
         });
         if pressed
             && host.tabs().active_id() != tab
             && pane.rect_contains_pointer(pane.available_rect_before_wrap())
+            && (!middle || host.middle_press_activates_pane(&pane, id, &target))
             && let Some(index) = host.tabs().index_of(tab)
         {
             host.tabs_mut().select(index);
@@ -2406,6 +2410,15 @@ mod tests {
             &mut self.cross_window_drag
         }
 
+        fn middle_press_activates_pane(
+            &self,
+            _ui: &Ui,
+            _pane: PortalPaneId,
+            route: &MockRoute,
+        ) -> bool {
+            *route == MockRoute::Workspace
+        }
+
         fn app_title(&self) -> &str {
             "Mock App"
         }
@@ -2607,6 +2620,63 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn middle_button_selects_only_an_opted_in_surface_before_its_view_draws() {
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100., 720.));
+        let mut app = MockApp::default();
+        app.tabs.open(MockRoute::List);
+        let list_tab = app.tabs.active_id();
+        let list_pane = app.tabs.active_pane();
+        let editor =
+            app.tabs
+                .open_in_split(MockRoute::Workspace, list_pane, PortalSplitSide::Right);
+        let workspace = app.tabs.active_pane();
+        let window = PortalWindowId::ROOT;
+        let paint = |app: &mut MockApp, pane, events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    PortalShell::show_workspace_pane(app, ui, window, pane, screen);
+                },
+            );
+            output.textures_delta.clear();
+            assert_eq!(
+                app.tabs.active_id(),
+                app.tabs.window(window).unwrap().active
+            );
+        };
+        let pos = screen.center();
+        let pointer = |pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Middle,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        paint(&mut app, list_pane, vec![]);
+        paint(&mut app, list_pane, pointer(true));
+        assert_eq!(app.tabs.active_id(), editor);
+        paint(&mut app, list_pane, pointer(false));
+        app.tabs.select(app.tabs.index_of(list_tab).unwrap());
+        paint(&mut app, workspace, vec![]);
+        paint(&mut app, workspace, pointer(true));
+        assert_eq!(app.tabs.active_id(), editor);
+        paint(&mut app, workspace, pointer(false));
+        assert_eq!(app.tabs.active_id(), editor);
     }
 
     #[test]

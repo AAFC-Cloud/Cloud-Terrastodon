@@ -27,6 +27,7 @@ mod canvas_pointer;
 mod canvas_refresh;
 mod canvas_resident;
 mod canvas_result;
+mod canvas_surface;
 mod canvas_system_clipboard;
 mod canvas_tab_drop;
 mod canvas_texture;

@@ -127,6 +127,15 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         self.work_item_leave.is_none()
     }
 
+    fn middle_press_activates_pane(
+        &self,
+        ui: &Ui,
+        pane: PortalPaneId,
+        route: &PortalTabTarget,
+    ) -> bool {
+        self.canvases.pan_target(ui, pane, route)
+    }
+
     fn on_frame_begin(&mut self, ui: &mut Ui) {
         self.poll_agent_chat(ui.ctx());
         crate::canvas::poll(self, ui.ctx());
@@ -140,7 +149,7 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
     }
 
     fn on_frame_end(&mut self, ctx: &Context) {
-        self.canvases.finish_images(ctx);
+        self.canvases.finish_frame(ctx);
         self.agent_chat.retain_visible_editors(&self.tabs);
         self.operation_pages.retain(|tab, page| {
             self.tabs

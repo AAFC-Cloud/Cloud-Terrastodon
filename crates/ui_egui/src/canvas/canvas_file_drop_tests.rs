@@ -109,6 +109,15 @@ async fn file_drops_are_pane_local_and_keep_originals_in_input_order() -> Result
             );
             assert!(editor.error.take().is_some());
             assert!(!editor.busy);
+            editor.conflict = Some("Concurrent edit".into());
+            draw(&mut editor, drop_at(inside, &[&path]), 0);
+            assert!(editor.error.take().unwrap().contains("save conflict"));
+            assert!(!editor.busy && editor.pastes.is_empty());
+            editor.conflict = None;
+            editor.path.push([10., 5.]);
+            draw(&mut editor, drop_at(inside, &[&path]), 0);
+            assert!(editor.error.take().unwrap().contains("finish the path"));
+            assert_eq!(editor.path.pop(), Some([10., 5.]));
             draw(&mut editor, drop_at(inside, &[&path, &other]), 0);
             let view = editor.doc.viewport;
             editor.zoom(2., None);
@@ -233,6 +242,7 @@ async fn mixed_formats_land_inside_the_receiving_pane_without_replacing_the_acti
             }
             let mut editor =
                 CanvasEditor::new(store.create("Split".into(), None, CanvasScene::blank()?)?);
+            editor.focus = false;
             let mut active = editor.doc.viewport;
             active.size = [2060., 1240.];
             active.center = [55., 66.];
@@ -250,7 +260,8 @@ async fn mixed_formats_land_inside_the_receiving_pane_without_replacing_the_acti
             });
             output.textures_delta.clear();
             assert_eq!(editor.doc.viewport, active);
-            editor.finish(&worker);
+            assert!(editor.saving);
+            assert!(!editor.focus);
             timeout(Duration::from_secs(8), async {
                 while editor.saving {
                     editor.poll(&worker.ctx, &mut textures);

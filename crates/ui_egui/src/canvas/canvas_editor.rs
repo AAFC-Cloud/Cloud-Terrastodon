@@ -40,6 +40,7 @@ pub(super) struct CanvasEditor {
     pub path: Vec<[f64; 2]>,
     pub gesture: Option<CanvasGesture>,
     pub gesture_surface: Option<Id>,
+    pub gesture_seen: bool,
     pub dialog: Option<CanvasDialog>,
     pub focus: bool,
     pub busy: bool,
@@ -71,6 +72,7 @@ impl CanvasEditor {
             path: Vec::new(),
             gesture: None,
             gesture_surface: None,
+            gesture_seen: false,
             dialog: None,
             focus: true,
             busy: false,
@@ -175,6 +177,18 @@ impl CanvasEditor {
         self.view(view);
     }
 
+    /// Pointer gestures belong to one live surface. A tab change can remove
+    /// that surface without a release event. Keep any typed text or bent path.
+    pub fn finish_gesture_pass(&mut self) -> bool {
+        let seen = std::mem::take(&mut self.gesture_seen);
+        if seen || self.gesture.is_none() {
+            return false;
+        }
+        self.gesture_surface = None;
+        self.gesture = None;
+        true
+    }
+
     pub fn can_history(&self, action: CanvasHistoryAction) -> bool {
         if self.conflict.is_some()
             || self.gesture.is_some()
@@ -194,6 +208,22 @@ impl CanvasEditor {
     pub fn history_action(&mut self, action: CanvasHistoryAction) {
         if self.can_history(action) {
             self.special(CanvasChange::History(action));
+        }
+    }
+
+    /// Drops can reach inactive panes, even while keyboard commands are
+    /// suppressed by a dialog. Hover and release must give the same reason.
+    pub fn drop_blocker(&self) -> Option<&'static str> {
+        if self.conflict.is_some() {
+            Some("Resolve the save conflict before dropping here.")
+        } else if self.dialog.is_some() {
+            Some("Finish the open dialog before dropping here.")
+        } else if !self.path.is_empty() {
+            Some("Press Enter to finish the path before dropping here.")
+        } else if self.gesture.is_some() {
+            Some("Finish the current drag before dropping here.")
+        } else {
+            None
         }
     }
 
@@ -268,6 +298,7 @@ impl CanvasEditor {
             return;
         }
         let Ok(mut writer) = self.writer.lock() else {
+            tracing::error!(drawing = %self.summary.id, "Canvas save worker stopped while holding its state lock");
             self.conflict = Some("Save worker stopped".into());
             self.saving = false;
             self.busy = false;

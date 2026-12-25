@@ -149,6 +149,12 @@ async fn closing_after_a_failed_library_operation_waits_for_the_error_to_be_show
                 Err(eyre::eyre!("Destination already exists"))
             });
             assert_eq!(library.prepare_close(&worker), CanvasClose::Saving);
+            let mut output = worker.ctx.run_ui(RawInput::default(), |ui| {
+                let before = ui.available_rect_before_wrap();
+                library.feedback(ui);
+                assert_eq!(before, ui.available_rect_before_wrap());
+            });
+            output.textures_delta.clear();
             timeout(Duration::from_secs(8), async {
                 while library.job.is_some() {
                     library.receive(&worker);

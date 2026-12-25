@@ -257,6 +257,12 @@ where
         PortalShell::handle_default_history_input(self, ui);
     }
 
+    /// Middle-click normally opens links in the background. Views using it
+    /// to pan can opt in over their drawing surface before input is routed.
+    fn middle_press_activates_pane(&self, _ui: &Ui, _pane: PortalPaneId, _route: &R) -> bool {
+        false
+    }
+
     /// Handle split-pane side mouse buttons (`Extra1`/`Extra2`) over `tab`.
     fn handle_pane_history_buttons(&mut self, ui: &Ui, tab: PortalTabId)
     where

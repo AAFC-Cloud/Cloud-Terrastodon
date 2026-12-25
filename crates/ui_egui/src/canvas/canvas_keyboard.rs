@@ -12,6 +12,46 @@ use eframe::egui::Modifiers;
 use eframe::egui::Response;
 use eframe::egui::Ui;
 
+/// Some backends send a resolved command and its physical shortcut in either
+/// order. Keep the resolved command and remove only its duplicate key press.
+/// Leave ordinary letters, releases and unrelated shortcuts for their owners.
+fn resolve_clipboard_keys(events: &mut Vec<Event>) {
+    let mut copy = false;
+    let mut cut = false;
+    let mut paste = false;
+    for event in events.iter() {
+        match event {
+            Event::Copy => copy = true,
+            Event::Cut => cut = true,
+            Event::Paste(text) if !text.trim().is_empty() => paste = true,
+            _ => {}
+        }
+    }
+    if !copy && !cut && !paste {
+        return;
+    }
+    events.retain(|event| {
+        let Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        if modifiers.alt || !(modifiers.command || modifiers.ctrl) {
+            return true;
+        }
+        match key {
+            Key::C if !modifiers.shift => !copy,
+            Key::X if !modifiers.shift => !cut,
+            Key::V => !paste,
+            _ => true,
+        }
+    });
+}
+
 impl CanvasEditor {
     pub fn keys(
         &mut self,
@@ -41,6 +81,7 @@ impl CanvasEditor {
         // A selection can carry many source images. Transfer the clipboard
         // string to the worker instead of cloning every event in the frame.
         let events = ui.input_mut(|i| {
+            resolve_clipboard_keys(&mut i.events);
             i.events
                 .iter_mut()
                 .filter_map(|e| match e {
@@ -52,8 +93,6 @@ impl CanvasEditor {
                 })
                 .collect::<Vec<_>>()
         });
-        // Some integrations deliver the command key and the resolved text in
-        // the same frame, in either order. In that case never read the clipboard.
         let text_paste = events
             .iter()
             .any(|e| matches!(e, Event::Paste(text) if !text.trim().is_empty()));
@@ -83,25 +122,18 @@ impl CanvasEditor {
                     repeat,
                     ..
                 } => {
-                    if !repeat
-                        || matches!(
-                            key,
-                            Key::ArrowLeft
-                                | Key::ArrowRight
-                                | Key::ArrowUp
-                                | Key::ArrowDown
-                                | Key::Minus
-                                | Key::Plus
-                                | Key::Equals
-                        )
-                    {
-                        if key == Key::V && text_paste && (modifiers.command || modifiers.ctrl) {
-                            ui.input_mut(|i| i.consume_key(modifiers, key));
-                            continue;
-                        }
-                        if self.key(key, modifiers, target, worker) {
-                            ui.input_mut(|i| i.consume_key(modifiers, key));
-                        }
+                    let repeatable = matches!(
+                        key,
+                        Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::Minus
+                            | Key::Plus
+                            | Key::Equals
+                    );
+                    if (!repeat || repeatable) && self.key(key, modifiers, target, worker) {
+                        ui.input_mut(|i| i.consume_key(modifiers, key));
                     }
                 }
                 Event::WindowFocused(false) => self.gesture = None,
@@ -187,5 +219,58 @@ impl CanvasEditor {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            modifiers,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn resolved_clipboard_commands_take_precedence_in_both_orders() {
+        for (key, command) in [
+            (Key::C, Event::Copy),
+            (Key::X, Event::Cut),
+            (Key::V, Event::Paste("drawing".into())),
+        ] {
+            for modifiers in [Modifiers::CTRL, Modifiers::COMMAND] {
+                let shortcut = press(key, modifiers);
+                for mut events in [
+                    vec![command.clone(), shortcut.clone()],
+                    vec![shortcut.clone(), command.clone()],
+                ] {
+                    resolve_clipboard_keys(&mut events);
+                    assert_eq!(events, std::slice::from_ref(&command));
+                }
+                let mut keys = vec![shortcut.clone()];
+                resolve_clipboard_keys(&mut keys);
+                assert_eq!(keys, [shortcut]);
+            }
+        }
+    }
+
+    #[test]
+    fn unrelated_shortcuts_and_an_image_only_paste_still_reach_the_editor() {
+        let events = vec![
+            Event::Copy,
+            press(Key::C, Modifiers::NONE),
+            press(Key::C, Modifiers::CTRL | Modifiers::SHIFT),
+            press(Key::X, Modifiers::CTRL),
+            Event::Paste(String::new()),
+            press(Key::V, Modifiers::CTRL),
+        ];
+        let mut resolved = events.clone();
+        resolve_clipboard_keys(&mut resolved);
+        assert_eq!(events, resolved);
     }
 }

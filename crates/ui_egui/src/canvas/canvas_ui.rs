@@ -2,6 +2,7 @@ use super::canvas_editor::CanvasEditor;
 use super::canvas_library::CanvasLibrary;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_result::CanvasResult;
+use super::canvas_surface::CanvasSurface;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
@@ -18,7 +19,6 @@ use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
-use eframe::egui::PointerButton;
 use eframe::egui::Rect;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
@@ -32,8 +32,7 @@ use eframe::egui::vec2;
 /// An unfocused offscreen window can still size its own unique drawing.
 pub(super) fn owns_editor(tabs: &PortalTabs, focused: bool) -> bool {
     let current = tabs.active_id();
-    tabs.window(tabs.active_window())
-        .is_some_and(|window| window.active == current)
+    tabs.windows().iter().any(|window| window.active == current)
         && (focused
             || !tabs.windows().iter().any(|window| {
                 window.active != current
@@ -102,21 +101,6 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
             ..
         }
     );
-    // The shell reserves middle-click for links. On the drawing surface it
-    // starts a pan, so activate this pane before interpreting the press.
-    if let PortalTabTarget::Canvas {
-        id,
-        view: CanvasView::Editor,
-    } = target
-        && ui.input(|i| i.pointer.button_pressed(PointerButton::Middle))
-        && ui.rect_contains_pointer(ui.available_rect_before_wrap())
-        && library
-            .editors
-            .get(id)
-            .is_some_and(|editor| editor.gesture.is_none())
-    {
-        app.tabs.select(app.tabs.active_index());
-    }
     let owns = is_editor && owns_editor(&app.tabs, ui.input(|i| i.focused));
     let pending = library.job.is_some();
     let margin = if is_editor {
@@ -137,7 +121,7 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
                 PortalTabTarget::Canvas { id, view } => {
                     let area = library.document(ui, &worker, id, view, owns);
                     if let Some(area) = area {
-                        super::canvas_tab_drop::mark_surface(ui, pane, id, area);
+                        CanvasSurface::remember(ui, pane, id, area);
                     }
                 }
                 _ => {}
@@ -155,10 +139,31 @@ impl CanvasLibrary {
     pub(super) fn feedback(&mut self, ui: &mut Ui) {
         self.unseen_failure = false;
         if self.job.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Working on local files…");
-            });
+            // A pending file operation in a second pane must not resize this
+            // editor and persist a different camera for the duration of the job.
+            let area = ui.available_rect_before_wrap();
+            let layer = eframe::egui::LayerId::new(
+                eframe::egui::Order::Foreground,
+                ui.id().with("canvas-file-progress"),
+            );
+            let paint = ui
+                .ctx()
+                .layer_painter(layer)
+                .with_clip_rect(area.intersect(ui.clip_rect()));
+            let color = ui.visuals().text_color();
+            let text = paint.layout(
+                "Working on local files…".to_owned(),
+                eframe::egui::TextStyle::Body.resolve(ui.style()),
+                color,
+                (area.width() - 40.).max(1.),
+            );
+            let pill = eframe::egui::Align2::RIGHT_TOP.anchor_size(
+                area.right_top() + vec2(-6., 6.),
+                text.size() + vec2(20., 12.),
+            );
+            paint.rect_filled(pill, 6, ui.visuals().panel_fill);
+            paint.rect_stroke(pill, 6, ui.visuals().window_stroke, StrokeKind::Inside);
+            paint.galley(pill.min + vec2(10., 6.), text, color);
         }
         for (message, color) in [
             (&mut self.error, ui.visuals().error_fg_color),
@@ -351,9 +356,10 @@ impl CanvasEditor {
         let mut viewport = self.doc.viewport;
         viewport.size = [f64::from(area.width()), f64::from(area.height())];
         let mut surface = CanvasPainter::new(response.id, ui.painter(), area, viewport);
-        self.drop_images(ui, worker, &surface);
+        let dropped = self.drop_images(ui, worker, &surface);
         let interactive = owns && editable;
         if interactive {
+            self.focus |= dropped;
             self.view(viewport);
             if self.focus && self.dialog.is_none() {
                 response.request_focus();
@@ -364,8 +370,15 @@ impl CanvasEditor {
             }
             self.keys(ui, &response, &surface, worker);
             self.pointer(ui, &response, &mut surface);
+            if self.dialog.is_some() {
+                self.gesture = None;
+            }
             self.gesture_surface = self.gesture.as_ref().map(|_| response.id);
+            self.gesture_seen = self.gesture.is_some();
             surface.view = self.doc.viewport;
+        } else if self.gesture_surface == Some(response.id) || !editable {
+            self.gesture = None;
+            self.gesture_surface = None;
         }
         let issues = surface.scene(&self.doc, textures, self.gesture.as_ref());
         for paste in &mut self.pastes {
@@ -381,9 +394,11 @@ impl CanvasEditor {
             Stroke::new(1., Color32::from_black_alpha(32)),
             StrokeKind::Inside,
         );
-        ui.add_enabled_ui(editable, |ui| self.footer(ui, &issues, textures));
+        self.footer(ui, &issues, textures);
         if interactive {
             self.dialog_ui(ui, worker);
+        }
+        if interactive || dropped {
             self.finish(worker);
         }
         area

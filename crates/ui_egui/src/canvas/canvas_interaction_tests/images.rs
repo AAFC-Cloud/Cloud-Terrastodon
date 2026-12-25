@@ -282,6 +282,11 @@ async fn a_failed_original_keeps_its_preview_and_waits_for_an_explicit_retry() -
                     .find(|(label, _)| label.contains(name))
                     .map(|(_, pos)| *pos)
             };
+            assert!(find(&labels(&mut drawing), "1 image issue").is_some());
+            let saved_view = drawing.editor.doc.viewport;
+            drawing.size = vec2(360., 475.);
+            drawing.editor.conflict = Some("Concurrent edit".into());
+            drawing.frame(vec![]);
             let menu = find(&labels(&mut drawing), "1 image issue").unwrap();
             drawing.click(menu);
             let visible = labels(&mut drawing);
@@ -301,6 +306,12 @@ async fn a_failed_original_keeps_its_preview_and_waits_for_an_explicit_retry() -
             assert_eq!(drawing.textures.requests(), requests + 1);
             assert!(drawing.textures.error(key).is_none());
             assert!(find(&labels(&mut drawing), "image issue").is_none());
+            assert_eq!(drawing.editor.doc.viewport, saved_view);
+            assert!(!drawing.editor.pending_save());
+            assert_eq!(
+                drawing.editor.conflict.take().as_deref(),
+                Some("Concurrent edit")
+            );
             drawing.drain().await?;
             drawing.worker.tracker.finish(&scope).await
         })

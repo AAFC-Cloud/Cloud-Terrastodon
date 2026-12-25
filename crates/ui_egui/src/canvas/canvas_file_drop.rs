@@ -111,35 +111,51 @@ impl CanvasLibrary {
 }
 
 impl CanvasEditor {
-    pub(super) fn drop_images(&mut self, ui: &Ui, worker: &CanvasWorker, surface: &CanvasPainter) {
-        let Some(files) = CanvasFileDrop::take(ui, surface.area, "Drop images here") else {
-            return;
+    /// Returns true only when images were submitted for insertion.
+    pub(super) fn drop_images(
+        &mut self,
+        ui: &Ui,
+        worker: &CanvasWorker,
+        surface: &CanvasPainter,
+    ) -> bool {
+        let into_dialog =
+            self.conflict.is_none() && matches!(self.dialog, Some(CanvasDialog::Image { .. }));
+        let blocked = self.drop_blocker();
+        let hint = if into_dialog {
+            "Drop one image to fill the path"
+        } else {
+            blocked.unwrap_or("Drop images here")
         };
+        let Some(files) = CanvasFileDrop::take(ui, surface.area, hint) else {
+            return false;
+        };
+        if !into_dialog && let Some(reason) = blocked {
+            self.error = Some(reason.into());
+            return false;
+        }
         if !files.paths.iter().all(|p| CanvasImageMime::raster_path(p)) {
             self.error = Some(format!(
                 "Drop {} files together. Import editable drawings from Overview.",
                 CanvasImageMime::RASTERS
             ));
-            return;
+            return false;
         }
-        if self.conflict.is_none()
-            && let Some(CanvasDialog::Image { path, .. }) = &mut self.dialog
-            && let [file] = files.paths.as_slice()
-            && let Some(value) = file.to_str()
-        {
-            *path = value.to_owned();
-            return;
+        if let Some(CanvasDialog::Image { path, .. }) = &mut self.dialog {
+            match files.paths.as_slice() {
+                [file] => match file.to_str() {
+                    Some(value) => *path = value.to_owned(),
+                    None => self.error = Some("Choose an image with a Unicode path.".into()),
+                },
+                _ => self.error = Some("Drop one image to fill the path.".into()),
+            }
+            return false;
         }
-        if self.dialog.is_some()
-            || self.gesture.is_some()
-            || !self.path.is_empty()
-            || self.conflict.is_some()
-        {
-            self.error = Some("Finish the current edit before dropping images.".into());
-            return;
-        }
-        let at = surface.world(files.position);
-        self.image_files(worker, surface.view, at, files.paths);
-        self.focus = true;
+        self.image_files(
+            worker,
+            surface.view,
+            surface.world(files.position),
+            files.paths,
+        );
+        true
     }
 }
