@@ -2,6 +2,7 @@ use super::CanvasAction;
 use super::CanvasAsset;
 use super::CanvasAssets;
 use super::CanvasDocument;
+use super::CanvasGroupId;
 use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasStore;
@@ -214,10 +215,13 @@ impl CanvasClipboard {
             set(&mut fields, "version", &1)?;
             set(&mut fields, "versionNonce", &nonce())?;
             fields.remove("index");
-            if let Some(raw) = non_null(&fields, "groupIds") {
-                let mut row: Vec<String> = facet_json::from_str(raw)?;
+            let mut row = CanvasGroupId::read(&fields)?;
+            if !row.is_empty() {
                 for old in &mut row {
-                    *old = groups.entry(old.clone()).or_insert_with(fresh).clone();
+                    *old = groups
+                        .entry(old.clone())
+                        .or_insert_with(CanvasGroupId::fresh)
+                        .clone();
                 }
                 set(&mut fields, "groupIds", &row)?;
             }

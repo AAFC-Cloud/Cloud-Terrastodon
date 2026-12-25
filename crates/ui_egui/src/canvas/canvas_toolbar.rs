@@ -1,6 +1,7 @@
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_image_issue::CanvasImageIssue;
+use super::canvas_keyboard::group_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::ink;
@@ -146,6 +147,19 @@ impl CanvasEditor {
                             if !self.busy {
                                 ui.menu_button("Style", |ui| self.style_menu(ui));
                                 if self.path.is_empty() && !self.editing_gesture() {
+                                    for (action, shortcut, enabled) in group_shortcuts(&self.doc) {
+                                        if !enabled {
+                                            continue;
+                                        }
+                                        let name =
+                                            CanvasAction::label(std::slice::from_ref(&action));
+                                        let hint = ui.ctx().format_shortcut(&shortcut);
+                                        if ui.add(Button::new(name).shortcut_text(hint)).clicked() {
+                                            self.act(action);
+                                            self.focus = true;
+                                            ui.close();
+                                        }
+                                    }
                                     ui.menu_button("Layer", |ui| {
                                         for (direction, name, shortcut) in layer_shortcuts() {
                                             let hint = ui.ctx().format_shortcut(&shortcut);
@@ -346,6 +360,11 @@ impl CanvasEditor {
                     let count = self.doc.drawing().elements.len();
                     let unit = if count == 1 { "element" } else { "elements" };
                     format!("{count} {unit}  ·  r{}", self.summary.revision.number)
+                } else if self.doc.selection.len() > 1 {
+                    format!(
+                        "{} selected  ·  Ctrl+click for one",
+                        self.doc.selection.len()
+                    )
                 } else {
                     format!(
                         "{} selected  ·  r{}",

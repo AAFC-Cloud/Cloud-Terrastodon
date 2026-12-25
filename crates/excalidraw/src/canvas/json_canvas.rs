@@ -2,6 +2,7 @@ use super::CanvasBinding;
 use super::CanvasDocument;
 use super::CanvasElement;
 use super::CanvasElementKind;
+use super::CanvasGroupId;
 use super::CanvasPathEnd;
 use super::CanvasScene;
 use super::JsonCanvasEdge;
@@ -190,6 +191,10 @@ impl JsonCanvas {
             .filter(|e| !deleted(e))
             .zip(&document.drawing().elements)
         {
+            ensure!(
+                allow_lossy || CanvasGroupId::read(fields)?.is_empty(),
+                "JSON Canvas cannot retain Excalidraw groups. Allow lossy export or use .excalidraw."
+            );
             ensure!(
                 allow_lossy
                     || (item.angle == 0.

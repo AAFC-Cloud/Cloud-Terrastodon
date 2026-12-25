@@ -6,6 +6,7 @@ use cloud_terrastodon_excalidraw::CanvasViewport;
 use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use eframe::egui::PointerButton;
 use eframe::egui::Pos2;
+use std::collections::HashSet;
 
 pub(super) enum CanvasGesture {
     Pan {
@@ -33,6 +34,10 @@ pub(super) enum CanvasGesture {
         delta: [f64; 2],
         copy: bool,
         integer: bool,
+        // The selection stays fixed until release. Index it once, including
+        // the owners that carry connected routes along with them.
+        targets: HashSet<ExcalidrawElementId>,
+        bounds: Option<CanvasRect>,
     },
     Resize {
         fixed: [f64; 2],
@@ -98,13 +103,17 @@ impl CanvasGesture {
             });
         }
         let moving = matches!(self, Self::Move { copy: false, .. });
-        let carried = moving && item.carries_route(|target| doc.selection.contains(target));
-        if !doc.selection.contains(&item.id) && !carried || item.json_edge && moving {
+        let selected = |id: &ExcalidrawElementId| match self {
+            Self::Move { targets, .. } => targets.contains(id),
+            _ => doc.selection.contains(id),
+        };
+        let carried = moving && item.carries_route(selected);
+        if !selected(&item.id) && !carried || item.json_edge && moving {
             if item.kind != CanvasElementKind::Arrow {
                 return None;
             }
             return doc.drawing().follow_targets(item, |target, bounds| {
-                if !doc.selection.contains(target) {
+                if !selected(target) {
                     return None;
                 }
                 match self {

@@ -1,5 +1,6 @@
 use super::CanvasElement;
 use super::CanvasElementKind;
+use super::CanvasGroupId;
 use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasScene;
@@ -35,6 +36,13 @@ impl CanvasDrawing {
             item.layout_card()?;
             let id = &item.id.0;
             ensure!(ids.insert(id.clone()), "Repeated visible element ID {id}");
+            match CanvasGroupId::read(fields) {
+                Ok(groups) => item.group_ids = groups,
+                Err(error) => {
+                    item.locked = true;
+                    warnings.push(format!("Element {id} has unreadable groupIds and is locked. Its original data is retained. {error:#}"));
+                }
+            }
             if item.kind == CanvasElementKind::Unknown {
                 let name = string(fields, "type").unwrap_or_default();
                 warnings.push(format!(
@@ -101,6 +109,35 @@ impl CanvasDrawing {
             .iter()
             .map(CanvasElement::visible_bounds)
             .reduce(CanvasRect::union)
+    }
+
+    /// Expand a normalized owner selection just as a click or marquee does.
+    /// A bound label never becomes an independent selection target.
+    pub fn include_groups(&self, owners: &mut Vec<ExcalidrawElementId>) {
+        if owners.is_empty() {
+            return;
+        }
+        let mut chosen = owners.iter().collect::<HashSet<_>>();
+        let groups = self
+            .elements
+            .iter()
+            .filter(|item| chosen.contains(&item.id))
+            .filter_map(|item| item.group_ids.last())
+            .collect::<HashSet<_>>();
+        if groups.is_empty() {
+            return;
+        }
+        let mut extra = Vec::new();
+        for item in &self.elements {
+            if !item.locked
+                && item.label.is_none()
+                && item.group_ids.last().is_some_and(|id| groups.contains(id))
+                && chosen.insert(&item.id)
+            {
+                extra.push(item.id.clone());
+            }
+        }
+        owners.extend(extra);
     }
 
     pub fn selected_bounds(&self, ids: &[ExcalidrawElementId]) -> Option<CanvasRect> {

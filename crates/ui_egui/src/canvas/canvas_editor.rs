@@ -155,7 +155,9 @@ impl CanvasEditor {
                     || actions.iter().any(|action| {
                         matches!(
                             action,
-                            CanvasAction::Select { .. } | CanvasAction::SelectAll
+                            CanvasAction::Select { .. }
+                                | CanvasAction::SelectGroups { .. }
+                                | CanvasAction::SelectAll
                         )
                     })
                 {

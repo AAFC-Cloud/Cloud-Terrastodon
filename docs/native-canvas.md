@@ -20,6 +20,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | --- | --- |
 | Rename a drawing | **More → Rename drawing**, type a new name and press Enter. Escape cancels |
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
+| Group or ungroup | Ctrl+G or Ctrl+Shift+G, also available in **More**. Click a group to select it. Ctrl+click or double-click to choose one member. Ctrl+drag a box to select individual members |
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Shift for equal sides |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
@@ -116,6 +117,8 @@ Set `"bind":true` on an arrow or moved endpoint to snap to nearby, unlocked, unr
 
 To bend a straight arrow, select it and apply `{"op":"insert_point","index":1,"at":[125,80]}`. The new vertex is now point 1. Remove it with `{"op":"remove_point","index":1}`. Bends use world coordinates and retain labels and bindings. They are available on unrotated, unlocked lines and arrows. Elbows, fixed routes, JSON Canvas connections and freehand strokes keep their own point layout. Move both connected shapes together to carry an imported elbow, fixed route or rotated arrow with them. CT asks you to move the arrow separately to detach it if a single target edit would require rerouting.
 
+Use `ct excalidraw edit $id --actions '[{"op":"select_all"},{"op":"group"}]'` to group a drawing. Grouping gathers the selected elements at the highest selected layer. Grouped elements move together when you select them with `select_groups`. Use `select` to edit a single member. Duplicate or paste creates independent group IDs. For grouping, select whole unlocked groups in the same frame. Excalidraw saves nested group membership. JSON Canvas group nodes describe areas and headings. Exporting Excalidraw membership to JSON Canvas requires `--allow-lossy` and drops those memberships.
+
 Use `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"}]'` to send the current selection behind the other elements. Selecting several items keeps their relative order. Labels travel with the selected shape or arrow. A layer step passes a complete label and owner, group or frame. Select the whole group to move it. Use Excalidraw for layer changes inside an imported frame. JSON Canvas stores nodes and edges separately. Moving an edge behind a node requires loss consent to export as JSON Canvas.
 
 For a faint background, select a screenshot and run `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":30}]'`. The editor changes opacity in steps of 10%. The CLI accepts any whole percentage. At 0% the element remains selectable.
@@ -153,7 +156,9 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `unbind_label` | — | Detach the label and select it as independent text |
 | `reference` | `at`, `address` | Add a card with one line of inert CT address text |
 | `set_reference` | `address` | Change one selected CT reference. File and URL nodes stay read-only |
-| `select` | `ids` | Replace selection, or pass an empty array to clear it |
+| `select` | `ids` | Select specific members, or pass an empty array to clear the selection |
+| `select_groups` | `ids` | Include the other unlocked members of each outermost group |
+| `group`, `ungroup` | — | Group whole items or remove one outer grouping level |
 | `select_all` | — | Select all unlocked elements |
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
 | `layer` | `direction` | Move the selection one step with `backward` or `forward`, or all the way with `back` or `front` |

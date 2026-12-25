@@ -6,6 +6,8 @@ use super::CanvasClipboard;
 use super::CanvasDrawing;
 use super::CanvasElement;
 use super::CanvasElementKind;
+use super::CanvasGroupId;
+use super::CanvasGroupSelection;
 use super::CanvasImageMime;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
@@ -216,15 +218,23 @@ impl CanvasDocument {
                 }
                 return Ok(());
             }
-            CanvasAction::Select { ids } => {
+            CanvasAction::Select { ids } | CanvasAction::SelectGroups { ids } => {
+                let index = (ids.len() > 1).then(|| {
+                    self.drawing
+                        .elements
+                        .iter()
+                        .map(|item| (&item.id, item))
+                        .collect::<HashMap<_, _>>()
+                });
+                let find = |id: &ExcalidrawElementId| match &index {
+                    Some(index) => index.get(id).copied(),
+                    None => self.drawing.element(id),
+                };
                 let mut seen = HashSet::new();
                 let mut selected = HashSet::new();
                 self.selection.clear();
                 for id in ids {
-                    let item = self
-                        .drawing
-                        .element(id)
-                        .ok_or_else(|| eyre!("Missing element {}", id.0))?;
+                    let item = find(id).ok_or_else(|| eyre!("Missing element {}", id.0))?;
                     ensure!(
                         seen.insert(id) && !item.locked,
                         "Locked or repeated element {}",
@@ -233,7 +243,7 @@ impl CanvasDocument {
                     let owner = item.selection_id();
                     if item.label.is_some() {
                         ensure!(
-                            self.drawing.element(owner).is_some_and(|e| !e.locked),
+                            find(owner).is_some_and(|e| !e.locked),
                             "Locked text container {}",
                             owner.0
                         );
@@ -241,6 +251,9 @@ impl CanvasDocument {
                     if selected.insert(owner) {
                         self.selection.push(owner.clone());
                     }
+                }
+                if matches!(action, CanvasAction::SelectGroups { .. }) {
+                    self.drawing.include_groups(&mut self.selection);
                 }
                 return Ok(());
             }
@@ -321,6 +334,14 @@ impl CanvasDocument {
                     .ok_or_else(|| eyre!("Select exactly one element"))?;
                 let bounds = self.drawing.fit_label(owner, *bounds)?;
                 self.edit_selection(&CanvasAction::Resize { bounds })?;
+            }
+            CanvasAction::Group | CanvasAction::Ungroup => {
+                let outer = matches!(action, CanvasAction::Group).then(CanvasGroupId::fresh);
+                CanvasGroupSelection::read(&self.drawing, &self.selection).apply(
+                    Arc::make_mut(&mut self.scene),
+                    &self.drawing,
+                    outer,
+                )?;
             }
             CanvasAction::Layer { direction } => {
                 direction.apply(

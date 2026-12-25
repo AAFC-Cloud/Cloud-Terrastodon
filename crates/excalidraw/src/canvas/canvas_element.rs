@@ -3,6 +3,7 @@ use super::CanvasCard;
 use super::CanvasCardKind;
 use super::CanvasEdgeCaption;
 use super::CanvasElementKind;
+use super::CanvasGroupId;
 use super::CanvasLabel;
 use super::CanvasPathEnd;
 use super::CanvasRect;
@@ -32,6 +33,9 @@ use facet::Facet;
 #[derive(Clone, Debug, Facet, PartialEq)]
 pub struct CanvasElement {
     pub id: ExcalidrawElementId,
+    /// Nested Excalidraw membership, from innermost to outermost.
+    #[facet(default, skip_serializing_if = Vec::is_empty)]
+    pub group_ids: Vec<CanvasGroupId>,
     pub kind: CanvasElementKind,
     pub bounds: CanvasRect,
     pub angle: f64,
@@ -135,6 +139,7 @@ impl CanvasElement {
         let reference = string(&custom, "ctReference");
         let mut item = Self {
             id: ExcalidrawElementId(id),
+            group_ids: Vec::new(),
             card: None,
             json_node: None,
             kind,

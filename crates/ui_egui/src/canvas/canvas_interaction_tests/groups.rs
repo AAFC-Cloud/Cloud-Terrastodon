@@ -1,0 +1,178 @@
+use super::*;
+
+fn click_with(canvas: &mut Drawing, pos: Pos2, modifiers: Modifiers) {
+    for pressed in [true, false] {
+        canvas.frame_with(
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ],
+            modifiers,
+        );
+    }
+}
+
+#[tokio::test]
+async fn group_shortcuts_menus_and_member_selection_share_the_same_undo_chain() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.size = vec2(640., 520.);
+            canvas.frame(Vec::new());
+            let left = pos2(140., 185.);
+            let right = pos2(365., 185.);
+            for center in [left, right] {
+                canvas.key(Key::R, Modifiers::NONE);
+                let half = vec2(55., 39.);
+                canvas.drag(center - half, center + half, PointerButton::Primary);
+            }
+            canvas.key(Key::A, Modifiers::COMMAND);
+            canvas.key(Key::G, Modifiers::COMMAND);
+            canvas.drain().await?;
+            let group = canvas.editor.summary.clone();
+            assert_eq!(group.revision.change, "Group");
+            assert_eq!(group.selection.len(), 2);
+            assert!(canvas.editor.doc.grouping().can_ungroup());
+
+            let blank = pos2(540., 378.);
+            canvas.click(blank);
+            assert!(canvas.editor.doc.selection.is_empty());
+            canvas.click(left);
+            assert_eq!(canvas.editor.doc.selection.len(), 2);
+            click_with(&mut canvas, right, Modifiers::SHIFT);
+            assert!(canvas.editor.doc.selection.is_empty());
+            let start = left - vec2(78., 56.);
+            canvas.drag(start, left + vec2(73., 50.), PointerButton::Primary);
+            assert_eq!(canvas.editor.doc.selection.len(), 2);
+            click_with(&mut canvas, right, Modifiers::COMMAND);
+            assert_eq!(canvas.editor.doc.selection, group.selection[1..]);
+            assert!(!canvas.editor.doc.grouping().can_ungroup());
+            canvas.key(Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
+            assert_eq!(canvas.editor.doc.selection.len(), 1);
+
+            for gap in [0., 0.7] {
+                canvas.click(blank);
+                canvas.time += gap;
+                canvas.click(left);
+                canvas.click(left);
+                assert_eq!(canvas.editor.doc.selection, group.selection[..1]);
+                assert!(canvas.editor.dialog.is_none());
+            }
+            canvas.click(blank);
+            let old = canvas
+                .editor
+                .doc
+                .drawing()
+                .elements
+                .iter()
+                .map(|item| item.bounds)
+                .collect::<Vec<_>>();
+            canvas.drag(right, right + vec2(16., 28.), PointerButton::Primary);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.selection.len(), 2);
+            assert_eq!(
+                canvas.editor.summary.revision.number,
+                group.revision.number + 1
+            );
+            for (item, original) in canvas.editor.doc.drawing().elements.iter().zip(old) {
+                assert_eq!(item.bounds, original.translated([16., 28.]));
+            }
+            canvas.key(Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.summary.revision.change, "Ungroup");
+            assert!(canvas.editor.doc.grouping().can_group());
+
+            for name in ["Group", "Ungroup"] {
+                let more = canvas.menu_position("More");
+                canvas.click(more);
+                let button = canvas.menu_position(name);
+                canvas.click(button);
+                canvas.drain().await?;
+                assert_eq!(canvas.editor.summary.revision.change, name);
+            }
+            canvas.frame(Vec::new());
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert!(canvas.editor.doc.grouping().can_ungroup());
+            canvas.key(Key::Y, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert!(canvas.editor.doc.grouping().can_group());
+            Ok(())
+        })
+        .await
+}
+
+/// Repeat one 4K image to isolate group dragging from cold image I/O.
+/// Use the real editor, including pointer routing and egui tessellation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Measures CPU frame percentiles for dense 4K image selections."]
+async fn dragging_selected_4k_copies() -> Result<()> {
+    use crate::canvas::canvas_benchmark::screenshot;
+    use crate::canvas::canvas_gesture::CanvasGesture;
+    use cloud_terrastodon_excalidraw::CanvasImage;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let store = CanvasStore::new(dir.path().to_owned());
+            let image = CanvasImage::paste(&store.assets(), &screenshot(0)?)?;
+            for columns in [4, 8, 16, 32] {
+                let mut canvas = Drawing::new(&scope, store.clone())?;
+                let base = store.open(canvas.editor.summary.id)?;
+                let mut doc = base.document.clone();
+                let count = columns * columns;
+                for i in 0..count {
+                    let at = [f64::from(i % columns) * 3936., f64::from(i / columns) * 2256.];
+                    doc = image.place(&doc, at, Some(3840.0.try_into()?))?;
+                }
+                doc = doc.apply(&[CanvasAction::SelectAll, CanvasAction::Group, CanvasAction::Fit { selection: false, zoom_in: false }])?;
+                canvas.editor = CanvasEditor::new(store.commit(&base, doc, "Image selection")?);
+                timeout(Duration::from_secs(30), async {
+                    loop {
+                        canvas.frame(Vec::new());
+                        if canvas.textures.settled() && canvas.textures.uploads() > 0 {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                }).await?;
+                for _ in 0..4 {
+                    canvas.frame(Vec::new());
+                }
+                let reads = canvas.textures.requests();
+                let uploads = canvas.textures.uploads();
+                let doc = &canvas.editor.doc;
+                let [x, y] = doc.viewport.screen(doc.drawing().elements[0].bounds.center());
+                let start = canvas.area.min + vec2(x as f32, y as f32);
+                canvas.pointer(start, PointerButton::Primary, true);
+                assert!(matches!(canvas.editor.gesture, Some(CanvasGesture::Move { .. })));
+                assert_eq!(canvas.editor.doc.selection.len(), count as usize);
+                let mut samples = Vec::new();
+                for i in 0..100 {
+                    let pos = start + vec2(12. + (i % 20) as f32, 8. + (i % 5) as f32);
+                    let clock = Instant::now();
+                    let output = canvas.frame(vec![Event::PointerMoved(pos)]);
+                    black_box(canvas.worker.ctx.tessellate(output.shapes, output.pixels_per_point));
+                    samples.push(clock.elapsed().as_secs_f64() * 1000.);
+                }
+                assert_eq!(canvas.textures.requests(), reads);
+                assert_eq!(canvas.textures.uploads(), uploads);
+                canvas.key(Key::Escape, Modifiers::NONE);
+                canvas.pointer(start, PointerButton::Primary, false);
+                canvas.drain().await?;
+                assert_eq!(canvas.editor.summary.revision.number, 1);
+                samples.sort_by(f64::total_cmp);
+                println!("CTCANVAS group_drag={count} frames=100 p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} reads=0 uploads=0", samples[49], samples[94], samples[98], samples[99]);
+            }
+            Ok(())
+        })
+        .await
+}

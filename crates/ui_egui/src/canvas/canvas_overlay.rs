@@ -237,10 +237,14 @@ impl CanvasEditor {
             ] {
                 handle(p);
             }
-        } else if let Some(mut bounds) = self.doc.drawing().selected_bounds(&self.doc.selection) {
-            if let Some(CanvasGesture::Move { delta, .. }) = &self.gesture {
-                bounds = bounds.translated(*delta);
-            }
+        } else {
+            let bounds = match &self.gesture {
+                Some(CanvasGesture::Move { delta, bounds, .. }) => {
+                    bounds.map(|bounds| bounds.translated(*delta))
+                }
+                _ => self.doc.drawing().selected_bounds(&self.doc.selection),
+            };
+            let Some(bounds) = bounds else { return };
             painter.rect_stroke(
                 surface.rect(bounds).expand(4.),
                 2,

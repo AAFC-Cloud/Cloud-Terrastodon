@@ -5,6 +5,7 @@ use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use crate::agent_chat::AgentChatAttachment;
 use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasLayerMove;
 use eframe::egui::Event;
@@ -13,6 +14,22 @@ use eframe::egui::KeyboardShortcut;
 use eframe::egui::Modifiers;
 use eframe::egui::Response;
 use eframe::egui::Ui;
+
+pub(super) fn group_shortcuts(doc: &CanvasDocument) -> [(CanvasAction, KeyboardShortcut, bool); 2] {
+    let selection = doc.grouping();
+    [
+        (
+            CanvasAction::Group,
+            KeyboardShortcut::new(Modifiers::COMMAND, Key::G),
+            selection.can_group(),
+        ),
+        (
+            CanvasAction::Ungroup,
+            KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::G),
+            selection.can_ungroup(),
+        ),
+    ]
+}
 
 pub(super) fn layer_shortcuts() -> [(CanvasLayerMove, &'static str, KeyboardShortcut); 4] {
     let command = Modifiers::COMMAND;
@@ -226,6 +243,16 @@ impl CanvasEditor {
             }
             Key::Q if m.alt && !cmd => self.icons(at),
             _ if m.alt => return false,
+            Key::G if cmd && self.path.is_empty() && !self.doc.selection.is_empty() => {
+                let mods = Modifiers { command: cmd, ..m };
+                let Some((action, _, _)) = group_shortcuts(&self.doc)
+                    .into_iter()
+                    .find(|(_, key, enabled)| *enabled && mods.matches_exact(key.modifiers))
+                else {
+                    return false;
+                };
+                self.act(action);
+            }
             Key::Z if cmd && m.shift => self.history_action(CanvasHistoryAction::Redo),
             Key::Z if cmd => self.history_action(CanvasHistoryAction::Undo),
             Key::Y if cmd => self.history_action(CanvasHistoryAction::Redo),

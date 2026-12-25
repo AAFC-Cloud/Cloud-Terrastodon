@@ -48,7 +48,13 @@ pub enum CanvasAction {
     Select {
         ids: Vec<ExcalidrawElementId>,
     },
+    /// Select the outer groups containing the given elements.
+    SelectGroups {
+        ids: Vec<ExcalidrawElementId>,
+    },
     SelectAll,
+    Group,
+    Ungroup,
     Move {
         delta: [f64; 2],
     },
@@ -122,6 +128,8 @@ impl CanvasAction {
             [CanvasAction::SetReference { .. }] => "Edit reference",
             [CanvasAction::Style { .. }] => "Change style",
             [CanvasAction::Move { .. }] => "Move",
+            [CanvasAction::Group] => "Group",
+            [CanvasAction::Ungroup] => "Ungroup",
             [CanvasAction::Layer { .. }] => "Change layer order",
             [CanvasAction::Delete] => "Delete",
             [CanvasAction::Resize { .. }] => "Resize",

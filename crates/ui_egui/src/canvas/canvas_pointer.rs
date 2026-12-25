@@ -13,6 +13,7 @@ use eframe::egui::Pos2;
 use eframe::egui::Response;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
+use std::collections::HashSet;
 
 impl CanvasEditor {
     pub fn pointer(&mut self, ui: &Ui, response: &Response, surface: &mut CanvasPainter) {
@@ -38,7 +39,12 @@ impl CanvasEditor {
             (
                 i.pointer.primary_pressed(),
                 i.pointer.button_pressed(PointerButton::Middle),
-                i.pointer.button_double_clicked(PointerButton::Primary),
+                // egui counts a fast double-click after deselecting elsewhere
+                // as three clicks. Still drill into the selected group.
+                i.pointer.button_double_clicked(PointerButton::Primary)
+                    || (self.doc.selection.len() > 1
+                        && matches!(self.gesture, Some(CanvasGesture::Move { .. }))
+                        && i.pointer.button_triple_clicked(PointerButton::Primary)),
                 i.key_down(Key::Space),
                 i.modifiers,
                 i.smooth_scroll_delta(),
@@ -250,25 +256,41 @@ impl CanvasEditor {
                 }
                 let mut ids = self.doc.selection.clone();
                 if let Some(hit) = self.doc.drawing().hit(at, surface.view.zoom) {
-                    if m.shift && ids.contains(&hit.id) {
-                        ids.retain(|id| *id != hit.id);
-                        self.act(CanvasAction::Select { ids });
-                        return;
-                    }
-                    if !ids.contains(&hit.id) {
-                        if !m.shift {
-                            ids.clear();
+                    let direct = m.command || m.ctrl;
+                    let selected = ids.contains(&hit.id);
+                    if m.shift || !selected || (direct && ids.len() > 1) {
+                        let mut block = vec![hit.id.clone()];
+                        if !direct && !hit.group_ids.is_empty() {
+                            self.doc.drawing().include_groups(&mut block);
                         }
-                        ids.push(hit.id.clone());
+                        if m.shift && selected {
+                            let remove = block.iter().collect::<HashSet<_>>();
+                            ids.retain(|id| !remove.contains(id));
+                            self.act(CanvasAction::Select { ids });
+                            return;
+                        }
+                        if m.shift {
+                            let present = ids.iter().collect::<HashSet<_>>();
+                            block.retain(|id| !present.contains(id));
+                            ids.extend(block);
+                        } else {
+                            ids = block;
+                        }
                         self.act(CanvasAction::Select { ids });
                     }
+                    let targets = self.doc.selection.iter().cloned().collect::<HashSet<_>>();
                     self.gesture = Some(CanvasGesture::Move {
                         start: at,
                         delta: [0.; 2],
                         copy: m.alt,
-                        integer: self.doc.drawing().elements.iter().any(|item| {
-                            item.json_node.is_some() && self.doc.selection.contains(&item.id)
-                        }),
+                        integer: self
+                            .doc
+                            .drawing()
+                            .elements
+                            .iter()
+                            .any(|item| item.json_node.is_some() && targets.contains(&item.id)),
+                        targets,
+                        bounds: self.doc.drawing().selected_bounds(&self.doc.selection),
                     });
                 } else {
                     if !m.shift {
@@ -364,9 +386,16 @@ impl CanvasEditor {
                     } else {
                         CanvasAction::Move { delta }
                     });
-                } else if double && !m.shift {
+                } else if double && !m.shift && !m.command && !m.ctrl {
                     if m.alt {
                         self.text(at, false);
+                    } else if self.doc.selection.len() > 1
+                        && let Some(hit) = self.doc.drawing().hit(at, surface.view.zoom)
+                        && !hit.group_ids.is_empty()
+                    {
+                        self.act(CanvasAction::Select {
+                            ids: vec![hit.id.clone()],
+                        });
                     } else {
                         self.edit_text(at);
                     }
@@ -379,15 +408,20 @@ impl CanvasEditor {
             } => {
                 if moved([start[0] - end[0], start[1] - end[1]]) {
                     let rect = CanvasRect::between(start, end);
+                    let mut seen = initial.iter().cloned().collect::<HashSet<_>>();
                     for item in &self.doc.drawing().elements {
                         if !item.locked
                             && rect.intersects(item.visible_bounds())
-                            && !initial.contains(&item.id)
+                            && seen.insert(item.id.clone())
                         {
                             initial.push(item.id.clone());
                         }
                     }
-                    self.act(CanvasAction::Select { ids: initial });
+                    self.act(if m.command || m.ctrl {
+                        CanvasAction::Select { ids: initial }
+                    } else {
+                        CanvasAction::SelectGroups { ids: initial }
+                    });
                 } else if double && !m.shift {
                     self.text(at, false);
                 }

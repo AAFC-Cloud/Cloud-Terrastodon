@@ -229,6 +229,32 @@ try {
     $null = Invoke-CanvasFixture export $imported.id $reverted
     $prior = Get-Content -LiteralPath $reverted -Raw | ConvertFrom-Json
     if ($prior.nodes[0].label -ne $original.nodes[0].label -or $prior.edges[0].label) {throw 'JSON Canvas caption undo did not restore both labels'}
+    $grouped = Invoke-CanvasFixture edit $imported.id --actions '[{"op":"select_all"},{"op":"group"}]'
+    $choose = ConvertTo-Json -Depth 4 -Compress -InputObject @(
+        @{op='select_groups'; ids=@($original.nodes[0].id)}
+    )
+    $chosenGroup = Invoke-CanvasFixture edit $imported.id --actions $choose
+    if ($chosenGroup.selection.Count -ne $grouped.elements -or $chosenGroup.revision.number -ne $grouped.revision.number) {
+        throw 'Selecting a group must include its members without editing the drawing'
+    }
+    $wouldLoseGroups = Join-Path $root 'needs-consent.canvas'
+    $failure = & $Executable --output-format json excalidraw export $imported.id $wouldLoseGroups 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or !$failure.Contains('cannot retain Excalidraw groups') -or (Test-Path -LiteralPath $wouldLoseGroups)) {
+        throw 'JSON Canvas export must report the lost grouping and wait for consent'
+    }
+    $null = Invoke-CanvasFixture edit $imported.id --actions '[{"op":"ungroup"}]'
+    $null = Invoke-CanvasFixture undo $imported.id
+    $members = (Invoke-CanvasFixture show $imported.id).drawing.elements
+    if (@($members | Where-Object { $_.group_ids.Count -ne 1 }).Count -or
+            @($members.group_ids | Sort-Object -Unique).Count -ne 1) {
+        throw 'Undo did not restore the group'
+    }
+    $null = Invoke-CanvasFixture redo $imported.id
+    $ungrouped = Join-Path $root 'ungrouped.canvas'
+    $null = Invoke-CanvasFixture export $imported.id $ungrouped
+    if ((Get-FileHash -LiteralPath $ungrouped).Hash -ne (Get-FileHash -LiteralPath $reverted).Hash) {
+        throw 'Removing a group changed the JSON Canvas document'
+    }
     $null = Invoke-CanvasFixture add-folder (Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures')
     $results = Invoke-CanvasFixture discover
     if ($results.files.Count -ne 5) {throw "Expected four embedded scenes and one JSON Canvas"}

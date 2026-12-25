@@ -1,4 +1,5 @@
 use super::CanvasDrawing;
+use super::CanvasGroupId;
 use super::CanvasScene;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::deleted;
@@ -74,12 +75,8 @@ impl CanvasLayerMove {
                     facet_json::from_str(raw).wrap_err("Invalid frame ID")?,
                 )?;
             }
-            if let Some(raw) = non_null(fields, "groupIds")
-                && let Some(outer) = facet_json::from_str::<Vec<String>>(raw)
-                    .wrap_err("Invalid group IDs")?
-                    .pop()
-            {
-                link("group", outer)?;
+            if let Some(outer) = CanvasGroupId::read(fields)?.pop() {
+                link("group", outer.0)?;
             }
         }
         let order = self.order(&moving, &through);

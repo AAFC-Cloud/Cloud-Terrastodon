@@ -1,0 +1,200 @@
+use super::CanvasAction;
+use super::CanvasDocument;
+use super::CanvasElementKind;
+use super::CanvasHistoryAction;
+use super::CanvasRect;
+use super::CanvasScene;
+use super::CanvasStore;
+use super::JsonCanvas;
+use crate::ExcalidrawElementId;
+use crate::interactive_scene_fields::set;
+use eyre::Result;
+use std::collections::HashMap;
+
+fn rectangle(x: f64) -> CanvasAction {
+    CanvasAction::Shape {
+        kind: CanvasElementKind::Rectangle,
+        bounds: CanvasRect::between([x, 0.], [x + 140., 80.]),
+    }
+}
+
+fn ids(doc: &CanvasDocument) -> Vec<ExcalidrawElementId> {
+    doc.drawing()
+        .elements
+        .iter()
+        .map(|item| item.id.clone())
+        .collect()
+}
+
+#[test]
+fn grouping_keeps_labels_tombstones_and_unknown_fields_at_the_top_selected_layer() -> Result<()> {
+    let original = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0.),
+        CanvasAction::Label {
+            text: "Start".into(),
+        },
+        rectangle(200.),
+        rectangle(400.),
+        rectangle(600.),
+        rectangle(800.),
+    ])?;
+    let before = ids(&original);
+    let mut scene = original.scene().clone();
+    for (i, fields) in scene.elements.iter_mut().enumerate() {
+        set(fields, "index", &format!("a{i}"))?;
+        set(fields, "extra", &u64::MAX)?;
+    }
+    let mut tombstone = scene.elements.pop().unwrap();
+    set(&mut tombstone, "isDeleted", &true)?;
+    scene.elements.insert(2, tombstone.clone());
+    let base = CanvasDocument::open(scene)?;
+    let grouped = base.apply(&[
+        CanvasAction::Select {
+            ids: vec![before[3].clone(), before[0].clone()],
+        },
+        CanvasAction::Group,
+    ])?;
+    assert_eq!(ids(&grouped), [2, 0, 1, 3, 4].map(|i| before[i].clone()));
+    assert_eq!(grouped.scene().elements[0], tombstone);
+    assert_eq!(grouped.scene().elements[1], base.scene().elements[3]);
+    assert_eq!(grouped.scene().elements[5], base.scene().elements[5]);
+    let entries = &grouped.drawing().elements;
+    assert_eq!(entries[1].group_ids.len(), 1);
+    assert_eq!(entries[1].group_ids, entries[2].group_ids);
+    assert_eq!(entries[1].group_ids, entries[3].group_ids);
+    for fields in &grouped.scene().elements[2..=4] {
+        assert!(!fields.contains_key("index"));
+        assert_eq!(fields["extra"].as_str(), u64::MAX.to_string());
+    }
+    assert!(!grouped.grouping().can_group());
+    assert!(grouped.apply(&[CanvasAction::Group]).is_err());
+    let moved = grouped.apply(&[
+        CanvasAction::SelectGroups {
+            ids: vec![before[1].clone()],
+        },
+        CanvasAction::Move { delta: [25., 40.] },
+    ])?;
+    assert_eq!(moved.selection, [before[0].clone(), before[3].clone()]);
+    for item in &entries[1..=3] {
+        let after = moved.drawing().element(&item.id).unwrap();
+        assert_eq!(after.bounds.x, item.bounds.x + 25.);
+        assert_eq!(after.bounds.y, item.bounds.y + 40.);
+    }
+    assert_eq!(moved.drawing().elements[0], entries[0]);
+    Ok(())
+}
+
+#[test]
+fn nested_groups_round_trip_and_duplicates_have_independent_group_ids() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CanvasStore::new(temp.path().to_owned());
+    let base = store.create("Steps".into(), None, CanvasScene::blank()?)?;
+    let inner = store.apply(
+        &base,
+        &[
+            rectangle(0.),
+            rectangle(200.),
+            CanvasAction::SelectAll,
+            CanvasAction::Group,
+        ],
+    )?;
+    let outer = store.apply(
+        &inner,
+        &[
+            rectangle(400.),
+            CanvasAction::SelectAll,
+            CanvasAction::Group,
+        ],
+    )?;
+    let original = ids(&outer.document);
+    let groups = &outer.document.drawing().elements[0].group_ids;
+    assert_eq!(groups.len(), 2);
+    let text = outer.document.scene().excalidraw_json(&store.assets())?;
+    let reopened = CanvasDocument::open(CanvasScene::import_excalidraw(&text, &store.assets())?)?;
+    assert_eq!(reopened.scene(), outer.document.scene());
+    let exact = reopened.apply(&[CanvasAction::Select {
+        ids: vec![original[1].clone()],
+    }])?;
+    assert!(!exact.grouping().can_ungroup());
+    assert!(exact.apply(&[CanvasAction::Ungroup]).is_err());
+    let duplicate = exact.apply(&[
+        CanvasAction::SelectGroups {
+            ids: vec![original[1].clone(), original[0].clone()],
+        },
+        CanvasAction::Duplicate { delta: [0., 120.] },
+    ])?;
+    let copied = &duplicate.drawing().elements[3..];
+    assert_eq!(duplicate.selection.len(), 3);
+    assert_eq!(copied[0].group_ids, copied[1].group_ids);
+    assert_eq!(copied[0].group_ids.len(), 2);
+    assert!(copied[0].group_ids.iter().all(|id| !groups.contains(id)));
+    assert_eq!(copied[2].group_ids, copied[0].group_ids[1..]);
+    let split = store.apply(&outer, &[CanvasAction::Ungroup])?;
+    assert_eq!(split.document.drawing().elements[0].group_ids, groups[..1]);
+    assert!(split.document.drawing().elements[2].group_ids.is_empty());
+    let choose_inner = split.document.apply(&[CanvasAction::SelectGroups {
+        ids: vec![original[0].clone()],
+    }])?;
+    assert_eq!(choose_inner.selection, original[..2]);
+    let undone = store.change_history(&split, CanvasHistoryAction::Undo)?;
+    assert_eq!(undone.document.scene(), outer.document.scene());
+    let redone = store.change_history(&undone, CanvasHistoryAction::Redo)?;
+    assert_eq!(redone.document.scene(), split.document.scene());
+    Ok(())
+}
+
+#[test]
+fn grouping_never_rewrites_locked_members_unreadable_ids_or_a_different_frame() -> Result<()> {
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0.),
+        rectangle(200.),
+        rectangle(400.),
+    ])?;
+    let mut scene = base.scene().clone();
+    set(&mut scene.elements[1], "frameId", &"frame")?;
+    let framed = CanvasDocument::open(scene.clone())?;
+    assert!(
+        framed
+            .apply(&[CanvasAction::SelectAll, CanvasAction::Group])
+            .is_err()
+    );
+    assert_eq!(framed.scene(), &scene);
+    let mut scene = base.scene().clone();
+    set(&mut scene.elements[0], "groupIds", &["plan"])?;
+    set(&mut scene.elements[1], "groupIds", &["plan"])?;
+    set(&mut scene.elements[1], "locked", &true)?;
+    let locked = CanvasDocument::open(scene.clone())?.apply(&[CanvasAction::SelectAll])?;
+    assert!(locked.apply(&[CanvasAction::Group]).is_err());
+    assert!(locked.apply(&[CanvasAction::Ungroup]).is_err());
+    assert_eq!(locked.scene(), &scene);
+    set(&mut scene.elements[0], "groupIds", &42)?;
+    let unknown = CanvasDocument::open(scene.clone())?;
+    assert!(unknown.drawing().elements[0].locked);
+    assert!(
+        unknown
+            .drawing()
+            .warnings
+            .iter()
+            .any(|message| message.contains("groupIds"))
+    );
+    assert_eq!(unknown.scene(), &scene);
+    Ok(())
+}
+
+#[test]
+fn json_canvas_group_nodes_are_distinct_from_excalidraw_membership() -> Result<()> {
+    let raw = include_str!("../../tests/fixtures/jsoncanvas/sample.canvas");
+    let base = CanvasDocument::open(JsonCanvas::import(raw)?)?;
+    let grouped = base.apply(&[CanvasAction::SelectAll, CanvasAction::Group])?;
+    let error = JsonCanvas::export(&grouped, &HashMap::new(), false).unwrap_err();
+    assert!(format!("{error:#}").contains("Excalidraw groups"));
+    let approximate = JsonCanvas::export(&grouped, &HashMap::new(), true)?;
+    let original = JsonCanvas::export(&base, &HashMap::new(), false)?;
+    let split = grouped.apply(&[CanvasAction::Ungroup])?;
+    assert_eq!(
+        JsonCanvas::export(&split, &HashMap::new(), false)?,
+        original
+    );
+    assert_eq!(approximate, original);
+    Ok(())
+}
