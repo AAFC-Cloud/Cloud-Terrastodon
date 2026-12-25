@@ -373,6 +373,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Account for local and submitted pastes and commands separately. Have workers wake the root window on progress and completion. Use required cleanup only to join a dispatched blocking worker. Its own operation still observes cancellation before publication. Report a poisoned writer lock and log undelivered image errors.
 - Scoped Clippy and all 73 regular desktop tests passed, including the three new regressions, cancellation before publication, protected cut completion and tab close. The tests use temporary libraries and an egui context.
 
+### Use the actual image footprint when choosing detail
+
+- A new test reproduced an 8192 × 128 source reduced to 4096 × 64 on a device reporting an 8192 limit. The device side and the maximum row width that fits with two neighbors now set the upper bound. The planner still uses the preview's real aspect ratio and overlapping band bytes to fit the working set. Portrait and landscape panoramas reach native resolution at 8192 and respect the lower 4096 device limit.
+- A second regression queued an unnecessary shrink after leaving a crowded overview. Withdraw the pending replacement when current detail once again meets demand. The original texture ID stays live and no new upload is needed.
+- Scoped Clippy, 75 regular desktop tests and both explicit pressure tests passed. Six visible sources peaked at 123.08 MiB, 8 MiB submitted per frame at most, with no neighbor evictions. Five rejoined views settled in 529 ms with zero further reads over 20 idle frames.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

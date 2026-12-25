@@ -1,6 +1,7 @@
 use super::canvas_motion::CanvasMotion;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_resident::CanvasResident;
+use super::canvas_texture_band::CanvasTextureBand;
 use super::canvas_texture_demand::CanvasTextureDemand;
 use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
@@ -33,8 +34,9 @@ impl CanvasTexturePlan {
         let visible = surface.view.bounds();
         let ppp = f64::from(ctx.pixels_per_point());
         let max_side = ctx.input(|i| i.max_texture_side);
-        let max_square = (CanvasTextures::BUDGET / 4).isqrt();
-        let ceiling = 1u32 << max_side.clamp(1, max_square).ilog2();
+        // Fit the actual aspect ratio after the preview reports its size.
+        // A panorama may be much wider than a square of equal cost.
+        let ceiling = 1u32 << max_side.clamp(1, CanvasTextureBand::MAX_WIDTH).ilog2();
         for item in &doc.drawing().elements {
             let Some(file) = item.file_id.as_deref() else {
                 continue;
@@ -75,7 +77,7 @@ impl CanvasTexturePlan {
         if bytes <= Self::WORKING as u64 {
             return;
         }
-        // At high zoom an unknown source can appear to cost 64 MiB.
+        // At high zoom a square estimate can exceed the entire budget.
         // Obtain the visible previews first. Scheduling a 2048-pixel
         // refinement under that provisional square estimate can decode the
         // same source twice when the native 16:9 resolution actually fits.

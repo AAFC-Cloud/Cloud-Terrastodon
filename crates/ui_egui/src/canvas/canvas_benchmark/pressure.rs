@@ -17,7 +17,7 @@ fn layout(
     let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 640.))),
-            max_texture_side: Some(4096),
+            max_texture_side: Some(8192),
             ..Default::default()
         },
         |ui| {
@@ -67,6 +67,99 @@ async fn settle(
         }
     })
     .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn relieved_pressure_withdraws_a_pending_shrink_before_it_can_replace_native_detail()
+-> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasImageMime;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let raw = CanvasRaster::from_rgba(2560, 1440, [7, 16, 210, 255].repeat(2560 * 1440))?;
+    let image = CanvasImage::paste(&assets, &raw)?;
+    let empty = CanvasDocument::open(CanvasScene::blank()?)?;
+    let detail = image.place(&empty, [0., 0.], Some(2560.))?;
+    let mut overview = image.place(&empty, [0., 0.], Some(256.))?;
+    // These four square requests fit alongside the small version of the
+    // screenshot, but not beside its 14 MiB native texture.
+    for (i, width) in [4096., 2048., 2048., 2048.].into_iter().enumerate() {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle cx="5" cy="5" r="{i}"/></svg>"#
+        );
+        let bounds = CanvasImage::placement([10, 10], overview.viewport, [0., 0.], Some(width))?;
+        overview = overview.insert_image(&assets, svg.as_bytes(), CanvasImageMime::Svg, bounds)?;
+    }
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    settle(&ctx, &mut textures, &assets, &[(&detail, 1.)]).await?;
+    let original = textures.get(image.digest()).unwrap();
+    let requests = textures.requests();
+    let uploads = textures.uploads();
+    // No yield between frames. The queued shrink cannot finish before the
+    // source is once again the only visible image at native resolution.
+    assert_eq!(
+        layout(&ctx, &mut textures, &assets, &[(&overview, 1.)], 0.),
+        0
+    );
+    assert_eq!(textures.requests(), requests + 1);
+    assert!(!textures.settled());
+    assert_eq!(
+        layout(&ctx, &mut textures, &assets, &[(&detail, 1.)], 0.),
+        0
+    );
+    assert!(
+        textures.settled(),
+        "The obsolete shrink remained in the queue"
+    );
+    tokio::task::yield_now().await;
+    settle(&ctx, &mut textures, &assets, &[(&detail, 1.)]).await?;
+    assert_eq!(textures.get(image.digest()), Some(original));
+    assert_eq!(textures.requests(), requests + 1);
+    assert_eq!(textures.uploads(), uploads);
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_thin_screenshots_use_the_supported_texture_side_within_budget() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    for [w, h] in [[8192, 128], [128, 8192]] {
+        let pixels = [47, 87, 114, 255].repeat((w * h) as usize);
+        let image = CanvasImage::paste(&assets, &CanvasRaster::from_rgba(w, h, pixels)?)?;
+        let doc = image.place(
+            &CanvasDocument::open(CanvasScene::blank()?)?,
+            [0., 0.],
+            Some(f64::from(w)),
+        )?;
+        let ctx = Context::default();
+        let mut textures = CanvasTextures::default();
+        settle(&ctx, &mut textures, &assets, &[(&doc, 1.)]).await?;
+        let level = textures.resident(image.digest()).unwrap();
+        assert_eq!(level.size, [w as usize, h as usize]);
+        assert_eq!(textures.bytes(), 4 * (w * h) as usize);
+        assert_eq!(textures.source_decodes(), 1);
+        assert_eq!(textures.requests(), 2);
+
+        // The ordinary one-pane harness advertises a 4096-pixel device.
+        let ctx = Context::default();
+        let mut limited = CanvasTextures::default();
+        timeout(Duration::from_secs(15), async {
+            loop {
+                frame(&ctx, &mut limited, &assets, &doc, CanvasViewport::default());
+                if limited.settled() {
+                    break;
+                }
+                sleep(Duration::from_millis(4)).await;
+            }
+        })
+        .await?;
+        assert_eq!(
+            limited.resident(image.digest()).unwrap().size,
+            [w as usize / 2, h as usize / 2]
+        );
+    }
     Ok(())
 }
 

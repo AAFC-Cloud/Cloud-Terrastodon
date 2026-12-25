@@ -136,12 +136,17 @@ impl CanvasTextures {
         }
         let mut reclaiming = false;
         self.pending.retain(|key, job| {
-            if self
-                .plan
-                .visible
-                .get(key)
-                .is_some_and(|d| !d.wait && job.side <= d.side)
-            {
+            // A requested shrink can become obsolete even when the job
+            // is smaller than the new demand. Never replace sufficient
+            // detail after a neighboring image leaves the viewport.
+            if self.plan.visible.get(key).is_some_and(|d| {
+                !d.wait
+                    && job.side <= d.side
+                    && !self
+                        .loaded
+                        .get(key)
+                        .is_some_and(|r| r.sufficient(d.side, d.shrink))
+            }) {
                 return true;
             }
             self.bytes -= job.staged_bytes();

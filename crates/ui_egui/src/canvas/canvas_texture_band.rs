@@ -13,6 +13,9 @@ pub(super) struct CanvasTextureBand {
 }
 
 impl CanvasTextureBand {
+    // At least one row and its two overlapping neighbors must fit in a frame.
+    pub const MAX_WIDTH: usize = CanvasTextures::PER_FRAME / (4 * 3);
+
     fn rows([width, height]: [usize; 2]) -> usize {
         let limit = CanvasTextures::PER_FRAME / (4 * width);
         if height <= limit {
