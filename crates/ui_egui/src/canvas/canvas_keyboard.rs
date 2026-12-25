@@ -6,6 +6,7 @@ use super::canvas_worker::CanvasWorker;
 use crate::agent_chat::AgentChatAttachment;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasAlignment;
+use cloud_terrastodon_excalidraw::CanvasDistribution;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasLayerMove;
@@ -50,6 +51,22 @@ pub(super) fn align_shortcuts() -> [(CanvasAlignment, &'static str, Option<Keybo
         (CanvasAlignment::Top, "Top", shortcut(Key::ArrowUp)),
         (CanvasAlignment::VerticalCenter, "Center vertically", None),
         (CanvasAlignment::Bottom, "Bottom", shortcut(Key::ArrowDown)),
+    ]
+}
+
+pub(super) fn distribution_shortcuts() -> [(CanvasDistribution, &'static str, KeyboardShortcut); 2]
+{
+    [
+        (
+            CanvasDistribution::Horizontal,
+            "Distribute horizontally",
+            KeyboardShortcut::new(Modifiers::ALT, Key::H),
+        ),
+        (
+            CanvasDistribution::Vertical,
+            "Distribute vertically",
+            KeyboardShortcut::new(Modifiers::ALT, Key::V),
+        ),
     ]
 }
 
@@ -264,6 +281,20 @@ impl CanvasEditor {
                 self.act(CanvasAction::Layer { direction });
             }
             Key::Q if m.alt && !cmd => self.icons(at),
+            Key::H | Key::V
+                if m.alt && !cmd && self.path.is_empty() && self.doc.can_distribute() =>
+            {
+                let Some((direction, _, _)) =
+                    distribution_shortcuts()
+                        .into_iter()
+                        .find(|(_, _, shortcut)| {
+                            shortcut.logical_key == key && m.matches_exact(shortcut.modifiers)
+                        })
+                else {
+                    return false;
+                };
+                self.act(CanvasAction::Distribute { direction });
+            }
             _ if m.alt => return false,
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
                 if cmd && m.shift && self.path.is_empty() && self.doc.can_align() =>

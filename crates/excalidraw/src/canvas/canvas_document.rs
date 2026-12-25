@@ -376,6 +376,13 @@ impl CanvasDocument {
                     &self.selection,
                 )?;
             }
+            CanvasAction::Distribute { direction } => {
+                direction.apply(
+                    Arc::make_mut(&mut self.scene),
+                    &self.drawing,
+                    &self.selection,
+                )?;
+            }
             CanvasAction::Layer { direction } => {
                 direction.apply(
                     Arc::make_mut(&mut self.scene),
@@ -400,6 +407,7 @@ impl CanvasDocument {
             action,
             CanvasAction::Move { .. }
                 | CanvasAction::Align { .. }
+                | CanvasAction::Distribute { .. }
                 | CanvasAction::Resize { .. }
                 | CanvasAction::Delete
         ) {

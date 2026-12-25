@@ -21,7 +21,8 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Rename a drawing | **More → Rename drawing**, type a new name and press Enter. Escape cancels |
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
 | Group or ungroup | Ctrl+G or Ctrl+Shift+G, also available in **More**. Click a group to select it. Ctrl+click or double-click to choose one member. Ctrl+drag a box to select individual members |
-| Align a selection | Ctrl+Shift+Left, Right, Up or Down aligns the corresponding edge. **More → Align** also offers horizontal and vertical centering |
+| Align a selection | Ctrl+Shift+Left, Right, Up or Down aligns the corresponding edge. **More → Align & distribute** also offers horizontal and vertical centering |
+| Space evenly | Alt+H for horizontal gaps or Alt+V for vertical gaps, also in **More → Align & distribute** |
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Shift for equal sides |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
@@ -122,6 +123,8 @@ Use `ct excalidraw edit $id --actions '[{"op":"select_all"},{"op":"group"}]'` to
 
 To line up a row, select two or more shapes or groups and run `ct excalidraw edit $id --actions '[{"op":"align","direction":"vertical_center"}]'`. Each group moves together. If you select just one group, its direct members align while nested groups keep their layout. Labels and connected arrows follow their owners. A fixed or rotated connector that would need rerouting blocks the edit. JSON Canvas nodes snap to the nearest integer position, so centers can differ by half a unit.
 
+For even gaps, run `ct excalidraw edit $id --actions '[{"op":"distribute","direction":"horizontal"}]'` on a selection of at least three items or groups. Use `vertical` for a column. If the shapes overlap too much to leave gaps, CT spaces their centers and keeps the two outer centers fixed. Spacing preserves the layer order and the coordinates on the other axis.
+
 Use `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"}]'` to send the current selection behind the other elements. Selecting several items keeps their relative order. Labels travel with the selected shape or arrow. A layer step passes a complete label and owner, group or frame. Select the whole group to move it. Use Excalidraw for layer changes inside an imported frame. JSON Canvas stores nodes and edges separately. Moving an edge behind a node requires loss consent to export as JSON Canvas.
 
 For a faint background, select a screenshot and run `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":30}]'`. The editor changes opacity in steps of 10%. The CLI accepts any whole percentage. At 0% the element remains selectable.
@@ -164,6 +167,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `select_area` | `bounds`, optional `extend` and `individual` | Select items intersecting the box. Use `extend` to add to the current selection and `individual` to omit other group members |
 | `group`, `ungroup` | — | Group whole items or remove one outer grouping level |
 | `align` | `direction` | Align to `left`, `right`, `top`, `bottom`, `horizontal_center` (shared x) or `vertical_center` (shared y) |
+| `distribute` | `direction` | Space at least three shapes or groups in the `horizontal` or `vertical` direction |
 | `select_all` | — | Select all unlocked elements |
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
 | `layer` | `direction` | Move the selection one step with `backward` or `forward`, or all the way with `back` or `front` |

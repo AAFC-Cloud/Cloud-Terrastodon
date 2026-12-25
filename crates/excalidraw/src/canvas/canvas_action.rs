@@ -1,4 +1,5 @@
 use super::CanvasAlignment;
+use super::CanvasDistribution;
 use super::CanvasElementKind;
 use super::CanvasLayerMove;
 use super::CanvasOpacity;
@@ -67,6 +68,9 @@ pub enum CanvasAction {
     Ungroup,
     Align {
         direction: CanvasAlignment,
+    },
+    Distribute {
+        direction: CanvasDistribution,
     },
     Move {
         delta: [f64; 2],
@@ -143,6 +147,7 @@ impl CanvasAction {
             [CanvasAction::Move { .. }] => "Move",
             [CanvasAction::Group] => "Group",
             [CanvasAction::Align { .. }] => "Align",
+            [CanvasAction::Distribute { .. }] => "Distribute",
             [CanvasAction::Ungroup] => "Ungroup",
             [CanvasAction::Layer { .. }] => "Change layer order",
             [CanvasAction::Delete] => "Delete",

@@ -2,6 +2,7 @@ use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_keyboard::align_shortcuts;
+use super::canvas_keyboard::distribution_shortcuts;
 use super::canvas_keyboard::group_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
 use super::canvas_painter::ACCENT;
@@ -162,7 +163,7 @@ impl CanvasEditor {
                                         }
                                     }
                                     if self.doc.can_align() {
-                                        ui.menu_button("Align", |ui| {
+                                        ui.menu_button("Align & distribute", |ui| {
                                             for (direction, name, shortcut) in align_shortcuts() {
                                                 let mut button = Button::new(name);
                                                 if let Some(key) = shortcut {
@@ -174,6 +175,24 @@ impl CanvasEditor {
                                                     self.act(CanvasAction::Align { direction });
                                                     self.focus = true;
                                                     ui.close();
+                                                }
+                                            }
+                                            if self.doc.can_distribute() {
+                                                ui.separator();
+                                                for (direction, name, key) in
+                                                    distribution_shortcuts()
+                                                {
+                                                    let hint = ui.ctx().format_shortcut(&key);
+                                                    if ui
+                                                        .add(Button::new(name).shortcut_text(hint))
+                                                        .clicked()
+                                                    {
+                                                        self.act(CanvasAction::Distribute {
+                                                            direction,
+                                                        });
+                                                        self.focus = true;
+                                                        ui.close();
+                                                    }
                                                 }
                                             }
                                         });

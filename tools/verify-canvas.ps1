@@ -294,6 +294,24 @@ try {
     if ((Invoke-CanvasFixture show $imported.id).drawing.elements[2].bounds.x -ne $original.nodes[2].x) {
         throw 'Alignment undo did not restore the original position'
     }
+    $space = ConvertTo-Json -Depth 4 -Compress -InputObject @(
+        @{op='select'; ids=@($original.nodes[0].id, $original.nodes[2].id, $original.nodes[3].id)}
+        @{op='distribute'; direction='horizontal'}
+    )
+    $placed = Invoke-CanvasFixture edit $imported.id --actions $space
+    $again = Invoke-CanvasFixture edit $imported.id --actions $space
+    $placedFile = Join-Path $root 'spaced.canvas'
+    $null = Invoke-CanvasFixture export $imported.id $placedFile
+    $spaced = Get-Content -LiteralPath $placedFile -Raw | ConvertFrom-Json
+    if ($placed.revision.number -ne $again.revision.number -or $spaced.nodes[0].x -ne -308 -or
+            $spaced.nodes[0].y -ne $original.nodes[0].y -or $spaced.nodes[2].x -ne $original.nodes[2].x -or
+            $spaced.nodes[3].x -ne $original.nodes[3].x -or $spaced.edges[0].toNode -cne $original.edges[0].toNode) {
+        throw 'Distribution should space overlapping centers once and preserve the outer nodes'
+    }
+    $null = Invoke-CanvasFixture undo $imported.id
+    $unspaced = Join-Path $root 'unspaced.canvas'
+    $null = Invoke-CanvasFixture export $imported.id $unspaced
+    if ((Get-FileHash -LiteralPath $unspaced).Hash -ne (Get-FileHash -LiteralPath $reverted).Hash) { throw 'Distribution undo lost JSON Canvas data' }
     $null = Invoke-CanvasFixture add-folder (Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures')
     $results = Invoke-CanvasFixture discover
     if ($results.files.Count -ne 5) {throw "Expected four embedded scenes and one JSON Canvas"}

@@ -69,13 +69,10 @@ impl<'a> CanvasGroupSelection<'a> {
         self.members.contains(id)
     }
 
-    /// A single selected group exposes its children for alignment. In a
+    /// A single selected group exposes its children for layout. In a
     /// larger selection each outer group moves as one. See upstream
     /// [getSelectedElementsByGroup](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/element/src/groups.ts).
-    pub(super) fn alignment_units(
-        &self,
-        drawing: &'a CanvasDrawing,
-    ) -> Vec<Vec<&'a CanvasElement>> {
+    pub(super) fn layout_units(&self, drawing: &'a CanvasDrawing) -> Vec<Vec<&'a CanvasElement>> {
         if !self.complete || self.members.len() < 2 {
             return Vec::new();
         }

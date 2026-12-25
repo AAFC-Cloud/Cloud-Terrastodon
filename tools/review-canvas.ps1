@@ -120,11 +120,11 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
 try {
     if ($Groups) {
         # Each tile has an outline, a labeled area and an independent registry
-        # image. Deliberately stagger the three groups before aligning them.
+        # image. Deliberately offset both axes before aligning and spacing.
         $board = (Invoke-ReviewCanvasCommand new 'Release pipeline').id
         $tiles = @(
             @{X=-350; Y=-140; Text='Source code'; Icon='AzureDevOpsReposIcon'; Stroke='#6741d9'; Fill='#f3f0ff'}
-            @{X=0; Y=-52; Text='Container image'; Icon='AzureContainerRegistryIcon'; Stroke='#1971c2'; Fill='#e7f5ff'}
+            @{X=68; Y=-52; Text='Container image'; Icon='AzureContainerRegistryIcon'; Stroke='#1971c2'; Fill='#e7f5ff'}
             @{X=350; Y=-110; Text='Kubernetes'; Icon='AzureKubernetesServiceIcon'; Stroke='#087f5b'; Fill='#e6fcf5'}
         )
         $outlines = foreach ($tile in $tiles) {
@@ -152,6 +152,7 @@ try {
         $arrows = ConvertTo-Json -Depth 6 -Compress -InputObject @(
             @{op='select_groups'; ids=$outlines}
             @{op='align'; direction='vertical_center'}
+            @{op='distribute'; direction='horizontal'}
             @{op='path'; kind='arrow'; bind=$true; points=@(@(-244,0),@(-106,0))}
             @{op='style'; stroke='#495057'; weight=2.5}
             @{op='label'; text='Build'}
@@ -165,6 +166,7 @@ try {
         $items = (Invoke-ReviewCanvasCommand show $board).drawing.elements
         if ($result.selection.Count -ne 3 -or $items.Count -ne 16 -or
                 @($items | Where-Object { $_.id -in $outlines -and $_.bounds.y -eq -96 }).Count -ne 3 -or
+                @($items | Where-Object { $_.id -eq $outlines[1] -and $_.bounds.x -eq -100 }).Count -ne 1 -or
                 @($items | Where-Object { $_.kind -eq 'arrow' -and $_.bindings[0] -and $_.bindings[1] }).Count -ne 2) {
             throw 'The group fixture requires independent aligned tiles and two connected arrows.'
         }

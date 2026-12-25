@@ -1,5 +1,6 @@
 use super::CanvasAction;
 use super::CanvasAlignment;
+use super::CanvasDistribution;
 use super::CanvasDocument;
 use super::CanvasElementKind;
 use super::CanvasRect;
@@ -161,6 +162,91 @@ fn rotated_ellipses_and_diamonds_ignore_stroke_and_empty_corners() -> Result<()>
         let left = aligned.drawing().elements[1].bounds.x;
         assert!((left - (80. - half_width)).abs() < 1e-9, "{kind:?} {left}");
     }
+    Ok(())
+}
+
+#[test]
+fn distributing_uneven_groups_preserves_paint_order_and_bound_endpoints() -> Result<()> {
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(100., 10., 25., 80.),
+        rectangle(145., 30., 25., 80.),
+        CanvasAction::SelectAll,
+        CanvasAction::Group,
+        rectangle(310., 40., 70., 80.),
+        rectangle(10., 14., 50., 80.),
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[61., 54.], [72., 130.], [99., 50.]],
+            curved: true,
+            bind: true,
+        },
+        CanvasAction::SelectAll,
+        CanvasAction::Group,
+    ])?;
+    let before = &base.drawing().elements;
+    assert!(before[4].bindings.iter().all(Option::is_some));
+    assert!(base.can_distribute());
+    let action = CanvasAction::Distribute {
+        direction: CanvasDistribution::Horizontal,
+    };
+    let placed = base.apply(std::slice::from_ref(&action))?;
+    let after = &placed.drawing().elements;
+    assert_eq!(placed.selection, base.selection);
+    for i in 0..2 {
+        assert_eq!(after[i].id, before[i].id);
+        assert_eq!(after[i].bounds, before[i].bounds.translated([50., 0.]));
+        assert_eq!(after[i].group_ids, before[i].group_ids);
+    }
+    assert_eq!(after[2..4], before[2..4]);
+    assert_eq!(after[4].bindings, before[4].bindings);
+    assert_eq!(after[4].points[..2], before[4].points[..2]);
+    assert_eq!(after[4].points[2][0] - before[4].points[2][0], 50.);
+    assert!(placed.apply(&[action])?.same_content(&placed));
+    Ok(())
+}
+
+#[test]
+fn overlapping_shapes_use_outer_centers_even_if_they_are_nested() -> Result<()> {
+    // One very tall box supplies both outer edges. Preserve the span of
+    // centers so the smaller shapes don't collapse onto its midpoint.
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(8., 0., 60., 240.),
+        rectangle(25., 40., 70., 20.),
+        rectangle(14., 200., 40., 40.),
+        CanvasAction::SelectAll,
+    ])?;
+    let action = CanvasAction::Distribute {
+        direction: CanvasDistribution::Vertical,
+    };
+    let two = base.apply(&[CanvasAction::Select {
+        ids: base.selection[1..].to_vec(),
+    }])?;
+    assert!(!two.can_distribute());
+    assert!(two.apply(std::slice::from_ref(&action)).is_err());
+    let placed = base.apply(std::slice::from_ref(&action))?;
+    let items = &placed.drawing().elements;
+    assert_eq!(items[0].bounds.center(), [38., 135.]);
+    assert_eq!(items[1..], base.drawing().elements[1..]);
+    assert!(placed.apply(&[action])?.same_content(&placed));
+    Ok(())
+}
+
+#[test]
+fn distributing_json_canvas_nodes_snaps_once_without_losing_their_data() -> Result<()> {
+    let base = CanvasDocument::open(JsonCanvas::import(include_str!(
+        "../../tests/fixtures/jsoncanvas/sample.canvas"
+    ))?)?;
+    let ids = [0, 2, 3].map(|i| base.drawing().elements[i].id.clone());
+    let action = CanvasAction::Distribute {
+        direction: CanvasDistribution::Horizontal,
+    };
+    let placed = base.apply(&[CanvasAction::Select { ids: ids.to_vec() }, action.clone()])?;
+    assert_eq!(placed.drawing().elements[0].bounds.x, -308.);
+    assert_eq!(placed.drawing().elements[1..], base.drawing().elements[1..]);
+    let json = JsonCanvas::export(&placed, &HashMap::new(), false)?;
+    let reopened = CanvasDocument::open(JsonCanvas::import(&json)?)?;
+    assert_eq!(reopened.drawing().elements, placed.drawing().elements);
+    assert!(placed.apply(&[action])?.same_content(&placed));
     Ok(())
 }
 
