@@ -7,14 +7,12 @@ use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use eyre::Context;
 use eyre::Result;
-use std::path::PathBuf;
 use tokio::sync::oneshot;
 
 pub(super) enum CanvasChange {
     Save(CanvasDocument, &'static str),
     History(CanvasHistoryAction),
     Paste(oneshot::Receiver<Result<(CanvasImage, CanvasRect)>>),
-    Image(PathBuf, [f64; 2]),
     Icon(String, [f64; 2]),
 }
 
@@ -26,15 +24,10 @@ impl CanvasChange {
             Self::Save(doc, label) => Box::new(move || store.commit(&base, doc, label)),
             Self::History(action) => Box::new(move || store.change_history(&base, action)),
             Self::Paste(incoming) => {
-                let (image, bounds) =
-                    incoming.await.wrap_err("Screenshot processing stopped")??;
+                let (image, bounds) = incoming.await.wrap_err("Image processing stopped")??;
                 let [x, y] = bounds.center();
                 Box::new(move || image.insert(&store, &base, Some(x), Some(y), Some(bounds.width)))
             }
-            Self::Image(path, [x, y]) => Box::new(move || {
-                let image = CanvasImage::read(&store.assets(), &path)?;
-                image.insert(&store, &base, Some(x), Some(y), None)
-            }),
             Self::Icon(key, [x, y]) => Box::new(move || {
                 let image = CanvasIcon::prepare(&store.assets(), &key)?;
                 image.insert(&store, &base, Some(x), Some(y), None)

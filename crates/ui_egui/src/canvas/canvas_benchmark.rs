@@ -3,6 +3,7 @@ use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasImage;
+use cloud_terrastodon_excalidraw::CanvasImageInput;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasScene;
 use cloud_terrastodon_excalidraw::CanvasStore;
@@ -450,7 +451,7 @@ async fn distinct_4k_screenshots() -> Result<()> {
         while images.len() < count {
             let raw = screenshot(images.len())?;
             let start = Instant::now();
-            let image = CanvasImage::paste_with_preview(&assets, &raw, |pixels| {
+            let image = CanvasImageInput::from(raw).save_with_preview(&assets, |pixels| {
                 let preview = eframe::egui::ColorImage::from_rgba_unmultiplied(
                     pixels.size().map(|n| n as usize),
                     pixels.bytes(),

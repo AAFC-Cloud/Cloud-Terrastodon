@@ -6,8 +6,10 @@ use super::canvas_textures::CanvasTextures;
 use super::canvas_worker::CanvasWorker;
 use arboard::Clipboard;
 use cloud_terrastodon_excalidraw::CanvasImage;
+use cloud_terrastodon_excalidraw::CanvasImageInput;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasRect;
+use cloud_terrastodon_excalidraw::CanvasViewport;
 use eframe::egui::Color32;
 use eframe::egui::ColorImage;
 use eframe::egui::Pos2;
@@ -20,6 +22,7 @@ use eframe::egui::pos2;
 use eyre::Context;
 use eyre::Result;
 use eyre::eyre;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -120,10 +123,52 @@ impl CanvasEditor {
         at: [f64; 2],
         capture: impl FnOnce() -> Result<CanvasRaster> + Send + 'static,
     ) {
-        if self.conflict.is_some() {
+        self.prepare_image(worker, self.doc.viewport, at, move || {
+            capture().map(CanvasImageInput::from)
+        });
+    }
+
+    /// Fit a batch in a grid near the drop point. Each image retains its
+    /// native aspect and is independently undoable, in the original order.
+    pub fn image_files(&mut self, worker: &CanvasWorker, at: [f64; 2], paths: Vec<PathBuf>) {
+        if paths.is_empty() {
             return;
         }
         let view = self.doc.viewport;
+        let cols = (paths.len() as f64).sqrt().ceil() as usize;
+        let rows = paths.len().div_ceil(cols);
+        let mut cell = view;
+        cell.size = [view.size[0] / cols as f64, view.size[1] / rows as f64];
+        let center = view.screen(at);
+        let batch = paths.len() > 1;
+        for (i, path) in paths.into_iter().enumerate() {
+            let at = if batch {
+                let indices = [i % cols, i / cols];
+                let point = std::array::from_fn(|axis| {
+                    let size = view.size[axis];
+                    // Keep the outer image edges inside the editor even
+                    // when the drag ends near an edge of a split pane.
+                    let offset = (center[axis] - size * 0.5).clamp(-size * 0.08, size * 0.08);
+                    offset + size * 0.08 + (indices[axis] as f64 + 0.5) * cell.size[axis] * 0.84
+                });
+                view.world(point)
+            } else {
+                at
+            };
+            self.prepare_image(worker, cell, at, move || CanvasImageInput::read(&path));
+        }
+    }
+
+    fn prepare_image(
+        &mut self,
+        worker: &CanvasWorker,
+        view: CanvasViewport,
+        at: [f64; 2],
+        capture: impl FnOnce() -> Result<CanvasImageInput> + Send + 'static,
+    ) {
+        if self.conflict.is_some() {
+            return;
+        }
         let assets = worker.store.assets();
         let ctx = worker.ctx.clone();
         let (preview, received) = mpsc::sync_channel(1);
@@ -138,7 +183,7 @@ impl CanvasEditor {
             let output = tokio::task::spawn_blocking(move || {
                 let raw = capture()?;
                 let bounds = CanvasImage::placement(raw.size(), view, at, None)?;
-                let image = CanvasImage::paste_with_preview(&assets, &raw, |pixels| {
+                let image = raw.save_with_preview(&assets, |pixels| {
                     let color = ColorImage::from_rgba_unmultiplied(
                         pixels.size().map(|n| n as usize),
                         pixels.bytes(),
@@ -157,7 +202,7 @@ impl CanvasEditor {
             let _ = complete.send(output);
             Ok(())
         };
-        if let Err(error) = worker.spawn("Preparing pasted image", task) {
+        if let Err(error) = worker.spawn("Preparing canvas image", task) {
             self.error = Some(format!("{error:#}"));
             return;
         }

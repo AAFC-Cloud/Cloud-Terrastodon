@@ -201,7 +201,7 @@ impl CanvasEditor {
             if ui.available_width() > 135. {
                 ui.add_space(6.);
                 let hint = if !self.pastes.is_empty() {
-                    format!("Pasting {}…", self.pastes.len())
+                    format!("Adding images · {}…", self.pastes.len())
                 } else if self.busy {
                     "Processing…".to_owned()
                 } else if !self.path.is_empty() {

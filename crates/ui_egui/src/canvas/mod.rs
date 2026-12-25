@@ -6,6 +6,9 @@ mod canvas_close;
 mod canvas_dialog;
 mod canvas_editor;
 mod canvas_export_form;
+mod canvas_file_drop;
+#[cfg(test)]
+mod canvas_file_drop_tests;
 mod canvas_gesture;
 #[cfg(test)]
 mod canvas_interaction_tests;

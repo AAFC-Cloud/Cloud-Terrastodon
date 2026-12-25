@@ -122,6 +122,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The CT host generates the address from the registered Excalidraw arguments via Figue and the portal's existing shell quoting. No operation types moved. Export and its preview use the same options as the CLI address. Only a valid destination with a clean saved drawing offers an export. Tab routes remain independent of local output paths.
 - Verified against CT's registered host parser with a historical selection, scale, framing, embedded scene and a path containing spaces, dollar signs, straight and curly quotes. In wide and compact headless layouts, clicking revision 1 and entering a destination kept the original revision 2 drawing unchanged. All 18 selected desktop checks and the new entrypoint integration test passed. Swapping format drops inapplicable options.
 
+### Native file drops
+
+- File drops are claimed only inside the receiving drawing or library pane. Overview uses the same validated import as the CLI and leaves sources intact. Folders only fills a field. An editor drop preserves original PNG or JPEG bytes, including embedded metadata. A multi-file drop uses the current viewport for a grid of independently undoable insertions. File insertion and clipboard paste share the same three preparation workers and ordered commits.
+- In headless egui, a drop above the drawing stayed available to the shell. A mixed unsupported batch produced feedback and left the drawing untouched. A JPEG and a real upstream embedded PNG arrived in input order with nonoverlapping bounds and identical bytes, even with an immediate zoom. Undo kept the first image. The same PNG on Overview opened its editable scene while a plain PNG produced an error. A folder drop wrote no settings and started no scan. These tests exercise native egui events without touching the user's clipboard or desktop.
+- All 79 regular core checks and 19 focused desktop checks passed. The separate 12-image burst produced its first preview in 47.9 ms and saved in 4.77 seconds, with 1.61 ms CPU p95 over 300 frames.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

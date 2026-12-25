@@ -304,6 +304,7 @@ impl CanvasEditor {
             response.request_focus();
             self.focus = false;
         }
+        self.drop_images(ui, worker, &surface);
         self.keys(ui, &response, &surface, worker);
         self.pointer(ui, &response, &surface);
         surface.view = self.doc.viewport;
@@ -324,7 +325,7 @@ impl CanvasEditor {
             StrokeKind::Inside,
         );
         self.footer(ui);
-        self.dialog_ui(ui);
+        self.dialog_ui(ui, worker);
         self.finish(worker);
         area
     }

@@ -1,14 +1,13 @@
 use super::CanvasAssets;
 use super::CanvasDocument;
+use super::CanvasImageInput;
 use super::CanvasRaster;
 use super::CanvasRect;
 use super::CanvasSnapshot;
 use super::CanvasStore;
 use super::CanvasViewport;
-use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
-use std::fs;
 use std::path::Path;
 
 /// A verified, stored source ready to be placed on the canvas. It is safe to
@@ -21,7 +20,7 @@ pub struct CanvasImage {
 }
 
 impl CanvasImage {
-    fn save(
+    pub(super) fn save(
         assets: &CanvasAssets,
         pixels: &CanvasRaster,
         bytes: &[u8],
@@ -38,25 +37,12 @@ impl CanvasImage {
 
     /// Retain original PNG/JPEG bytes and their metadata, even on lossy JPEG.
     pub fn read(assets: &CanvasAssets, path: &Path) -> Result<Self> {
-        let bytes = fs::read(path).wrap_err_with(|| format!("Reading image {}", path.display()))?;
-        let (pixels, mime) = CanvasRaster::decode(&bytes)?;
-        Self::save(assets, &pixels, &bytes, mime)
+        CanvasImageInput::read(path)?.save(assets)
     }
 
     /// Clipboard RGBA is encoded once. Reduced levels come from those pixels.
     pub fn paste(assets: &CanvasAssets, pixels: &CanvasRaster) -> Result<Self> {
         Self::save(assets, pixels, &pixels.png()?, "image/png")
-    }
-
-    /// Supply an early, bounded preview on the worker before PNG encoding.
-    /// The durable pyramid always comes from the original pixels.
-    pub fn paste_with_preview(
-        assets: &CanvasAssets,
-        pixels: &CanvasRaster,
-        preview: impl FnOnce(&CanvasRaster),
-    ) -> Result<Self> {
-        preview(&pixels.paste_preview());
-        Self::paste(assets, pixels)
     }
 
     pub(super) fn vector(assets: &CanvasAssets, svg: &str) -> Result<Self> {

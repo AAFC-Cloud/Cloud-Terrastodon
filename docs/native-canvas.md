@@ -6,6 +6,8 @@ Use `ct excalidraw` for local drawings. The CLI and desktop editor share a manag
 
 Select **Excalidraw** in the main navigation. **Overview** lists recently edited drawings. Each preview includes the last open viewport and any empty space in that view. An item outside that view stays out of the preview. Use **Folders** to configure discovery roots, then **Scan folders**. New drawings and imported copies open in **Editor**. **Export** creates a separate file. **History** previews any saved revision without replacing the drawing. Choose **Saved viewport** to compare the same location across revisions. **Restore** adds another undoable edit.
 
+Where you drop a file determines its use. Drop one drawing on **Overview** to import an editable copy. PNG or SVG imports require a valid embedded scene. Drop a folder on **Folders** to fill the path, then choose **Add folder** and **Scan folders** separately. Drop PNG or JPEG files on **Editor** to place them as images, including when a PNG happens to contain a drawing. Multiple images form a grid with a separate undo step per file. Each insertion uses the same placement and original-byte storage as `ct excalidraw image`.
+
 The **CLI** address follows your view. Choose a past revision to copy its inspection command. Enter a matching destination on **Export** to copy a command with that exact revision and the selected options. The viewport is always the latest one saved for the drawing. Copying a command leaves it up to you when to run it.
 
 The editor saves gestures automatically. Selection and view changes are saved separately from content edits. A concurrent edit from another window or the CLI can interrupt saving. Use **Keep these changes in a new drawing** to preserve your work before reloading. Normal window close waits for queued writes and flushes a recent pan or zoom immediately. If an unfinished path, changed text or save conflict needs attention, CT returns to the drawing. A forced stop or crash can still lose in-flight work.
@@ -19,7 +21,7 @@ The editor saves gestures automatically. Selection and view changes are saved se
 | Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
 | Draw freehand or erase | P, X or 7 for freehand and E or 0 to erase |
 | Write or edit text | T or 8 to add text. Double-click a label to edit it |
-| Insert imagery | Ctrl+V on the focused drawing or 9 for a PNG or JPEG path |
+| Insert imagery | Drop PNG or JPEG files, paste with Ctrl+V, or use 9 for a path |
 | Insert a registry icon | Alt+Q, type a few letters, use the arrow keys and Enter |
 | Insert a CT reference | Drag a tab onto the drawing or use Link. The address is text. The original tab stays open |
 | Keep drawing with the chosen tool | Q |

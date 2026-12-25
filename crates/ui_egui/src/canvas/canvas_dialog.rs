@@ -1,6 +1,7 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_tool::CanvasTool;
+use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasIcon;
@@ -87,7 +88,7 @@ impl CanvasEditor {
         self.focus = true;
     }
 
-    pub fn dialog_ui(&mut self, ui: &mut Ui) {
+    pub fn dialog_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -129,7 +130,7 @@ impl CanvasEditor {
                         r
                     }
                     CanvasDialog::Image { path, .. } => {
-                        ui.weak("Local PNG or JPEG · Ctrl+V pastes a screenshot directly");
+                        ui.weak("Drop PNG or JPEG files on the drawing, or paste a screenshot with Ctrl+V.");
                         let r = ui.add(
                             TextEdit::singleline(path)
                                 .desired_width(f32::INFINITY)
@@ -232,10 +233,11 @@ impl CanvasEditor {
             } else {
                 CanvasAction::Text { at, text: value }
             }),
-            CanvasDialog::Image { at, path } => self.special(CanvasChange::Image(
-                PathBuf::from(path.trim().trim_matches('"')),
+            CanvasDialog::Image { at, path } => self.image_files(
+                worker,
                 at,
-            )),
+                vec![PathBuf::from(path.trim().trim_matches('"'))],
+            ),
             CanvasDialog::Reference { at, address } => self.act(CanvasAction::Reference {
                 at,
                 address: address.trim().to_owned(),

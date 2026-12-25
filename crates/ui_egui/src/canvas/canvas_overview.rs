@@ -29,6 +29,7 @@ use std::path::PathBuf;
 
 impl CanvasLibrary {
     pub(super) fn overview(&mut self, ui: &mut Ui, worker: &CanvasWorker) -> Option<PortalTabOpen> {
+        self.drop_drawing(ui, worker);
         ui.horizontal(|ui| {
             ui.add(
                 Image::new(crate::icons::page_icon(
@@ -88,7 +89,7 @@ impl CanvasLibrary {
             }
         });
         ui.add_space(6.);
-        ui.weak("Import an editable copy from .excalidraw, .canvas, scene JSON or a PNG/SVG with an embedded drawing.");
+        ui.weak("Drop a .canvas, .excalidraw or scene JSON here, or enter its path. PNG and SVG need an embedded scene.");
         ui.add_space(18.);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Recently edited").size(18.).strong());
@@ -240,13 +241,14 @@ impl CanvasLibrary {
         );
     }
 
-    fn import(&mut self, worker: &CanvasWorker, path: PathBuf) {
+    pub(super) fn import(&mut self, worker: &CanvasWorker, path: PathBuf) {
         self.submit(worker, "Importing canvas", move |store| {
             Ok(CanvasResult::Opened(Box::new(store.import(&path)?)))
         });
     }
 
     pub(super) fn folders_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
+        self.drop_folder(ui);
         ui.label(RichText::new("Folders").strong().size(23.));
         ui.label("Search only folders you choose, including their subfolders. Removing a folder leaves its files untouched.");
         ui.add_space(10.);
@@ -254,7 +256,7 @@ impl CanvasLibrary {
             let field = ui.add(
                 TextEdit::singleline(&mut self.folder_path)
                     .desired_width((ui.available_width() - 215.).clamp(180., 500.))
-                    .hint_text("Discovery folder path"),
+                    .hint_text("Drop a folder or enter a path"),
             );
             let valid = self.job.is_none()
                 && self.scanning.is_none()
