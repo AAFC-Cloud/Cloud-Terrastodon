@@ -414,6 +414,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Share the waiter on the previous paste without consuming its gate before tracker admission. The next paste can still start on the first free capture or encoder slot. No real clipboard was involved.
 - The three formerly failing regressions, all 78 regular headless editor tests and scoped Clippy passed. A repeat with 64 distinct synthetic 4K captures at 12.5% zoom submitted in 1.19 ms, first appeared at 58 ms, half saved in 11.11 s and all saved in 22.03 s. Of 1,375 headless frames one exceeded 16.67 ms. CPU p95 was 2.17 ms and maximum 30.60 ms, excluding GPU presentation.
 
+### Reuse transformed image work across PNG strips
+
+- The new fixture with two rotated mirrored crops and a vector originally read the three sources 64 times at a one-row strip height. It now reads each once in the same 1,536-byte retention allowance, releasing the first bitmap before the next one. Heights 1, 3, 8 and 11 produce byte-identical PNGs with and without reuse.
+- Keep premultiplied, cropped and downsampled pixels for the fallback compositor. Retain verified vector bytes while reparsing the tree per strip, since the tree's memory cost is unknown. All three paths share the existing 64 MiB retention allowance, separate from the working strip and transient decoding. Oversized layers can still be read again to bound retention.
+- All 145 regular core tests and scoped Clippy passed. Run `cargo test --offline --locked -p cloud_terrastodon_excalidraw --lib -- measure_transformed_4k_export --ignored --nocapture --test-threads=1`. A 4K image at 83% opacity and 0.061 radians in a 4,096 × 2,560 view uses the 128-row strip height of a 32,768-pixel-wide export. Three debug runs measured 20 reads and 10.68, 11.25, 10.88 seconds without retention versus one read and 6.63, 6.71, 6.57 seconds with it. Every pair matched byte for byte. Timings cover compositing and encoding into a digest, excluding destination I/O.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

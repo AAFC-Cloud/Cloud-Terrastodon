@@ -492,6 +492,129 @@ fn native_png_rows_match_the_compositor_across_bands_and_clipped_edges() -> Resu
 }
 
 #[test]
+fn transformed_images_share_the_reader_budget_across_png_strips() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut scene = striped_vector(&assets, CanvasRect::between([-16., -8.], [16., 8.]))?;
+    for (index, y) in [-32., 32.].into_iter().enumerate() {
+        let pixels =
+            CanvasRaster::from_rgba(40, 24, [16, (index * 128) as u8, 207, 235].repeat(40 * 24))?;
+        let mut item = scene.image_record(
+            assets.store(&pixels.png()?)?,
+            CanvasImageMime::Png,
+            CanvasRect::between([-12., y - 7.], [12., y + 7.]),
+        )?;
+        let mut crop = SceneFields::new();
+        for (key, val) in [
+            ("naturalWidth", 40),
+            ("naturalHeight", 24),
+            ("x", 3),
+            ("y", 3),
+            ("width", 32),
+            ("height", 18),
+        ] {
+            set(&mut crop, key, &val)?;
+        }
+        set(&mut item, "crop", &crop)?;
+        set(&mut item, "opacity", &75)?;
+        set(&mut item, "angle", &0.23)?;
+        set(&mut item, "scale", &[-1, 1])?;
+        scene.elements.push(item);
+    }
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            size: [48., 96.],
+            ..Default::default()
+        },
+    }])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        &assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let draw = |height, budget| -> Result<(Vec<u8>, usize)> {
+        renderer.source_reads.set(0);
+        let mut out = Vec::new();
+        renderer.write_png(&mut out, height, budget)?;
+        Ok((out, renderer.source_reads.get()))
+    };
+    for height in [1, 3, 8, 11] {
+        let (expected, uncached) = draw(height, 0)?;
+        assert!(uncached > 3);
+        // One processed bitmap fits, but not both. Release its reservation
+        // when a strip passes the bottom of the rotated image.
+        let (cached, reads) = draw(height, 1536)?;
+        assert_eq!(cached, expected);
+        assert_eq!(reads, 3, "band height {height}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Measures repeated compositing of a transformed synthetic 4K screenshot"]
+fn measure_transformed_4k_export() -> Result<()> {
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut raw = Vec::with_capacity(3840 * 2160 * 4);
+    for y in 0..2160 {
+        for x in 0..3840 {
+            raw.extend_from_slice(&[(x / 16) as u8, (y / 9) as u8, (x / 32 + y / 24) as u8, 255]);
+        }
+    }
+    let pixels = CanvasRaster::from_rgba(3840, 2160, raw)?;
+    let mut scene = CanvasScene::blank()?;
+    let mut item = scene.image_record(
+        assets.store(&pixels.png()?)?,
+        CanvasImageMime::Png,
+        CanvasRect::between([-1920., -1080.], [1920., 1080.]),
+    )?;
+    set(&mut item, "angle", &0.061)?;
+    set(&mut item, "opacity", &83)?;
+    scene.elements.push(item);
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            size: [4096., 2560.],
+            ..Default::default()
+        },
+    }])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        &assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let draw = |bytes| -> Result<(blake3::Hash, usize)> {
+        let mut output = blake3::Hasher::new();
+        renderer.source_reads.set(0);
+        let start = Instant::now();
+        // The same strip height as a 32,768 px wide export, without
+        // benchmarking 28,672 columns of empty space.
+        renderer.write_png(&mut output, 128, bytes)?;
+        let reads = renderer.source_reads.get();
+        eprintln!(
+            "Retained bytes {bytes}, source reads {reads}, elapsed {:?}",
+            start.elapsed()
+        );
+        Ok((output.finalize(), reads))
+    };
+    let (control, repeated) = draw(0)?;
+    let (cached, reads) = draw(64 * 1024 * 1024)?;
+    assert_eq!(control, cached);
+    assert!(repeated > 1);
+    assert_eq!(reads, 1);
+    Ok(())
+}
+
+#[test]
 fn streaming_a_clipped_png_still_detects_a_truncated_source() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().join("library")).assets();

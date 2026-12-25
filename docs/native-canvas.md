@@ -157,7 +157,7 @@ Use `icons` for fuzzy search and pass the exact returned key to `icon`. Image an
 
 If an image fails to load, open the **image issues** menu at the bottom of Editor. **Preview only** means CT could show a reduced image while the original failed to load. The menu identifies each affected element and explains the problem. After correcting the source, choose **Retry visible images**. A preview cannot replace a missing original during export.
 
-PNG and SVG draw the complete scene by default. Use `--current-view` for the saved viewport and `--scale` for the output size. PNG produces visible pixels. SVG clipping can leave an entire source image inside the file. Both approximate hand-drawn strokes, fonts, complex SVGs and bindings.
+PNG and SVG draw the complete scene by default. Use `--current-view` for the saved viewport and `--scale` for the output size. PNG produces visible pixels. CT renders it in strips, reusing image readers and processed pixels within a shared 64 MiB allowance. Images too large to retain can take longer to export. SVG clipping can leave an entire source image inside the file. Both approximate hand-drawn strokes, fonts, complex SVGs and bindings.
 
 **Review before sharing.** `--embed-scene` includes the full editable document, original assets and deleted or offscreen content. Leave it off when only visible pixels should be shared and choose PNG.
 
