@@ -43,6 +43,157 @@ fn backrefs(doc: &CanvasDocument, i: usize) -> Result<Vec<ExcalidrawElementId>> 
 }
 
 #[test]
+fn bends_preserve_attached_endpoints_label_and_foreign_metadata() -> Result<()> {
+    use crate::interactive_scene_fields::set;
+    let mut source = diagram()?.scene().clone();
+    set(&mut source.elements[2], "vendorBendStyle", &"wave")?;
+    let doc = CanvasDocument::open(source)?;
+    let doc = doc.apply(&[
+        select(&doc, 2),
+        CanvasAction::Label {
+            text: "notify".into(),
+        },
+    ])?;
+    let arrow = doc.selected().unwrap();
+    let label = doc.drawing().label_for(&arrow.id).unwrap();
+    let inserted = doc.apply(&[CanvasAction::InsertPoint {
+        index: 2,
+        at: [221., -164.],
+    }])?;
+    let after = inserted.selected().unwrap();
+    assert_eq!(after.id, arrow.id);
+    assert_eq!(after.bindings, arrow.bindings);
+    assert_eq!(
+        after.points,
+        [[106., 40.], [180., -30.], [221., -164.], [294., 40.]]
+    );
+    assert_eq!(
+        string(&inserted.scene().elements[2], "vendorBendStyle").as_deref(),
+        Some("wave")
+    );
+    for i in 0..2 {
+        assert_eq!(backrefs(&inserted, i)?, from_ref(&arrow.id));
+    }
+    let moved = inserted.drawing().label_for(&arrow.id).unwrap();
+    assert_eq!(moved.id, label.id);
+    assert_eq!(moved.text, label.text);
+    assert_ne!(moved.bounds, label.bounds);
+    assert!(after.hit(moved.bounds.center(), 1e-6));
+    let temp = tempfile::tempdir()?;
+    let assets = CanvasStore::new(temp.path().to_owned()).assets();
+    let portable = inserted.scene().excalidraw_json(&assets)?;
+    let reopened = CanvasDocument::open(CanvasScene::import_excalidraw(&portable, &assets)?)?;
+    let restored =
+        reopened.apply(&[select(&reopened, 2), CanvasAction::RemovePoint { index: 2 }])?;
+    assert_eq!(restored.selected(), Some(arrow));
+    assert_eq!(
+        restored.drawing().label_for(&arrow.id).unwrap().bounds,
+        label.bounds
+    );
+    Ok(())
+}
+
+#[test]
+fn curved_handles_are_halfway_along_each_rendered_segment() -> Result<()> {
+    let doc = diagram()?;
+    let arrow = doc.selected().unwrap();
+    let handles = arrow.bend_handles(40.).collect::<Vec<_>>();
+    assert_eq!(handles.len(), 2);
+    let path = arrow.path();
+    let mut start = 0;
+    for (index, at) in handles {
+        assert!(arrow.hit(at, 1e-6));
+        let end = path.iter().position(|p| *p == arrow.points[index]).unwrap();
+        let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let chord_mid: [f64; 2] =
+            std::array::from_fn(|axis| (path[start][axis] + path[end][axis]) * 0.5);
+        assert!(dist(at, chord_mid) > 1.);
+        let spans = &path[start..=end];
+        let total: f64 = spans.windows(2).map(|p| dist(p[0], p[1])).sum();
+        let mut before = 0.;
+        let mut halfway = false;
+        for pair in spans.windows(2) {
+            let len = dist(pair[0], pair[1]);
+            if (dist(pair[0], at) + dist(at, pair[1]) - len).abs() < 1e-8 {
+                halfway = (before + dist(pair[0], at) - total * 0.5).abs() < 1e-8;
+                break;
+            }
+            before += len;
+        }
+        assert!(halfway);
+        start = end;
+    }
+    assert_eq!(
+        arrow
+            .bend_handles(120.)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_or_constrained_bends_leave_the_original_path_intact() -> Result<()> {
+    use crate::interactive_scene_fields::set;
+    let doc = diagram()?;
+    let insert = |index, at| CanvasAction::InsertPoint { index, at };
+    let at = [230., 10.];
+    let points = &doc.selected().unwrap().points;
+    for index in [0, points.len(), usize::MAX] {
+        assert!(doc.apply(&[insert(index, at)]).is_err());
+    }
+    for index in [0, points.len() - 1, usize::MAX] {
+        assert!(doc.apply(&[CanvasAction::RemovePoint { index }]).is_err());
+    }
+    for bad in [points[0], points[1], [f64::NAN, 0.], [0., f64::INFINITY]] {
+        assert!(doc.apply(&[insert(1, bad)]).is_err());
+    }
+    assert!(
+        doc.apply(&[CanvasAction::SelectAll, insert(1, at)])
+            .is_err()
+    );
+    assert!(doc.apply(&[select(&doc, 0), insert(1, at)]).is_err());
+    // Logical elbow geometry from upstream linearElementEditor.test.tsx.
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[CanvasAction::Path {
+        kind: CanvasElementKind::Arrow,
+        points: vec![[0., 0.], [100., 0.], [100., 100.]],
+        curved: false,
+        bind: false,
+    }])?;
+    for key in ["elbowed", "fixedSegments", "angle", "locked", "type"] {
+        let mut scene = base.scene().clone();
+        match key {
+            "fixedSegments" => set(&mut scene.elements[0], key, &Vec::<usize>::new())?,
+            "type" => set(&mut scene.elements[0], key, &"freedraw")?,
+            "angle" => set(&mut scene.elements[0], key, &0.2)?,
+            _ => set(&mut scene.elements[0], key, &true)?,
+        }
+        let doc = CanvasDocument::open(scene)?;
+        assert!(doc.drawing().elements[0].bend_handles(0.).next().is_none());
+        assert!(doc.apply(&[select(&doc, 0), insert(1, at)]).is_err());
+        assert!(
+            doc.apply(&[select(&doc, 0), CanvasAction::RemovePoint { index: 1 }])
+                .is_err()
+        );
+        if matches!(key, "elbowed" | "fixedSegments") {
+            assert!(
+                doc.apply(&[
+                    select(&doc, 0),
+                    CanvasAction::SetPoint {
+                        index: 1,
+                        at,
+                        bind: false
+                    }
+                ])
+                .is_err()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn endpoints_follow_their_targets_and_round_trip_in_both_directions() -> Result<()> {
     let doc = diagram()?;
     let arrow = doc.selected().unwrap();

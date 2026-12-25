@@ -37,6 +37,9 @@ pub(super) struct CanvasEditor {
     pub locked: bool,
     pub curved: bool,
     pub path: Vec<[f64; 2]>,
+    /// An interior vertex selected in the current path. This transient
+    /// selection never changes the document or enters its undo history.
+    pub bend: Option<usize>,
     pub gesture: Option<CanvasGesture>,
     pub gesture_surface: Option<Id>,
     pub gesture_seen: bool,
@@ -70,6 +73,7 @@ impl CanvasEditor {
             locked: false,
             curved: false,
             path: Vec::new(),
+            bend: None,
             gesture: None,
             gesture_surface: None,
             gesture_seen: false,
@@ -143,7 +147,18 @@ impl CanvasEditor {
         }
         match self.doc.apply(actions) {
             Ok(next) => {
-                if next.same_content(&self.doc) {
+                let same_content = next.same_content(&self.doc);
+                if !same_content
+                    || actions.iter().any(|action| {
+                        matches!(
+                            action,
+                            CanvasAction::Select { .. } | CanvasAction::SelectAll
+                        )
+                    })
+                {
+                    self.bend = None;
+                }
+                if same_content {
                     if next.viewport != self.doc.viewport || next.selection != self.doc.selection {
                         self.mark_view();
                     }
@@ -159,6 +174,13 @@ impl CanvasEditor {
             }
             Err(e) => self.error = Some(format!("{e:#}")),
         }
+    }
+
+    pub fn delete_selection(&mut self) {
+        self.act(match self.bend {
+            Some(index) => CanvasAction::RemovePoint { index },
+            None => CanvasAction::Delete,
+        });
     }
 
     fn mark_view(&mut self) {
@@ -249,6 +271,7 @@ impl CanvasEditor {
             self.changes.push(CanvasChange::View(self.doc.clone()));
         }
         if change.replaces_document() {
+            self.bend = None;
             self.history_hint = Some(match change {
                 CanvasChange::History(CanvasHistoryAction::Undo | CanvasHistoryAction::Redo) => {
                     CanvasHistoryHint::Traversing
@@ -330,6 +353,7 @@ impl CanvasEditor {
         }
         self.summary = writer.head.summary.clone();
         if writer.replace || writer.recovery.is_some() {
+            self.bend = None;
             let view = self.doc.viewport;
             self.doc = writer
                 .recovery

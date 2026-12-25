@@ -7,13 +7,14 @@ param(
     [string[]] $Sizes = @('1280x800','900x610'),
     [switch] $ImageBenchmark,
     [switch] $JsonCanvas,
-    [switch] $References
+    [switch] $References,
+    [switch] $Bends
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
-if (($ImageBenchmark -and $JsonCanvas) -or ($References -and ($ImageBenchmark -or $JsonCanvas))) {
+if (@($ImageBenchmark, $JsonCanvas, $References, $Bends | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
@@ -59,7 +60,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
-            if (($ImageBenchmark -or $JsonCanvas -or $References) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
                 # Use the viewport the editor just recorded. Put the first
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
@@ -111,6 +112,33 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
 }
 
 try {
+    if ($Bends) {
+        $board = (Invoke-ReviewCanvasCommand new 'Review cycle').id
+        $actions = @'
+[
+  {"op":"shape","kind":"rectangle","bounds":{"x":-330,"y":-143,"width":184,"height":92}},
+  {"op":"style","stroke":"#364fc7","fill":"#edf2ff","rounded":true},
+  {"op":"label","text":"Draft"},
+  {"op":"shape","kind":"rectangle","bounds":{"x":146,"y":-143,"width":184,"height":92}},
+  {"op":"style","stroke":"#087f5b","fill":"#d3f9d8","rounded":true},
+  {"op":"label","text":"Review"},
+  {"op":"path","kind":"arrow","bind":true,"points":[[-138,-97],[138,-97]]},
+  {"op":"style","stroke":"#495057","weight":2.5},
+  {"op":"label","text":"Submit"},
+  {"op":"path","kind":"arrow","bind":true,"points":[[238,-43],[-238,-43]],"curved":true},
+  {"op":"insert_point","index":1,"at":[182,112]},
+  {"op":"insert_point","index":2,"at":[-182,112]},
+  {"op":"style","stroke":"#6741d9","weight":3},
+  {"op":"label","text":"Needs changes"},
+  {"op":"fit"}
+]
+'@
+        $null = Invoke-ReviewCanvasCommand edit $board --actions $actions
+        $pages = [ordered]@{Bends="excalidraw/$board"}
+        foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
+        [pscustomobject]@{Root=$root; Canvas=$board}
+        return
+    }
     if ($References) {
         $board = (Invoke-ReviewCanvasCommand new 'Architecture references').id
         $cards = @(

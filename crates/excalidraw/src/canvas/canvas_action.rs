@@ -51,6 +51,15 @@ pub enum CanvasAction {
     Resize {
         bounds: CanvasRect,
     },
+    /// Insert immediately before the specified existing point.
+    InsertPoint {
+        index: usize,
+        at: [f64; 2],
+    },
+    /// Only interior bends can be removed. Endpoints carry bindings.
+    RemovePoint {
+        index: usize,
+    },
     SetPoint {
         index: usize,
         at: [f64; 2],
@@ -101,6 +110,8 @@ impl CanvasAction {
             [CanvasAction::Delete] => "Delete",
             [CanvasAction::Resize { .. }] => "Resize",
             [CanvasAction::SetPoint { .. }] => "Edit path",
+            [CanvasAction::InsertPoint { .. }] => "Add bend",
+            [CanvasAction::RemovePoint { .. }] => "Remove bend",
             [CanvasAction::SetText { .. }] => "Edit text",
             [CanvasAction::Duplicate { .. }] => "Duplicate",
             _ => "Edit canvas",

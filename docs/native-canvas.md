@@ -23,6 +23,8 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
 | Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
+| Add a bend | Select a line or arrow and drag a pale midpoint handle. Zoom in for handles on short segments. A handle behind a label appears when you hover |
+| Move or remove a bend | Click an interior vertex. Nudge it with arrow keys, hold Shift for larger steps, press Delete or Backspace to remove the bend, or Esc to select the whole path again |
 | Draw freehand or erase | P, X or 7 for freehand and E or 0 to erase |
 | Write or edit text | T or 8, or double-click a blank spot. Enter saves, Shift+Enter inserts a line break and Esc cancels |
 | Label a shape or arrow | Select it and press Enter, double-click it or click it with the Text tool. Clear an existing label and press Enter to remove it. Alt+click with Text adds separate text. **More** offers **Unbind label** and **Remove label** |
@@ -48,7 +50,7 @@ ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
 
-For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas.
+For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles.
 
 The first open after a preview format update may rebuild reduced images from the originals. CT keeps older previews separate. A detected read error or damaged preview triggers a fallback to verified original pixels. Zooming beyond the original resolution reuses the available pixels.
 
@@ -91,6 +93,8 @@ ct excalidraw export $id ./request-flow.excalidraw
 
 Set `"bind":true` on an arrow or moved endpoint to snap to nearby, unlocked, unrotated shapes and images already in the drawing. CLI coordinates stay exact by default. The editor enables snapping by default. Moving a bound shape adjusts the tip and keeps intermediate bends in place. Moving the arrow alone detaches it. Duplicate an arrow with its targets to copy the connections too. JSON Canvas edges stay attached to their nodes. Move a connected node to reposition the edge. In the editor, dragging and resizing imported nodes snaps to integer coordinates for JSON Canvas export.
 
+To bend a straight arrow, select it and apply `{"op":"insert_point","index":1,"at":[125,80]}`. The new vertex is now point 1. Remove it with `{"op":"remove_point","index":1}`. Bends use world coordinates and retain labels and bindings. They are available on unrotated, unlocked lines and arrows. Elbows, fixed routes, JSON Canvas connections and freehand strokes keep their own point layout.
+
 Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.
 
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
@@ -117,6 +121,8 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
 | `resize` | `bounds` | Set the selected shape's position and dimensions |
 | `set_point` | `index`, `at`, optional `bind` | Move one path vertex by zero-based index |
+| `insert_point` | `index`, `at` | Bend a line or arrow by inserting a new point immediately before an existing noninitial point |
+| `remove_point` | `index` | Remove one interior vertex. Existing endpoints and attachments stay in place |
 | `set_text` | `text` | Change selected independent text, JSON Canvas text, group heading or edge caption. An empty caption removes it |
 | `style` | Optional `stroke`, `fill`, `weight`, `rounded` | Set hex colors, stroke width or rounding |
 | `delete` | — | Remove the selection from the visible scene |

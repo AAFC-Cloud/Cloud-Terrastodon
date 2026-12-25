@@ -17,6 +17,7 @@ use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
+use eframe::egui::EventFilter;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
 use eframe::egui::Rect;
@@ -372,6 +373,21 @@ impl CanvasEditor {
             self.pointer(ui, &response, &mut surface);
             if self.dialog.is_some() {
                 self.gesture = None;
+            } else if response.has_focus() {
+                // Give the focused canvas its navigation keys. Otherwise
+                // egui moves focus after a nudge and clears it before Esc
+                // reaches the gesture. Tab still leaves the canvas.
+                ui.memory_mut(|memory| {
+                    memory.set_focus_lock_filter(
+                        response.id,
+                        EventFilter {
+                            tab: false,
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                        },
+                    )
+                });
             }
             self.gesture_surface = self.gesture.as_ref().map(|_| response.id);
             self.gesture_seen = self.gesture.is_some();

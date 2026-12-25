@@ -51,6 +51,9 @@ impl CanvasEditor {
                 (_, CanvasTool::Hand) => CursorIcon::Grab,
                 _ if space => CursorIcon::Grab,
                 _ if self.busy => CursorIcon::Wait,
+                (Some(CanvasGesture::Bend { .. } | CanvasGesture::Vertex { .. }), _) => {
+                    CursorIcon::Grabbing
+                }
                 (Some(CanvasGesture::Move { .. }), _) => CursorIcon::Move,
                 (Some(CanvasGesture::Resize { .. }), _) => CursorIcon::ResizeNwSe,
                 (_, CanvasTool::Draw(CanvasElementKind::Text)) => CursorIcon::Text,
@@ -130,10 +133,26 @@ impl CanvasEditor {
                 }
                 CanvasGesture::Text { .. } => {}
                 CanvasGesture::Box { end, .. } => *end = at,
-                CanvasGesture::Vertex {
-                    at: point, bind, ..
+                CanvasGesture::Bend {
+                    origin, at: point, ..
                 } => {
-                    *point = at;
+                    // A click on a midpoint can still edit the label. Start
+                    // inserting only once the pointer has cleared the handle.
+                    if point.is_some() || origin.distance(pos) >= 10. {
+                        *point = Some(at);
+                    }
+                }
+                CanvasGesture::Vertex {
+                    origin,
+                    at: point,
+                    bind,
+                    ..
+                } => {
+                    if origin.distance(pos) > 2. {
+                        *point = Some(at);
+                    } else {
+                        *point = None;
+                    }
                     *bind = !m.command && !m.ctrl;
                 }
                 CanvasGesture::Resize { fixed, corner } => {
@@ -181,6 +200,7 @@ impl CanvasEditor {
     }
 
     fn begin(&mut self, surface: &CanvasPainter, pos: Pos2, m: Modifiers) {
+        self.bend = None;
         let at = surface.world(pos);
         match self.tool {
             CanvasTool::Select => {
@@ -188,18 +208,24 @@ impl CanvasEditor {
                     && item.angle == 0.
                 {
                     if item.kind.is_path() {
-                        if let Some((index, _)) = surface
-                            .vertices(item)
-                            .map(|(idx, p)| (idx, p.distance(pos)))
-                            .filter(|(_, d)| *d <= 7.)
-                            .min_by(|a, b| a.1.total_cmp(&b.1))
-                        {
-                            self.gesture = Some(CanvasGesture::Vertex {
-                                index,
-                                at,
-                                bind: !m.command && !m.ctrl,
-                            });
-                            return;
+                        if !m.alt && !m.shift && !item.fixed_route {
+                            if let Some(index) = handle_at(pos, surface.vertices(item)) {
+                                self.gesture = Some(CanvasGesture::Vertex {
+                                    index,
+                                    origin: pos,
+                                    at: None,
+                                    bind: !m.command && !m.ctrl,
+                                });
+                                return;
+                            }
+                            if let Some(index) = handle_at(pos, surface.midpoints(item)) {
+                                self.gesture = Some(CanvasGesture::Bend {
+                                    index,
+                                    origin: pos,
+                                    at: None,
+                                });
+                                return;
+                            }
                         }
                     } else {
                         let b = surface.rect(item.bounds);
@@ -372,16 +398,29 @@ impl CanvasEditor {
                     self.act(CanvasAction::Resize { bounds });
                 }
             }
-            CanvasGesture::Vertex { index, at, bind } => {
-                if self
-                    .doc
-                    .selected()
-                    .and_then(|e| e.points.get(index))
-                    .is_some_and(|p| moved([p[0] - at[0], p[1] - at[1]]))
-                {
-                    self.act(CanvasAction::SetPoint { index, at, bind });
+            CanvasGesture::Bend {
+                index, at: point, ..
+            } => {
+                if let Some(at) = point {
+                    self.act(CanvasAction::InsertPoint { index, at });
                 } else if double && !m.shift && !m.alt {
                     self.edit_text(at);
+                }
+            }
+            CanvasGesture::Vertex {
+                index,
+                at: point,
+                bind,
+                ..
+            } => {
+                if let Some(at) = point {
+                    if self.doc.selected().and_then(|e| e.points.get(index)) != Some(&at) {
+                        self.act(CanvasAction::SetPoint { index, at, bind });
+                    }
+                } else if double && !m.shift && !m.alt {
+                    self.edit_text(at);
+                } else if self.doc.selected().is_some_and(|e| e.is_bend(index)) {
+                    self.bend = Some(index);
                 }
             }
             CanvasGesture::Erase(ids) => {
@@ -421,6 +460,14 @@ impl CanvasEditor {
             self.tool = CanvasTool::Select;
         }
     }
+}
+
+fn handle_at(pos: Pos2, handles: impl Iterator<Item = (usize, Pos2)>) -> Option<usize> {
+    handles
+        .map(|(index, p)| (index, p.distance(pos)))
+        .filter(|(_, distance)| *distance <= 7.)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
 }
 
 fn constrain([x, y]: [f64; 2], p: [f64; 2], line: bool) -> [f64; 2] {

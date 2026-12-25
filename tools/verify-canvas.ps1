@@ -63,6 +63,19 @@ try {
     if ($labeled.Count -ne 6 -or $labeled[5].text -ne 'Ready?' -or $labeled[3].bounds.x -ne ($inspection.drawing.elements[3].bounds.x + 40)) {
         throw "Label failed to follow the shape or attach to the connector"
     }
+    $null = Invoke-CanvasFixture edit $fork.id --actions '[{"op":"insert_point","index":2,"at":[-12,-130]}]'
+    $bent = (Invoke-CanvasFixture show $fork.id).drawing.elements
+    if ($bent[4].points.Count -ne 4 -or $bent[4].points[2][1] -ne -130 -or
+            $bent[4].bindings[1].elementId -ne $arrow.bindings[1].elementId -or
+            $bent[5].id -ne $labeled[5].id -or $bent[5].bounds.y -eq $labeled[5].bounds.y) {
+        throw 'Inserting a bend must keep the binding and move the existing label'
+    }
+    $null = Invoke-CanvasFixture edit $fork.id --actions '[{"op":"remove_point","index":2}]'
+    $restored = (Invoke-CanvasFixture show $fork.id).drawing.elements
+    if ($restored[4].points.Count -ne 3 -or $restored[4].points[2][0] -ne 39 -or
+            $restored[5].bounds.y -ne $labeled[5].bounds.y) {
+        throw 'Removing a bend did not restore the curve and attached label'
+    }
     $converted = Join-Path $root 'flow.canvas'
     $null = Invoke-CanvasFixture export $fork.id $converted --allow-lossy
     $flow = Get-Content -LiteralPath $converted -Raw | ConvertFrom-Json

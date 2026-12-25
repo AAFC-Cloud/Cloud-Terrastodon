@@ -273,6 +273,8 @@ impl CanvasDocument {
             | CanvasAction::Delete
             | CanvasAction::Style { .. }
             | CanvasAction::SetPoint { .. }
+            | CanvasAction::InsertPoint { .. }
+            | CanvasAction::RemovePoint { .. }
             | CanvasAction::SetReference { .. }
             | CanvasAction::SetText { .. } => self.edit_selection(action)?,
         }
@@ -436,6 +438,8 @@ impl CanvasDocument {
         if matches!(
             action,
             CanvasAction::SetPoint { .. }
+                | CanvasAction::InsertPoint { .. }
+                | CanvasAction::RemovePoint { .. }
                 | CanvasAction::SetReference { .. }
                 | CanvasAction::SetText { .. }
                 | CanvasAction::Resize { .. }
@@ -501,7 +505,17 @@ impl CanvasDocument {
                     }
                     Ok(())
                 }
+                CanvasAction::InsertPoint { index, at } => {
+                    path_geometry(fields, &item.with_bend(*index, *at)?.points)
+                }
+                CanvasAction::RemovePoint { index } => {
+                    path_geometry(fields, &item.without_bend(*index)?)
+                }
                 CanvasAction::SetPoint { index, at, bind } => {
+                    ensure!(
+                        !item.fixed_route,
+                        "Individual points of a fixed route cannot be moved"
+                    );
                     let mut points = item.points.clone();
                     let point = points
                         .get_mut(*index)

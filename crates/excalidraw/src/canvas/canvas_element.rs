@@ -46,6 +46,10 @@ pub struct CanvasElement {
     pub uv: [[f64; 2]; 2],
     pub points: Vec<[f64; 2]>,
     pub rounded: bool,
+    /// Elbow routing stores constraints indexed by segment. Moving an
+    /// individual point would invalidate the imported route.
+    #[facet(default)]
+    pub fixed_route: bool,
     pub start_arrow: bool,
     pub end_arrow: bool,
     pub bindings: [Option<CanvasBinding>; 2],
@@ -158,6 +162,9 @@ impl CanvasElement {
             uv: Self::read_uv(fields, kind)?,
             file_id: string(fields, "fileId"),
             rounded: has("roundness") || token(fields, "strokeSharpness") == Some("\"round\""),
+            fixed_route: kind.is_path()
+                && (!matches!(token(fields, "elbowed"), None | Some("false" | "null"))
+                    || has("fixedSegments")),
             start_arrow: has("startArrowhead"),
             end_arrow: has("endArrowhead")
                 || (kind == CanvasElementKind::Arrow && !fields.contains_key("endArrowhead")),
@@ -322,39 +329,6 @@ impl CanvasElement {
             _ => true,
         }
     }
-
-    /// A continuous interpolating spline for rounded multi-point lines.
-    /// The painter, hit test and static export share the same geometry.
-    pub fn path(&self) -> std::borrow::Cow<'_, [[f64; 2]]> {
-        self.routed_curve()
-            .unwrap_or_else(|| interpolated_path(&self.points, self.rounded))
-    }
-}
-
-pub fn interpolated_path(points: &[[f64; 2]], rounded: bool) -> std::borrow::Cow<'_, [[f64; 2]]> {
-    if !rounded || points.len() < 3 {
-        return std::borrow::Cow::Borrowed(points);
-    }
-    let mut path = Vec::with_capacity((points.len() - 1) * 12 + 1);
-    path.push(points[0]);
-    for i in 0..points.len() - 1 {
-        let a = points[i.saturating_sub(1)];
-        let b = points[i];
-        let c = points[i + 1];
-        let d = points[(i + 2).min(points.len() - 1)];
-        for step in 1..=12 {
-            let t = f64::from(step) / 12.;
-            let coord = |j: usize| {
-                b[j] + t
-                    * 0.5
-                    * ((c[j] - a[j])
-                        + t * ((2. * a[j] - 5. * b[j] + 4. * c[j] - d[j])
-                            + t * (3. * (b[j] - c[j]) + d[j] - a[j])))
-            };
-            path.push([coord(0), coord(1)]);
-        }
-    }
-    std::borrow::Cow::Owned(path)
 }
 
 fn distance_to_segment([x, y]: [f64; 2], [ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> f64 {

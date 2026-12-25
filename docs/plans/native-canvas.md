@@ -485,6 +485,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The direct placement method now takes the same validated `CanvasImageWidth` as the UI and CLI placement helpers. Updated fixture, integration and benchmark callers. No placement call accepts a raw optional width.
 - All 158 core and 82 editor tests passed, along with scoped Clippy and both opt-in cache-pressure tests. Six distinct sources across split views peaked at 123.078 MiB in the texture cache with at most 8 MiB submitted per frame and no neighboring eviction. Returning to an existing view produced zero idle reads.
 
+### Reshape existing paths without disconnecting them
+
+- Checked Excalidraw `82d5847e5` in `packages/element/src/linearElementEditor.ts`, the related tests, `packages/common/src/constants.ts` and `actionDeleteSelected.tsx`. A 10-point drag adds a bend on a selected line or arrow. Suppress handles on segments shorter than 40 screen points. Calculate half distance along the actual curve, shared with label geometry. The UI and CLI use `insert_point`, `set_point` and `remove_point`.
+- Clicking an interior vertex selects it. Arrow keys nudge it and Delete removes just that bend. Esc cancels the drag or clears point selection. Off-center clicks leave endpoints in place. A document change clears transient point selection. Never add or remove bends on locked, rotated, auto-routed or freehand records. Fixed routes reject individual point changes as well.
+- Headless replay caught egui taking focus after an arrow nudge and before Esc reached the drawing. Lock those keys to the focused drawing while leaving Tab free. A three-size window review exposed a handle covering a letter. Reveal that handle as an outline only on hover or selection. Increase shared curve sampling for smoother high-density output.
+- Scoped Clippy and all 161 active core and 85 active canvas interaction, layout and cache tests passed. The CLI smoke verified insertion and removal on a bound arrow without replacing its label. The editor test matched preview to release, exercised undo and redo, and checked the handle paint over text. Confirmed the updated `tools/review-canvas.ps1 -Bends` in CT at 1420 × 860, 980 × 650 and 760 × 550.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

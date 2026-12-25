@@ -121,17 +121,71 @@ impl CanvasEditor {
                 .and_then(|g| g.preview(&self.doc, item));
             let item = preview.as_ref().unwrap_or(item);
             if item.kind.is_path() {
-                if item.angle == 0. {
+                if item.angle == 0. && !item.fixed_route {
                     if let Some(CanvasGesture::Vertex { index, .. }) = &self.gesture
                         && (*index == 0 || *index + 1 == item.points.len())
                         && let Some(binding) = &item.bindings[usize::from(*index != 0)]
                     {
                         highlight(binding);
                     }
+                    let label = if item.kind == CanvasElementKind::Arrow {
+                        self.doc.drawing().label_for(&item.id).map(|text| {
+                            let bounds = self
+                                .gesture
+                                .as_ref()
+                                .and_then(|gesture| gesture.preview(&self.doc, text))
+                                .map_or(text.bounds, |text| text.bounds);
+                            surface.rect(bounds).expand(6.)
+                        })
+                    } else {
+                        None
+                    };
+                    let hover = |p: Pos2| {
+                        self.tool == CanvasTool::Select
+                            && self.gesture.is_none()
+                            && !self.busy
+                            && pointer.is_some_and(|pos| p.distance(pos) <= 7.)
+                    };
+                    // A label can sit directly on a handle. Keep its glyphs
+                    // unobscured and reveal the active point on hover.
+                    let covered = |p: Pos2, selected: bool| {
+                        if !label.is_some_and(|rect| rect.contains(p)) {
+                            return false;
+                        }
+                        if selected || hover(p) {
+                            painter.circle_stroke(p, 7., border);
+                        }
+                        true
+                    };
+                    if self.tool == CanvasTool::Select && self.gesture.is_none() && !self.busy {
+                        for (_, p) in surface.midpoints(item) {
+                            if covered(p, false) {
+                                continue;
+                            }
+                            let hovered = hover(p);
+                            let fill = if hovered {
+                                ACCENT
+                            } else {
+                                Color32::from_rgb(213, 228, 255)
+                            };
+                            painter.circle(
+                                p,
+                                if hovered { 5. } else { 3.5 },
+                                fill,
+                                Stroke::new(1., ACCENT),
+                            );
+                        }
+                    }
                     for (index, p) in surface.vertices(item) {
+                        if covered(p, self.bend == Some(index)) {
+                            continue;
+                        }
                         let bound = (index == 0 && item.bindings[0].is_some())
                             || (index + 1 == item.points.len() && item.bindings[1].is_some());
-                        if bound {
+                        if self.bend == Some(index) {
+                            painter.circle(p, 6., ACCENT, Stroke::new(1.5, Color32::WHITE));
+                            painter.circle_stroke(p, 7., border);
+                        } else if bound {
                             painter.circle(p, 5., ACCENT, Stroke::new(1., Color32::WHITE));
                         } else {
                             painter.circle(p, 4., Color32::WHITE, border);

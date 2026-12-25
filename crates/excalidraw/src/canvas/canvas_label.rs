@@ -4,6 +4,7 @@ use super::CanvasElementKind;
 use super::CanvasRect;
 use super::CanvasScene;
 use super::CanvasTextAlign;
+use super::canvas_path::path_position;
 use super::canvas_text_layout::CanvasTextLayout;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
@@ -85,23 +86,13 @@ fn inset_ratio(kind: CanvasElementKind) -> f64 {
 /// labels are attached to the middle vertex or the middle of the center span.
 pub(super) fn arrow_anchor(arrow: &CanvasElement, position: Option<f64>) -> [f64; 2] {
     let path = arrow.path();
-    let Some(&last) = path.last() else {
+    if path.is_empty() {
         return arrow.bounds.center();
-    };
+    }
     let local = if let Some(t) = position {
-        let distance = |p: &[[f64; 2]]| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
-        let mut left = path.windows(2).map(distance).sum::<f64>() * t.clamp(0., 1.);
-        let mut at = last;
-        for pair in path.windows(2) {
-            let length = distance(pair);
-            if length > 0. && length >= left {
-                at = std::array::from_fn(|i| {
-                    pair[0][i] + (pair[1][i] - pair[0][i]) * (left / length)
-                });
-                break;
-            }
-            left -= length;
-        }
+        let Some((at, _)) = path_position(&path, t) else {
+            return arrow.bounds.center();
+        };
         at
     } else {
         let middle = path.len() / 2;

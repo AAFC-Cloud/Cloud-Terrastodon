@@ -38,9 +38,15 @@ pub(super) enum CanvasGesture {
         fixed: [f64; 2],
         corner: [f64; 2],
     },
+    Bend {
+        index: usize,
+        origin: Pos2,
+        at: Option<[f64; 2]>,
+    },
     Vertex {
         index: usize,
-        at: [f64; 2],
+        origin: Pos2,
+        at: Option<[f64; 2]>,
         bind: bool,
     },
     Erase(Vec<ExcalidrawElementId>),
@@ -131,7 +137,17 @@ impl CanvasGesture {
                     ..item.clone()
                 })
             }
-            Self::Vertex { index, at, bind } => {
+            Self::Bend {
+                index,
+                at: Some(at),
+                ..
+            } => item.with_bend(*index, *at).ok(),
+            Self::Vertex {
+                index,
+                at: Some(at),
+                bind,
+                ..
+            } => {
                 let mut preview = item.clone();
                 *preview.points.get_mut(*index)? = *at;
                 if item.kind == CanvasElementKind::Arrow

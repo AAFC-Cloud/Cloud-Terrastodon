@@ -27,6 +27,7 @@ use std::time::Duration;
 use teamy_cancellation::CancellationToken;
 use tokio::time::timeout;
 
+mod bends;
 mod images;
 mod json_canvas;
 mod library;

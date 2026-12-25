@@ -110,6 +110,19 @@ impl CanvasPainter {
         Rect::from_min_max(self.pos([b.x, b.y]), self.pos(b.end()))
     }
 
+    /// Use screen-space spacing so zooming in reveals short spans.
+    pub fn midpoints<'a>(
+        &'a self,
+        item: &'a CanvasElement,
+    ) -> impl Iterator<Item = (usize, Pos2)> + 'a {
+        let visible = self.area.expand(7.);
+        item.bend_handles(40. / self.view.zoom)
+            .filter_map(move |(index, at)| {
+                let p = self.pos(at);
+                visible.contains(p).then_some((index, p))
+            })
+    }
+
     /// Pick and draw exactly the same visible vertices. At low zoom, leave
     /// room between handles on dense paths while keeping both endpoints.
     pub fn vertices<'a>(
