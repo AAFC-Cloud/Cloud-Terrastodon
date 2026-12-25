@@ -375,9 +375,17 @@ async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protec
             let worker = canvas.worker;
             let mut library = CanvasLibrary::new(worker.store.clone());
             library.editors.insert(id, canvas.editor);
-            library.refresh_visible(&worker.ctx);
+            let target = crate::canvas::CanvasView::Editor.target(id);
+            library.refresh_visible(&worker.ctx, &target);
+            assert!(library.editors[&id].head.pending());
+            assert!(!library.inventory.pending());
+            assert!(!library.roots.pending());
             timeout(Duration::from_secs(6), async {
-                while library.inventory.is_some() {
+                while library
+                    .editors
+                    .get(&id)
+                    .is_some_and(|editor| editor.head.pending())
+                {
                     library.receive(&worker);
                     tokio::task::yield_now().await;
                 }
@@ -396,11 +404,106 @@ async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protec
             let mut different_size = external.document.clone();
             different_size.viewport.size = [888., 500.];
             worker.store.save_editor_view(&external, different_size)?;
-            let (tx, rx) = std::sync::mpsc::channel();
-            tx.send(Ok((worker.store.list()?, Ok(vec![]))))?;
-            library.inventory = Some(rx);
-            library.receive(&worker);
+            library.refresh_visible(&worker.ctx, &target);
+            timeout(Duration::from_secs(6), async {
+                while library
+                    .editors
+                    .get(&id)
+                    .is_some_and(|editor| editor.head.pending())
+                {
+                    library.receive(&worker);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            // Steady frames do not re-read the head until the next interval.
+            for _ in 0..120 {
+                library.refresh_visible(&worker.ctx, &target);
+                assert!(!library.editors[&id].head.pending());
+            }
             assert_eq!(library.editors[&id].doc.viewport, viewport);
+            worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn each_visible_resource_reads_its_own_metadata_and_keeps_errors_local() -> Result<()> {
+    use crate::canvas::CanvasLibrary;
+    use crate::canvas::CanvasView;
+    use crate::portal_page::PortalPage;
+    use crate::portal_tab_target::PortalTabTarget;
+    use cloud_terrastodon_excalidraw::CanvasId;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let store = CanvasStore::new(dir.path().to_owned());
+            let mut canvas = Drawing::new(&scope, store.clone())?;
+            canvas.editor.flush_view(&canvas.worker);
+            canvas.drain().await?;
+            let worker = canvas.worker;
+            let id = canvas.editor.summary.id;
+            let mut library = CanvasLibrary::new(store.clone());
+            library.editors.insert(id, canvas.editor);
+            let damaged = store
+                .directory
+                .join("documents")
+                .join(CanvasId::new().to_string());
+            std::fs::create_dir(&damaged)?;
+            std::fs::write(damaged.join("head.json"), b"incomplete")?;
+            std::fs::write(store.directory.join("folders.json"), b"incomplete")?;
+            let settle = async |library: &mut CanvasLibrary| {
+                timeout(Duration::from_secs(5), async {
+                    while library.inventory.pending()
+                        || library.roots.pending()
+                        || library.editors.values().any(|editor| editor.head.pending())
+                    {
+                        library.receive(&worker);
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+            };
+            library.refresh_visible(&worker.ctx, &CanvasView::History.target(id));
+            assert!(library.editors[&id].head.pending());
+            assert!(!library.inventory.pending() && !library.roots.pending());
+            settle(&mut library).await?;
+            assert!(library.rows.is_empty() && library.read_errors.is_empty());
+            assert!(library.editors[&id].head.error.is_none());
+
+            library.refresh_visible(&worker.ctx, &PortalTabTarget::Page(PortalPage::Excalidraw));
+            assert!(library.inventory.pending() && !library.roots.pending());
+            settle(&mut library).await?;
+            assert_eq!(library.rows.len(), 1);
+            assert_eq!(library.rows[0].id, id);
+            assert_eq!(library.read_errors.len(), 1);
+            assert!(library.roots.error.is_none());
+
+            library.refresh_visible(&worker.ctx, &PortalTabTarget::CanvasFolders);
+            assert!(library.roots.pending() && !library.inventory.pending());
+            settle(&mut library).await?;
+            assert!(library.roots.error.is_some());
+            assert!(library.error.is_none() && library.scanning.is_none());
+            assert_eq!(library.rows.len(), 1);
+
+            // An edit arriving during a metadata read must keep the live editor
+            // and protect in-progress input.
+            let now = store.open(id)?;
+            store.apply(
+                &now,
+                &[CanvasAction::Text {
+                    at: [40., 40.],
+                    text: "External".into(),
+                }],
+            )?;
+            library.editors.get_mut(&id).unwrap().head = Default::default();
+            library.refresh_visible(&worker.ctx, &CanvasView::Export.target(id));
+            let editor = library.editors.get_mut(&id).unwrap();
+            assert!(editor.head.pending());
+            editor.text([0., 0.], false);
+            settle(&mut library).await?;
+            assert!(library.editors[&id].dialog.is_some());
+            assert!(library.editors[&id].doc.drawing().elements.is_empty());
             worker.tracker.finish(&scope).await
         })
         .await

@@ -4,6 +4,7 @@ use super::canvas_export_form::CanvasExportForm;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_history_hint::CanvasHistoryHint;
 use super::canvas_paste::CanvasPaste;
+use super::canvas_refresh::CanvasRefresh;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_timeline::CanvasTimeline;
 use super::canvas_tool::CanvasTool;
@@ -28,6 +29,7 @@ use std::time::Instant;
 pub(super) struct CanvasEditor {
     pub doc: CanvasDocument,
     pub summary: CanvasSummary,
+    pub head: CanvasRefresh<CanvasSummary>,
     writer: Arc<Mutex<CanvasWriter>>,
     changes: Vec<CanvasChange>,
     history_hint: Option<CanvasHistoryHint>,
@@ -58,6 +60,7 @@ impl CanvasEditor {
         Self {
             doc: snapshot.document.clone(),
             summary: snapshot.summary.clone(),
+            head: CanvasRefresh::default(),
             writer: CanvasWriter::new(snapshot),
             changes: Vec::new(),
             history_hint: None,
@@ -98,6 +101,12 @@ impl CanvasEditor {
             ids: prior.doc.selection,
         });
         self.focus = true;
+    }
+
+    pub fn outdated(&self, candidate: &CanvasSummary) -> bool {
+        self.clean()
+            && candidate.revision.number >= self.summary.revision.number
+            && !self.summary.same_head(candidate)
     }
 
     pub fn pending_save(&self) -> bool {

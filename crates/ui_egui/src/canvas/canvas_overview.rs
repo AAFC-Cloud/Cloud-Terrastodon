@@ -90,6 +90,12 @@ impl CanvasLibrary {
         });
         ui.add_space(6.);
         ui.weak("Drop a .canvas, .excalidraw or scene JSON here, or enter its path. PNG and SVG need an embedded scene.");
+        if let Some(error) = &self.inventory.error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Could not refresh recent drawings. {error}"),
+            );
+        }
         if !self.read_errors.is_empty() {
             ui.add_space(8.);
             let message = if self.read_errors.len() == 1 {
@@ -125,7 +131,10 @@ impl CanvasLibrary {
         });
         ui.add_space(6.);
         if self.rows.is_empty() {
-            if self.inventory.is_some() {
+            if self.inventory.error.is_some() || !self.read_errors.is_empty() {
+                return None;
+            }
+            if self.inventory.pending() {
                 ui.spinner();
                 return None;
             }
@@ -271,6 +280,12 @@ impl CanvasLibrary {
     pub(super) fn folders_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
         self.drop_folder(ui);
         ui.label(RichText::new("Folders").strong().size(23.));
+        if let Some(error) = &self.roots.error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Could not read discovery folders. {error}"),
+            );
+        }
         ui.label("Search only folders you choose, including their subfolders. Removing a folder leaves its files untouched.");
         ui.add_space(10.);
         ui.horizontal_wrapped(|ui| {
@@ -304,7 +319,11 @@ impl CanvasLibrary {
         });
         if self.folders.is_empty() {
             ui.add_space(18.);
-            ui.weak("No discovery folders configured.");
+            if self.roots.pending() {
+                ui.spinner();
+            } else if self.roots.error.is_none() {
+                ui.weak("No discovery folders configured.");
+            }
             return;
         }
         let mut remove = None;

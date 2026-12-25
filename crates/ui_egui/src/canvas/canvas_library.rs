@@ -1,10 +1,12 @@
 use super::canvas_editor::CanvasEditor;
+use super::canvas_refresh::CanvasRefresh;
 use super::canvas_result::CanvasResult;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
 use crate::app::MyApp;
 use crate::background_load;
+use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
@@ -24,7 +26,6 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use std::time::Instant;
 
-type Inventory = (CanvasInventory, Result<Vec<PathBuf>>);
 type Task<T> = Option<Receiver<Result<T>>>;
 
 pub(crate) struct CanvasLibrary {
@@ -39,10 +40,10 @@ pub(crate) struct CanvasLibrary {
     pub(super) scanning: Task<CanvasDiscovery>,
     pub(super) job: Task<CanvasResult>,
     origin: Option<(PortalTabId, u64)>,
-    pub(super) inventory: Task<Inventory>,
+    pub(super) inventory: CanvasRefresh<CanvasInventory>,
+    pub(super) roots: CanvasRefresh<Vec<PathBuf>>,
     loading: HashMap<CanvasId, Task<CanvasSnapshot>>,
     pub(super) load_error: HashMap<CanvasId, String>,
-    next_refresh: Option<Instant>,
     pub(super) error: Option<String>,
     pub(super) unseen_failure: bool,
     pub(super) message: Option<String>,
@@ -72,10 +73,10 @@ impl CanvasLibrary {
             scanning: None,
             job: None,
             origin: None,
-            inventory: None,
+            inventory: CanvasRefresh::default(),
+            roots: CanvasRefresh::default(),
             loading: HashMap::new(),
             load_error: HashMap::new(),
-            next_refresh: None,
             error: None,
             unseen_failure: false,
             message: None,
@@ -126,8 +127,6 @@ impl CanvasLibrary {
         if !self.can_refresh(target) {
             return;
         }
-        self.next_refresh = None;
-        self.inventory = None;
         self.load_error.clear();
         self.textures.retry();
         self.error = None;
@@ -137,22 +136,36 @@ impl CanvasLibrary {
                 self.editors.remove(id);
                 self.loading.remove(id);
             }
-            PortalTabTarget::CanvasFolders => self.discovery = None,
+            PortalTabTarget::CanvasFolders => {
+                self.roots = CanvasRefresh::default();
+                self.discovery = None;
+            }
+            PortalTabTarget::Page(PortalPage::Excalidraw) => {
+                self.inventory = CanvasRefresh::default()
+            }
             _ => {}
         }
     }
 
-    pub(super) fn refresh_visible(&mut self, ctx: &Context) {
-        // Poll only while this service is visible. Each read is off-thread.
-        let now = Instant::now();
-        if self.inventory.is_none() && self.next_refresh.is_none_or(|when| now >= when) {
-            let store = self.store.clone();
-            self.inventory = Some(background_load::launch_context(ctx, move || {
-                Ok((store.list()?, store.folders()))
-            }));
-            self.next_refresh = Some(now + Duration::from_secs(3));
+    pub(super) fn refresh_visible(&mut self, ctx: &Context, target: &PortalTabTarget) {
+        match *target {
+            PortalTabTarget::Page(PortalPage::Excalidraw) => {
+                self.inventory.schedule(ctx, &self.store, CanvasStore::list);
+            }
+            PortalTabTarget::CanvasFolders => {
+                self.roots.schedule(ctx, &self.store, CanvasStore::folders);
+            }
+            PortalTabTarget::Canvas { id, .. } => {
+                if let Some(editor) = self.editors.get_mut(&id)
+                    && editor.clean()
+                {
+                    editor
+                        .head
+                        .schedule(ctx, &self.store, move |store| store.summary(id));
+                }
+            }
+            _ => {}
         }
-        ctx.request_repaint_after(Duration::from_secs(3));
     }
 
     pub(super) fn ensure(&mut self, ctx: &Context, id: CanvasId) {
@@ -228,34 +241,25 @@ impl CanvasLibrary {
     }
 
     pub(super) fn receive(&mut self, worker: &CanvasWorker) -> Option<CanvasId> {
-        if let Some(result) = background_load::receive(&mut self.inventory) {
-            match result {
-                Ok((inventory, folders)) => {
-                    self.read_errors = inventory.errors;
-                    let rows = inventory.documents;
-                    for row in &rows {
-                        if let Some(editor) = self.editors.get(&row.id)
-                            && editor.clean()
-                            && row.revision.number >= editor.summary.revision.number
-                            && !editor.summary.same_head(row)
-                        {
-                            self.editors.remove(&row.id);
-                        }
-                    }
-                    self.rows = rows;
-                    match folders {
-                        Ok(folders) => {
-                            if self.folders != folders {
-                                self.discovery = None;
-                                self.scanning = None;
-                            }
-                            self.folders = folders;
-                        }
-                        Err(e) => self.error = Some(format!("Reading drawing folders · {e:#}")),
-                    }
+        if let Some(inventory) = self.inventory.receive() {
+            self.read_errors = inventory.errors;
+            for row in &inventory.documents {
+                if self
+                    .editors
+                    .get(&row.id)
+                    .is_some_and(|editor| editor.outdated(row))
+                {
+                    self.editors.remove(&row.id);
                 }
-                Err(e) => self.error = Some(format!("{e:#}")),
             }
+            self.rows = inventory.documents;
+        }
+        if let Some(folders) = self.roots.receive()
+            && self.folders != folders
+        {
+            self.discovery = None;
+            self.scanning = None;
+            self.folders = folders;
         }
         self.loading.retain(|&id, rx| {
             let Some(result) = background_load::receive(rx) else {
@@ -279,7 +283,13 @@ impl CanvasLibrary {
         }
         let mut changed = false;
         self.editors.retain(|_, editor| {
+            if let Some(head) = editor.head.receive()
+                && editor.outdated(&head)
+            {
+                return false;
+            }
             if editor.saving {
+                editor.head = CanvasRefresh::default();
                 let previous = editor.summary.revision.number;
                 editor.poll(&worker.ctx, &mut self.textures);
                 changed |= previous != editor.summary.revision.number || !editor.saving;
@@ -288,13 +298,11 @@ impl CanvasLibrary {
             !editor.clean() || editor.last_visible.elapsed() < Duration::from_secs(45)
         });
         if changed {
-            self.next_refresh = None;
-            self.inventory = None;
+            self.inventory = CanvasRefresh::default();
         }
         if let Some(result) = background_load::receive(&mut self.job) {
             self.origin = None;
-            self.inventory = None;
-            self.next_refresh = None;
+            self.inventory = CanvasRefresh::default();
             match result {
                 Ok(CanvasResult::Opened(snapshot)) => {
                     let id = snapshot.summary.id;
@@ -315,6 +323,7 @@ impl CanvasLibrary {
                     return Some(id);
                 }
                 Ok(CanvasResult::Folders(folders)) => {
+                    self.roots = CanvasRefresh::default();
                     self.folders = folders;
                     self.folder_path.clear();
                     self.discovery = None;
@@ -339,7 +348,8 @@ impl CanvasLibrary {
 
 pub(crate) fn poll(app: &mut MyApp, ctx: &Context) {
     if app.canvases.editors.is_empty()
-        && app.canvases.inventory.is_none()
+        && !app.canvases.inventory.pending()
+        && !app.canvases.roots.pending()
         && app.canvases.job.is_none()
         && app.canvases.loading.is_empty()
         && app.canvases.scanning.is_none()

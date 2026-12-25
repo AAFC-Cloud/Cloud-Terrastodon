@@ -209,6 +209,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A tab visit is identified by the existing tab ID and generation. An import, new drawing or recovery that completes after navigation opens in the background. A conflict hides the modal so the recovery buttons remain reachable. A published copy resumes pending text, label or path input with the original selection. Applying it creates an independent edit on that copy.
 - Scoped Clippy and 49 selected desktop tests passed. Tests alternate drawing order in two unequal panes and verify one saved shape, no idle viewport writes and a stable preview. The three recovery cases check a selection flush during close, then a prompt for the draft. Each applies and undoes exactly once without changing the other writer's revision. The first run of the new test incorrectly assumed close would skip that selection write.
 
+### Read metadata only for visible resources
+
+- Overview enumerates managed drawing summaries. Folders reads the list of configured roots. Scanning inside those roots still requires an explicit request. The editor, history and export views each check only the open drawing's summary while clean. Per-resource asynchronous slots share a three-second refresh interval and discard outstanding reads on writes.
+- Scoped Clippy and 50 selected desktop tests passed. A healthy drawing opened alongside a damaged sibling and a broken folder configuration. Overview reported the one unreadable drawing and Folders reported its own error. A pending dialog survived a simultaneous external update. After the initial read, 120 consecutive editor refresh calls issued no further requests. Changes in viewport size alone still leave the live editor open.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

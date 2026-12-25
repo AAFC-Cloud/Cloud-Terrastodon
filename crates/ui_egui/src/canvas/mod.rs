@@ -23,6 +23,7 @@ mod canvas_painter;
 mod canvas_paste;
 mod canvas_paste_preview;
 mod canvas_pointer;
+mod canvas_refresh;
 mod canvas_resident;
 mod canvas_result;
 mod canvas_system_clipboard;

@@ -94,7 +94,7 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
     }
     let worker = CanvasWorker::new(app, ui.ctx());
     let library = &mut app.canvases;
-    library.refresh_visible(ui.ctx());
+    library.refresh_visible(ui.ctx(), target);
     let is_editor = matches!(
         target,
         PortalTabTarget::Canvas {
@@ -229,6 +229,12 @@ impl CanvasLibrary {
                 self.save_copy(worker, title, doc, Some(id));
                 return None;
             }
+        }
+        if let Some(error) = &editor.head.error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Could not check this drawing for newer edits. {error}"),
+            );
         }
         editor.show_notice(ui);
         if !editor.summary.warnings.is_empty() {
