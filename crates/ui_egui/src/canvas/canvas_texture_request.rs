@@ -2,6 +2,7 @@ use super::canvas_texture::CanvasTexture;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use eframe::egui::Context;
+use eframe::egui::ViewportId;
 use eyre::Result;
 use eyre::eyre;
 use std::sync::Arc;
@@ -17,7 +18,6 @@ static IMAGE_READERS: Semaphore = Semaphore::const_new(CanvasTextureRequest::PAR
 
 pub(super) struct CanvasTextureRequest {
     pub side: u32,
-    pub seen: u64,
     result: oneshot::Receiver<Result<CanvasTexture>>,
     pub staged: Option<CanvasTexture>,
 }
@@ -37,7 +37,6 @@ impl CanvasTextureRequest {
         let (send, result) = oneshot::channel();
         let source = assets.clone();
         let key = *digest;
-        let seen = ctx.cumulative_pass_nr();
         let ctx = ctx.clone();
         tokio::spawn(async move {
             let Ok(permit) = IMAGE_READERS.acquire().await else {
@@ -62,12 +61,11 @@ impl CanvasTextureRequest {
             .await
             .unwrap_or_else(|e| Err(eyre!("Image worker stopped: {e}")));
             if send.send(read).is_ok() {
-                ctx.request_repaint();
+                ctx.request_repaint_of(ViewportId::ROOT);
             }
         });
         Self {
             side,
-            seen,
             result,
             staged: None,
         }

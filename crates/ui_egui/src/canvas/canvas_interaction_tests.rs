@@ -81,6 +81,7 @@ impl Drawing {
         self.editor.poll(ctx, &mut self.textures);
         let mut output = ctx.run_ui(raw, |ui| {
             self.area = self.editor.draw(ui, &self.worker, &mut self.textures);
+            self.textures.finish_pass(ctx, &self.worker.store.assets());
         });
         output.textures_delta.clear();
         output
@@ -190,6 +191,9 @@ async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
             |ui| {
                 canvas.editor.poll(&canvas.worker.ctx, &mut canvas.textures);
                 canvas.editor.draw(ui, &canvas.worker, &mut canvas.textures);
+                canvas
+                    .textures
+                    .finish_pass(ui.ctx(), &canvas.worker.store.assets());
             },
         );
         let bytes: usize = output
@@ -242,7 +246,7 @@ async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
         samples[frames - 1],
         submitted as f64 / 1048576.,
         maximum as f64 / 1048576.,
-        canvas.textures.bytes as f64 / 1048576.
+        canvas.textures.bytes() as f64 / 1048576.
     );
     canvas.worker.tracker.finish(scope).await
 }
@@ -535,6 +539,7 @@ async fn pan_zoom_preview_and_paste_focus_are_independent_of_geometry() -> Resul
             let ctx = canvas.worker.ctx.clone();
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 let surface = CanvasPainter::new(
+                    ui.id(),
                     ui.painter(),
                     Rect::from_min_size(pos2(51., 14.), vec2(108., 80.)),
                     preview,

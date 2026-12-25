@@ -1,6 +1,5 @@
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_textures::CanvasTextures;
-use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
@@ -10,6 +9,7 @@ use cloud_terrastodon_excalidraw::canvas_rgba;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
 use eframe::egui::FontId;
+use eframe::egui::Id;
 use eframe::egui::Painter;
 use eframe::egui::Pos2;
 use eframe::egui::Rect;
@@ -25,14 +25,16 @@ pub(super) const ACCENT: Color32 = Color32::from_rgb(88, 78, 210);
 pub(super) const INK: Color32 = Color32::from_rgb(31, 32, 39);
 
 pub(super) struct CanvasPainter {
+    pub id: Id,
     pub paint: Painter,
     pub area: Rect,
     pub view: CanvasViewport,
 }
 
 impl CanvasPainter {
-    pub fn new(painter: &Painter, area: Rect, view: CanvasViewport) -> Self {
+    pub fn new(id: Id, painter: &Painter, area: Rect, view: CanvasViewport) -> Self {
         Self {
+            id,
             paint: painter.with_clip_rect(area),
             area,
             view,
@@ -42,11 +44,11 @@ impl CanvasPainter {
     /// Letterbox a world frame so its crop and aspect ratio match the source.
     /// Overview, export and history all share the normal drawing and image cache.
     pub fn preview(
+        id: Id,
         painter: &Painter,
         frame: Rect,
         viewport: CanvasViewport,
         doc: &CanvasDocument,
-        assets: &CanvasAssets,
         textures: &mut CanvasTextures,
     ) {
         if !frame.is_positive() || !painter.clip_rect().intersects(frame) {
@@ -57,7 +59,7 @@ impl CanvasPainter {
             frame.center(),
             vec2(view.size[0] as f32, view.size[1] as f32),
         );
-        Self::new(painter, area, view).scene(doc, assets, textures, None);
+        Self::new(id, painter, area, view).scene(doc, textures, None);
         painter.rect_stroke(
             area,
             3,
@@ -121,7 +123,6 @@ impl CanvasPainter {
     pub fn scene(
         &self,
         doc: &CanvasDocument,
-        assets: &CanvasAssets,
         textures: &mut CanvasTextures,
         gesture: Option<&CanvasGesture>,
     ) {
@@ -129,7 +130,7 @@ impl CanvasPainter {
         let bounds = self.view.bounds();
         self.paint
             .rect_filled(self.area, 0, ink(&drawing.background, 1., Color32::WHITE));
-        textures.prepare(self, assets, doc);
+        textures.observe(self, doc);
         for item in &drawing.elements {
             let preview = gesture.and_then(|g| g.preview(doc, item));
             let item = preview.as_ref().unwrap_or(item);

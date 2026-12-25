@@ -28,8 +28,10 @@ fn panes(
                     size: [600., 600.],
                     ..Default::default()
                 };
-                CanvasPainter::new(ui.painter(), area, view).scene(doc, assets, textures, None);
+                CanvasPainter::new(ui.id().with(left > 0.), ui.painter(), area, view)
+                    .scene(doc, textures, None);
             }
+            textures.finish_pass(ctx, assets);
             if ctx.current_pass_index() == 0 {
                 ctx.request_discard("Second layout must not double the upload allowance");
             }
@@ -43,7 +45,7 @@ fn panes(
         uploaded <= CanvasTextures::PER_FRAME,
         "{uploaded} bytes in one frame"
     );
-    assert!(textures.bytes <= CanvasTextures::BUDGET);
+    assert!(textures.bytes() <= CanvasTextures::BUDGET);
     uploaded
 }
 
@@ -78,12 +80,12 @@ async fn a_4k_detail_upload_keeps_the_preview_and_respects_the_budget_across_pas
                         CanvasTextureBand::split(resident.size).count()
                     );
                     assert_eq!(resident.bytes, CanvasTextureBand::bytes(resident.size));
-                    assert_eq!(textures.bytes, resident.bytes);
+                    assert_eq!(textures.bytes(), resident.bytes);
                     break;
                 }
                 let current = textures.get(key).unwrap();
                 assert_eq!(*preview.get_or_insert(current), current);
-                displayed_preview_while_uploading |= textures.bytes > resident.bytes;
+                displayed_preview_while_uploading |= textures.bytes() > resident.bytes;
             } else {
                 assert!(preview.is_none(), "Preview disappeared during the upload");
             }
@@ -93,11 +95,11 @@ async fn a_4k_detail_upload_keeps_the_preview_and_respects_the_budget_across_pas
     .await?;
     assert!(displayed_preview_while_uploading);
     assert!(upload_frames >= (WIDTH * HEIGHT * 4).div_ceil(CanvasTextures::PER_FRAME));
-    let reads = textures.requests;
+    let reads = textures.requests();
     for _ in 0..12 {
         assert_eq!(panes(&ctx, &mut textures, &assets, &doc), 0);
     }
-    assert_eq!(textures.requests, reads);
+    assert_eq!(textures.requests(), reads);
     assert_eq!(textures.source_decodes(), 1);
     Ok(())
 }
@@ -148,8 +150,8 @@ async fn zooming_past_native_resolution_never_decodes_the_same_pixels_twice() ->
             [width as usize, height as usize]
         );
         let handle = textures.get(key);
-        let reads = textures.requests;
-        let uploads = textures.uploads;
+        let reads = textures.requests();
+        let uploads = textures.uploads();
         let decodes = textures.source_decodes();
         assert_eq!(decodes, u64::from(width > 512));
         for zoom in [1.5, 2., 5., 1., 10.] {
@@ -160,8 +162,8 @@ async fn zooming_past_native_resolution_never_decodes_the_same_pixels_twice() ->
                 "Zoom {zoom} scheduled more work at {width} × {height}"
             );
             assert_eq!(textures.get(key), handle);
-            assert_eq!(textures.requests, reads);
-            assert_eq!(textures.uploads, uploads);
+            assert_eq!(textures.requests(), reads);
+            assert_eq!(textures.uploads(), uploads);
             assert_eq!(textures.source_decodes(), decodes);
         }
     }
@@ -185,7 +187,7 @@ async fn interrupt_detail(zoom_out: bool) -> Result<()> {
         loop {
             frame(&ctx, &mut textures, &assets, &doc, view);
             if let Some(level) = textures.resident(image.digest())
-                && textures.bytes > level.bytes
+                && textures.bytes() > level.bytes
             {
                 break (textures.get(image.digest()), level.bytes);
             }
@@ -201,7 +203,7 @@ async fn interrupt_detail(zoom_out: bool) -> Result<()> {
     for _ in 0..2 {
         assert_eq!(frame(&ctx, &mut textures, &assets, &doc, view).1, 0);
     }
-    assert_eq!(textures.bytes, bytes);
+    assert_eq!(textures.bytes(), bytes);
     assert_eq!(textures.get(image.digest()), preview);
     if zoom_out {
         // The visible source still needs the 1024px file level. The
@@ -215,10 +217,10 @@ async fn interrupt_detail(zoom_out: bool) -> Result<()> {
         })
         .await?;
         assert_eq!(textures.resident(image.digest()).unwrap().size, [1024, 576]);
-        assert_eq!(textures.uploads, 2);
+        assert_eq!(textures.uploads(), 2);
     } else {
         assert!(textures.settled());
-        assert_eq!(textures.uploads, 1);
+        assert_eq!(textures.uploads(), 1);
     }
     assert_eq!(textures.source_decodes(), 1);
     Ok(())

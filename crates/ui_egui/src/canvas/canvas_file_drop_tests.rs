@@ -88,6 +88,7 @@ async fn file_drops_are_pane_local_and_keep_originals_in_input_order() -> Result
             let mut draw = |editor: &mut CanvasEditor, input: RawInput, expected: usize| {
                 let mut output = worker.ctx.run_ui(input, |ui| {
                     editor.draw(ui, &worker, &mut textures);
+                    textures.finish_pass(ui.ctx(), &worker.store.assets());
                     ui.input(|i| {
                         assert_eq!(i.raw.dropped_files.len(), expected);
                         assert_eq!(i.raw.hovered_files.len(), expected);

@@ -171,18 +171,11 @@ impl CanvasTimeline {
                 );
                 ui.add_space(12.);
                 ui.vertical(|ui| {
-                    restore = self.preview(ui, worker, head, textures, height - 82., ready);
+                    restore = self.preview(ui, head, textures, height - 82., ready);
                 });
             });
         } else {
-            restore = self.preview(
-                ui,
-                worker,
-                head,
-                textures,
-                (height * 0.37).clamp(68., 242.),
-                ready,
-            );
+            restore = self.preview(ui, head, textures, (height * 0.37).clamp(68., 242.), ready);
             ui.add_space(6.);
             ui.separator();
             self.list(ui, worker, head);
@@ -236,7 +229,6 @@ impl CanvasTimeline {
     fn preview(
         &mut self,
         ui: &mut Ui,
-        worker: &CanvasWorker,
         head: &CanvasSnapshot,
         textures: &mut CanvasTextures,
         height: f32,
@@ -282,11 +274,11 @@ impl CanvasTimeline {
             };
             let view = options.output_view(doc).unwrap_or(doc.viewport);
             CanvasPainter::preview(
+                ui.make_persistent_id(("canvas-history", head.summary.id)),
                 ui.painter(),
                 frame.shrink(8.),
                 view,
                 doc,
-                &worker.store.assets(),
                 textures,
             );
             ui.add_space(6.);

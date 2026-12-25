@@ -1,0 +1,266 @@
+use super::*;
+use crate::canvas::canvas_texture_band::CanvasTextureBand;
+use tokio::time::sleep;
+use tokio::time::timeout;
+
+/// Count egui allocations independently of the cache, including staged bands.
+/// The test slides the view across the screen without changing its identity.
+fn layout(
+    ctx: &Context,
+    textures: &mut CanvasTextures,
+    assets: &CanvasAssets,
+    views: &[(&CanvasDocument, f64)],
+    offset: f32,
+) -> usize {
+    let mut output = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 640.))),
+            max_texture_side: Some(4096),
+            ..Default::default()
+        },
+        |ui| {
+            for (i, &(doc, zoom)) in views.iter().enumerate() {
+                let area =
+                    Rect::from_min_size(Pos2::new(offset + i as f32 * 600., 0.), vec2(600., 600.));
+                let view = CanvasViewport {
+                    zoom,
+                    size: [600., 600.],
+                    ..Default::default()
+                };
+                CanvasPainter::new(ui.id().with(i), ui.painter(), area, view)
+                    .scene(doc, textures, None);
+            }
+            textures.finish_pass(ctx, assets);
+        },
+    );
+    let uploaded = upload_bytes(&output);
+    assert!(uploaded <= CanvasTextures::PER_FRAME);
+    let actual = ctx
+        .tex_manager()
+        .read()
+        .allocated()
+        .filter(|(_, meta)| meta.name.starts_with("canvas-"))
+        .map(|(_, meta)| meta.bytes_used())
+        .sum::<usize>();
+    assert_eq!(actual, textures.bytes());
+    assert!(actual <= CanvasTextures::BUDGET);
+    output.textures_delta.clear();
+    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+    uploaded
+}
+
+async fn settle(
+    ctx: &Context,
+    textures: &mut CanvasTextures,
+    assets: &CanvasAssets,
+    views: &[(&CanvasDocument, f64)],
+) -> Result<()> {
+    timeout(Duration::from_secs(45), async {
+        loop {
+            layout(ctx, textures, assets, views, 0.);
+            if textures.settled() {
+                break;
+            }
+            sleep(Duration::from_millis(4)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stationary_thumbnail_cannot_start_or_keep_another_views_moving_detail() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let raw = CanvasRaster::from_rgba(2560, 1440, [7, 16, 210, 255].repeat(2560 * 1440))?;
+    let image = CanvasImage::paste(&assets, &raw)?;
+    let doc = image.place(
+        &CanvasDocument::open(CanvasScene::blank()?)?,
+        [0., 0.],
+        Some(2560.),
+    )?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let small = (&doc, 0.03);
+    settle(&ctx, &mut textures, &assets, &[small, small]).await?;
+    let key = image.digest();
+    let preview = textures.get(key).unwrap();
+    let bytes = textures.bytes();
+    let reads = textures.requests();
+    assert_eq!(textures.source_decodes(), 0);
+    for (i, zoom) in [0.25, 0.5, 0.75, 0.9, 1.0].into_iter().enumerate() {
+        let submitted = layout(
+            &ctx,
+            &mut textures,
+            &assets,
+            &[small, (&doc, zoom)],
+            i as f32 * 8.,
+        );
+        assert_eq!(submitted, 0);
+        assert_eq!(textures.requests(), reads);
+        assert_eq!(textures.get(key), Some(preview));
+        assert!(!textures.settled());
+        sleep(Duration::from_millis(16)).await;
+    }
+    timeout(Duration::from_secs(20), async {
+        loop {
+            layout(&ctx, &mut textures, &assets, &[small, (&doc, 1.)], 0.);
+            if textures.bytes() > bytes {
+                break;
+            }
+            sleep(Duration::from_millis(4)).await;
+        }
+    })
+    .await?;
+    assert_eq!(textures.get(key), Some(preview));
+    assert_eq!(textures.requests(), reads + 1);
+    // Zooming out in the second pane withdraws permission for every
+    // remaining detail band in this same pass.
+    assert_eq!(layout(&ctx, &mut textures, &assets, &[small, small], 4.), 0);
+    assert_eq!(textures.bytes(), bytes);
+    assert_eq!(textures.get(key), Some(preview));
+    assert!(textures.settled());
+    for _ in 0..6 {
+        assert_eq!(layout(&ctx, &mut textures, &assets, &[small, small], 0.), 0);
+    }
+    assert_eq!(textures.source_decodes(), 1);
+    assert_eq!(textures.uploads(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_visible_4k_screenshots_reach_native_resolution_together() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    let mut images = Vec::new();
+    for i in 0..2 {
+        let image = CanvasImage::paste(&assets, &screenshot(i)?)?;
+        doc = image.place(
+            &doc,
+            [(i as f64 - 0.5) * WIDTH as f64, 0.],
+            Some(WIDTH as f64),
+        )?;
+        images.push(image);
+    }
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let views = [(&doc, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    assert_eq!(
+        textures.bytes(),
+        2 * CanvasTextureBand::bytes([WIDTH, HEIGHT])
+    );
+    for image in &images {
+        assert_eq!(
+            textures.resident(image.digest()).unwrap().size,
+            [WIDTH, HEIGHT]
+        );
+    }
+    for _ in 0..8 {
+        assert_eq!(layout(&ctx, &mut textures, &assets, &views, 0.), 0);
+    }
+    assert_eq!(textures.source_decodes(), 2);
+    assert_eq!(textures.requests(), 4);
+    assert_eq!(textures.uploads(), 4);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Measure overlapping 4K square upgrades, including split panes and near-budget staging."]
+async fn large_upgrades_keep_every_visible_neighbor() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let blank = CanvasDocument::open(CanvasScene::blank()?)?;
+    let mut images = Vec::new();
+    for (index, (w, h)) in [
+        (4096, 4096),
+        (2048, 2048),
+        (2048, 2048),
+        (2048, 2048),
+        (1024, 896),
+        (1024, 896),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rgba = [index as u8 * 22, 166, 220, 255].repeat((w * h) as usize);
+        let raw = CanvasRaster::from_rgba(w, h, rgba)?;
+        images.push(CanvasImage::paste(&assets, &raw)?);
+    }
+    let focus = images[0].place(&blank, [0., 0.], Some(4096.))?;
+    for (count, split) in [(4, false), (4, true), (6, true)] {
+        let mut warm = images[0].place(&blank, [0., 0.], Some(2048.))?;
+        let mut neighbors = blank.clone();
+        let mut full = focus.clone();
+        let mut expected = CanvasTextureBand::bytes([4096; 2]);
+        for (i, image) in images.iter().enumerate().take(count).skip(1) {
+            let size = if i <= 3 { [2048, 2048] } else { [1024, 896] };
+            expected += CanvasTextureBand::bytes(size);
+            // Give each neighbor a different center in the shared viewport.
+            let center = [i as f64 * 40. - 100., 40.];
+            for target in [&mut warm, &mut neighbors, &mut full] {
+                *target = image.place(target, center, Some(size[0] as f64))?;
+            }
+        }
+        let ctx = Context::default();
+        let mut textures = CanvasTextures::default();
+        settle(&ctx, &mut textures, &assets, &[(&warm, 1.)]).await?;
+        let key = images[0].digest();
+        assert_eq!(textures.resident(key).unwrap().size, [2048; 2]);
+        let stable = images[1..count]
+            .iter()
+            .map(|image| (image.digest(), textures.get(image.digest()).unwrap()))
+            .collect::<Vec<_>>();
+        let views = if split {
+            vec![(&focus, 1.), (&neighbors, 1.)]
+        } else {
+            vec![(&full, 1.)]
+        };
+        let initial = textures.source_decodes();
+        let mut peak = 0;
+        let mut max_upload = 0;
+        let mut frames = 0;
+        let start = Instant::now();
+        timeout(Duration::from_secs(60), async {
+            loop {
+                max_upload = max_upload.max(layout(&ctx, &mut textures, &assets, &views, 0.));
+                peak = peak.max(textures.bytes());
+                frames += 1;
+                for &(other, handle) in &stable {
+                    assert_eq!(
+                        textures.get(other),
+                        Some(handle),
+                        "visible neighbor lost its level"
+                    );
+                }
+                assert!(textures.get(key).is_some(), "preview disappeared");
+                if textures.settled() {
+                    break;
+                }
+                sleep(Duration::from_millis(4)).await;
+            }
+        })
+        .await?;
+        assert_eq!(textures.resident(key).unwrap().size, [4096; 2]);
+        assert_eq!(textures.bytes(), expected);
+        assert_eq!(textures.source_decodes(), initial + 1);
+        let reads = textures.requests();
+        for _ in 0..20 {
+            assert_eq!(layout(&ctx, &mut textures, &assets, &views, 0.), 0);
+        }
+        assert_eq!(textures.requests(), reads);
+        if count == 6 {
+            assert!(peak > 120 * 1024 * 1024);
+        }
+        println!(
+            "CTCANVAS pressure sources={count} split={split} frames={frames} elapsed_ms={:.2} peak_mib={:.3} final_mib={:.3} max_frame_mib={:.3} extra_decodes={} neighbor_evictions=0",
+            start.elapsed().as_secs_f64() * 1000.,
+            peak as f64 / MIB,
+            expected as f64 / MIB,
+            max_upload as f64 / MIB,
+            textures.source_decodes() - initial
+        );
+    }
+    Ok(())
+}

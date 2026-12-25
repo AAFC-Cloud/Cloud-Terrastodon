@@ -58,14 +58,19 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
                 $action = '[{"op":"fit"}]'
-                if ($entry.Key -eq '4K-Detail') {
+                if ($entry.Key -in '4K-Detail','4K-Junction') {
                     $view = (Invoke-ReviewCanvasCommand show $id).summary.viewport
-                    $view.center = @(-1424,-536)
+                    if ($entry.Key -eq '4K-Junction') {
+                        $view.center = @(1968,1128)
+                    } else {
+                        $view.center = @(-1424,-536)
+                    }
                     $view.zoom = 1.0
                     $action = ConvertTo-Json -Depth 4 -Compress -InputObject @(@{op='view'; viewport=$view})
                 }
                 $null = Invoke-ReviewCanvasCommand edit $id --actions $action
-                Start-Sleep -Milliseconds 4200
+                if ($entry.Key -eq '4K-Junction') { Start-Sleep -Milliseconds 6200 }
+                else { Start-Sleep -Milliseconds 4200 }
             }
             $path = Join-Path $root "CT-Excalidraw-$($entry.Key)-$Size.png"
             $null = & $Executable agent window capture $path --pid $process.Id
@@ -106,6 +111,7 @@ try {
         }
         $pages['4K-Overview'] = 'excalidraw'
         $pages['4K-Detail'] = $pages['4K-1']
+        $pages['4K-Junction'] = $pages['4K-64']
         foreach ($size in $Sizes) {
             Save-ReviewCanvasLayouts $size $pages
         }

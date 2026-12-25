@@ -253,11 +253,11 @@ impl CanvasLibrary {
             return;
         };
         CanvasPainter::preview(
+            ui.make_persistent_id(("canvas-thumbnail", id)),
             ui.painter(),
             frame,
             editor.doc.viewport,
             &editor.doc,
-            &self.store.assets(),
             &mut self.textures,
         );
     }

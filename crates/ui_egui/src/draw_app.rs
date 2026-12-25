@@ -140,6 +140,7 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
     }
 
     fn on_frame_end(&mut self, ctx: &Context) {
+        self.canvases.finish_images(ctx);
         self.agent_chat.retain_visible_editors(&self.tabs);
         self.operation_pages.retain(|tab, page| {
             self.tabs

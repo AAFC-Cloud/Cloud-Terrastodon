@@ -248,13 +248,7 @@ impl CanvasLibrary {
                         if let Some(source) = editor.timeline.source(&head) {
                             editor
                                 .export
-                                .show(
-                                    ui,
-                                    ready,
-                                    source,
-                                    &worker.store.assets(),
-                                    &mut self.textures,
-                                )
+                                .show(ui, ready, source, &mut self.textures)
                                 .map(|(path, options)| (path, options, source.clone()))
                         } else {
                             ui.spinner();
@@ -305,7 +299,7 @@ impl CanvasEditor {
         let mut viewport = self.doc.viewport;
         viewport.size = [f64::from(area.width()), f64::from(area.height())];
         self.view(viewport);
-        let mut surface = CanvasPainter::new(ui.painter(), area, self.doc.viewport);
+        let mut surface = CanvasPainter::new(response.id, ui.painter(), area, self.doc.viewport);
         if self.focus && self.dialog.is_none() {
             response.request_focus();
             self.focus = false;
@@ -314,12 +308,7 @@ impl CanvasEditor {
         self.keys(ui, &response, &surface, worker);
         self.pointer(ui, &response, &surface);
         surface.view = self.doc.viewport;
-        surface.scene(
-            &self.doc,
-            &worker.store.assets(),
-            textures,
-            self.gesture.as_ref(),
-        );
+        surface.scene(&self.doc, textures, self.gesture.as_ref());
         for paste in &mut self.pastes {
             paste.paint(&surface, textures);
         }

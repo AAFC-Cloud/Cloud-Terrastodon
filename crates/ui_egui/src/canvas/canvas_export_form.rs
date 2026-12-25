@@ -1,6 +1,5 @@
 use super::canvas_painter::CanvasPainter;
 use super::canvas_textures::CanvasTextures;
-use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasExportOptions;
 use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
@@ -76,7 +75,6 @@ impl CanvasExportForm {
         ui: &mut Ui,
         ready: bool,
         source: &CanvasSnapshot,
-        assets: &CanvasAssets,
         textures: &mut CanvasTextures,
     ) -> Option<(PathBuf, CanvasExportOptions)> {
         ui.add_space(14.);
@@ -98,7 +96,7 @@ impl CanvasExportForm {
                     },
                 );
                 ui.add_space(12.);
-                ui.vertical(|ui| self.preview(ui, height - 68., source, assets, textures));
+                ui.vertical(|ui| self.preview(ui, height - 68., source, textures));
             });
             export
         } else {
@@ -106,13 +104,7 @@ impl CanvasExportForm {
             let valid = !self.is_image() || options.output_view(&source.document).is_ok();
             let export = self.destination(ui, ready && valid, source.summary.revision.number);
             ui.add_space(14.);
-            self.preview(
-                ui,
-                (height * 0.38).clamp(104., 212.),
-                source,
-                assets,
-                textures,
-            );
+            self.preview(ui, (height * 0.38).clamp(104., 212.), source, textures);
             export.map(|path| (path, options))
         }
     }
@@ -126,7 +118,6 @@ impl CanvasExportForm {
         ui: &mut Ui,
         height: f32,
         source: &CanvasSnapshot,
-        assets: &CanvasAssets,
         textures: &mut CanvasTextures,
     ) {
         let options = self.options();
@@ -167,7 +158,14 @@ impl CanvasExportForm {
         let (_, frame) = ui.allocate_space(vec2(width, intended.clamp(68., height)));
         ui.painter()
             .rect_filled(frame, 6, ui.visuals().faint_bg_color);
-        CanvasPainter::preview(ui.painter(), frame.shrink(8.), view, doc, assets, textures);
+        CanvasPainter::preview(
+            ui.make_persistent_id(("canvas-export", source.summary.id)),
+            ui.painter(),
+            frame.shrink(8.),
+            view,
+            doc,
+            textures,
+        );
     }
 
     fn settings(&mut self, ui: &mut Ui) -> CanvasExportOptions {

@@ -21,6 +21,7 @@ use std::hint::black_box;
 use std::time::Duration;
 use std::time::Instant;
 
+mod pressure;
 mod uploads;
 
 const WIDTH: usize = 3840;
@@ -108,13 +109,14 @@ fn frame(
             ..Default::default()
         },
         |ui| {
-            let painter = CanvasPainter::new(ui.painter(), screen, view);
-            painter.scene(doc, assets, textures, None);
+            let painter = CanvasPainter::new(ui.id(), ui.painter(), screen, view);
+            painter.scene(doc, textures, None);
+            textures.finish_pass(ctx, assets);
         },
     );
     let uploaded = upload_bytes(&output);
     assert!(uploaded <= CanvasTextures::PER_FRAME);
-    assert!(textures.bytes <= CanvasTextures::BUDGET);
+    assert!(textures.bytes() <= CanvasTextures::BUDGET);
     output.textures_delta.clear();
     black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
     (start.elapsed().as_secs_f64() * 1000., uploaded)
@@ -162,6 +164,8 @@ async fn measure(
     let mut max_upload = 0;
     let mut cold_frames = Vec::new();
     loop {
+        // Uploads at the end of the pass are painted on the next frame.
+        let painted = visible.iter().all(|key| textures.get(key).is_some());
         let (ms, bytes) = frame(&ctx, &mut textures, assets, doc, view);
         cold_frames.push(ms);
         uploaded += bytes;
@@ -173,7 +177,7 @@ async fn measure(
                 textures.error(key)
             );
         }
-        if visible.iter().all(|key| textures.get(key).is_some()) {
+        if painted {
             first_view.get_or_insert_with(|| start.elapsed().as_secs_f64() * 1000.);
             if textures.settled() {
                 break;
@@ -188,7 +192,7 @@ async fn measure(
     }
     let cold = start.elapsed().as_secs_f64() * 1000.;
     assert_eq!(ctx.pixels_per_point(), scale);
-    let requests = textures.requests;
+    let requests = textures.requests();
     let mut samples = Vec::new();
     let center = view.center;
     for i in 0..180 {
@@ -201,14 +205,15 @@ async fn measure(
         samples.push(ms);
     }
     assert_eq!(
-        textures.requests, requests,
+        textures.requests(),
+        requests,
         "A warm frame unexpectedly scheduled an image read"
     );
-    assert_eq!(textures.uploads, requests);
+    assert_eq!(textures.uploads(), requests);
     assert!(requests >= visible.len() as u64 && requests <= 2 * visible.len() as u64);
-    assert!(uploaded >= textures.bytes);
+    assert!(uploaded >= textures.bytes());
     let first = first_view.unwrap();
-    assert!(textures.bytes <= CanvasTextures::BUDGET);
+    assert!(textures.bytes() <= CanvasTextures::BUDGET);
     let p50 = percentile(&mut samples, 50);
     let p95 = percentile(&mut samples, 95);
     let cold95 = percentile(&mut cold_frames, 95);
@@ -219,7 +224,7 @@ async fn measure(
         visible.len(),
         textures.source_decodes(),
         uploaded as f64 / MIB,
-        textures.bytes as f64 / MIB,
+        textures.bytes() as f64 / MIB,
         max_upload as f64 / MIB
     );
     Ok((requests, textures.source_decodes(), uploaded))
@@ -275,9 +280,9 @@ async fn switching_between_overview_and_detail_reuses_resident_source() -> Resul
         .await?;
         assert!(textures.get(image.digest()).is_some());
     }
-    assert_eq!(textures.requests, 2);
+    assert_eq!(textures.requests(), 2);
     assert_eq!(textures.source_decodes(), 1);
-    assert_eq!(textures.bytes, 1280 * 720 * 4);
+    assert_eq!(textures.bytes(), 1280 * 720 * 4);
     Ok(())
 }
 
@@ -301,7 +306,7 @@ async fn zoom_sharpens_after_a_pause_and_ignores_an_obsolete_background_read() -
         ..CanvasViewport::default()
     };
     frame(&ctx, &mut textures, &assets, &doc, view);
-    assert_eq!(textures.requests, 1);
+    assert_eq!(textures.requests(), 1);
     view.center = [40_000., 40_000.];
     // A loaded result waiting on the render thread must not cause an
     // upload if no pane needs those pixels anymore.
@@ -309,7 +314,7 @@ async fn zoom_sharpens_after_a_pause_and_ignores_an_obsolete_background_read() -
         frame(&ctx, &mut textures, &assets, &doc, view);
     }
     assert!(textures.settled());
-    assert_eq!(textures.uploads, 0);
+    assert_eq!(textures.uploads(), 0);
     view.center = [0., 0.];
     let wait = async |textures: &mut CanvasTextures, view| -> Result<()> {
         tokio::time::timeout(Duration::from_secs(12), async {
@@ -326,15 +331,15 @@ async fn zoom_sharpens_after_a_pause_and_ignores_an_obsolete_background_read() -
     };
     wait(&mut textures, view).await?;
     let preview = textures.get(image.digest()).unwrap();
-    let reads = textures.requests;
+    let reads = textures.requests();
     for zoom in [0.25, 0.45, 0.8, 1.] {
         view.zoom = zoom;
         frame(&ctx, &mut textures, &assets, &doc, view);
         assert_eq!(textures.get(image.digest()), Some(preview));
-        assert_eq!(textures.requests, reads);
+        assert_eq!(textures.requests(), reads);
     }
     wait(&mut textures, view).await?;
-    assert_eq!(textures.bytes, 1280 * 720 * 4);
+    assert_eq!(textures.bytes(), 1280 * 720 * 4);
     assert_eq!(textures.source_decodes(), 1);
     assert_ne!(textures.get(image.digest()), Some(preview));
     Ok(())
@@ -359,17 +364,17 @@ async fn measure_transitions(
         ensure!(Instant::now() < timeout, "Initial image load stalled");
         tokio::time::sleep(Duration::from_millis(3)).await;
     }
-    let initial = textures.requests;
+    let initial = textures.requests();
     let mut frames = Vec::new();
     let mut missing = 0;
     let mut bytes = 0;
     let mut max_upload = 0;
-    let mut peak = textures.bytes;
+    let mut peak = textures.bytes();
     let mut draw = |textures: &mut CanvasTextures, view: CanvasViewport| {
         let (duration, submitted) = frame(&ctx, textures, assets, doc, view);
         bytes += submitted;
         max_upload = max_upload.max(submitted);
-        peak = peak.max(textures.bytes);
+        peak = peak.max(textures.bytes());
         frames.push(duration);
         let visible = view.bounds();
         if doc
@@ -414,7 +419,7 @@ async fn measure_transitions(
     println!(
         "CTCANVAS transition_frames={} reads={} decodes={} submitted_mib={:.3} largest_frame_mib={:.3} peak_resident_mib={:.3} missing_frames={missing} settle_ms={settle_ms:.2} frame_p95_ms={p95:.3} frame_max_ms={max:.3}",
         frames.len(),
-        textures.requests - initial,
+        textures.requests() - initial,
         textures.source_decodes(),
         bytes as f64 / MIB,
         max_upload as f64 / MIB,
@@ -429,7 +434,8 @@ async fn measure_transitions(
     );
     assert_eq!(missing, 0, "A visible preview was evicted during a gesture");
     assert_eq!(
-        textures.requests, initial,
+        textures.requests(),
+        initial,
         "Rapid zoom scheduled obsolete reads"
     );
     assert_eq!(bytes, 0, "Rapid zoom uploaded obsolete detail");
@@ -532,6 +538,17 @@ async fn distinct_4k_screenshots() -> Result<()> {
             assert_eq!(at_double_scale, 0);
             if count == 64 {
                 measure_transitions(&assets, &doc, view).await?;
+                // The intersection of four screenshots would cost over
+                // 126 MiB at native resolution, before staging any upgrades.
+                let junction = CanvasViewport {
+                    center: [1968., 1128.],
+                    zoom: 1.,
+                    ..view
+                };
+                let (reads, decodes, bytes) =
+                    measure(&assets, &doc, junction, "junction", 1.).await?;
+                assert_eq!((reads, decodes), (8, 4));
+                assert!(bytes > 96 * 1024 * 1024 && bytes <= CanvasTextures::BUDGET);
             }
         }
     }

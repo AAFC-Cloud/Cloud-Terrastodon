@@ -87,6 +87,14 @@ impl CanvasLibrary {
         Self::new(CanvasStore::app_home().for_account(Some(account)))
     }
 
+    /// The portal calls this once after all root and secondary panes have
+    /// painted. No individual view owns the shared image queue.
+    pub(crate) fn finish_images(&mut self, ctx: &Context) {
+        if self.textures.has_work() {
+            self.textures.finish_pass(ctx, &self.store.assets());
+        }
+    }
+
     pub(crate) fn title(&self, id: CanvasId) -> Option<&str> {
         self.editors
             .get(&id)

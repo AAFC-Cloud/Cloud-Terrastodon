@@ -46,14 +46,12 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                             if export {
                                 timeline.picker(ui, &worker, &head);
                                 if let Some(source) = timeline.source(&head) {
-                                    assert!(
-                                        form.show(ui, true, source, &store.assets(), &mut textures)
-                                            .is_none()
-                                    );
+                                    assert!(form.show(ui, true, source, &mut textures).is_none());
                                 }
                             } else {
                                 action = timeline.show(ui, &worker, &head, &mut textures, true);
                             }
+                            textures.finish_pass(ui.ctx(), &store.assets());
                         },
                     );
                     result.textures_delta.clear();

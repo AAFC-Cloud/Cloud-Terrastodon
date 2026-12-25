@@ -189,7 +189,7 @@ async fn a_menu_text_paste_does_not_eat_the_next_screenshot() -> Result<()> {
             let mut output = ctx.run_ui(input, |ui| {
                 let response = ui.interact(drawing.area, id, Sense::click_and_drag());
                 let surface =
-                    CanvasPainter::new(ui.painter(), drawing.area, drawing.editor.doc.viewport);
+                    CanvasPainter::new(id, ui.painter(), drawing.area, drawing.editor.doc.viewport);
                 drawing.editor.keys_with_fallback(
                     ui,
                     &response,

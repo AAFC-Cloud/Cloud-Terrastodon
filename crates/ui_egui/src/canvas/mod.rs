@@ -29,6 +29,8 @@ mod canvas_system_clipboard;
 mod canvas_tab_drop;
 mod canvas_texture;
 mod canvas_texture_band;
+mod canvas_texture_demand;
+mod canvas_texture_plan;
 mod canvas_texture_request;
 mod canvas_textures;
 mod canvas_timeline;
