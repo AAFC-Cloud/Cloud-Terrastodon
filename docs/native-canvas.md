@@ -60,7 +60,13 @@ To measure and inspect the exact same synthetic images, run `./tools/review-canv
 
 The same benchmark opens a portable copy in an empty library. Its first view decodes visible original images and builds reusable previews. The `portable-reopen` case uses a fresh egui context to show the effect of those previews. CT normally uses three image readers. On computers with more CPU cores, up to five additional readers can load small previews. Each extra reader checks the original PNG dimensions and encoded size against a 40 MiB source buffer allowance. Larger images and other formats still load through the regular readers.
 
-To measure the real CLI with those fixtures, run `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory>`. Supply the directory containing the review's `profile` folder. It reports wall time, CPU time and sampled process memory for each command. It also verifies the original image files, a copy and paste between temporary libraries, undo and redo. The printed transfer directory contains the exports and `measurements.csv`.
+For a longer 16 × 16 grid run, use the ignored test below. It prepares 256 different 3840 × 2160 screenshots, measures multiple zoom levels and display scales, and checks a cold portable import followed by a managed reopen. It only generates synthetic data. The default test uses an isolated temporary directory.
+
+```powershell
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::large_4k_contact_sheet --ignored --nocapture --test-threads=1
+```
+
+To measure the real CLI with those fixtures, use PowerShell 7.3 or later to run `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory>`. Supply the directory containing the review's `profile` folder. It reports wall time, CPU time and sampled process memory for each command. It also verifies the original image files, a copy and paste between temporary libraries, undo and redo. The printed transfer directory contains the exports and `measurements.csv`.
 
 For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script checks dimensions and writes sizes and SHA-256 hashes to `exports.csv`. Compare those receipts across builds using the same review directory. Full-size exports can take a minute or longer on a debug build.
 

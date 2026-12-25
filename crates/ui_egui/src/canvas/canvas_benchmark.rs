@@ -362,7 +362,7 @@ async fn zoom_sharpens_after_a_pause_and_ignores_an_obsolete_background_read() -
     Ok(())
 }
 
-/// Sweep from a fitted 8×8 contact sheet into several distant screenshots
+/// Sweep from a fitted square contact sheet into several distant screenshots
 /// and back without pausing over them. A fully loaded thumbnail must stay
 /// drawable while a higher resolution is on its way.
 async fn measure_transitions(
@@ -405,12 +405,15 @@ async fn measure_transitions(
             missing += 1;
         }
     };
-    for [cx, cy] in [
-        [0., 0.],
-        [27552., 15792.],
-        [11808., 11280.],
-        [23616., 2256.],
+    let cells = &doc.drawing().elements;
+    let columns = cells.len().isqrt();
+    for (column, row) in [
+        (0, 0),
+        (columns - 1, columns - 1),
+        (columns * 3 / 8, columns * 5 / 8),
+        (columns * 6 / 8, columns / 8),
     ] {
+        let [cx, cy] = cells[row * columns + column].bounds.center();
         for i in 0..=28 {
             let t = f64::from(14 - i32::abs(i - 14)) / 14.;
             // Simulate a pinch centered on a different cell each time.
@@ -463,6 +466,16 @@ async fn measure_transitions(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Synthetic 4K paste and draw benchmark. See docs/native-canvas.md."]
 async fn distinct_4k_screenshots() -> Result<()> {
+    measure_grids(&[1, 16, 64]).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Extended 256-image 4K canvas stress run, including cold portable import."]
+async fn large_4k_contact_sheet() -> Result<()> {
+    measure_grids(&[256]).await
+}
+
+async fn measure_grids(counts: &[usize]) -> Result<()> {
     let dir = tempfile::tempdir()?;
     // An explicit, create-only review directory makes the identical test
     // drawings available to the real desktop CLI after the benchmark exits.
@@ -478,7 +491,7 @@ async fn distinct_4k_screenshots() -> Result<()> {
     let mut compressed = 0;
     let mut paste_ms = Vec::new();
     let mut display_ms = Vec::new();
-    for count in [1usize, 16, 64] {
+    for &count in counts {
         while images.len() < count {
             let raw = screenshot(images.len())?;
             let start = Instant::now();
@@ -553,7 +566,7 @@ async fn distinct_4k_screenshots() -> Result<()> {
             );
             let (_, at_double_scale, _) = measure(&assets, &doc, view, "fit", 2.).await?;
             assert_eq!(at_double_scale, 0);
-            if count == 64 {
+            if count >= 64 {
                 measure_transitions(&assets, &doc, view).await?;
                 // The intersection of four screenshots would cost over
                 // 126 MiB at native resolution, before staging any upgrades.
@@ -578,13 +591,25 @@ async fn distinct_4k_screenshots() -> Result<()> {
             store.export(&fixture, &portable, CanvasExportOptions::default(), &scope)
         })?;
         let other = CanvasStore::new(transfer.join("managed"));
+        let size = portable.metadata()?.len();
+        let started = Instant::now();
         let imported = other.import(&portable)?;
+        println!(
+            "CTCANVAS count={count} portable_mib={:.2} import_ms={:.2}",
+            size as f64 / MIB,
+            started.elapsed().as_secs_f64() * 1000.
+        );
         let destination = other.assets();
         assert!(!destination.preview_directory().exists());
         let (reads, decodes, _) =
             measure(&destination, &imported.document, view, "portable-first", 1.).await?;
         assert_eq!((reads, decodes), (count as u64, count as u64));
+        let started = Instant::now();
         let reopened = other.open(imported.summary.id)?;
+        println!(
+            "CTCANVAS count={count} managed_reopen_ms={:.2}",
+            started.elapsed().as_secs_f64() * 1000.
+        );
         let (_, decodes, _) = measure(
             &destination,
             &reopened.document,

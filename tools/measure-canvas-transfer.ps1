@@ -1,3 +1,4 @@
+#Requires -Version 7.3
 # Compare portable transfer with reopening managed scenes in real CT processes.
 # For file tests first create a synthetic profile with review-canvas.ps1 -ImageBenchmark.
 # Use -PasteBurst for a separate headless editor run with synthetic capture callbacks.
