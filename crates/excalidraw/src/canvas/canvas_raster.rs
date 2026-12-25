@@ -1,8 +1,4 @@
-use super::CanvasAssetDigest;
-use super::CanvasAssets;
-use super::CanvasImageLevel;
 use super::CanvasImageMime;
-use super::canvas_pyramid::CanvasPyramid;
 use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
@@ -18,10 +14,7 @@ use image::codecs::png::PngEncoder;
 use resvg::tiny_skia::Pixmap;
 use resvg::tiny_skia::Transform;
 use resvg::usvg;
-use std::fs;
 use std::io::Cursor;
-use std::io::ErrorKind;
-use std::path::PathBuf;
 
 /// An unpremultiplied RGBA raster owned by an image worker. Pixels are consumed
 /// by the texture upload and never retained in the undo stack.
@@ -42,7 +35,7 @@ impl CanvasRaster {
                 && height > 0
                 && u64::from(width) * u64::from(height) == (bytes.len() / 4) as u64
                 && bytes.len().is_multiple_of(4),
-            "Invalid RGBA clipboard dimensions"
+            "Invalid RGBA image dimensions"
         );
         Ok(Self {
             pixels: RgbaImage::from_raw(width, height, bytes)
@@ -75,7 +68,16 @@ impl CanvasRaster {
         let mime = match reader.format() {
             Some(ImageFormat::Png) => CanvasImageMime::Png,
             Some(ImageFormat::Jpeg) => CanvasImageMime::Jpeg,
-            _ => return Err(eyre!("Choose a PNG or JPEG image")),
+            Some(format) => {
+                return Err(eyre!(
+                    "Unsupported canvas image format {format:?}. This build decodes PNG and JPEG rasters."
+                ));
+            }
+            None => {
+                return Err(eyre!(
+                    "Unrecognized canvas image. Expected PNG or JPEG data."
+                ));
+            }
         };
         let pixels = reader
             .decode()
@@ -147,7 +149,8 @@ impl CanvasRaster {
         }
     }
 
-    pub(super) fn dimensions([width, height]: [u32; 2], side: u32) -> [u32; 2] {
+    /// Raster dimensions after shrinking the long side, without upscaling.
+    pub fn dimensions([width, height]: [u32; 2], side: u32) -> [u32; 2] {
         let longest = width.max(height);
         if longest <= side {
             return [width, height];
@@ -268,145 +271,9 @@ impl CanvasRaster {
     }
 }
 
-impl CanvasAssets {
-    fn preview_path(&self, digest: &CanvasAssetDigest) -> PathBuf {
-        self.directory.join("mip-v1").join(digest.to_string())
-    }
-
-    /// Never block access to a verified original because its disposable
-    /// acceleration cache is unavailable. Initial publication is create-only.
-    fn cache_levels(&self, digest: &CanvasAssetDigest, levels: &CanvasPyramid, repair: bool) {
-        let path = self.preview_path(digest);
-        let result = fs::create_dir_all(self.directory.join("mip-v1"))
-            .wrap_err("Creating canvas preview directory")
-            .and_then(|()| levels.write(&path, repair));
-        if let Err(error) = result {
-            if !repair
-                && error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists)
-                && path.is_file()
-            {
-                return;
-            }
-            tracing::warn!(%digest, error = %format_args!("{error:#}"), "Using the original image without a persistent preview");
-        }
-    }
-
-    /// On paste, compute reduced levels from the clipboard pixels before they
-    /// are released. A first zoomed-out frame need not decode the new PNG.
-    pub(super) fn prepare_preview(&self, digest: &CanvasAssetDigest, image: &CanvasRaster) {
-        if !self.preview_path(digest).is_file() {
-            self.cache_levels(digest, &CanvasPyramid::new(image), false);
-        }
-    }
-
-    /// A missing file can race another first-time writer. Only an existing,
-    /// unreadable level warrants a repair after the source has been verified.
-    fn cached_level(&self, digest: &CanvasAssetDigest, side: u32) -> Result<Option<CanvasRaster>> {
-        match CanvasPyramid::read(&self.preview_path(digest), side) {
-            Ok(level) => Ok(Some(level)),
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == ErrorKind::NotFound) =>
-            {
-                Ok(None)
-            }
-            Err(error) => {
-                tracing::debug!(%digest, side, error = %format_args!("{error:#}"), "Canvas preview unavailable, falling back to the original");
-                Err(error)
-            }
-        }
-    }
-
-    /// First paint of a large screenshot uses the existing 512-pixel level.
-    /// An imported image with no previews takes a single source decode instead.
-    pub fn first_raster(
-        &self,
-        digest: &CanvasAssetDigest,
-        is_svg: bool,
-        side: u32,
-    ) -> Result<CanvasImageLevel> {
-        let preview = CanvasRaster::PREVIEW_SIDE;
-        if !is_svg
-            && side > preview
-            && side.is_power_of_two()
-            && let Ok(Some(pixels)) = self.cached_level(digest, preview)
-        {
-            let complete = pixels.size().into_iter().all(|n| n < preview);
-            return Ok(CanvasImageLevel {
-                side: if complete { side } else { preview },
-                pixels,
-                decoded_source: false,
-            });
-        }
-        self.raster(digest, is_svg, side)
-    }
-
-    /// Called only by background workers. Zoomed-out requests seek directly
-    /// to one level without decoding the source or reading other levels.
-    pub fn raster(
-        &self,
-        digest: &CanvasAssetDigest,
-        is_svg: bool,
-        side: u32,
-    ) -> Result<CanvasImageLevel> {
-        ensure!(
-            side > 0 && side.is_power_of_two(),
-            "Expected a power-of-two image level"
-        );
-        if is_svg {
-            return Ok(CanvasImageLevel {
-                side,
-                pixels: CanvasRaster::svg(&self.read(digest)?, side)?,
-                decoded_source: true,
-            });
-        }
-        let mut repair = false;
-        if side <= CanvasPyramid::DETAIL_SIDE {
-            match self.cached_level(digest, side) {
-                Ok(Some(raster)) => {
-                    return Ok(CanvasImageLevel {
-                        side,
-                        pixels: raster.downsample(side),
-                        decoded_source: false,
-                    });
-                }
-                Ok(None) => {}
-                Err(_) => repair = true,
-            }
-        }
-        let (image, _) = CanvasRaster::decode(&self.read(digest)?)?;
-        let pixels = if side <= CanvasRaster::PREVIEW_SIDE
-            || (side == CanvasPyramid::DETAIL_SIDE && image.size().into_iter().any(|n| n > side))
-        {
-            // Missing, truncated or older pyramids heal from the verified
-            // original only when the absent level is actually requested.
-            let pyramid = CanvasPyramid::new(&image);
-            self.cache_levels(digest, &pyramid, repair);
-            if side == CanvasPyramid::DETAIL_SIDE {
-                pyramid
-                    .detail
-                    .ok_or_else(|| eyre!("Missing canvas detail level"))?
-            } else {
-                pyramid.preview.downsample(side)
-            }
-        } else {
-            self.prepare_preview(digest, &image);
-            image.downsample(side)
-        };
-        Ok(CanvasImageLevel {
-            side,
-            pixels,
-            decoded_source: true,
-        })
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CanvasStore;
 
     #[test]
     fn reduction_weights_transparency_and_keeps_partial_edge_blocks() -> Result<()> {
@@ -470,37 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn mip_levels_keep_aspect_and_skip_decode_after_first_request() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let assets = CanvasStore::new(dir.path().to_owned()).assets();
-        for (w, h) in [(1001, 678), (65, 297), (8, 6), (378, 424), (37, 1)] {
-            let color = [45, 76, 189, 255];
-            let pixels = CanvasRaster::from_rgba(w, h, color.repeat((w * h) as usize))?;
-            let digest = assets.store(&pixels.png()?)?;
-            let large = assets.raster(&digest, false, 1024)?;
-            assert!(large.decoded_source);
-            assert_eq!(large.pixels.bytes(), pixels.bytes());
-            let first = CanvasRaster::dimensions([w, h], 512);
-            let preview = assets.first_raster(&digest, false, 1024)?;
-            assert!(!preview.decoded_source);
-            assert_eq!(preview.pixels.size(), first);
-            assert_eq!(preview.side, if w.max(h) < 512 { 1024 } else { 512 });
-            for side in [512, 256, 128, 64, 32] {
-                let image = CanvasPyramid::read(&assets.preview_path(&digest), side)?;
-                assert_eq!(image.size(), CanvasRaster::dimensions(first, side));
-                assert!(image.bytes().as_chunks::<4>().0.iter().all(|p| *p == color));
-            }
-            fs::write(assets.preview_path(&digest), b"truncated")?;
-            assert_eq!(
-                assets.raster(&digest, false, 64)?.pixels.size(),
-                CanvasRaster::dimensions([w, h], 64)
-            );
-            CanvasPyramid::read(&assets.preview_path(&digest), 32)?;
-        }
-        Ok(())
-    }
-
-    #[test]
     fn provisional_preview_samples_the_whole_image_without_bleeding_transparent_colors()
     -> Result<()> {
         let mut bytes = [255, 0, 0, 0].repeat(3840);
@@ -521,122 +357,6 @@ mod tests {
                 .iter()
                 .all(|v| *v == [28, 90, 82, 100])
         );
-        Ok(())
-    }
-
-    #[test]
-    fn cached_detail_reads_preserve_originals_and_older_pyramids_upgrade_on_demand() -> Result<()> {
-        use crate::CanvasImage;
-        let dir = tempfile::tempdir()?;
-        let assets = CanvasStore::new(dir.path().to_owned()).assets();
-        let mut bytes = [16, 75, 91, 255].repeat(1920 * 1080);
-        bytes[..1920 * 4].fill(0);
-        let image = CanvasRaster::from_rgba(1920, 1080, bytes)?;
-        let stored = CanvasImage::paste(&assets, &image)?;
-        let digest = stored.digest();
-        let original = assets.read(digest)?;
-        let preview = assets.first_raster(digest, false, 1024)?;
-        assert_eq!(preview.pixels.size(), [512, 288]);
-        assert!(!preview.decoded_source);
-        let detail = assets.raster(digest, false, 1024)?;
-        assert!(!detail.decoded_source);
-        assert_eq!(detail.pixels.size(), [1024, 576]);
-        assert_eq!(detail.pixels.bytes(), image.shrink(1024).bytes());
-        let path = assets.preview_path(digest);
-        let legacy = CanvasPyramid {
-            preview: preview.pixels,
-            detail: None,
-        };
-        legacy.write(&path, true)?;
-        assert!(!assets.raster(digest, false, 128)?.decoded_source);
-        assert!(assets.raster(digest, false, 1024)?.decoded_source);
-        let repaired = assets.raster(digest, false, 1024)?;
-        assert!(!repaired.decoded_source);
-        assert_eq!(detail.pixels.bytes(), repaired.pixels.bytes());
-        assert_eq!(assets.read(digest)?, original);
-        assert_eq!(CanvasRaster::decode(&original)?.0.bytes(), image.bytes());
-        Ok(())
-    }
-
-    #[test]
-    fn unavailable_preview_cache_still_allows_a_durable_paste_and_portable_export() -> Result<()> {
-        use crate::CanvasImage;
-        use crate::CanvasScene;
-        let dir = tempfile::tempdir()?;
-        let store = CanvasStore::new(dir.path().to_owned());
-        let assets = store.assets();
-        fs::create_dir_all(&assets.directory)?;
-        let occupied = assets.directory.join("mip-v1");
-        fs::write(&occupied, b"unrelated contents")?;
-        let source = CanvasRaster::from_rgba(1280, 720, [8, 35, 110, 192].repeat(1280 * 720))?;
-        let image = CanvasImage::paste(&assets, &source)?;
-        let blank = store.create("No derived cache".into(), None, CanvasScene::blank()?)?;
-        let placed = image.insert(&store, &blank, None, None, None)?;
-        let reopened = store.open(placed.summary.id)?;
-        let digest = image.digest();
-        let preview = assets.first_raster(digest, false, 128)?;
-        assert!(preview.decoded_source);
-        assert_eq!(preview.pixels.size(), [128, 72]);
-        let level = assets.raster(digest, false, 1024)?;
-        assert_eq!(level.pixels.size(), [1024, 576]);
-        assert_eq!(assets.read(digest)?, source.png()?);
-        let exported = reopened.document.scene().excalidraw_json(&assets)?;
-        let imported = CanvasScene::import_excalidraw(&exported, &assets)?;
-        assert_eq!(imported, *reopened.document.scene());
-        assert_eq!(fs::read(&occupied)?, b"unrelated contents");
-        Ok(())
-    }
-
-    #[test]
-    fn simultaneous_publication_and_repair_keep_a_single_verified_source() -> Result<()> {
-        use crate::CanvasImage;
-        use std::sync::Barrier;
-        use std::thread;
-        let dir = tempfile::tempdir()?;
-        let assets = CanvasStore::new(dir.path().to_owned()).assets();
-        let pixels = CanvasRaster::from_rgba(1088, 256, [25, 200, 84, 192].repeat(1088 * 256))?;
-        let bytes = pixels.png()?;
-        let digest = CanvasAssetDigest::of(&bytes);
-        let barrier = Barrier::new(4);
-        for round in 0..2 {
-            if round == 1 {
-                fs::write(assets.preview_path(&digest), b"damaged derived file")?;
-            }
-            thread::scope(|scope| {
-                let barrier = &barrier;
-                let assets = &assets;
-                let pixels = &pixels;
-                let jobs = (0..4)
-                    .map(|i| {
-                        scope.spawn(move || {
-                            barrier.wait();
-                            if round == 0 {
-                                let image = CanvasImage::paste(assets, pixels)?;
-                                assert_eq!(*image.digest(), digest);
-                            } else {
-                                let level = if i % 2 == 0 {
-                                    assets.first_raster(&digest, false, 1024)?
-                                } else {
-                                    assets.raster(&digest, false, 64)?
-                                };
-                                assert_eq!(&level.pixels.bytes()[..4], &[25, 200, 84, 192]);
-                            }
-                            eyre::Ok(())
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                for job in jobs {
-                    job.join().unwrap()?;
-                }
-                eyre::Ok(())
-            })?;
-            assert_eq!(assets.read(&digest)?, bytes);
-            for side in [32, 128, 512, 1024] {
-                let level = assets.raster(&digest, false, side)?;
-                assert!(!level.decoded_source);
-                assert_eq!(level.pixels.size()[0], side);
-            }
-        }
         Ok(())
     }
 

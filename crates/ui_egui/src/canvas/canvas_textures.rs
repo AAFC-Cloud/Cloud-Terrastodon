@@ -350,7 +350,7 @@ impl CanvasTextures {
         // Zero marks the sampled paste preview. A filtered level eventually
         // replaces it even while the camera is moving.
         if !self.loaded.contains_key(key) && self.make_room(*key, texture.byte_size()) {
-            let mut level = CanvasResident::new(0, texture.size());
+            let mut level = CanvasResident::new(0, texture.size(), None);
             self.bytes += texture.byte_size();
             level.push(texture);
             self.publish(*key, level);

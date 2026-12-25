@@ -501,7 +501,7 @@ async fn distinct_4k_screenshots() -> Result<()> {
         let open = start.elapsed().as_secs_f64() * 1000.;
         let raw = count * WIDTH * HEIGHT * 4;
         let mut cache = 0;
-        for file in std::fs::read_dir(assets.directory.join("mip-v1"))? {
+        for file in std::fs::read_dir(assets.preview_directory())? {
             cache += file?.metadata()?.len();
         }
         let display50 = percentile(&mut display_ms, 50);

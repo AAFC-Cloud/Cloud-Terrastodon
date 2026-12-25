@@ -25,7 +25,7 @@ impl From<CanvasImageLevel> for CanvasTexture {
             .collect();
         Self {
             remaining,
-            resident: CanvasResident::new(level.side, size),
+            resident: CanvasResident::new(level.side, size, level.original),
         }
     }
 }

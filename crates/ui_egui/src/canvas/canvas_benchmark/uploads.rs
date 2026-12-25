@@ -113,6 +113,61 @@ async fn zooming_out_mid_upload_keeps_the_preview_without_finishing_obsolete_det
     interrupt_detail(true).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zooming_past_native_resolution_never_decodes_the_same_pixels_twice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    for (width, height) in [(1920, 1080), (512, 512), (800, 600)] {
+        let raw = CanvasRaster::from_rgba(
+            width,
+            height,
+            [160, 80, 20, 255].repeat((width * height) as usize),
+        )?;
+        let image = CanvasImage::paste(&assets, &raw)?;
+        let doc = image.place(
+            &CanvasDocument::open(CanvasScene::blank()?)?,
+            [0., 0.],
+            Some(f64::from(width)),
+        )?;
+        let ctx = Context::default();
+        let mut textures = CanvasTextures::default();
+        let mut view = CanvasViewport::default();
+        timeout(Duration::from_secs(15), async {
+            loop {
+                frame(&ctx, &mut textures, &assets, &doc, view);
+                if textures.settled() {
+                    break;
+                }
+                sleep(Duration::from_millis(3)).await;
+            }
+        })
+        .await?;
+        let key = image.digest();
+        assert_eq!(
+            textures.resident(key).unwrap().size,
+            [width as usize, height as usize]
+        );
+        let handle = textures.get(key);
+        let reads = textures.requests;
+        let uploads = textures.uploads;
+        let decodes = textures.source_decodes();
+        assert_eq!(decodes, u64::from(width > 512));
+        for zoom in [1.5, 2., 5., 1., 10.] {
+            view.zoom = zoom;
+            assert_eq!(frame(&ctx, &mut textures, &assets, &doc, view).1, 0);
+            assert!(
+                textures.settled(),
+                "Zoom {zoom} scheduled more work at {width} × {height}"
+            );
+            assert_eq!(textures.get(key), handle);
+            assert_eq!(textures.requests, reads);
+            assert_eq!(textures.uploads, uploads);
+            assert_eq!(textures.source_decodes(), decodes);
+        }
+    }
+    Ok(())
+}
+
 async fn interrupt_detail(zoom_out: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

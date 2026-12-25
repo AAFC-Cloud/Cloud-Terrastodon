@@ -13,23 +13,28 @@ pub(super) struct CanvasResident {
     pub side: u32,
     pub seen: u64,
     pub size: [usize; 2],
+    pub original: Option<[u32; 2]>,
     pub bytes: usize,
     pub handles: Vec<TextureHandle>,
 }
 
 impl CanvasResident {
-    pub fn new(side: u32, size: [usize; 2]) -> Self {
+    pub fn new(side: u32, size: [usize; 2], original: Option<[u32; 2]>) -> Self {
         Self {
             side,
             seen: 0,
             size,
+            original,
             bytes: 0,
             handles: Vec::new(),
         }
     }
 
     pub fn sufficient(&self, requested: u32, pressure: bool) -> bool {
-        self.side >= requested
+        let native = self
+            .original
+            .is_some_and(|size| size.map(|n| n as usize) == self.size);
+        (native || self.side >= requested)
             && (self.side == requested
                 || !pressure
                 || self.size.iter().all(|&length| length <= requested as usize))
