@@ -251,6 +251,12 @@ fn marked_json_text_preserves_the_whole_address_through_edits() -> Result<()> {
     let inconsistent = CanvasDocument::open(conflict)?;
     assert!(!inconsistent.drawing().elements[0].can_edit_reference());
     assert!(JsonCanvas::export(&inconsistent, &HashMap::new(), false).is_err());
+    let visible = JsonCanvas::export(&inconsistent, &HashMap::new(), true)?;
+    let prose = CanvasDocument::open(JsonCanvas::import(&visible)?)?;
+    let item = &prose.drawing().elements[0];
+    assert_eq!(item.text.as_deref(), Some("changed in another editor"));
+    assert!(item.can_edit_text() && !item.can_edit_reference());
+    assert!(visible.contains(&u64::MAX.to_string()));
     Ok(())
 }
 
@@ -272,6 +278,47 @@ fn a_marker_is_ignored_on_nontext_nodes_and_never_guessed_from_strings() -> Resu
     let saved = JsonCanvas::export(&doc, &HashMap::new(), false)?;
     assert!(saved.contains(r#""ctResourceReference":"true""#));
     assert_eq!(saved.matches(r#""ctResourceReference":true"#).count(), 3);
+    Ok(())
+}
+
+#[test]
+fn editing_ordinary_text_cannot_activate_an_ignored_marker() -> Result<()> {
+    for marker in ["true", r#""true""#, "false", r#"{"other":1}"#] {
+        let json = r#"{"nodes":[{"type":"text","id":"d","x":1,"y":2,"width":300,"height":100,"text":"two\nlines","ctResourceReference":MARKER}],"edges":[]}"#.replace("MARKER", marker);
+        let doc = CanvasDocument::open(JsonCanvas::import(&json)?)?;
+        let edited = doc.apply(&[
+            CanvasAction::SelectAll,
+            CanvasAction::SetText {
+                text: "plain prose".to_owned(),
+            },
+        ])?;
+        let saved = JsonCanvas::export(&edited, &HashMap::new(), false)?;
+        let copy = CanvasDocument::open(JsonCanvas::import(&saved)?)?;
+        assert!(copy.drawing().elements[0].can_edit_text(), "{saved}");
+        if marker != "true" {
+            assert!(saved.contains(&format!(r#""ctResourceReference":{marker}"#)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn short_references_use_plain_text_and_keep_opaque_punctuation() -> Result<()> {
+    let address = "- [label](ct   excalidraw list)";
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[insert()?, change(address)?])?;
+    let mut bounds = doc.selected().unwrap().bounds;
+    bounds.height = 32.;
+    let short = doc.apply(&[CanvasAction::Resize { bounds }])?;
+    let saved = JsonCanvas::export(&short, &HashMap::new(), true)?;
+    let copy = CanvasDocument::open(JsonCanvas::import(&saved)?)?;
+    let item = &copy.drawing().elements[0];
+    assert_eq!(item.resource_address(), Some(address));
+    assert_eq!(item.text.as_deref(), Some(address));
+    assert!(!item.can_edit_text() && item.can_edit_reference());
+    assert!(
+        item.card.is_none(),
+        "a short CT address must bypass Markdown layout"
+    );
     Ok(())
 }
 

@@ -143,7 +143,7 @@ impl JsonCanvas {
             }
             set(&mut data, "ctCaption", &text)?;
         } else {
-            set(&mut original, "text", &text)?;
+            JsonCanvasNode::write_text(&mut original, item, text, true)?;
             set(fields, "text", &text)?;
             set(fields, "originalText", &text)?;
         }
@@ -243,16 +243,11 @@ impl JsonCanvas {
                 set(&mut node, "label", label)?;
             }
             if string(&node, "type").as_deref() == Some("text") {
-                ensure!(
-                    allow_lossy || item.reference.is_none() || item.is_resource_reference,
-                    "Conflicting reference text on {}. Keep the Excalidraw source or allow lossy export of the visible text.",
-                    item.id.0
-                );
                 let text = item
                     .resource_address()
                     .or(item.text.as_deref())
                     .unwrap_or_default();
-                set(&mut node, "text", &text)?;
+                JsonCanvasNode::write_text(&mut node, item, text, allow_lossy)?;
             }
             let b = item.bounds;
             for (name, n) in [

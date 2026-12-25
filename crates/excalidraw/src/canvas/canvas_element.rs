@@ -244,8 +244,8 @@ impl CanvasElement {
     pub(super) fn layout_card(&mut self) -> Result<()> {
         self.card = None;
         if self.angle == 0. && self.kind != CanvasElementKind::Image {
-            let kind = if self.is_resource_reference && self.bounds.height >= 46. {
-                Some(CanvasCardKind::Resource)
+            let kind = if self.resource_address().is_some() {
+                (self.bounds.height >= 46.).then_some(CanvasCardKind::Resource)
             } else {
                 self.json_node.map(Into::into)
             };

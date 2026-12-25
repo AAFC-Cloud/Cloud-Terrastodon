@@ -1,3 +1,4 @@
+use super::CanvasElement;
 use super::CanvasElementKind;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
@@ -51,6 +52,30 @@ impl JsonCanvasNode {
         self.text
             .as_deref()
             .filter(|address| CanvasResourceAddress::valid(address))
+    }
+
+    /// Keep dormant metadata on an unedited record, but do not let editing
+    /// ordinary writing or choosing a lossy conversion promote it to a CT card.
+    pub(super) fn write_text(
+        original: &mut SceneFields,
+        item: &CanvasElement,
+        text: &str,
+        allow_change: bool,
+    ) -> Result<()> {
+        if item.resource_address().is_none() {
+            let marked = token(original, Self::RESOURCE_MARKER) == Some("true");
+            if item.reference.is_some() || (marked && CanvasResourceAddress::valid(text)) {
+                ensure!(
+                    allow_change,
+                    "Conflicting reference text on {}. Keep the Excalidraw source or allow lossy export of the visible text.",
+                    item.id.0
+                );
+                if marked {
+                    original.remove(Self::RESOURCE_MARKER);
+                }
+            }
+        }
+        set(original, "text", &text)
     }
 
     pub(super) fn validate(&self) -> Result<()> {

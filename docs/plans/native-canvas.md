@@ -463,6 +463,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Keep the portal theme and its fallback faces. Drawing content uses the same built-in primary face as the world layout and PNG glyphs. Resolve the family lazily once per surface containing visible text. The original failing example fits at 56%, 91%, 100% and 200% on 1× and 2× displays.
 - Rebuilt the debug executable. Visually verified the corrected spacing in the 1420 × 860, 980 × 650 and 760 × 550 CT background windows. All 80 active headless canvas tests, 27 shell and typography tests and scoped Clippy passed.
 
+### Keep edited prose separate from reference metadata
+
+- Neon review `89101385` flagged two ways a stale JSON Canvas marker could turn writing into a card. Both failed before correction. Editing a marked multiline node into ordinary prose and intentionally exporting conflicting visible text now strip the active marker. An untouched multiline record and unrecognized strings, objects, false flags or unrelated metadata survive.
+- A third failing example showed that an imported 32-unit-high address formatted like a Markdown list link received the Markdown preview. Short native and imported references now show literal text. Verified repeated internal spaces, preserved address and disabled free-text editing. All 157 active core tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
