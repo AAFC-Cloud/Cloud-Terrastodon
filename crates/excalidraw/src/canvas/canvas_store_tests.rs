@@ -278,6 +278,10 @@ fn renaming_preserves_source_history_and_the_latest_pane_layout() -> Result<()> 
     assert_eq!(store.history(id)?, history);
     assert!(store.apply(&edited, &[box_action()]).is_err());
     assert!(store.rename(&edited.summary, "outdated".parse()?).is_err());
+    let mut late = edited.document.clone();
+    late.viewport.size = [720., 410.];
+    store.save_editor_view(&edited, late)?;
+    assert_eq!(store.summary(id)?, updated);
     let renamed = store.open(id)?;
     assert_eq!(renamed.summary, updated);
     assert_eq!(renamed.document.scene(), edited.document.scene());

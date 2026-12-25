@@ -265,6 +265,18 @@ fn cancellation_and_in_place_file_changes_never_mix_two_versions() -> Result<()>
     })?;
     let input = CanvasPortableJson::open(&path, None)?;
     assert_eq!(input.images.len(), 3);
+    CancellationToken::new().with_scope(|scope| {
+        scope.request_cancel("Cancel after indexing");
+        let image = input.images.values().next().unwrap();
+        let error = image
+            .read(input.source.as_ref().unwrap(), Some(&scope))
+            .unwrap_err();
+        assert!(
+            error.downcast_ref::<CancellationError>().is_some(),
+            "{error:#}"
+        );
+        eyre::Ok(())
+    })?;
     let mut file = File::options().write(true).open(&path)?;
     for (start, _) in json.match_indices(";base64,") {
         let at = start + ";base64,".len();

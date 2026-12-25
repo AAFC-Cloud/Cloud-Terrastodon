@@ -1,5 +1,4 @@
 use super::canvas_source_bytes::read_bytes;
-use super::canvas_source_bytes::read_text;
 use crate::interactive_scene_fields::SceneFields;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -78,16 +77,22 @@ impl EmbeddedScene {
         if !data.compressed {
             return Ok(String::from_utf8(payload)?);
         }
-        let scene = read_text(
-            ZlibDecoder::new(payload.as_slice()).take(INFLATE_BUDGET + 1),
+        Self::inflate(&payload, INFLATE_BUDGET, scope)
+    }
+
+    fn inflate(payload: &[u8], budget: u64, scope: Option<&CancellationScope>) -> Result<String> {
+        // Check the byte limit first. The extra byte that detects overflow
+        // may be only part of a UTF-8 code point.
+        let scene = read_bytes(
+            ZlibDecoder::new(payload).take(budget.saturating_add(1)),
             scope,
         )
         .wrap_err("Inflating Excalidraw scene")?;
         ensure!(
-            scene.len() as u64 <= INFLATE_BUDGET,
+            scene.len() as u64 <= budget,
             "Embedded scene exceeds the decompression safety budget"
         );
-        Ok(scene)
+        String::from_utf8(scene).wrap_err("Decoding embedded Excalidraw scene as UTF-8")
     }
 
     /// Skip image data in place. In particular discovery never needs to decode
@@ -270,6 +275,50 @@ mod tests {
             assert_eq!(Some(label), text(&svg.elements()[0]));
         }
         Ok(())
+    }
+
+    #[test]
+    fn inflate_checks_the_byte_budget_before_converting_split_unicode() -> Result<()> {
+        let text = "a🚀";
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(text.as_bytes())?;
+        let payload = encoder.finish()?;
+        assert_eq!(EmbeddedScene::inflate(&payload, 5, None)?, text);
+        for budget in [0, 1, 2, 3, 4] {
+            let err = EmbeddedScene::inflate(&payload, budget, None).unwrap_err();
+            assert!(
+                err.to_string().contains("decompression safety budget"),
+                "{err:#}"
+            );
+        }
+        let mut invalid = ZlibEncoder::new(Vec::new(), Compression::fast());
+        invalid.write_all(&[0xff])?;
+        let err = EmbeddedScene::inflate(&invalid.finish()?, 1, None).unwrap_err();
+        assert!(err.downcast_ref::<std::string::FromUtf8Error>().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_readers_preserve_cancellation_through_inflate_context() -> Result<()> {
+        use teamy_cancellation::CancellationError;
+        use teamy_cancellation::CancellationToken;
+
+        let json = ExcalidrawInteractiveDocument::demo()?.to_json()?;
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(json.as_bytes())?;
+        let payload = encoder.finish()?;
+        let svg = format!("<svg>{}</svg>", EmbeddedScene::svg_metadata(&json)?);
+        CancellationToken::new().with_scope(|scope| {
+            scope.request_cancel("Stop loading this drawing");
+            for err in [
+                EmbeddedScene::read_png(Cursor::new(PLAIN), Some(&scope)).unwrap_err(),
+                EmbeddedScene::read_svg(&svg, Some(&scope)).unwrap_err(),
+                EmbeddedScene::inflate(&payload, INFLATE_BUDGET, Some(&scope)).unwrap_err(),
+            ] {
+                assert!(err.downcast_ref::<CancellationError>().is_some(), "{err:#}");
+            }
+            Ok(())
+        })
     }
 
     #[test]

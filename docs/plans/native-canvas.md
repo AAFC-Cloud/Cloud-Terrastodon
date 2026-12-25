@@ -643,6 +643,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Each move now indexes selected IDs and captures the original bounds at press. At 1,024 placements, per-frame linear scans gave p50/p95 of 7.975/8.266 ms. Four indexed runs gave 3.916/4.114, 4.559/7.596, 3.936/4.328 and 4.019/5.119 ms. At 256, p95 varied from 1.790 to 2.773 ms against a 1.920 ms baseline. The smaller counts show no consistent improvement.
 - Windows checks passed 203 core and 97 focused editor tests, four-package Clippy and the rebuilt CLI fixture. Coverage includes nested-group copies, tombstones and future fields, two double-click sequences, keyboard and menu actions, drag and marquee selection. The CLI grouped the official JSON Canvas sample, verified export refusal and no output file, ungrouped with undo and redo, then compared the restored export byte-for-byte.
 
+### Embedded scene diagnostics and cancellation
+
+- Checked the independent Neon review of `346964a3..2dbd5c05` against the local implementation. A real zlib stream of `a🚀` reproduced “incomplete utf-8 byte sequence from index 1” when the overflow probe split a multibyte character. Inflation now counts bytes before text conversion. The unchanged 512 MiB decompression budget applies to compressed metadata. The same helper is tested at every cut of that small stream, at the exact limit and with an invalid byte inside budget.
+- The suggested loss of typed cancellation through `eyre::WrapErr` did not reproduce. Before and after the change, PNG, SVG and direct zlib reader cancellation returned a downcastable `CancellationError`. Keep the useful inflation context. Added cancellation on a second image read after successful indexing and a late layout save after rename. The stale writer cannot replace the newer title or size.
+- Windows checks passed all 205 non-benchmark core tests and core all-target Clippy. These tests use controlled cancellation scopes, without signalling a running desktop process.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
