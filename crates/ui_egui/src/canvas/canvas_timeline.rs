@@ -30,10 +30,20 @@ pub(super) struct CanvasTimeline {
     requested: Option<u64>,
     snapshot: Option<CanvasSnapshot>,
     error: Option<String>,
-    current_view: bool,
+    pub(super) current_view: bool,
 }
 
 impl CanvasTimeline {
+    /// Reload the selected revision on demand. Never fall back to exporting
+    /// the current head while an earlier revision is still loading.
+    pub fn reopen(selected: Option<u64>, current_view: bool) -> Self {
+        Self {
+            selected,
+            current_view,
+            ..Self::default()
+        }
+    }
+
     pub fn selected_revision(&self) -> Option<u64> {
         self.selected
     }

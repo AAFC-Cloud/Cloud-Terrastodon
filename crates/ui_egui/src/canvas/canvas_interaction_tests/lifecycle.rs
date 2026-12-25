@@ -4,6 +4,47 @@ use crate::canvas::canvas_dialog::CanvasDialog;
 use crate::canvas::canvas_library::CanvasLibrary;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 
+#[test]
+fn normal_idle_and_minimized_windows_sleep_while_offscreen_command_windows_stay_live() -> Result<()>
+{
+    use crate::canvas::CanvasView;
+    use eframe::egui::ViewportId;
+    let temp = tempfile::tempdir()?;
+    let store = CanvasStore::new(temp.path().to_owned());
+    let head = store.create("Refresh".into(), None, CanvasScene::blank()?)?;
+    let id = head.summary.id;
+    let mut library = CanvasLibrary::new(store);
+    library.editors.insert(id, CanvasEditor::new(head));
+    let target = CanvasView::Editor.target(id);
+    for (background, minimized) in [(false, false), (true, false), (true, true)] {
+        let ctx = Context::default();
+        let mut delay = Duration::ZERO;
+        for _ in 0..5 {
+            let mut input = RawInput::default();
+            input
+                .viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .minimized = Some(minimized);
+            let mut output = ctx.run_ui(input, |ui| {
+                library.refresh_visible(ui.ctx(), &target, background);
+            });
+            delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+            output.textures_delta.clear();
+        }
+        assert!(!library.editors[&id].head.pending());
+        if background && !minimized {
+            assert!(
+                delay > Duration::ZERO && delay <= Duration::from_secs(3),
+                "{delay:?}"
+            );
+        } else {
+            assert_eq!(delay, Duration::MAX);
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn history_never_drops_an_unfinished_path_or_starts_an_empty_undo() -> Result<()> {
     CancellationToken::new()
@@ -68,6 +109,8 @@ async fn an_inactive_drawing_saves_its_debounced_view_without_a_close_or_draw() 
             let id = editor.summary.id;
             let mut library = CanvasLibrary::new(worker.store.clone());
             library.editors.insert(id, editor);
+            library.rows = worker.store.list()?.documents;
+            library.inventory = crate::canvas::canvas_refresh::CanvasRefresh::fresh();
             // This is the app-wide poll called even for an unrelated active tab.
             timeout(Duration::from_secs(12), async {
                 while library.has_draft() {
@@ -77,6 +120,15 @@ async fn an_inactive_drawing_saves_its_debounced_view_without_a_close_or_draw() 
             })
             .await?;
             assert_eq!(worker.store.open(id)?.document.viewport, view);
+            assert_eq!(library.rows[0].viewport, view);
+            library.refresh_visible(
+                &worker.ctx,
+                &crate::portal_tab_target::PortalTabTarget::Page(
+                    crate::portal_page::PortalPage::Excalidraw,
+                ),
+                false,
+            );
+            assert!(!library.inventory.pending());
             worker.tracker.finish(&scope).await
         })
         .await

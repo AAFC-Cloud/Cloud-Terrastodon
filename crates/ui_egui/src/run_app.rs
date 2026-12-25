@@ -168,6 +168,7 @@ pub(crate) async fn run_app_with_work_cache(
                             })?;
                             app.work_cache = work_cache;
                             app.canvas_command = canvas_command;
+                            app.background_window = background.is_some();
                             #[cfg(windows)]
                             {
                                 app.windows_focus_sync =

@@ -14,6 +14,7 @@ use eframe::egui::Ui;
 use eframe::egui::vec2;
 use std::path::PathBuf;
 
+#[derive(PartialEq)]
 pub(super) struct CanvasExportForm {
     path: String,
     copy_name: String,

@@ -18,7 +18,6 @@ use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
@@ -153,9 +152,7 @@ impl CanvasStore {
                 Err(e) => inventory.errors.push(format!("{id} · {e:#}")),
             }
         }
-        inventory
-            .documents
-            .sort_by_key(|item| Reverse((item.revision.saved_at, item.id)));
+        inventory.documents.sort_by_key(CanvasSummary::recent_first);
         inventory.errors.sort();
         Ok(inventory)
     }

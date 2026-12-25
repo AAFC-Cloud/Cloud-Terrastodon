@@ -154,6 +154,33 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                     library.address(&CanvasView::Editor.target(id)),
                     Some(CanvasAddress::Show { id, revision: None })
                 );
+                let export = library.address(&CanvasView::Export.target(id));
+                let entry = library.editors.get_mut(&id).unwrap();
+                entry.error = Some("Image could not be read".into());
+                entry.tool = CanvasTool::Hand;
+                entry.timeline.current_view = true;
+                entry.last_visible -= Duration::from_secs(60);
+                entry.visible_last_pass = true;
+                library.receive(&worker);
+                assert!(library.editors.contains_key(&id));
+                // A hidden editor can now release the heavy scene without
+                // losing the form, notice or earlier-revision selection.
+                library.receive(&worker);
+                assert!(!library.editors.contains_key(&id));
+                library.ensure(&worker.ctx, id);
+                timeout(Duration::from_secs(5), async {
+                    while !library.editors.contains_key(&id) {
+                        library.receive(&worker);
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                let reopened = &library.editors[&id];
+                assert_eq!(reopened.tool, CanvasTool::Hand);
+                assert_eq!(reopened.error.as_deref(), Some("Image could not be read"));
+                assert!(reopened.timeline.current_view);
+                assert!(reopened.timeline.source(&head).is_none());
+                assert_eq!(library.address(&CanvasView::Export.target(id)), export);
                 worker.tracker.finish(&scope).await?;
             }
             Ok(())
@@ -372,11 +399,13 @@ async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protec
             canvas.drain().await?;
             assert!(canvas.editor.clean());
             assert_eq!(canvas.worker.store.summary(id)?, external.summary);
+            canvas.editor.error = Some("An earlier import failed".into());
+            canvas.editor.locked = true;
             let worker = canvas.worker;
             let mut library = CanvasLibrary::new(worker.store.clone());
             library.editors.insert(id, canvas.editor);
             let target = crate::canvas::CanvasView::Editor.target(id);
-            library.refresh_visible(&worker.ctx, &target);
+            library.refresh_visible(&worker.ctx, &target, false);
             assert!(library.editors[&id].head.pending());
             assert!(!library.inventory.pending());
             assert!(!library.roots.pending());
@@ -401,10 +430,15 @@ async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protec
             })
             .await?;
             assert_eq!(library.editors[&id].doc.viewport, viewport);
+            assert!(library.editors[&id].locked);
+            assert_eq!(
+                library.editors[&id].error.as_deref(),
+                Some("An earlier import failed")
+            );
             let mut different_size = external.document.clone();
             different_size.viewport.size = [888., 500.];
             worker.store.save_editor_view(&external, different_size)?;
-            library.refresh_visible(&worker.ctx, &target);
+            library.refresh_visible(&worker.ctx, &target, false);
             timeout(Duration::from_secs(6), async {
                 while library
                     .editors
@@ -418,7 +452,7 @@ async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protec
             .await?;
             // Steady frames do not re-read the head until the next interval.
             for _ in 0..120 {
-                library.refresh_visible(&worker.ctx, &target);
+                library.refresh_visible(&worker.ctx, &target, false);
                 assert!(!library.editors[&id].head.pending());
             }
             assert_eq!(library.editors[&id].doc.viewport, viewport);
@@ -464,14 +498,22 @@ async fn each_visible_resource_reads_its_own_metadata_and_keeps_errors_local() -
                 })
                 .await
             };
-            library.refresh_visible(&worker.ctx, &CanvasView::History.target(id));
+            library.refresh_visible(&worker.ctx, &CanvasView::History.target(id), false);
+            assert!(!library.editors[&id].head.pending());
+            // A just-loaded scene or completed save already read the head.
+            library.editors.get_mut(&id).unwrap().head = Default::default();
+            library.refresh_visible(&worker.ctx, &CanvasView::History.target(id), false);
             assert!(library.editors[&id].head.pending());
             assert!(!library.inventory.pending() && !library.roots.pending());
             settle(&mut library).await?;
             assert!(library.rows.is_empty() && library.read_errors.is_empty());
             assert!(library.editors[&id].head.error.is_none());
 
-            library.refresh_visible(&worker.ctx, &PortalTabTarget::Page(PortalPage::Excalidraw));
+            library.refresh_visible(
+                &worker.ctx,
+                &PortalTabTarget::Page(PortalPage::Excalidraw),
+                false,
+            );
             assert!(library.inventory.pending() && !library.roots.pending());
             settle(&mut library).await?;
             assert_eq!(library.rows.len(), 1);
@@ -479,7 +521,7 @@ async fn each_visible_resource_reads_its_own_metadata_and_keeps_errors_local() -
             assert_eq!(library.read_errors.len(), 1);
             assert!(library.roots.error.is_none());
 
-            library.refresh_visible(&worker.ctx, &PortalTabTarget::CanvasFolders);
+            library.refresh_visible(&worker.ctx, &PortalTabTarget::CanvasFolders, false);
             assert!(library.roots.pending() && !library.inventory.pending());
             settle(&mut library).await?;
             assert!(library.roots.error.is_some());
@@ -497,7 +539,7 @@ async fn each_visible_resource_reads_its_own_metadata_and_keeps_errors_local() -
                 }],
             )?;
             library.editors.get_mut(&id).unwrap().head = Default::default();
-            library.refresh_visible(&worker.ctx, &CanvasView::Export.target(id));
+            library.refresh_visible(&worker.ctx, &CanvasView::Export.target(id), false);
             let editor = library.editors.get_mut(&id).unwrap();
             assert!(editor.head.pending());
             editor.text([0., 0.], false);

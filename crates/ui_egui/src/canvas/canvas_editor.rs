@@ -51,6 +51,7 @@ pub(super) struct CanvasEditor {
     /// inactive. Keep the editor alive until the user can see the failure.
     pub unseen_failure: bool,
     pub last_visible: Instant,
+    pub visible_last_pass: bool,
     pub timeline: CanvasTimeline,
     pub export: CanvasExportForm,
     pub pastes: VecDeque<CanvasPaste>,
@@ -61,7 +62,7 @@ impl CanvasEditor {
         Self {
             doc: snapshot.document.clone(),
             summary: snapshot.summary.clone(),
-            head: CanvasRefresh::default(),
+            head: CanvasRefresh::fresh(),
             writer: CanvasWriter::new(snapshot),
             changes: Vec::new(),
             history_hint: None,
@@ -81,6 +82,7 @@ impl CanvasEditor {
             error: None,
             unseen_failure: false,
             last_visible: Instant::now(),
+            visible_last_pass: false,
             timeline: CanvasTimeline::default(),
             export: CanvasExportForm::default(),
             pastes: VecDeque::new(),
@@ -345,6 +347,14 @@ impl CanvasEditor {
                 messages.push_str(&notice);
             }
         }
+        // A completed write already returned the authoritative summary. A
+        // size-only update can deliberately keep the old base when a CLI
+        // writer won a race. Recheck that case as soon as the editor is idle.
+        self.head = if self.saving || self.summary.viewport != self.doc.viewport {
+            CanvasRefresh::default()
+        } else {
+            CanvasRefresh::fresh()
+        };
         if self.saving {
             ctx.request_repaint_after(Duration::from_millis(120));
         }

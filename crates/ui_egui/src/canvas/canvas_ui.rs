@@ -93,7 +93,7 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
     }
     let worker = CanvasWorker::new(app, ui.ctx());
     let library = &mut app.canvases;
-    library.refresh_visible(ui.ctx(), target);
+    library.refresh_visible(ui.ctx(), target, app.background_window);
     let is_editor = matches!(
         target,
         PortalTabTarget::Canvas {

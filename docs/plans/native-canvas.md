@@ -233,6 +233,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Local file progress no longer consumes layout space or causes temporary camera writes. Recovery schedules pending selection writes. A named limit bounds simultaneous scene opens and allows remaining panes to proceed as slots become available.
 - Scoped Clippy, 22 portal tests and 56 desktop tests passed. Assertions cover shell selection while rendering, stale hit regions, secondary windows, conflicting drag releases, hidden editors, blocked drops, unchanged layout during a file job and retrying a damaged original during a conflict. The desktop clipboard was untouched.
 
+### Release idle scenes without discarding the current task
+
+- Finished checking the fourth Neon review's refresh and eviction findings. Keep export settings, the History choice, tool state and undismissed errors in memory when reloading a clean scene. Release its scene index, loaded revision and background reads. A window waking up after 45 seconds of inactivity keeps its visible drawing. Restarting CT resets these temporary choices and retains the persisted document history and viewport.
+- Ordinary windows check metadata on focused frames. They skip minimized windows and no longer set a repeating timer. Windows deliberately launched with `--background-size` retain the three-second refresh for external semantic commands. A new scene and a completed local write defer the next check. A stale size-only update rechecks immediately. Update the cached Overview row from the writer and use the same chronological sort as the store.
+- Scoped Clippy, 108 document tests and 57 selected desktop tests passed. Five egui passes per mode showed no scheduled repaint for idle desktop and minimized windows. The background window requested a repaint within three seconds. Tests exercised external updates, intact error messages, selected tool, revision and export form after eviction. A debounced camera write updated the displayed row without requesting another inventory read.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

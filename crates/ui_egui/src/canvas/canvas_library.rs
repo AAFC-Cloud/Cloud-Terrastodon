@@ -1,6 +1,7 @@
 use super::canvas_editor::CanvasEditor;
 use super::canvas_refresh::CanvasRefresh;
 use super::canvas_result::CanvasResult;
+use super::canvas_session::CanvasSession;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
@@ -37,6 +38,7 @@ pub(crate) struct CanvasLibrary {
     pub(super) store: CanvasStore,
     pub(super) closing: bool,
     pub(super) editors: HashMap<CanvasId, CanvasEditor>,
+    sessions: HashMap<CanvasId, CanvasSession>,
     pub(super) textures: CanvasTextures,
     pub(super) rows: Vec<CanvasSummary>,
     pub(super) read_errors: Vec<String>,
@@ -70,6 +72,7 @@ impl CanvasLibrary {
             store,
             closing: false,
             editors: HashMap::new(),
+            sessions: HashMap::new(),
             textures: CanvasTextures::default(),
             rows: Vec::new(),
             read_errors: Vec::new(),
@@ -143,7 +146,7 @@ impl CanvasLibrary {
         self.message = None;
         match target {
             PortalTabTarget::Canvas { id, .. } => {
-                self.editors.remove(id);
+                self.release(*id);
                 self.loading.remove(id);
             }
             PortalTabTarget::CanvasFolders => {
@@ -157,13 +160,28 @@ impl CanvasLibrary {
         }
     }
 
-    pub(super) fn refresh_visible(&mut self, ctx: &Context, target: &PortalTabTarget) {
+    fn release(&mut self, id: CanvasId) {
+        if let Some(mut editor) = self.editors.remove(&id)
+            && let Some(session) = CanvasSession::take(&mut editor)
+        {
+            self.sessions.insert(id, session);
+        }
+    }
+
+    pub(super) fn refresh_visible(
+        &mut self,
+        ctx: &Context,
+        target: &PortalTabTarget,
+        background_window: bool,
+    ) {
         match *target {
             PortalTabTarget::Page(PortalPage::Excalidraw) => {
-                self.inventory.schedule(ctx, &self.store, CanvasStore::list);
+                self.inventory
+                    .schedule(ctx, &self.store, background_window, CanvasStore::list);
             }
             PortalTabTarget::CanvasFolders => {
-                self.roots.schedule(ctx, &self.store, CanvasStore::folders);
+                self.roots
+                    .schedule(ctx, &self.store, background_window, CanvasStore::folders);
             }
             PortalTabTarget::Canvas { id, .. } => {
                 if let Some(editor) = self.editors.get_mut(&id)
@@ -171,7 +189,9 @@ impl CanvasLibrary {
                 {
                     editor
                         .head
-                        .schedule(ctx, &self.store, move |store| store.summary(id));
+                        .schedule(ctx, &self.store, background_window, move |store| {
+                            store.summary(id)
+                        });
                 }
             }
             _ => {}
@@ -181,6 +201,7 @@ impl CanvasLibrary {
     pub(super) fn ensure(&mut self, ctx: &Context, id: CanvasId) {
         if let Some(editor) = self.editors.get_mut(&id) {
             editor.last_visible = Instant::now();
+            editor.visible_last_pass = true;
             return;
         }
         if self.load_error.contains_key(&id)
@@ -259,7 +280,7 @@ impl CanvasLibrary {
                     .get(&row.id)
                     .is_some_and(|editor| editor.outdated(row))
                 {
-                    self.editors.remove(&row.id);
+                    self.release(row.id);
                 }
             }
             self.rows = inventory.documents;
@@ -277,7 +298,11 @@ impl CanvasLibrary {
             };
             match result {
                 Ok(snapshot) => {
-                    self.editors.insert(id, CanvasEditor::new(snapshot));
+                    let mut editor = CanvasEditor::new(snapshot);
+                    if let Some(session) = self.sessions.remove(&id) {
+                        session.restore(&mut editor);
+                    }
+                    self.editors.insert(id, editor);
                 }
                 Err(e) => {
                     self.load_error.insert(id, format!("{e:#}"));
@@ -291,30 +316,56 @@ impl CanvasLibrary {
                 Err(e) => self.error = Some(format!("{e:#}")),
             }
         }
-        let mut changed = false;
-        self.editors.retain(|_, editor| {
+        let mut reorder = false;
+        let mut release = Vec::new();
+        for (&id, editor) in &mut self.editors {
+            let visible = std::mem::take(&mut editor.visible_last_pass);
             if let Some(head) = editor.head.receive()
                 && editor.outdated(&head)
             {
-                return false;
+                release.push(id);
+                continue;
             }
             if editor.saving {
-                editor.head = CanvasRefresh::default();
                 let previous = editor.summary.revision.number;
                 editor.poll(&worker.ctx, &mut self.textures);
-                changed |= previous != editor.summary.revision.number || !editor.saving;
+                // The writer already has the new summary. Never rescan all
+                // drawings just to update a selected element or camera.
+                if previous != editor.summary.revision.number || !editor.saving {
+                    if self.inventory.pending() {
+                        self.inventory = CanvasRefresh::default();
+                    }
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.id == id)
+                        && row.revision.number <= editor.summary.revision.number
+                        && editor.conflict.is_none()
+                        && editor.summary.viewport == editor.doc.viewport
+                    {
+                        reorder |= row.revision != editor.summary.revision;
+                        row.clone_from(&editor.summary);
+                    }
+                }
             }
             editor.finish(worker);
-            !editor.clean() || editor.last_visible.elapsed() < Duration::from_secs(45)
-        });
-        if changed {
-            self.inventory = CanvasRefresh::default();
+            // The first input after an idle period must not evict the very
+            // drawing that was still on screen when rendering stopped.
+            if !visible
+                && editor.clean()
+                && editor.last_visible.elapsed() >= Duration::from_secs(45)
+            {
+                release.push(id);
+            }
+        }
+        for id in release {
+            self.release(id);
+        }
+        if reorder {
+            self.rows.sort_by_key(CanvasSummary::recent_first);
         }
         if let Some(result) = background_load::receive(&mut self.job) {
             self.origin = None;
-            self.inventory = CanvasRefresh::default();
             match result {
                 Ok(CanvasResult::Opened(snapshot)) => {
+                    self.inventory = CanvasRefresh::default();
                     let id = snapshot.summary.id;
                     self.editors.insert(id, CanvasEditor::new(*snapshot));
                     self.name.clear();
@@ -322,6 +373,7 @@ impl CanvasLibrary {
                     return Some(id);
                 }
                 Ok(CanvasResult::Recovered(original, snapshot)) => {
+                    self.inventory = CanvasRefresh::default();
                     // Release the conflicted editor only after the new head
                     // has been published. The external edit stays untouched.
                     let id = snapshot.summary.id;
@@ -334,7 +386,7 @@ impl CanvasLibrary {
                     return Some(id);
                 }
                 Ok(CanvasResult::Folders(folders)) => {
-                    self.roots = CanvasRefresh::default();
+                    self.roots = CanvasRefresh::fresh();
                     self.folders = folders;
                     self.folder_path.clear();
                     self.discovery = None;
