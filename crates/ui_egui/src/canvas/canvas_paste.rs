@@ -191,7 +191,7 @@ impl CanvasEditor {
         at: [f64; 2],
         capture: impl FnOnce() -> Result<CanvasImageInput> + Send + 'static,
     ) {
-        if self.conflict.is_some() {
+        if !self.ready_for_transfer() {
             return;
         }
         let assets = worker.store.assets();

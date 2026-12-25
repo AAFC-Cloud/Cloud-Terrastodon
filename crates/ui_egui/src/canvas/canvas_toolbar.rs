@@ -53,7 +53,10 @@ impl CanvasEditor {
                         self.icons(self.doc.viewport.center);
                     }
                     if ui
-                        .button("Link")
+                        .add_enabled(
+                            !self.busy && self.conflict.is_none() && self.path.is_empty(),
+                            Button::new("Link"),
+                        )
                         .on_hover_text("Insert an inert CT address or drop a resource tab here")
                         .clicked()
                     {
@@ -214,7 +217,7 @@ impl CanvasEditor {
             ui.add_space(4.);
             if ui
                 .add_enabled(
-                    self.summary.revision.undo.is_some() || self.saving,
+                    self.can_history(CanvasHistoryAction::Undo),
                     Button::new("Undo"),
                 )
                 .on_hover_text("Ctrl+Z")
@@ -224,7 +227,7 @@ impl CanvasEditor {
             }
             if ui
                 .add_enabled(
-                    self.summary.revision.redo.is_some() || self.busy,
+                    self.can_history(CanvasHistoryAction::Redo),
                     Button::new("Redo"),
                 )
                 .on_hover_text("Ctrl+Shift+Z / Ctrl+Y")
@@ -232,15 +235,15 @@ impl CanvasEditor {
             {
                 self.history_action(CanvasHistoryAction::Redo);
             }
-            if !self.doc.selection.is_empty() && ui.available_width() > 70. {
+            if !self.busy && !self.doc.selection.is_empty() && ui.available_width() > 70. {
                 ui.menu_button("Style", |ui| self.style_menu(ui));
             }
             if ui.available_width() > 135. {
                 ui.add_space(6.);
                 let hint = if !self.pastes.is_empty() {
-                    format!("Adding images · {}…", self.pastes.len())
+                    format!("Adding {} · pan, zoom or paste", self.pastes.len())
                 } else if self.busy {
-                    "Processing…".to_owned()
+                    "Processing · pan or zoom".to_owned()
                 } else if !self.path.is_empty() {
                     "Click to bend · Enter to finish".to_owned()
                 } else if self.tool == CanvasTool::Draw(CanvasElementKind::Arrow) {

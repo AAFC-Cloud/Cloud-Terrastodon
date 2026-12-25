@@ -1,0 +1,160 @@
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_image_preparation_preserves_paste_order_and_the_original_view() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+    use cloud_terrastodon_excalidraw::CanvasImage;
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+    use std::sync::mpsc;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let original = canvas.editor.doc.viewport;
+            let at = [[-100., -30.], [100., 20.]];
+            let (release, wait) = mpsc::sync_channel(1);
+            let colors = [[70, 129, 238, 255], [188, 85, 56, 255]];
+            canvas.editor.paste_from(&canvas.worker, at[0], move || {
+                wait.recv_timeout(Duration::from_secs(12))?;
+                CanvasRaster::from_rgba(1280, 720, colors[0].repeat(1280 * 720))
+            });
+            canvas.editor.paste_from(&canvas.worker, at[1], move || {
+                CanvasRaster::from_rgba(1280, 720, colors[1].repeat(1280 * 720))
+            });
+            canvas.editor.finish(&canvas.worker);
+            canvas.editor.zoom(2., None);
+            // The first capture is held back. The second can already be drawn
+            // while the writer waits to commit in gesture order.
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    canvas.frame(vec![]);
+                    if canvas.editor.pastes.get(1).is_some_and(|p| p.visible()) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(4)).await;
+                }
+            })
+            .await?;
+            assert!(canvas.editor.doc.drawing().elements.is_empty());
+            assert_eq!(canvas.editor.doc.viewport.zoom, 2.);
+            release.send(())?;
+            canvas.drain().await?;
+            assert!(canvas.editor.pastes.is_empty());
+            assert_eq!(canvas.editor.doc.viewport.zoom, 2.);
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 2);
+            assert_eq!(canvas.editor.summary.revision.number, 2);
+            for (index, item) in canvas.editor.doc.drawing().elements.iter().enumerate() {
+                let expected = CanvasImage::placement([1280, 720], original, at[index], None)?;
+                assert_eq!(item.bounds, expected);
+                let digest = canvas
+                    .editor
+                    .doc
+                    .scene()
+                    .asset(item.file_id.as_ref().unwrap())
+                    .unwrap()
+                    .digest()
+                    .unwrap();
+                let bytes = canvas.worker.store.assets().read(digest)?;
+                let (pixels, _) = CanvasRaster::decode(&bytes)?;
+                assert_eq!(&pixels.bytes()[..4], &colors[index]);
+                if index == 1 {
+                    assert!(canvas.textures.get(digest).is_some());
+                }
+            }
+            canvas.editor.history_action(CanvasHistoryAction::Undo);
+            canvas.editor.finish(&canvas.worker);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 1);
+            assert_eq!(
+                canvas.editor.doc.drawing().elements[0].bounds.center(),
+                at[0]
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn portable_paste_and_failed_cut_use_the_editor_queue_without_os_clipboard_access()
+-> Result<()> {
+    use crate::canvas::canvas_change::CanvasChange;
+    use cloud_terrastodon_excalidraw::CanvasClipboard;
+    use std::sync::mpsc;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(120., 250.), pos2(320., 350.), PointerButton::Primary);
+            canvas.editor.act(CanvasAction::Label {
+                text: "Release".into(),
+            });
+            let source = canvas.editor.doc.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            canvas.editor.special(CanvasChange::CopySelection {
+                cut: false,
+                deliver: Box::new(move |text| {
+                    tx.send(text)
+                        .map_err(|_| eyre::eyre!("Closed test clipboard"))
+                }),
+            });
+            canvas.frame(vec![]);
+            canvas.drain().await?;
+            let text = rx.try_recv()?;
+            let roundtrip = CanvasClipboard::read(&text, &canvas.worker.store.assets())?.unwrap();
+            assert_eq!(roundtrip.to_text(&canvas.worker.store.assets())?, text);
+            assert_eq!(canvas.editor.summary.revision.number, 2);
+            let at = pos2(650., 370.);
+            canvas.frame(vec![Event::PointerMoved(at), Event::Paste(text)]);
+            assert!(canvas.editor.busy);
+            assert!(canvas.editor.pastes.is_empty());
+            canvas.drain().await?;
+            let doc = &canvas.editor.doc;
+            assert_eq!(doc.drawing().elements.len(), 4);
+            let owner = doc.selected().unwrap();
+            assert_ne!(owner.id, source.selected().unwrap().id);
+            let expected = doc.viewport.world([
+                f64::from(at.x - canvas.area.min.x),
+                f64::from(at.y - canvas.area.min.y),
+            ]);
+            assert_eq!(owner.bounds.center(), expected);
+            assert_eq!(
+                doc.drawing().label_for(&owner.id).unwrap().text.as_deref(),
+                Some("Release")
+            );
+            canvas.editor.special(CanvasChange::CopySelection {
+                cut: true,
+                deliver: Box::new(|_| Err(eyre::eyre!("Simulated clipboard failure"))),
+            });
+            canvas.frame(vec![]);
+            timeout(Duration::from_secs(12), async {
+                while canvas.editor.saving {
+                    canvas.editor.poll(&canvas.worker.ctx, &mut canvas.textures);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(
+                canvas
+                    .editor
+                    .error
+                    .take()
+                    .unwrap()
+                    .contains("Simulated clipboard failure")
+            );
+            let reopened = canvas.worker.store.open(canvas.editor.summary.id)?;
+            assert_eq!(reopened.summary.revision.number, 3);
+            assert_eq!(reopened.document.drawing().elements.len(), 4);
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.drawing(), source.drawing());
+            canvas.frame(vec![Event::Paste("{\"state\":\"pending\"}".into())]);
+            canvas.drain().await?;
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().text.as_deref(),
+                Some("{\"state\":\"pending\"}")
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}

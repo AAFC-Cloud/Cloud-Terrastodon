@@ -114,7 +114,8 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
 }
 
 impl CanvasLibrary {
-    fn feedback(&mut self, ui: &mut Ui) {
+    pub(super) fn feedback(&mut self, ui: &mut Ui) {
+        self.unseen_failure = false;
         if self.job.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -185,12 +186,7 @@ impl CanvasLibrary {
                 return None;
             }
         }
-        if let Some(e) = &editor.error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-            if ui.small_button("Dismiss").clicked() {
-                editor.error = None;
-            }
-        }
+        editor.show_notice(ui);
         if !editor.summary.warnings.is_empty() {
             ui.collapsing(
                 format!("{} compatibility notes", editor.summary.warnings.len()),
@@ -282,6 +278,16 @@ impl CanvasLibrary {
 }
 
 impl CanvasEditor {
+    pub(super) fn show_notice(&mut self, ui: &mut Ui) {
+        if let Some(e) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+            if ui.small_button("Dismiss").clicked() {
+                self.error = None;
+            }
+        }
+        self.unseen_failure = false;
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut Ui,

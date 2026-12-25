@@ -51,10 +51,15 @@ impl CanvasEditor {
                 Event::Copy => self.copy_selection(false),
                 Event::Cut => self.copy_selection(true),
                 Event::Paste(text) if !text.trim().is_empty() => {
-                    if text
-                        .trim_start_matches('\u{feff}')
-                        .trim_start()
-                        .starts_with('{')
+                    if !self.ready_for_transfer() {
+                        self.marking_paste = true;
+                        continue;
+                    }
+                    if self.busy
+                        || text
+                            .trim_start_matches('\u{feff}')
+                            .trim_start()
+                            .starts_with('{')
                     {
                         self.special(CanvasChange::PasteSelection(text, target));
                     } else {

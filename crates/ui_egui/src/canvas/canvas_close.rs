@@ -4,6 +4,8 @@ use super::canvas_library::CanvasLibrary;
 use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
 use crate::app::MyApp;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_excalidraw::CanvasId;
 use eframe::egui::Context;
 use eframe::egui::Modal;
@@ -18,14 +20,18 @@ pub(super) enum CanvasClose {
     Ready,
     Saving,
     Review(CanvasId),
+    ReviewLibrary,
 }
 
 impl CanvasEditor {
     pub fn has_draft(&self) -> bool {
         self.conflict.is_some()
+            || (self.unseen_failure && self.error.is_some())
             || self.path.len() >= 2
             || match &self.dialog {
-                Some(CanvasDialog::Label { value, original }) => value != original,
+                Some(CanvasDialog::Label { value, original }) => {
+                    value != original && (!original.is_empty() || !value.trim().is_empty())
+                }
                 Some(CanvasDialog::Text { value, edit, .. }) => {
                     let original = if *edit {
                         self.doc
@@ -35,7 +41,7 @@ impl CanvasEditor {
                     } else {
                         ""
                     };
-                    value != original
+                    value != original && (*edit || !value.trim().is_empty())
                 }
                 Some(CanvasDialog::Reference { address, .. }) => !address.trim().is_empty(),
                 _ => false,
@@ -61,6 +67,7 @@ impl CanvasLibrary {
 
     pub(crate) fn has_draft(&self) -> bool {
         self.job.is_some()
+            || (self.unseen_failure && self.error.is_some())
             || self
                 .editors
                 .values()
@@ -79,6 +86,9 @@ impl CanvasLibrary {
         }
         if let Some((&id, _)) = self.editors.iter().find(|(_, e)| e.has_draft()) {
             return CanvasClose::Review(id);
+        }
+        if self.unseen_failure && self.error.is_some() {
+            return CanvasClose::ReviewLibrary;
         }
         CanvasClose::Ready
     }
@@ -105,9 +115,22 @@ pub(crate) fn guard_window_close(app: &mut MyApp, ctx: &Context) -> bool {
         CanvasClose::Ready if requested => return false,
         CanvasClose::Ready => ctx.send_viewport_cmd(ViewportCommand::Close),
         CanvasClose::Saving => ctx.request_repaint_after(Duration::from_millis(60)),
+        CanvasClose::ReviewLibrary => {
+            if app.tabs.active().page() != PortalPage::Excalidraw {
+                app.navigate_tab(PortalTabTarget::Page(PortalPage::Excalidraw));
+            }
+            ctx.request_repaint();
+        }
         CanvasClose::Review(id) => {
-            app.canvases.message =
-                Some("Finish or cancel the unsaved drawing changes before closing.".to_owned());
+            let failed = app
+                .canvases
+                .editors
+                .get(&id)
+                .is_some_and(|editor| editor.unseen_failure);
+            if !failed {
+                app.canvases.message =
+                    Some("Finish or cancel the unsaved drawing changes before closing.".to_owned());
+            }
             let target = CanvasView::Editor.target(id);
             if app.tabs.active() != &target {
                 app.navigate_tab(target);

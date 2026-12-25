@@ -46,12 +46,16 @@ pub(super) enum CanvasDialog {
 
 impl CanvasEditor {
     pub fn choose(&mut self, tool: CanvasTool) {
-        self.gesture = None;
+        if self.gesture.is_some() || self.conflict.is_some() {
+            return;
+        }
         if tool == CanvasTool::Draw(CanvasElementKind::Arrow) && self.tool == tool {
             self.curved = !self.curved;
             return;
         }
-        self.path.clear();
+        if !self.path.is_empty() {
+            self.end_path(true);
+        }
         if tool == CanvasTool::Draw(CanvasElementKind::Image) {
             self.dialog = Some(CanvasDialog::Image {
                 at: self.doc.viewport.center,
@@ -65,6 +69,9 @@ impl CanvasEditor {
     }
 
     pub fn icons(&mut self, at: [f64; 2]) {
+        if !self.ready_for_transfer() {
+            return;
+        }
         match CanvasIcon::search("") {
             Ok(items) => {
                 self.dialog = Some(CanvasDialog::Icons {
@@ -142,6 +149,14 @@ impl CanvasEditor {
                 };
                 ui.heading(title);
                 ui.add_space(6.);
+                let queued = matches!(
+                    dialog,
+                    CanvasDialog::Image { .. } | CanvasDialog::Icons { .. }
+                );
+                let can_submit = self.conflict.is_none() && (!self.busy || queued);
+                if !can_submit {
+                    ui.weak("Finish the pending operation before applying this change.");
+                }
                 let ready;
                 let field = match &mut dialog {
                     CanvasDialog::Text { value, .. } | CanvasDialog::Label { value, .. } => {
@@ -251,7 +266,8 @@ impl CanvasEditor {
                 }
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
-                    apply |= ui.add_enabled(ready, Button::new(title)).clicked();
+                    apply |= ui.add_enabled(ready && can_submit, Button::new(title)).clicked();
+                    apply &= can_submit;
                     cancel = ui.button("Cancel").clicked();
                 });
             });

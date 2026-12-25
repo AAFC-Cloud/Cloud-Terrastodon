@@ -10,7 +10,9 @@ Where you drop a file determines its use. Drop one drawing on **Overview** to im
 
 The **CLI** address follows your view. Choose a past revision to copy its inspection command. Enter a matching destination on **Export** to copy a command with that exact revision and the selected options. The viewport is always the latest one saved for the drawing. Copying a command leaves it up to you when to run it.
 
-The editor saves gestures automatically. Selection and view changes are saved separately from content edits. A concurrent edit from another window or the CLI can interrupt saving. Use **Keep these changes in a new drawing** to preserve your work before reloading. Normal window close waits for queued writes and flushes a recent pan or zoom immediately. If an unfinished path, changed text or save conflict needs attention, CT returns to the drawing. A forced stop or crash can still lose in-flight work.
+The editor saves gestures automatically. Selection and view changes are saved separately from content edits. A concurrent edit from another window or the CLI can interrupt saving. Use **Keep these changes in a new drawing** to preserve your work before reloading. Normal window close waits for queued writes and flushes a recent pan or zoom immediately. If an unfinished path, changed text or save conflict needs attention, CT returns to the drawing. If a paste or export fails after you request close, CT shows the error before the window can close. A forced stop or crash can still lose in-flight work.
+
+While images are being saved you can pan, zoom, fit the current drawing and paste more images or text. Other edits are unavailable until the operation finishes. Undo and redo ignore unfinished paths, drags and open dialogs. Finish a path before pasting. Switching tools commits a path with at least two points.
 
 | Task | Controls |
 | --- | --- |

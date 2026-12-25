@@ -37,7 +37,15 @@ impl CanvasChange {
                 store.copy_elements(&base, cut, |clip, assets| deliver(clip.to_text(assets)?))
             }),
             Self::PasteSelection(text, at) => Box::new(move || store.paste_text(&base, text, at)),
-            Self::History(action) => Box::new(move || store.change_history(&base, action)),
+            Self::History(action) => {
+                // Rapid shortcuts and a failed preceding operation can exhaust
+                // history before the next frame. This is a UI no-op, whereas
+                // a direct CLI request still reports an unavailable step.
+                if action.target(&base.summary.revision).is_err() {
+                    return Ok(base);
+                }
+                Box::new(move || store.change_history(&base, action))
+            }
             Self::Paste(incoming) => {
                 let (image, bounds) = incoming.await.wrap_err("Image processing stopped")??;
                 let [x, y] = bounds.center();

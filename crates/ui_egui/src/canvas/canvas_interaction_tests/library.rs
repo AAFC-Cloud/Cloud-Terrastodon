@@ -1,0 +1,409 @@
+use super::*;
+
+#[tokio::test]
+async fn history_preview_and_export_follow_the_selected_revision_without_a_write() -> Result<()> {
+    use crate::canvas::CanvasAddress;
+    use crate::canvas::CanvasLibrary;
+    use crate::canvas::CanvasView;
+    use crate::canvas::canvas_export_form::CanvasExportForm;
+    use crate::canvas::canvas_timeline::CanvasTimeline;
+    use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+    use eframe::egui::Shape;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let store = CanvasStore::new(temp.path().to_owned());
+            let blank = store.create("Past".into(), None, CanvasScene::blank()?)?;
+            let one = store.apply(
+                &blank,
+                &[CanvasAction::Text {
+                    at: [0., 0.],
+                    text: "First".into(),
+                }],
+            )?;
+            let head = store.apply(&one, &[CanvasAction::Duplicate { delta: [0., 72.] }])?;
+            for width in [820., 456.] {
+                let worker = CanvasWorker {
+                    ctx: Context::default(),
+                    store: store.clone(),
+                    tracker: AppWorkTracker::new(),
+                    scope: scope.clone(),
+                };
+                worker.ctx.options_mut(|o| o.warn_on_id_clash = true);
+                let mut timeline = CanvasTimeline::default();
+                let mut textures = CanvasTextures::default();
+                let mut form = CanvasExportForm::default();
+                let mut draw = |events, export| {
+                    let mut action = None;
+                    let mut result = worker.ctx.run_ui(
+                        RawInput {
+                            events,
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 540.))),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            timeline.poll(ui, &worker, head.summary.id);
+                            if export {
+                                timeline.picker(ui, &worker, &head);
+                                if let Some(source) = timeline.source(&head) {
+                                    assert!(
+                                        form.show(ui, true, source, &store.assets(), &mut textures)
+                                            .is_none()
+                                    );
+                                }
+                            } else {
+                                action = timeline.show(ui, &worker, &head, &mut textures, true);
+                            }
+                        },
+                    );
+                    result.textures_delta.clear();
+                    let mut labels = Vec::new();
+                    for clipped in result.shapes {
+                        if let Shape::Text(text) = clipped.shape {
+                            let label = text.galley.text();
+                            assert!(!label.contains("use of widget ID"), "{label}");
+                            if clipped.clip_rect.contains(text.pos + vec2(4., 4.)) {
+                                labels.push((label.to_owned(), text.pos + vec2(4., 4.)));
+                            }
+                        }
+                    }
+                    let selected = timeline
+                        .source(&head)
+                        .map(|s| (s.summary.revision.number, s.summary.elements));
+                    (labels, action, selected)
+                };
+                let click = |pos, pressed| {
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]
+                };
+                let pos = timeout(Duration::from_secs(5), async {
+                    loop {
+                        let (labels, _, _) = draw(vec![], false);
+                        if let Some((_, pos)) = labels.iter().find(|(s, _)| s.starts_with("r1    "))
+                        {
+                            break *pos;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await?;
+                draw(click(pos, true), false);
+                let (_, action, selected) = draw(click(pos, false), false);
+                assert_eq!(action, None);
+                assert_ne!(selected, Some((2, 2)));
+                timeout(Duration::from_secs(5), async {
+                    loop {
+                        let (_, action, selected) = draw(vec![], false);
+                        assert_eq!(action, None);
+                        if selected == Some((1, 1)) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(4)).await;
+                    }
+                })
+                .await?;
+                let (labels, _, selected) = draw(vec![], true);
+                assert_eq!(selected, Some((1, 1)));
+                assert!(labels.iter().any(|(s, _)| s == "Export r1"), "{labels:?}");
+                let (_, field) = labels
+                    .iter()
+                    .find(|(s, _)| s.starts_with("New file path"))
+                    .unwrap();
+                draw(click(*field, true), true);
+                draw(click(*field, false), true);
+                draw(vec![Event::Text("First draft".into())], true);
+                assert_eq!(store.open(head.summary.id)?.summary, head.summary);
+                draw(vec![], false);
+                let (labels, _, _) = draw(vec![], false);
+                let (_, pos) = labels.iter().find(|(s, _)| s == "Restore r1").unwrap();
+                draw(click(*pos, true), false);
+                assert_eq!(
+                    draw(click(*pos, false), false).1,
+                    Some(CanvasHistoryAction::Restore(1))
+                );
+                // The selected revision describes History and Export. Returning
+                // to Editor still addresses the unchanged live drawing.
+                let id = head.summary.id;
+                let mut library = CanvasLibrary::new(store.clone());
+                let mut editor = CanvasEditor::new(head.clone());
+                editor.timeline = timeline;
+                editor.export = form;
+                library.editors.insert(id, editor);
+                assert_eq!(
+                    library.address(&CanvasView::History.target(id)),
+                    Some(CanvasAddress::Show {
+                        id,
+                        revision: Some(1)
+                    })
+                );
+                assert_eq!(
+                    library.address(&CanvasView::Export.target(id)),
+                    Some(CanvasAddress::Export {
+                        id,
+                        revision: 1,
+                        path: "First draft.excalidraw".into(),
+                        options: Default::default(),
+                    })
+                );
+                assert_eq!(
+                    library.address(&CanvasView::Editor.target(id)),
+                    Some(CanvasAddress::Show { id, revision: None })
+                );
+                worker.tracker.finish(&scope).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_flushes_a_pending_view_and_preserves_an_edit_during_conflict_recovery() -> Result<()>
+{
+    use crate::canvas::canvas_close::CanvasClose;
+    use crate::canvas::canvas_dialog::CanvasDialog;
+    use crate::canvas::canvas_library::CanvasLibrary;
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let Drawing {
+                mut editor, worker, ..
+            } = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let id = editor.summary.id;
+            let mut library = CanvasLibrary::new(worker.store.clone());
+            let (release, wait) = std::sync::mpsc::sync_channel(1);
+            editor.paste_from(&worker, [20., 30.], move || {
+                wait.recv_timeout(Duration::from_secs(8))?;
+                CanvasRaster::from_rgba(4, 2, [12, 36, 201, 255].repeat(8))
+            });
+            editor.finish(&worker);
+            editor.zoom(1.75, Some([133., 211.]));
+            let saved_view = editor.doc.viewport;
+            library.editors.insert(id, editor);
+            assert!(library.has_draft());
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Saving);
+            release.send(())?;
+            let finish = async |library: &mut CanvasLibrary| {
+                timeout(Duration::from_secs(10), async {
+                    loop {
+                        let status = library.prepare_close(&worker);
+                        if status != CanvasClose::Saving {
+                            break status;
+                        }
+                        tokio::time::sleep(Duration::from_millis(3)).await;
+                    }
+                })
+                .await
+            };
+            assert_eq!(finish(&mut library).await?, CanvasClose::Ready);
+            assert!(!library.has_draft());
+            let reopened = worker.store.open(id)?;
+            assert_eq!(reopened.summary.viewport, saved_view);
+            assert_eq!(reopened.summary.revision.number, 1);
+            assert_eq!(reopened.summary.elements, 1);
+            let mut editor = library.editors.remove(&id).unwrap();
+            editor.text([0., 0.], false);
+            if let Some(CanvasDialog::Text { value, .. }) = &mut editor.dialog {
+                value.push_str("Keep this");
+            }
+            library.editors.insert(id, editor);
+            assert!(library.has_draft());
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Review(id));
+            let external = worker.store.apply(&reopened, &[CanvasAction::Delete])?;
+            let editor = library.editors.get_mut(&id).unwrap();
+            editor.dialog = None;
+            editor.act(CanvasAction::Text {
+                at: [0., 0.],
+                text: "Keep this".into(),
+            });
+            let draft = editor.doc.clone();
+            assert_eq!(finish(&mut library).await?, CanvasClose::Review(id));
+            assert!(library.editors[&id].conflict.is_some());
+            // An invalid name fails publication. The actual draft must survive.
+            library.save_copy(&worker, " ".into(), draft.clone(), Some(id));
+            timeout(Duration::from_secs(5), async {
+                while library.job.is_some() {
+                    assert!(library.receive(&worker).is_none());
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(library.error.is_some());
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Review(id));
+            library.save_copy(&worker, "Recovered drawing".into(), draft.clone(), Some(id));
+            let copied = timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(copy) = library.receive(&worker) {
+                        break copy;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(!library.editors.contains_key(&id));
+            let recovered = worker.store.open(copied)?;
+            assert!(recovered.document.same_content(&draft));
+            assert_eq!(recovered.summary.revision.number, 0);
+            assert_eq!(recovered.summary.viewport, saved_view);
+            assert_eq!(recovered.summary.elements, 2);
+            assert_eq!(worker.store.open(id)?.summary, external.summary);
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Ready);
+            worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn overview_rows_are_clickable_without_double_registering_widgets() -> Result<()> {
+    use crate::canvas::canvas_library::CanvasLibrary;
+    use crate::canvas::canvas_view::CanvasView;
+    use crate::portal_tab_open::PortalTabOpen;
+    use eframe::egui::Shape;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut library = CanvasLibrary::new(CanvasStore::new(temp.path().to_owned()));
+            for title in ["First drawing", "Second drawing", "Last drawing"] {
+                let snapshot = library
+                    .store
+                    .create(title.into(), None, CanvasScene::blank()?)?;
+                library.rows.push(snapshot.summary.clone());
+                library
+                    .editors
+                    .insert(snapshot.summary.id, CanvasEditor::new(snapshot));
+            }
+            let first = CanvasView::Editor.target(library.rows[0].id);
+            let second = CanvasView::Editor.target(library.rows[1].id);
+            for width in [820., 456.] {
+                let worker = CanvasWorker {
+                    ctx: Context::default(),
+                    store: library.store.clone(),
+                    tracker: AppWorkTracker::new(),
+                    scope: scope.clone(),
+                };
+                worker.ctx.options_mut(|o| o.warn_on_id_clash = true);
+                let mut draw = |events| {
+                    let mut opened = None;
+                    let mut output = worker.ctx.run_ui(
+                        RawInput {
+                            events,
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 680.))),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if let Some(request) = library.overview(ui, &worker) {
+                                opened = Some(request);
+                            }
+                        },
+                    );
+                    output.textures_delta.clear();
+                    let mut titles = Vec::new();
+                    for primitive in output.shapes {
+                        if let Shape::Text(text) = primitive.shape {
+                            let label = text.galley.text();
+                            assert!(!label.contains("use of widget ID"), "{label}");
+                            if label.ends_with(" drawing") {
+                                titles.push(text.pos + vec2(8., 6.));
+                            }
+                        }
+                    }
+                    (opened, titles)
+                };
+                draw(vec![]);
+                let (_, titles) = draw(vec![]);
+                assert_eq!(titles.len(), 3);
+                for (button, pos, expected) in [
+                    (
+                        PointerButton::Primary,
+                        titles[0],
+                        PortalTabOpen::Current(first.clone()),
+                    ),
+                    (
+                        PointerButton::Middle,
+                        pos2(52., titles[1].y),
+                        PortalTabOpen::Background(second.clone()),
+                    ),
+                ] {
+                    let event = |pressed| {
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ]
+                    };
+                    assert!(draw(event(true)).0.is_none());
+                    assert_eq!(draw(event(false)).0, Some(expected));
+                }
+                worker.tracker.finish(&scope).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protected() -> Result<()>
+{
+    use crate::canvas::canvas_library::CanvasLibrary;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let id = canvas.editor.summary.id;
+            let snapshot = canvas.worker.store.open(id)?;
+            let mut viewport = snapshot.document.viewport;
+            viewport.center = [160., 60.];
+            viewport.zoom = 0.65;
+            let external = canvas
+                .worker
+                .store
+                .apply(&snapshot, &[CanvasAction::View { viewport }])?;
+            // Opening Editor from the cached Overview only changes size.
+            canvas.editor.flush_view(&canvas.worker);
+            canvas.drain().await?;
+            assert!(canvas.editor.clean());
+            assert_eq!(canvas.worker.store.summary(id)?, external.summary);
+            let worker = canvas.worker;
+            let mut library = CanvasLibrary::new(worker.store.clone());
+            library.editors.insert(id, canvas.editor);
+            library.refresh_visible(&worker.ctx);
+            timeout(Duration::from_secs(6), async {
+                while library.inventory.is_some() {
+                    library.receive(&worker);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(!library.editors.contains_key(&id));
+            library.ensure(&worker.ctx, id);
+            timeout(Duration::from_secs(6), async {
+                while !library.editors.contains_key(&id) {
+                    library.receive(&worker);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert_eq!(library.editors[&id].doc.viewport, viewport);
+            let mut different_size = external.document.clone();
+            different_size.viewport.size = [888., 500.];
+            worker.store.save_editor_view(&external, different_size)?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Ok((worker.store.list()?, Ok(vec![]))))?;
+            library.inventory = Some(rx);
+            library.receive(&worker);
+            assert_eq!(library.editors[&id].doc.viewport, viewport);
+            worker.tracker.finish(&scope).await
+        })
+        .await
+}

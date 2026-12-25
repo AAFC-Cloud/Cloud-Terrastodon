@@ -40,6 +40,9 @@ pub(super) struct CanvasEditor {
     pub saving: bool,
     pub conflict: Option<String>,
     pub error: Option<String>,
+    /// An operation can fail after the last frame or while this tab is
+    /// inactive. Keep the editor alive until the user can see the failure.
+    pub unseen_failure: bool,
     pub last_visible: Instant,
     pub timeline: CanvasTimeline,
     pub export: CanvasExportForm,
@@ -66,6 +69,7 @@ impl CanvasEditor {
             saving: false,
             conflict: None,
             error: None,
+            unseen_failure: false,
             last_visible: Instant::now(),
             timeline: CanvasTimeline::default(),
             export: CanvasExportForm::default(),
@@ -80,6 +84,7 @@ impl CanvasEditor {
 
     pub fn clean(&self) -> bool {
         !self.pending_save()
+            && !self.unseen_failure
             && self.conflict.is_none()
             && self.dialog.is_none()
             && self.gesture.is_none()
@@ -91,7 +96,15 @@ impl CanvasEditor {
     }
 
     pub fn actions(&mut self, actions: &[CanvasAction]) {
-        if self.busy || self.conflict.is_some() {
+        if self.conflict.is_some() {
+            return;
+        }
+        if self.busy
+            && !actions.iter().all(|action| {
+                matches!(action, CanvasAction::Fit { .. } | CanvasAction::View { .. })
+            })
+        {
+            self.error = Some("Finish the pending operation before editing. You can pan, zoom or paste another image.".into());
             return;
         }
         match self.doc.apply(actions) {
@@ -130,14 +143,53 @@ impl CanvasEditor {
         self.view(view);
     }
 
+    pub fn can_history(&self, action: CanvasHistoryAction) -> bool {
+        if self.conflict.is_some()
+            || self.gesture.is_some()
+            || self.dialog.is_some()
+            || !self.path.is_empty()
+        {
+            return false;
+        }
+        if self.busy || action.target(&self.summary.revision).is_ok() {
+            return true;
+        }
+        if action != CanvasHistoryAction::Undo {
+            return false;
+        }
+        // The first local edit is already undoable while its disk write is
+        // pending. An automatic pane-size save alone is never an undo step.
+        self.changes
+            .iter()
+            .any(|change| matches!(change, CanvasChange::Save(..)))
+            || (self.saving
+                && self.writer.lock().is_ok_and(|writer| {
+                    writer.head.summary.revision.undo.is_some()
+                        || !writer.head.document.same_content(&self.doc)
+                }))
+    }
+
     pub fn history_action(&mut self, action: CanvasHistoryAction) {
-        self.special(CanvasChange::History(action));
+        if self.can_history(action) {
+            self.special(CanvasChange::History(action));
+        }
+    }
+
+    pub fn ready_for_transfer(&mut self) -> bool {
+        if self.conflict.is_some() || self.dialog.is_some() {
+            return false;
+        }
+        if !self.path.is_empty() || !matches!(self.gesture, None | Some(CanvasGesture::Pan { .. }))
+        {
+            self.error =
+                Some("Finish the drawing gesture first. Press Enter to finish a path.".into());
+            return false;
+        }
+        true
     }
 
     pub fn special(&mut self, change: CanvasChange) {
-        self.gesture = None;
-        self.path.clear();
-        if self.conflict.is_some() {
+        if !self.ready_for_transfer() {
             return;
         }
         if !self.busy && self.view_due.take().is_some() {
@@ -213,6 +265,7 @@ impl CanvasEditor {
             self.conflict = Some(conflict.clone());
         }
         if let Some(notice) = writer.notice.take() {
+            self.unseen_failure = true;
             self.error = Some(notice);
         }
         if self.saving {

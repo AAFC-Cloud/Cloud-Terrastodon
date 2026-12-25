@@ -335,11 +335,7 @@ impl CanvasStore {
         let _lock = self.lock(&base.summary)?;
         let mut summary = base.summary.clone();
         let current = &summary.revision;
-        let target = match action {
-            CanvasHistoryAction::Undo => current.undo.ok_or_else(|| eyre!("Nothing to undo"))?,
-            CanvasHistoryAction::Redo => current.redo.ok_or_else(|| eyre!("Nothing to redo"))?,
-            CanvasHistoryAction::Restore(n) => n,
-        };
+        let target = action.target(current).map_err(|reason| eyre!(reason))?;
         let prior = self.read_revision(&summary, target)?;
         let mut document = CanvasDocument::open(read(&self.scene_path(summary.id, prior.scene))?)?;
         document.viewport = base.document.viewport;

@@ -60,11 +60,20 @@ impl CanvasViewport {
 
     /// Zoom around a point in the editor so the same world point stays under it.
     pub fn zoom_at(&mut self, point: [f64; 2], factor: f64) {
+        if !factor.is_finite() || factor <= 0. {
+            return;
+        }
+        // Fit can produce extremely small scales. A fixed minimum would
+        // reverse the next zoom-out and move previously visible content away.
+        let mut next = *self;
         let before = self.world(point);
-        self.zoom = (self.zoom * factor).clamp(0.0001, 64.);
-        let after = self.world(point);
-        self.center[0] += before[0] - after[0];
-        self.center[1] += before[1] - after[1];
+        next.zoom = (self.zoom * factor).min(self.zoom.max(64.));
+        let after = next.world(point);
+        next.center[0] += before[0] - after[0];
+        next.center[1] += before[1] - after[1];
+        if next.validate().is_ok() {
+            *self = next;
+        }
     }
 
     pub fn fit(&mut self, bounds: CanvasRect, allow_zoom_in: bool) {
@@ -90,6 +99,40 @@ cloud_terrastodon_registry::register_thing!(CanvasViewport);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_out_from_a_large_scene_remains_monotonic_and_finite() {
+        let mut view = CanvasViewport::default();
+        view.fit(
+            CanvasRect {
+                x: -5e8,
+                y: -2e8,
+                width: 1e9,
+                height: 4e8,
+            },
+            false,
+        );
+        let pointer = [222., 400.];
+        let world = view.world(pointer);
+        let fitted = view.zoom;
+        assert!(fitted < 0.0001);
+        view.zoom_at(pointer, 0.8);
+        assert!(view.zoom < fitted);
+        for (actual, expected) in view.screen(world).into_iter().zip(pointer) {
+            assert!((actual - expected).abs() < 1e-9);
+        }
+        let saved = view;
+        for factor in [0., -0.1, f64::NAN, f64::INFINITY, f64::MIN_POSITIVE] {
+            view.zoom_at(pointer, factor);
+            assert_eq!(view, saved);
+        }
+        // A custom view above the UI limit cannot invert the direction either.
+        view.zoom = 100.;
+        view.zoom_at(pointer, 1.1);
+        assert_eq!(view.zoom, 100.);
+        view.zoom_at(pointer, 0.9);
+        assert_eq!(view.zoom, 90.);
+    }
 
     #[test]
     fn zoom_keeps_cursor_fixed_and_preview_keeps_world_extent() {

@@ -42,6 +42,7 @@ pub(crate) struct CanvasLibrary {
     pub(super) load_error: HashMap<CanvasId, String>,
     next_refresh: Option<Instant>,
     pub(super) error: Option<String>,
+    pub(super) unseen_failure: bool,
     pub(super) message: Option<String>,
     pub(super) name: String,
     pub(super) import_path: String,
@@ -73,6 +74,7 @@ impl CanvasLibrary {
             load_error: HashMap::new(),
             next_refresh: None,
             error: None,
+            unseen_failure: false,
             message: None,
             name: String::new(),
             import_path: String::new(),
@@ -99,6 +101,7 @@ impl CanvasLibrary {
 
     pub(crate) fn can_refresh(&self, target: &PortalTabTarget) -> bool {
         self.job.is_none()
+            && !self.unseen_failure
             && self.scanning.is_none()
             && match target {
                 PortalTabTarget::Canvas { id, .. } => {
@@ -198,6 +201,7 @@ impl CanvasLibrary {
         }
         self.error = None;
         self.message = None;
+        self.unseen_failure = false;
         match worker.launch(label, task) {
             Ok(rx) => self.job = Some(rx),
             Err(e) => self.error = Some(format!("{e:#}")),
@@ -300,7 +304,10 @@ impl CanvasLibrary {
                         receipt.warnings.join("\n")
                     ));
                 }
-                Err(e) => self.error = Some(format!("{e:#}")),
+                Err(e) => {
+                    self.unseen_failure = true;
+                    self.error = Some(format!("{e:#}"));
+                }
             }
         }
         None

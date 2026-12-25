@@ -40,6 +40,7 @@ impl CanvasEditor {
                 (Some(CanvasGesture::Pan { .. }), _) => CursorIcon::Grabbing,
                 (_, CanvasTool::Hand) => CursorIcon::Grab,
                 _ if space => CursorIcon::Grab,
+                _ if self.busy => CursorIcon::Wait,
                 (Some(CanvasGesture::Move { .. }), _) => CursorIcon::Move,
                 (Some(CanvasGesture::Resize { .. }), _) => CursorIcon::ResizeNwSe,
                 (_, CanvasTool::Draw(CanvasElementKind::Text)) => CursorIcon::Text,
