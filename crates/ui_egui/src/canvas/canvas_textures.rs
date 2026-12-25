@@ -213,6 +213,13 @@ impl CanvasTextures {
         self.pending.is_empty() && !self.deferred
     }
 
+    fn fail(&mut self, ctx: &Context, key: CanvasAssetDigest, details: String) {
+        self.pending.remove(&key);
+        tracing::warn!(%key, error = %details, "Canvas image unavailable");
+        self.failed.insert(key, details);
+        ctx.request_repaint();
+    }
+
     fn receive(&mut self, ctx: &Context) {
         let mut ready = Vec::new();
         for (&key, job) in &mut self.pending {
@@ -232,11 +239,7 @@ impl CanvasTextures {
             let mut texture = match result {
                 Ok(texture) => texture,
                 Err(error) => {
-                    self.pending.remove(&key);
-                    let details = format!("{error:#}");
-                    tracing::warn!(%key,error=%details,"Canvas image unavailable");
-                    self.failed.insert(key, details);
-                    ctx.request_repaint();
+                    self.fail(ctx, key, format!("{error:#}"));
                     continue;
                 }
             };
@@ -244,7 +247,20 @@ impl CanvasTextures {
             // one multi-frame upload can hold the staging reserve at a time.
             let outstanding =
                 CanvasTextureBand::bytes(texture.resident.size) - texture.resident.bytes;
-            if !partial && self.make_room(outstanding) {
+            let predecessor = self.loaded.get(&key).map_or(0, |r| r.bytes);
+            if !partial {
+                if !self.make_room(outstanding, predecessor) {
+                    // A stable set will never make progress by repainting the
+                    // same rejected bands. Preserve the visible level. Retry
+                    // through the normal image recovery controls.
+                    self.bytes -= texture.resident.bytes;
+                    self.fail(
+                        ctx,
+                        key,
+                        "Insufficient memory for another visible image. Zoom out and retry.".into(),
+                    );
+                    continue;
+                }
                 while let Some(image) = texture.remaining.front() {
                     let incoming = image.pixels.len() * 4;
                     if incoming > Self::PER_FRAME - self.upload_bytes {
@@ -317,11 +333,13 @@ impl CanvasTextures {
         }
     }
 
-    /// Staged parts already occupy GPU memory. Account for them when they
-    /// upload, and release their bytes on cancellation. Keep the visible
-    /// predecessor until its replacement is complete.
-    fn make_room(&mut self, incoming: usize) -> bool {
-        while self.bytes + incoming > Self::BUDGET {
+    /// The staging reserve can overlap a retiring predecessor, never an
+    /// unrelated cached image. Otherwise several views visited separately
+    /// can fill the reserve before the planner sees them together. Once
+    /// those images all become visible, none could be evicted or replaced.
+    fn make_room(&mut self, incoming: usize, retiring: usize) -> bool {
+        let ceiling = CanvasTexturePlan::WORKING + retiring.min(Self::PER_FRAME);
+        while self.bytes + incoming > ceiling {
             let Some(oldest) = self
                 .loaded
                 .iter()

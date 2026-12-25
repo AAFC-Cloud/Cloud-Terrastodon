@@ -1,5 +1,7 @@
 use super::*;
 use crate::canvas::canvas_texture_band::CanvasTextureBand;
+use crate::canvas::canvas_texture_plan::CanvasTexturePlan;
+use eyre::eyre;
 use tokio::time::sleep;
 use tokio::time::timeout;
 
@@ -163,6 +165,92 @@ async fn two_visible_4k_screenshots_reach_native_resolution_together() -> Result
     assert_eq!(textures.source_decodes(), 2);
     assert_eq!(textures.requests(), 4);
     assert_eq!(textures.uploads(), 4);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Measure four separately warmed native 4K views becoming visible together."]
+async fn rejoining_warm_4k_views_keeps_room_to_replace_a_preview() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let empty = CanvasDocument::open(CanvasScene::blank()?)?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let mut all = empty.clone();
+    let mut images = Vec::new();
+    // Retaining all four at native resolution would leave less space than a
+    // single 1024px replacement, even though the visible working set fits.
+    for i in 0..4 {
+        let image = CanvasImage::paste(&assets, &screenshot(i)?)?;
+        let single = image.place(&empty, [0., 0.], Some(WIDTH as f64))?;
+        settle(&ctx, &mut textures, &assets, &[(&single, 1.)]).await?;
+        assert_eq!(
+            textures.resident(image.digest()).unwrap().size,
+            [WIDTH, HEIGHT]
+        );
+        let x = if i % 2 == 0 { -1. } else { 1. };
+        let y = if i < 2 { -1. } else { 1. };
+        all = image.place(
+            &all,
+            [
+                x * (WIDTH as f64 / 2. + 48.),
+                y * (HEIGHT as f64 / 2. + 48.),
+            ],
+            Some(WIDTH as f64),
+        )?;
+        images.push(image);
+    }
+    let prior = textures.bytes();
+    assert!(prior <= CanvasTexturePlan::WORKING);
+    let badge = CanvasRaster::from_rgba(128, 128, [16, 94, 233, 255].repeat(128 * 128))?;
+    let image = CanvasImage::paste(&assets, &badge)?;
+    all = image.place(&all, [0., 0.], Some(128.))?;
+    images.push(image);
+    let views = [(&all, 1.)];
+    let mut frames = 0;
+    let mut peak = prior;
+    let mut max_upload = 0;
+    let start = Instant::now();
+    let mut seen = [false; 5];
+    timeout(Duration::from_secs(20), async {
+        loop {
+            max_upload = max_upload.max(layout(&ctx, &mut textures, &assets, &views, 0.));
+            peak = peak.max(textures.bytes());
+            for (slot, source) in seen.iter_mut().zip(&images) {
+                let present = textures.get(source.digest()).is_some();
+                assert!(!*slot || present, "visible texture disappeared");
+                *slot = present;
+            }
+            frames += 1;
+            if textures.settled() {
+                break;
+            }
+            sleep(Duration::from_millis(4)).await;
+        }
+    }).await.map_err(|_| eyre!(
+        "Rejoined views stalled after {frames} frames, seen={seen:?} initial={prior} now={} requests={} uploads={}",
+        textures.bytes(), textures.requests(), textures.uploads()
+    ))?;
+    assert!(seen.into_iter().all(|visible| visible));
+    assert!(
+        images
+            .iter()
+            .all(|image| textures.error(image.digest()).is_none())
+    );
+    assert!(textures.bytes() <= CanvasTexturePlan::WORKING);
+    let reads = textures.requests();
+    for _ in 0..20 {
+        assert_eq!(layout(&ctx, &mut textures, &assets, &views, 0.), 0);
+    }
+    assert_eq!(textures.requests(), reads);
+    println!(
+        "CTCANVAS rejoin sources=5 frames={frames} elapsed_ms={:.2} prior_mib={:.3} peak_mib={:.3} final_mib={:.3} max_frame_mib={:.3} idle_reads=0",
+        start.elapsed().as_secs_f64() * 1000.,
+        prior as f64 / MIB,
+        peak as f64 / MIB,
+        textures.bytes() as f64 / MIB,
+        max_upload as f64 / MIB,
+    );
     Ok(())
 }
 
