@@ -320,6 +320,8 @@ impl MyApp {
                         }
                         .target()
                     }
+                } else if let Some(route) = page.strip_prefix("excalidraw/") {
+                    crate::canvas::CanvasView::route(route)?
                 } else if let Some(route) = page.strip_prefix("notebook/") {
                     use crate::notebook_view::NotebookView;
                     let (id, route) = route.split_once('/').unwrap_or((route, ""));
@@ -350,6 +352,7 @@ impl MyApp {
                         "registry" => PortalPage::Registry,
                         "mods" => PortalPage::Mods,
                         "notebooks" => PortalPage::Notebooks,
+                        "excalidraw" => PortalPage::Excalidraw,
                         "theme" => PortalPage::Theme,
                         "chat-theme" => PortalPage::ChatTheme,
                         _ => {

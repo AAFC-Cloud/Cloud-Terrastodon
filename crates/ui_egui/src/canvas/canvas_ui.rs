@@ -1,0 +1,323 @@
+use super::canvas_editor::CanvasEditor;
+use super::canvas_library::CanvasLibrary;
+use super::canvas_painter::CanvasPainter;
+use super::canvas_result::CanvasResult;
+use super::canvas_textures::CanvasTextures;
+use super::canvas_view::CanvasView;
+use super::canvas_worker::CanvasWorker;
+use crate::app::MyApp;
+use crate::background_load;
+use crate::icons::page_icon;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_target::PortalTabTarget;
+use crate::scope_navigation::navigation_tile;
+use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+use cloud_terrastodon_excalidraw::CanvasId;
+use cloud_terrastodon_excalidraw::CanvasSnapshot;
+use eframe::egui::CentralPanel;
+use eframe::egui::Color32;
+use eframe::egui::Frame;
+use eframe::egui::Margin;
+use eframe::egui::Rect;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::Sense;
+use eframe::egui::Stroke;
+use eframe::egui::StrokeKind;
+use eframe::egui::Ui;
+use eframe::egui::vec2;
+
+pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    let destination = sidebar.show_resource(
+        ui,
+        "Excalidraw navigation",
+        154.,
+        Frame::NONE,
+        |ui, expanded| {
+            let mut open = None;
+            let mut tile = |title: &str, page: PortalPage, route: PortalTabTarget| {
+                if let Some(link) = navigation_tile(
+                    ui,
+                    title,
+                    page_icon(page),
+                    *target == route,
+                    expanded,
+                    || route,
+                ) {
+                    open = Some(link);
+                }
+            };
+            if let PortalTabTarget::Canvas { id, .. } = target {
+                for (view, page) in [
+                    (CanvasView::Editor, PortalPage::Excalidraw),
+                    (CanvasView::Export, PortalPage::SelectedItems),
+                    (CanvasView::History, PortalPage::History),
+                ] {
+                    tile(view.label(), page, view.target(*id));
+                }
+            } else {
+                tile(
+                    "Overview",
+                    PortalPage::Excalidraw,
+                    PortalTabTarget::Page(PortalPage::Excalidraw),
+                );
+                tile(
+                    "Folders",
+                    PortalPage::WorkDirs,
+                    PortalTabTarget::CanvasFolders,
+                );
+            }
+            open
+        },
+    );
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
+    if destination.is_some_and(|open| open.apply(app)) {
+        return;
+    }
+    let worker = CanvasWorker::new(app, ui.ctx());
+    let library = &mut app.canvases;
+    library.refresh_visible(ui.ctx());
+    let is_editor = matches!(
+        target,
+        PortalTabTarget::Canvas {
+            view: CanvasView::Editor,
+            ..
+        }
+    );
+    let margin = if is_editor {
+        Margin::symmetric(5, 3)
+    } else {
+        Margin::symmetric(18, 14)
+    };
+    let mut open = None;
+    CentralPanel::default()
+        .frame(Frame::NONE.inner_margin(margin))
+        .show(ui, |ui| {
+            library.feedback(ui);
+            match *target {
+                PortalTabTarget::Page(PortalPage::Excalidraw) => {
+                    open = library.overview(ui, &worker)
+                }
+                PortalTabTarget::CanvasFolders => library.folders_ui(ui, &worker),
+                PortalTabTarget::Canvas { id, view } => {
+                    let area = library.document(ui, &worker, id, view);
+                    if let Some(area) = area {
+                        super::canvas_tab_drop::mark_surface(ui, pane, id, area);
+                    }
+                }
+                _ => {}
+            }
+        });
+    if let Some(open) = open {
+        open.apply(app);
+    }
+}
+
+impl CanvasLibrary {
+    fn feedback(&mut self, ui: &mut Ui) {
+        if self.job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Working on local files…");
+            });
+        }
+        for (message, color) in [
+            (&mut self.error, ui.visuals().error_fg_color),
+            (&mut self.message, ui.visuals().text_color()),
+        ] {
+            if let Some(value) = message.as_deref() {
+                let mut close = false;
+                ui.horizontal_top(|ui| {
+                    close = ui.small_button("Dismiss").clicked();
+                    ui.colored_label(color, value);
+                });
+                if close {
+                    *message = None;
+                }
+            }
+        }
+    }
+
+    fn document(
+        &mut self,
+        ui: &mut Ui,
+        worker: &CanvasWorker,
+        id: CanvasId,
+        view: CanvasView,
+    ) -> Option<Rect> {
+        self.ensure(ui.ctx(), id);
+        let Some(editor) = self.editors.get_mut(&id) else {
+            if let Some(e) = self.load_error.get(&id) {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+                if ui.button("Retry").clicked() {
+                    self.load_error.remove(&id);
+                }
+            } else {
+                ui.spinner();
+            }
+            return None;
+        };
+        if let Some(e) = &editor.conflict {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Changes could not be saved. {e}"),
+            );
+            let save_copy = ui.button("Keep these changes in a new drawing").clicked();
+            let reload = ui.button("Discard unsaved changes and reload").clicked();
+            if reload {
+                self.editors.remove(&id);
+                return None;
+            }
+            if save_copy {
+                let doc = editor.doc.clone();
+                let title = format!("{} (recovered)", editor.summary.title);
+                self.submit(worker, "Recovering canvas", move |store| {
+                    Ok(CanvasResult::Opened(Box::new(store.create(
+                        title,
+                        None,
+                        doc.scene().clone(),
+                    )?)))
+                });
+                return None;
+            }
+        }
+        if let Some(e) = &editor.error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+            if ui.small_button("Dismiss").clicked() {
+                editor.error = None;
+            }
+        }
+        if !editor.summary.warnings.is_empty() {
+            ui.collapsing(
+                format!("{} compatibility notes", editor.summary.warnings.len()),
+                |ui| {
+                    ScrollArea::vertical().max_height(80.).show(ui, |ui| {
+                        for warning in &editor.summary.warnings {
+                            ui.label(warning);
+                        }
+                    });
+                },
+            );
+        }
+        match view {
+            CanvasView::Editor => Some(editor.draw(ui, worker, &mut self.textures)),
+            CanvasView::Export => {
+                let ready = self.job.is_none() && editor.clean();
+                let export = ScrollArea::vertical()
+                    .show(ui, |ui| editor.export.show(ui, ready))
+                    .inner;
+                if let Some((path, options)) = export {
+                    let snapshot = CanvasSnapshot {
+                        document: editor.doc.clone(),
+                        summary: editor.summary.clone(),
+                    };
+                    self.submit(worker, "Exporting canvas", move |store| {
+                        store
+                            .export_with(&snapshot, &path, options)
+                            .map(CanvasResult::Exported)
+                    });
+                }
+                None
+            }
+            CanvasView::History => {
+                editor.history_ui(ui, worker);
+                editor.finish(worker);
+                None
+            }
+        }
+    }
+}
+
+impl CanvasEditor {
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        worker: &CanvasWorker,
+        textures: &mut CanvasTextures,
+    ) -> Rect {
+        self.toolbar(ui);
+        let available = ui.available_size();
+        let (_, area) = ui.allocate_space(vec2(available.x.max(1.), (available.y - 32.).max(1.)));
+        let response = ui.interact(
+            area,
+            ui.make_persistent_id(("canvas-input", self.summary.id)),
+            Sense::click_and_drag(),
+        );
+        let mut viewport = self.doc.viewport;
+        viewport.size = [f64::from(area.width()), f64::from(area.height())];
+        self.view(viewport);
+        let mut surface = CanvasPainter::new(ui.painter(), area, self.doc.viewport);
+        if self.focus && self.dialog.is_none() {
+            response.request_focus();
+            self.focus = false;
+        }
+        self.keys(ui, &response, &surface);
+        self.pointer(ui, &response, &surface);
+        surface.view = self.doc.viewport;
+        surface.scene(
+            &self.doc,
+            &worker.store.assets(),
+            textures,
+            self.gesture.as_ref(),
+        );
+        self.overlay(&surface, ui.input(|i| i.pointer.hover_pos()));
+        ui.painter().rect_stroke(
+            area,
+            2,
+            Stroke::new(1., Color32::from_black_alpha(32)),
+            StrokeKind::Inside,
+        );
+        self.footer(ui);
+        self.dialog_ui(ui);
+        self.finish(worker);
+        area
+    }
+
+    fn history_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
+        ui.label(RichText::new("Revision history").strong().size(22.));
+        ui.label("Restoring a revision creates another undoable step. Original assets and previous versions are kept.");
+        ui.add_space(14.);
+        if self.history.is_none() && self.history_rx.is_none() {
+            let id = self.summary.id;
+            let store = worker.store.clone();
+            self.history_rx = Some(background_load::launch(ui, move || store.history(id)));
+        }
+        if let Some(result) = background_load::receive(&mut self.history_rx) {
+            match result {
+                Ok(rows) => self.history = Some(rows),
+                Err(e) => {
+                    self.history = Some(Vec::new());
+                    self.error = Some(format!("{e:#}"));
+                }
+            }
+        }
+        let Some(rows) = &self.history else {
+            ui.spinner();
+            return;
+        };
+        let mut restore = None;
+        ScrollArea::vertical().show_rows(ui, 46., rows.len(), |ui, range| {
+            for row in &rows[range] {
+                ui.horizontal(|ui| {
+                    if row.number == self.summary.revision.number {
+                        ui.strong("Current");
+                    } else if ui
+                        .add_enabled(!self.busy, eframe::egui::Button::new("Restore"))
+                        .clicked()
+                    {
+                        restore = Some(row.number);
+                    }
+                    ui.vertical(|ui| {
+                        ui.strong(format!("r{}  ·  {}", row.number, row.change));
+                        ui.weak(crate::format_timestamp::format_timestamp(row.saved_at));
+                    });
+                });
+            }
+        });
+        if let Some(n) = restore {
+            self.history_action(CanvasHistoryAction::Restore(n));
+        }
+    }
+}

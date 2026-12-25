@@ -7,6 +7,7 @@ use crate::azure_account_picker::AzureAccountPicker;
 use crate::azure_account_profiles::AzureAccountProfiles;
 use crate::azure_devops_organization_picker::AzureDevOpsOrganizationPicker;
 use crate::azure_tenant_manager::AzureTenantManager;
+use crate::canvas::CanvasLibrary;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::cross_window_tab_drag::CrossWindowTabDrag;
 #[cfg(windows)]
@@ -95,6 +96,7 @@ pub struct MyApp {
     pub(crate) window_control: crate::window_control::WindowControl,
     pub(crate) window_events: crate::window_event_log::WindowEventLog,
     pub(crate) notebooks: NotebookRegistry,
+    pub(crate) canvases: CanvasLibrary,
     pub(crate) nav_worker: crate::nav_snapshot_worker::NavSnapshotWorker,
     pub(crate) mods: crate::mod_manager::ModManager,
     mods_landing_checked: bool,
@@ -217,6 +219,7 @@ impl MyApp {
             window_control: crate::window_control::WindowControl::start(),
             window_events: Default::default(),
             notebooks: NotebookRegistry::default(),
+            canvases: CanvasLibrary::default(),
             nav_worker: Default::default(),
             mods: Default::default(),
             mods_landing_checked: false,
@@ -326,6 +329,7 @@ impl MyApp {
                 tabs: std::mem::replace(&mut self.tabs, tabs),
                 history: std::mem::take(&mut self.portal_history),
                 chat: std::mem::replace(&mut self.agent_chat, AgentChat::for_demo_account(account)),
+                canvases: std::mem::replace(&mut self.canvases, CanvasLibrary::demo(account)),
                 notebooks: std::mem::replace(
                     &mut self.notebooks,
                     NotebookRegistry::for_demo_account(account),
@@ -363,6 +367,7 @@ impl MyApp {
             self.portal_history = workspace.history;
             self.agent_chat = workspace.chat;
             self.notebooks = workspace.notebooks;
+            self.canvases = workspace.canvases;
             self.azure = workspace.azure;
             self.azure_tabs = workspace.azure_tabs;
             self.azure_devops_organization_picker = workspace.organizations;

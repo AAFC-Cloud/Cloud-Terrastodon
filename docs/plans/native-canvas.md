@@ -31,6 +31,41 @@ Work in progress on `feature/ctmp`, starting at `15c4efed`. Review locally befor
 - All 70 crate tests passed, as did targeted Clippy. The executable test now exercises fuzzy lookup, image and icon insertion, a seven-element Excalidraw round trip, and embedded SVG/PNG reimport. It ended with five managed documents. Inspected the 1350 × 900 PNG output at 1.25×. Pixel tests also cover a cropped, mirrored image and test that a viewport export retains offscreen content only in editable metadata.
 - Editor performance still needs real measurements. Unit tests on the preview files alone do not establish frame time, texture residency or paste latency.
 
+## Milestone 4 · native editor and measurements
+
+- Built portal navigation for Excalidraw, Overview, Folders and the document Editor, Export and History views. The window CLI accepts only managed IDs for drawing routes. Rendering and editing stay in egui. A dropped resource tab becomes an inert text reference. The source tab and application permissions are unchanged.
+- An editor projects typed scene geometry once per change. Most gestures apply immediately. Ordered writes run under CT's shutdown tracker. History and image changes also use that ordered worker. Independent background jobs handle thumbnail and texture data. The editor checks for saved changes on a three-second interval while visible.
+- Verified nine desktop checks with the real editor running in headless egui passes. Coverage includes keyboard and pointer input, multi-click paths, selection and resize handles, undo and redo, tab references, navigation parents, paste focus and image reuse. One benchmark is opt-in. The core suite passed 71 regular tests plus a separate scaling comparison.
+- Ran the real debug executable in a fresh profile, using an offscreen window with no account. The first capture found duplicate widget IDs in Overview and a missing plus glyph. The cause was registering a second interaction over table cells that already supported dragging. The fix uses a single hit target per visible drawing, with a two-size regression for regular and middle clicks. The script [review-canvas.ps1](../../tools/review-canvas.ps1) automates this visual check. The new 1280 × 800 Overview capture showed the incident routing close-up and narrower saved pipeline viewport without widget warnings. The 900 × 610 editor at 55% and 1280 × 800 editor at 100% showed all five static registry icons, four arrows and seven labels.
+- User guide and CLI examples are in [native-canvas.md](../native-canvas.md). Static pictures will differ from Excalidraw's sketch renderer. Imported complex bindings, text wrapping, fonts and custom visual effects can display differently. The clipboard routing regression uses synthetic events. No personal clipboard or cloud data was accessed.
+
+### Initial image performance results
+
+Reproduce in the existing debug profile. Run the two test commands separately. Both generate their inputs locally.
+
+```powershell
+cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::distinct_4k_screenshots --ignored --nocapture --test-threads=1
+cargo test --offline --locked -p cloud_terrastodon_excalidraw --lib -- canvas_raster::tests::preview_costs --ignored --nocapture
+```
+
+Synthetic distinct 3840 × 2160 desktop images, a 1536 × 864 viewport at one physical pixel per point and an empty texture cache before each view. The test generates the same PNGs, mip files and native scene used by ordinary paste, reopens the saved document, polls the real texture workers, then pans for 180 warm frames. A cold cache here can still benefit from the OS file cache. CPU frame time includes egui drawing and tessellation of the surface. It excludes OS clipboard acquisition, portal chrome, GPU transfer, presentation and display synchronization. Resident MiB counts egui-reported texture bytes. Peak process memory includes worker buffers, scene metadata and the renderer.
+
+| Distinct 4K sources | Zoom | Visible | Original decodes | Resident MiB | All previews ms | Full requested detail ms | Warm p50 / p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 100% | 1 | 1 | 31.64 | 27.8 | 712 | 0.096 / 0.133 |
+| 1 | 25% | 1 | 1 | 2.25 | 11.9 | 556 | 0.101 / 0.117 |
+| 1 | 35.14% fit | 1 | 1 | 9.00 | 26.7 | 700 | 0.101 / 0.118 |
+| 16 | 100% | 1 | 1 | 31.64 | 25.2 | 523 | 0.077 / 0.101 |
+| 16 | 25% | 4 | 4 | 9.00 | 29.5 | 916 | 0.253 / 0.328 |
+| 16 | 8.51% fit | 16 | 0 | 9.00 | 108.9 | 109 | 0.164 / 0.411 |
+| 64 | 100% | 1 | 1 | 31.64 | 19.6 | 473 | 0.074 / 0.082 |
+| 64 | 25% | 4 | 4 | 9.00 | 33.0 | 825 | 0.090 / 0.113 |
+| 64 | 4.23% fit | 64 | 0 | 9.00 | 339.2 | 339 | 0.344 / 0.379 |
+
+No additional image reads or texture submissions occurred during any of the warm pans. The 64 originals total 2,025 MiB uncompressed and 56.75 MiB as synthetic PNGs. Reopening the native scene took 15.9 ms. The quarter view submitted 11.25 MiB including temporary preview levels. The fitted view submitted 9 MiB in total, at most 0.422 MiB per frame. A single 4K detail upload can still be 31.64 MiB. The cache has a 128 MiB residency budget per window, three in-flight jobs and an 8 MiB soft upload threshold per pass.
+
+The first 64-image run took 1,084 ms median per 4K paste including PNG encoding, persisted source and preview generation. The coverage-weighted reducer reduced a separate 512-pixel preview comparison from 574 to 95 ms. The next full run measured 890 ms median and 1,136 ms p95 per paste. This is background work. The 100% view previously waited 473 ms for an original. Prioritizing an existing small image cut time to first display to 20 ms on that view. These are measurements of debug binaries on the owner's machine, with other builds possible. Timings will vary.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

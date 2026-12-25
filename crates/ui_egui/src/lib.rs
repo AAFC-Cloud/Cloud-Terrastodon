@@ -67,6 +67,9 @@ mod azure_tenant_manager;
 mod azure_tracked_tenant_catalogue;
 mod azure_tracked_tenant_row;
 mod background_load;
+mod background_window_size;
+pub use background_window_size::BackgroundWindowSize;
+pub mod canvas;
 #[cfg(windows)]
 pub(crate) use cloud_terrastodon_ui_shell::bundled_window_icon;
 mod capture_gui_failure;
@@ -346,16 +349,16 @@ pub(crate) use cloud_terrastodon_ui_shell::windows_focus_sync;
 pub mod workers;
 
 use crate::format_timestamp::format_timestamp;
-use crate::gui_work_cache::GuiWorkCache;
+mod gui_launch;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_cache::WorkCacheActivity;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+pub use gui_launch::GuiLaunch;
+pub use run_app::egui_main_with_options;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use teamy_tracing::capture::LogBuffer;
-use tracing::info;
 
 /// Run the desktop UI with the supplied local account catalogue. The window owns
 /// a dedicated credential provider so an explicit reload can adopt new sessions.
@@ -369,15 +372,14 @@ pub fn egui_main<'a>(
     log_capture: LogBuffer,
     executor: &'a CloudTerrastodonExecutor,
 ) -> Pin<Box<dyn Future<Output = eyre::Result<()>> + 'a>> {
-    info!("Hello from egui!");
-    run_app::run_app_with_work_cache_boxed(
+    egui_main_with_options(
         app_info,
         azure_devops_organization,
         authentication,
         account_store,
         log_capture,
         executor,
-        GuiWorkCache::CallerOwned,
+        GuiLaunch::default(),
     )
 }
 
@@ -395,15 +397,17 @@ pub fn egui_main_with_shared_cache<'a>(
     executor: &'a CloudTerrastodonExecutor,
     activity: WorkCacheActivity,
 ) -> Pin<Box<dyn Future<Output = eyre::Result<()>> + 'a>> {
-    info!("Hello from egui!");
-    run_app::run_app_with_work_cache_boxed(
+    egui_main_with_options(
         app_info,
         azure_devops_organization,
         authentication,
         account_store,
         log_capture,
         executor,
-        GuiWorkCache::ActivityScoped(Arc::new(activity)),
+        GuiLaunch {
+            cache_activity: Some(activity),
+            ..Default::default()
+        },
     )
 }
 

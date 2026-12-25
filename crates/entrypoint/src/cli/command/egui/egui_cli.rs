@@ -8,8 +8,9 @@ use cloud_terrastodon_cache::WorkCacheActivity;
 use cloud_terrastodon_config::Config;
 use cloud_terrastodon_config::EguiConfig;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_ui_egui::egui_main;
-use cloud_terrastodon_ui_egui::egui_main_with_shared_cache;
+use cloud_terrastodon_ui_egui::BackgroundWindowSize;
+use cloud_terrastodon_ui_egui::GuiLaunch;
+use cloud_terrastodon_ui_egui::egui_main_with_options;
 use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
@@ -23,6 +24,9 @@ pub struct EguiArgs {
     /// Azure DevOps organization to browse alongside the selected Azure tenant.
     #[facet(figue::named, figue::alias = "org", default)]
     pub organization: Option<AzureDevOpsOrganizationUrl>,
+    /// Open offscreen without focus for agent window capture, for example 1280x800.
+    #[facet(figue::named, default)]
+    pub background_size: Option<BackgroundWindowSize>,
     #[facet(figue::subcommand, default)]
     pub command: Option<EguiCommand>,
 }
@@ -86,30 +90,18 @@ impl EguiArgs {
             self.authentication.resolve(executor).await.map(Some)
         };
         let app_info = full_version()?.to_string();
-        match cache_activity {
-            Some(activity) => {
-                egui_main_with_shared_cache(
-                    app_info,
-                    org,
-                    authentication,
-                    account_store,
-                    log_capture,
-                    executor,
-                    activity,
-                )
-                .await
-            }
-            None => {
-                egui_main(
-                    app_info,
-                    org,
-                    authentication,
-                    account_store,
-                    log_capture,
-                    executor,
-                )
-                .await
-            }
-        }
+        egui_main_with_options(
+            app_info,
+            org,
+            authentication,
+            account_store,
+            log_capture,
+            executor,
+            GuiLaunch {
+                cache_activity,
+                background_size: self.background_size,
+            },
+        )
+        .await
     }
 }

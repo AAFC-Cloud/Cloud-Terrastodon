@@ -139,6 +139,21 @@ fn hierarchy_from_ancestors(
     target: &PortalTabTarget,
     ancestors: &[ManagementGroupAncestorsChainEntry],
 ) -> Vec<PortalTabTarget> {
+    if target.page() == PortalPage::Excalidraw {
+        let mut path = vec![
+            PortalTabTarget::Page(PortalPage::Home),
+            PortalTabTarget::Page(PortalPage::Excalidraw),
+        ];
+        if let PortalTabTarget::Canvas { id, view } = target
+            && *view != crate::canvas::CanvasView::Editor
+        {
+            path.push(crate::canvas::CanvasView::Editor.target(*id));
+        }
+        if !matches!(target, PortalTabTarget::Page(_)) {
+            path.push(target.clone());
+        }
+        return path;
+    }
     if matches!(
         target.page(),
         PortalPage::Accounts
@@ -532,6 +547,35 @@ mod tests {
             ],
         );
         Ok(())
+    }
+
+    #[test]
+    fn canvas_folders_and_document_views_keep_their_portal_parents() {
+        use crate::canvas::CanvasView;
+        let home = PortalTabTarget::Page(PortalPage::Home);
+        let service = PortalTabTarget::Page(PortalPage::Excalidraw);
+        let folders = PortalTabTarget::CanvasFolders;
+        let id = cloud_terrastodon_excalidraw::CanvasId::new();
+        let editor = CanvasView::Editor.target(id);
+        assert_eq!(
+            hierarchy_from_ancestors(&service, &[]),
+            [home.clone(), service.clone()]
+        );
+        assert_eq!(
+            hierarchy_from_ancestors(&folders, &[]),
+            [home.clone(), service.clone(), folders]
+        );
+        assert_eq!(
+            hierarchy_from_ancestors(&editor, &[]),
+            [home.clone(), service.clone(), editor.clone()]
+        );
+        for view in [CanvasView::Export, CanvasView::History] {
+            let destination = view.target(id);
+            assert_eq!(
+                hierarchy_from_ancestors(&destination, &[]),
+                [home.clone(), service.clone(), editor.clone(), destination]
+            );
+        }
     }
 
     #[test]

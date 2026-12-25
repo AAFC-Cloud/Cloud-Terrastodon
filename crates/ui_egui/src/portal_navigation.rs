@@ -25,7 +25,7 @@ use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 19] = [
+pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 20] = [
     (PortalPage::Home, "home"),
     (PortalPage::Resources, "resources"),
     (PortalPage::Subscriptions, "subscriptions"),
@@ -41,6 +41,7 @@ pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 19] = [
     (PortalPage::HelixServers, "helix"),
     (PortalPage::Auditing, "auditing"),
     (PortalPage::SHELL_HOME, "shell"),
+    (PortalPage::Excalidraw, "excalidraw"),
     (PortalPage::StartingPoints, "starting-points"),
     (PortalPage::SelectedItems, "selected-items"),
     (PortalPage::WorkDirs, "work-directories"),

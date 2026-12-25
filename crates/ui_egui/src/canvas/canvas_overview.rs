@@ -1,0 +1,393 @@
+use super::canvas_library::CanvasLibrary;
+use super::canvas_painter::ACCENT;
+use super::canvas_painter::CanvasPainter;
+use super::canvas_result::CanvasResult;
+use super::canvas_view::CanvasView;
+use super::canvas_worker::CanvasWorker;
+use crate::format_timestamp::format_timestamp;
+use crate::portal_tab_open::PortalTabOpen;
+use cloud_terrastodon_excalidraw::CanvasId;
+use cloud_terrastodon_excalidraw::CanvasScene;
+use eframe::egui::Align;
+use eframe::egui::Button;
+use eframe::egui::Color32;
+use eframe::egui::Frame;
+use eframe::egui::Image;
+use eframe::egui::Key;
+use eframe::egui::Label;
+use eframe::egui::Layout;
+use eframe::egui::Rect;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::Sense;
+use eframe::egui::Stroke;
+use eframe::egui::StrokeKind;
+use eframe::egui::TextEdit;
+use eframe::egui::Ui;
+use eframe::egui::vec2;
+use egui_extras::Column;
+use egui_extras::TableBuilder;
+use std::path::PathBuf;
+
+impl CanvasLibrary {
+    pub(super) fn overview(&mut self, ui: &mut Ui, worker: &CanvasWorker) -> Option<PortalTabOpen> {
+        ui.horizontal(|ui| {
+            ui.add(
+                Image::new(crate::icons::page_icon(
+                    crate::portal_page::PortalPage::Excalidraw,
+                ))
+                .fit_to_exact_size(vec2(32., 32.)),
+            );
+            ui.label(RichText::new("Excalidraw").strong().size(24.));
+        });
+        ui.add_space(12.);
+        ui.horizontal_wrapped(|ui| {
+            let field = ui.add(
+                TextEdit::singleline(&mut self.name)
+                    .hint_text("Untitled canvas")
+                    .desired_width(185.),
+            );
+            let button = Button::new(
+                RichText::new("+  New canvas")
+                    .color(Color32::WHITE)
+                    .strong(),
+            )
+            .fill(ACCENT)
+            .corner_radius(5.);
+            if (ui.add_enabled(self.job.is_none(), button).clicked()
+                || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
+                && self.job.is_none()
+            {
+                let name = if self.name.trim().is_empty() {
+                    "Untitled canvas".to_owned()
+                } else {
+                    self.name.clone()
+                };
+                self.submit(worker, "Creating canvas", move |store| {
+                    Ok(CanvasResult::Opened(Box::new(store.create(
+                        name,
+                        None,
+                        CanvasScene::blank()?,
+                    )?)))
+                });
+            }
+            ui.add_space(6.);
+            let field = ui.add(
+                TextEdit::singleline(&mut self.import_path)
+                    .hint_text("Local drawing path")
+                    .desired_width((ui.available_width() - 95.).clamp(155., 330.)),
+            );
+            if !self.import_path.trim().is_empty() {
+                if ui
+                    .add_enabled(self.job.is_none(), Button::new("Import"))
+                    .clicked()
+                    || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                {
+                    self.import(worker, from_field(&self.import_path));
+                }
+            } else {
+                ui.add_enabled(false, Button::new("Import"));
+            }
+        });
+        ui.add_space(6.);
+        ui.weak("Import an editable copy from .excalidraw, .canvas, scene JSON or a PNG/SVG with an embedded drawing.");
+        ui.add_space(18.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Recently edited").size(18.).strong());
+            ui.weak(self.rows.len().to_string());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.search)
+                        .hint_text("Filter by title")
+                        .desired_width(172.),
+                );
+            });
+        });
+        ui.add_space(6.);
+        if self.rows.is_empty() {
+            if self.inventory.is_some() {
+                ui.spinner();
+                return None;
+            }
+            Frame::group(ui.style()).show(ui,|ui|{
+                ui.set_width(ui.available_width());
+                ui.add_space(10.);
+                ui.strong("Create your first drawing");
+                ui.label("Choose New canvas, import a local drawing, or add a discovery root in Folders.");
+                ui.add_space(10.);
+            });
+            return None;
+        }
+        let filter = self.search.trim().to_lowercase();
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|r| filter.is_empty() || r.title.to_lowercase().contains(&filter))
+            .map(|r| r.id)
+            .collect();
+        if rows.is_empty() {
+            ui.weak("No drawings match this title.");
+            return None;
+        }
+        let mut open = None;
+        let mut targets = Vec::new();
+        ui.style_mut().interaction.selectable_labels = false;
+        let wide = ui.available_width() > 635.;
+        let thumb = if wide { 156. } else { 105. };
+        let mut table = TableBuilder::new(ui)
+            .striped(true)
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::exact(thumb))
+            .column(Column::remainder().at_least(104.).clip(true));
+        if wide {
+            table = table
+                .column(Column::exact(105.))
+                .column(Column::exact(164.));
+        }
+        table
+            .header(28., |mut header| {
+                for name in ["Last view", "Drawing", "Elements", "Edited"]
+                    .into_iter()
+                    .take(if wide { 4 } else { 2 })
+                {
+                    header.col(|ui| {
+                        ui.strong(name);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(if wide { 99. } else { 76. }, rows.len(), |mut row| {
+                    let id = rows[row.index()];
+                    let mut area = Rect::NOTHING;
+                    row.col(|ui| {
+                        area = ui.max_rect().intersect(ui.clip_rect());
+                        self.thumbnail(ui, id)
+                    });
+                    let Some(entry) = self.rows.iter().find(|entry| entry.id == id) else {
+                        return;
+                    };
+                    let time = format_timestamp(entry.revision.saved_at);
+                    row.col(|ui| {
+                        area = area.union(ui.max_rect().intersect(ui.clip_rect()));
+                        ui.vertical(|ui| {
+                            ui.add_space(if wide { 24. } else { 12. });
+                            ui.add(
+                                Label::new(RichText::new(&entry.title).strong().size(15.))
+                                    .truncate(),
+                            );
+                            let details = if wide {
+                                format!("r{}  ·  {}", entry.revision.number, entry.revision.change)
+                            } else {
+                                format!("{} items · {time}", entry.elements)
+                            };
+                            ui.add(Label::new(RichText::new(details).weak().small()).truncate());
+                        });
+                    });
+                    if wide {
+                        row.col(|ui| {
+                            ui.label(entry.elements.to_string());
+                        });
+                        row.col(|ui| {
+                            area = area.union(ui.max_rect().intersect(ui.clip_rect()));
+                            ui.label(time);
+                        });
+                    }
+                    if area.is_positive() {
+                        targets.push((id, area));
+                    }
+                });
+            });
+        // A TableRow's response is the union of all its cells but keeps the
+        // first cell's ID. Use a separate, stable hit target for the whole
+        // visible row so the portal can add drag and context-menu semantics.
+        for (id, area) in targets {
+            let response = ui
+                .interact(
+                    area,
+                    ui.make_persistent_id(("canvas-row", id)),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+            if response.hovered() {
+                ui.painter()
+                    .rect_filled(area, 3, ACCENT.gamma_multiply(0.10));
+            }
+            if let Some(request) =
+                PortalTabOpen::from_navigation_response(&response, || CanvasView::Editor.target(id))
+            {
+                open = Some(request);
+            }
+        }
+        open
+    }
+
+    fn thumbnail(&mut self, ui: &mut Ui, id: CanvasId) {
+        self.ensure(ui.ctx(), id);
+        let frame = ui.max_rect().shrink(5.);
+        let Some(editor) = self.editors.get(&id) else {
+            if self.load_error.contains_key(&id) {
+                ui.weak("Unavailable");
+            } else {
+                ui.spinner();
+            }
+            return;
+        };
+        let view = editor
+            .doc
+            .viewport
+            .preview([f64::from(frame.width()), f64::from(frame.height())]);
+        let area = Rect::from_center_size(
+            frame.center(),
+            vec2(view.size[0] as f32, view.size[1] as f32),
+        );
+        let surface = CanvasPainter::new(ui.painter(), area, view);
+        surface.scene(&editor.doc, &self.store.assets(), &mut self.textures, None);
+        ui.painter().rect_stroke(
+            area,
+            3,
+            Stroke::new(1., Color32::from_black_alpha(42)),
+            StrokeKind::Outside,
+        );
+    }
+
+    fn import(&mut self, worker: &CanvasWorker, path: PathBuf) {
+        self.submit(worker, "Importing canvas", move |store| {
+            Ok(CanvasResult::Opened(Box::new(store.import(&path)?)))
+        });
+    }
+
+    pub(super) fn folders_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
+        ui.label(RichText::new("Folders").strong().size(23.));
+        ui.label("Search only folders you choose, including their subfolders. Removing a folder leaves its files untouched.");
+        ui.add_space(10.);
+        ui.horizontal_wrapped(|ui| {
+            let field = ui.add(
+                TextEdit::singleline(&mut self.folder_path)
+                    .desired_width((ui.available_width() - 215.).clamp(180., 500.))
+                    .hint_text("Discovery folder path"),
+            );
+            let valid = self.job.is_none()
+                && self.scanning.is_none()
+                && !self.folder_path.trim().is_empty();
+            if ui.add_enabled(valid, Button::new("Add folder")).clicked()
+                || (valid && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+            {
+                let path = from_field(&self.folder_path);
+                self.submit(worker, "Adding canvas folder", move |store| {
+                    store
+                        .configure_folder(&path, true)
+                        .map(CanvasResult::Folders)
+                });
+            }
+            if ui
+                .add_enabled(
+                    !self.folders.is_empty() && self.scanning.is_none() && self.job.is_none(),
+                    Button::new("Scan folders"),
+                )
+                .clicked()
+            {
+                self.scan(worker);
+            }
+        });
+        if self.folders.is_empty() {
+            ui.add_space(18.);
+            ui.weak("No discovery folders configured.");
+            return;
+        }
+        let mut remove = None;
+        ScrollArea::vertical()
+            .id_salt("roots")
+            .max_height(150.)
+            .show(ui, |ui| {
+                for root in &self.folders {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                self.job.is_none() && self.scanning.is_none(),
+                                Button::new("Remove"),
+                            )
+                            .clicked()
+                        {
+                            remove = Some(root.clone());
+                        }
+                        ui.add(Label::new(root.display().to_string()).truncate());
+                    });
+                }
+            });
+        if let Some(root) = remove {
+            self.submit(worker, "Removing canvas folder", move |store| {
+                store
+                    .configure_folder(&root, false)
+                    .map(CanvasResult::Folders)
+            });
+        }
+        ui.add_space(12.);
+        ui.label(RichText::new("Discovered drawings").size(18.).strong());
+        if self.scanning.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Checking drawing metadata…");
+            });
+            return;
+        }
+        let Some(data) = &self.discovery else {
+            ui.weak("Choose Scan folders to look for editable drawings.");
+            return;
+        };
+        if !data.errors.is_empty() {
+            ui.collapsing(
+                format!(
+                    "{} files or directories could not be read",
+                    data.errors.len()
+                ),
+                |ui| {
+                    ScrollArea::vertical().max_height(120.).show(ui, |ui| {
+                        for e in &data.errors {
+                            ui.label(e);
+                        }
+                    });
+                },
+            );
+        }
+        if data.files.is_empty() {
+            ui.weak("No editable drawings found.");
+            return;
+        }
+        let mut import = None;
+        ScrollArea::vertical().id_salt("discovered").show_rows(
+            ui,
+            48.,
+            data.files.len(),
+            |ui, range| {
+                for item in &data.files[range] {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(self.job.is_none(), Button::new("Import copy"))
+                            .clicked()
+                        {
+                            import = Some(item.path.clone());
+                        }
+                        ui.vertical(|ui| {
+                            ui.add(
+                                Label::new(RichText::new(item.path.display().to_string()).strong())
+                                    .truncate(),
+                            );
+                            ui.weak(format!(
+                                "{}  ·  {} elements",
+                                item.format.extension(),
+                                item.elements
+                            ));
+                        });
+                    });
+                }
+            },
+        );
+        if let Some(path) = import {
+            self.import(worker, path);
+        }
+    }
+}
+
+fn from_field(value: &str) -> PathBuf {
+    PathBuf::from(value.trim().trim_matches('"'))
+}

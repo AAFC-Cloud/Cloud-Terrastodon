@@ -58,6 +58,9 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::AgentChat | PortalPage::AgentChatModels) => {
                 self.agent_chat.can_refresh_models()
             }
+            PortalTabTarget::Page(PortalPage::Excalidraw)
+            | PortalTabTarget::CanvasFolders
+            | PortalTabTarget::Canvas { .. } => self.canvases.can_refresh(target),
             PortalTabTarget::Page(PortalPage::AgentChatTools | PortalPage::Notebooks)
             | PortalTabTarget::RuleHistory(_)
             | PortalTabTarget::AuthorizationRequest { .. }
@@ -408,6 +411,9 @@ impl MyApp {
                 self.agent_chat.reload_approvals();
                 self.notebooks.refresh_summaries();
             }
+            PortalTabTarget::Page(PortalPage::Excalidraw)
+            | PortalTabTarget::CanvasFolders
+            | PortalTabTarget::Canvas { .. } => self.canvases.refresh(target),
             PortalTabTarget::Page(PortalPage::Notebooks) => self.notebooks.refresh_summaries(),
             PortalTabTarget::Notebook { .. } => self.notebooks.refresh_summaries(),
             PortalTabTarget::TabHistory

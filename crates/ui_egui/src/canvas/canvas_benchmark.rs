@@ -1,0 +1,299 @@
+use super::canvas_painter::CanvasPainter;
+use super::canvas_textures::CanvasTextures;
+use cloud_terrastodon_excalidraw::CanvasAssets;
+use cloud_terrastodon_excalidraw::CanvasDocument;
+use cloud_terrastodon_excalidraw::CanvasImage;
+use cloud_terrastodon_excalidraw::CanvasRaster;
+use cloud_terrastodon_excalidraw::CanvasScene;
+use cloud_terrastodon_excalidraw::CanvasStore;
+use cloud_terrastodon_excalidraw::CanvasViewport;
+use eframe::egui::Context;
+use eframe::egui::Pos2;
+use eframe::egui::RawInput;
+use eframe::egui::Rect;
+use eframe::egui::TextureId;
+use eframe::egui::vec2;
+use eyre::Result;
+use eyre::ensure;
+use std::collections::HashSet;
+use std::hint::black_box;
+use std::time::Duration;
+use std::time::Instant;
+
+const WIDTH: usize = 3840;
+const HEIGHT: usize = 2160;
+const MIB: f64 = 1024. * 1024.;
+
+/// Distinct synthetic desktop screenshots, drawn from rectangles in memory.
+/// No external services, clipboard contents or production screenshots.
+fn screenshot(index: usize) -> Result<CanvasRaster> {
+    let mut pixels = [245, 247, 252, 255].repeat(WIDTH * HEIGHT);
+    let mut bar = |x: usize, y: usize, w: usize, h: usize, rgb: [u8; 3]| {
+        let row = [rgb[0], rgb[1], rgb[2], 255].repeat(w);
+        for top in y..(y + h) {
+            let start = (top * WIDTH + x) * 4;
+            pixels[start..start + row.len()].copy_from_slice(&row);
+        }
+    };
+    let tint = [
+        (index * 31 % 150 + 20) as u8,
+        (index * 7 % 132 + 42) as u8,
+        (index * 43 % 114 + 125) as u8,
+    ];
+    bar(0, 0, WIDTH, 98, tint);
+    bar(0, 98, 496, HEIGHT - 98, [32, 38, 56]);
+    bar(38, 33, 286, 27, [255, 255, 255]);
+    for row in 0..25 {
+        let y = 178 + row * 70;
+        bar(32, y, 35, 35, tint);
+        bar(
+            98,
+            y + 8,
+            139 + (row * 87 + index) % 209,
+            14,
+            [184, 192, 212],
+        );
+    }
+    for col in 0..4 {
+        let left = 560 + col * 807;
+        bar(left, 166, 774, 388, [255; 3]);
+        bar(left + 39, 206, 240, 19, [47, 60, 91]);
+        for n in 0..60 {
+            let height = 23 + ((n * 131 + col * 257 + index * 97) % 197);
+            bar(left + 36 + n * 12, 520 - height, 8, height, tint);
+        }
+    }
+    bar(560, 611, 3195, 1464, [255; 3]);
+    for row in 0..40 {
+        let y = 636 + row * 35;
+        if row % 2 == 0 {
+            bar(560, y - 3, 3195, 32, [243, 244, 249]);
+        }
+        for col in 0..7 {
+            let left = 595 + col * 446;
+            let words = 5 + ((index + row + col) % 10);
+            for n in 0..words {
+                let h = 4 + (n * 997 + row * 43 + col * 37 + index * 71) % 13;
+                bar(
+                    left + n * 21,
+                    y + 19 - h,
+                    10 + (h % 7),
+                    h,
+                    if col == 0 { tint } else { [80, 92, 119] },
+                );
+            }
+        }
+    }
+    CanvasRaster::from_rgba(WIDTH as u32, HEIGHT as u32, pixels)
+}
+
+/// Surface-only CPU time includes egui layout, scene traversal, texture
+/// submission and tessellation. A headless frame has no GPU presentation.
+fn frame(
+    ctx: &Context,
+    textures: &mut CanvasTextures,
+    assets: &CanvasAssets,
+    doc: &CanvasDocument,
+    view: CanvasViewport,
+) -> (f64, usize) {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(view.size[0] as f32, view.size[1] as f32));
+    let start = Instant::now();
+    let mut output = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(screen),
+            max_texture_side: Some(4096),
+            ..Default::default()
+        },
+        |ui| {
+            let painter = CanvasPainter::new(ui.painter(), screen, view);
+            painter.scene(doc, assets, textures, None);
+        },
+    );
+    let uploaded = output
+        .textures_delta
+        .set
+        .iter()
+        .filter(|(id, _)| **id != TextureId::default())
+        .flat_map(|(_, deltas)| deltas)
+        .map(|delta| {
+            let [w, h] = delta.image.size();
+            w * h * delta.image.bytes_per_pixel()
+        })
+        .sum();
+    output.textures_delta.clear();
+    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+    (start.elapsed().as_secs_f64() * 1000., uploaded)
+}
+
+fn percentile(samples: &mut [f64], percent: usize) -> f64 {
+    samples.sort_by(f64::total_cmp);
+    samples[(samples.len() * percent).div_ceil(100).saturating_sub(1)]
+}
+
+async fn measure(
+    assets: &CanvasAssets,
+    doc: &CanvasDocument,
+    mut view: CanvasViewport,
+    label: &str,
+) -> Result<(u64, u64, usize)> {
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let visible: HashSet<_> = doc
+        .drawing()
+        .elements
+        .iter()
+        .filter(|e| e.visible_bounds().intersects(view.bounds()))
+        .filter_map(|item| doc.scene().asset(item.file_id.as_deref()?)?.digest())
+        .collect();
+    let start = Instant::now();
+    let mut first_view = None;
+    let mut uploaded = 0;
+    let mut max_upload = 0;
+    let mut cold_frames = Vec::new();
+    loop {
+        let (ms, bytes) = frame(&ctx, &mut textures, assets, doc, view);
+        cold_frames.push(ms);
+        uploaded += bytes;
+        max_upload = max_upload.max(bytes);
+        for key in &visible {
+            ensure!(
+                textures.error(key).is_none(),
+                "Image failed {:?}",
+                textures.error(key)
+            );
+        }
+        if visible.iter().all(|key| textures.get(key).is_some()) {
+            first_view.get_or_insert_with(|| start.elapsed().as_secs_f64() * 1000.);
+            if textures.settled() {
+                break;
+            }
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(180),
+            "Texture queue stalled"
+        );
+        // Let real blocking-worker completions arrive between headless frames.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let cold = start.elapsed().as_secs_f64() * 1000.;
+    let requests = textures.requests;
+    let mut samples = Vec::new();
+    let center = view.center;
+    for i in 0..180 {
+        view.center[0] = center[0] + (i as f64 * 0.25).sin() * 3. / view.zoom;
+        let (ms, bytes) = frame(&ctx, &mut textures, assets, doc, view);
+        assert_eq!(
+            bytes, 0,
+            "Unexpected upload while panning within the same bounds"
+        );
+        samples.push(ms);
+    }
+    assert_eq!(
+        textures.requests, requests,
+        "A warm frame unexpectedly scheduled an image read"
+    );
+    assert_eq!(textures.uploads, requests);
+    assert!(requests >= visible.len() as u64 && requests <= 2 * visible.len() as u64);
+    assert!(uploaded >= textures.bytes);
+    let first = first_view.unwrap();
+    assert!(textures.bytes <= CanvasTextures::BUDGET);
+    let p50 = percentile(&mut samples, 50);
+    let p95 = percentile(&mut samples, 95);
+    let cold95 = percentile(&mut cold_frames, 95);
+    println!(
+        "CTCANVAS count={} view={label} zoom={:.3}% visible={} reads={requests} decodes={} submitted_mib={:.3} resident_mib={:.3} largest_frame_mib={:.3} preview_ms={first:.2} ready_ms={cold:.2} cold_p95_ms={cold95:.3} warm_p50_ms={p50:.3} warm_p95_ms={p95:.3}",
+        doc.drawing().elements.len(),
+        view.zoom * 100.,
+        visible.len(),
+        textures.source_decodes,
+        uploaded as f64 / MIB,
+        textures.bytes as f64 / MIB,
+        max_upload as f64 / MIB
+    );
+    Ok((requests, textures.source_decodes, uploaded))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visible_copies_share_one_upload_and_reuse_it_while_panning() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let assets = store.assets();
+    let pixels = CanvasRaster::from_rgba(640, 360, [210, 220, 230, 255].repeat(640 * 360))?;
+    let image = CanvasImage::paste(&assets, &pixels)?;
+    let hidden = CanvasImage::paste(
+        &assets,
+        &CanvasRaster::from_rgba(4, 4, vec![255; 4 * 4 * 4])?,
+    )?;
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    doc = image.place(&doc, [-110., 0.], Some(200.))?;
+    doc = image.place(&doc, [110., 0.], Some(200.))?;
+    doc = hidden.place(&doc, [3500., 0.], Some(200.))?;
+    let (reads, decodes, bytes) =
+        measure(&assets, &doc, CanvasViewport::default(), "copies").await?;
+    assert_eq!((reads, decodes), (1, 0));
+    assert_eq!(bytes, 256 * 144 * 4);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Synthetic 4K paste and draw benchmark. See docs/native-canvas.md."]
+async fn distinct_4k_screenshots() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let assets = store.assets();
+    let mut images = Vec::new();
+    let mut compressed = 0;
+    let mut paste_ms = Vec::new();
+    for count in [1usize, 16, 64] {
+        while images.len() < count {
+            let raw = screenshot(images.len())?;
+            let start = Instant::now();
+            let image = CanvasImage::paste(&assets, &raw)?;
+            paste_ms.push(start.elapsed().as_secs_f64() * 1000.);
+            compressed += assets.read(image.digest())?.len();
+            images.push(image);
+            if images.len().is_multiple_of(8) {
+                println!("CTCANVAS prepared={}", images.len());
+            }
+        }
+        let mut view = CanvasViewport {
+            center: [0., 0.],
+            size: [1536., 864.],
+            zoom: 1.,
+        };
+        let base = store.create(format!("{count} screenshots"), None, CanvasScene::blank()?)?;
+        let mut doc = base.document.clone();
+        let columns = count.isqrt();
+        for (i, image) in images.iter().enumerate() {
+            let location = [(i % columns) as f64 * 3936., (i / columns) as f64 * 2256.];
+            doc = image.place(&doc, location, Some(WIDTH as f64))?;
+        }
+        store.commit(&base, doc, "Paste fixture")?;
+        let start = Instant::now();
+        let doc = store.open(base.summary.id)?.document;
+        let open = start.elapsed().as_secs_f64() * 1000.;
+        let raw = count * WIDTH * HEIGHT * 4;
+        let paste50 = percentile(&mut paste_ms, 50);
+        let paste95 = percentile(&mut paste_ms, 95);
+        println!(
+            "CTCANVAS count={count} raw_mib={:.2} png_mib={:.2} paste_p50_ms={paste50:.2} paste_p95_ms={paste95:.2} open_ms={open:.2}",
+            raw as f64 / MIB,
+            compressed as f64 / MIB
+        );
+        let (reads, decodes, _) = measure(&assets, &doc, view, "detail").await?;
+        assert_eq!((reads, decodes), (2, 1));
+        view.zoom = 0.25;
+        let (reads, _, _) = measure(&assets, &doc, view, "quarter").await?;
+        assert_eq!(reads, if count == 1 { 2 } else { 8 });
+        view.fit(doc.drawing().bounds().unwrap(), false);
+        let (reads, decodes, _) = measure(&assets, &doc, view, "fit").await?;
+        assert_eq!(reads, if count == 1 { 2 } else { count as u64 });
+        if count > 1 {
+            assert_eq!(
+                decodes, 0,
+                "Full canvas should only need cached preview levels"
+            );
+        }
+    }
+    Ok(())
+}

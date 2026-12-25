@@ -1,0 +1,275 @@
+use super::canvas_gesture::CanvasGesture;
+use super::canvas_textures::CanvasTextures;
+use cloud_terrastodon_excalidraw::CanvasAssets;
+use cloud_terrastodon_excalidraw::CanvasDocument;
+use cloud_terrastodon_excalidraw::CanvasElement;
+use cloud_terrastodon_excalidraw::CanvasElementKind;
+use cloud_terrastodon_excalidraw::CanvasRect;
+use cloud_terrastodon_excalidraw::CanvasViewport;
+use cloud_terrastodon_excalidraw::canvas_rgba;
+use eframe::egui::Align2;
+use eframe::egui::Color32;
+use eframe::egui::FontId;
+use eframe::egui::Mesh;
+use eframe::egui::Painter;
+use eframe::egui::Pos2;
+use eframe::egui::Rect;
+use eframe::egui::Shape;
+use eframe::egui::Stroke;
+use eframe::egui::StrokeKind;
+use eframe::egui::Vec2;
+use eframe::egui::emath::Rot2;
+use eframe::egui::epaint::TextShape;
+use eframe::egui::pos2;
+use eframe::egui::vec2;
+
+pub(super) const ACCENT: Color32 = Color32::from_rgb(88, 78, 210);
+pub(super) const INK: Color32 = Color32::from_rgb(31, 32, 39);
+
+pub(super) struct CanvasPainter {
+    pub paint: Painter,
+    pub area: Rect,
+    pub view: CanvasViewport,
+}
+
+impl CanvasPainter {
+    pub fn new(painter: &Painter, area: Rect, view: CanvasViewport) -> Self {
+        Self {
+            paint: painter.with_clip_rect(area),
+            area,
+            view,
+        }
+    }
+
+    pub fn pos(&self, world: [f64; 2]) -> Pos2 {
+        let [x, y] = self.view.screen(world);
+        self.area.min + vec2(x as f32, y as f32)
+    }
+
+    pub fn local(&self, p: Pos2) -> [f64; 2] {
+        let d = p - self.area.min;
+        [d.x as f64, d.y as f64]
+    }
+
+    pub fn world(&self, p: Pos2) -> [f64; 2] {
+        self.view.world(self.local(p))
+    }
+
+    pub fn rect(&self, b: CanvasRect) -> Rect {
+        Rect::from_min_max(self.pos([b.x, b.y]), self.pos(b.end()))
+    }
+
+    pub fn scene(
+        &self,
+        doc: &CanvasDocument,
+        assets: &CanvasAssets,
+        textures: &mut CanvasTextures,
+        gesture: Option<&CanvasGesture>,
+    ) {
+        let drawing = doc.drawing();
+        let bounds = self.view.bounds();
+        self.paint
+            .rect_filled(self.area, 0, ink(&drawing.background, 1., Color32::WHITE));
+        textures.prepare(self.paint.ctx(), assets, doc, self.view);
+        for item in &drawing.elements {
+            let preview = gesture.and_then(|g| g.preview(doc, item));
+            let item = preview.as_ref().unwrap_or(item);
+            if !item.visible_bounds().intersects(bounds) {
+                continue;
+            }
+            let rect = self.rect(item.bounds);
+            let stroke = Stroke::new(
+                (item.weight * self.view.zoom).clamp(0.45, 2048.) as f32,
+                ink(&item.stroke, item.opacity, INK),
+            );
+            let fill = ink(&item.fill, item.opacity, Color32::TRANSPARENT);
+            if item.kind == CanvasElementKind::Image {
+                let key = item
+                    .file_id
+                    .as_deref()
+                    .and_then(|id| doc.scene().asset(id))
+                    .and_then(|a| a.digest());
+                if let Some(texture) = key.and_then(|key| textures.get(key)) {
+                    let [[u, v], [r, t]] = item.uv;
+                    let uv = Rect::from_min_max(pos2(u as f32, v as f32), pos2(r as f32, t as f32));
+                    let mut mesh = Mesh::with_texture(texture);
+                    mesh.add_rect_with_uv(
+                        rect,
+                        uv,
+                        Color32::from_white_alpha((item.opacity * 255.) as u8),
+                    );
+                    if item.angle != 0. {
+                        mesh.rotate(Rot2::from_angle(item.angle as f32), rect.center());
+                    }
+                    self.paint.add(Shape::mesh(mesh));
+                } else {
+                    let error = key.is_none() || key.and_then(|key| textures.error(key)).is_some();
+                    self.paint.rect_filled(
+                        rect,
+                        3,
+                        if error {
+                            Color32::from_rgb(255, 233, 230)
+                        } else {
+                            Color32::from_rgb(236, 238, 245)
+                        },
+                    );
+                    if rect.width() > 120. && rect.height() > 32. {
+                        self.paint.text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            if error {
+                                "Image unavailable"
+                            } else {
+                                "Loading image…"
+                            },
+                            FontId::proportional(12.),
+                            Color32::from_gray(104),
+                        );
+                    }
+                }
+                continue;
+            }
+            if item.kind.is_path() {
+                let path = item.path();
+                self.line(item, &path, stroke);
+                for head in item.arrowheads() {
+                    self.line(item, &head, stroke);
+                }
+            } else if item.kind != CanvasElementKind::Text {
+                self.shape(
+                    item.kind,
+                    rect,
+                    item.angle as f32,
+                    item.rounded,
+                    fill,
+                    stroke,
+                );
+            }
+            if let Some(text) = item.text.as_deref()
+                && !text.is_empty()
+            {
+                let size = (item.font_size * self.view.zoom) as f32;
+                // At small scales use the glyph run's silhouette, rather than
+                // saturating the UI font atlas with sub-pixel glyphs.
+                if size < 2. {
+                    self.paint.line_segment(
+                        [rect.left_center(), rect.right_center()],
+                        Stroke::new(0.65, stroke.color.gamma_multiply(0.45)),
+                    );
+                    continue;
+                }
+                let angle = item.angle as f32;
+                let anchor = if item.kind.is_path() {
+                    rect.center() - vec2(0., size + 5.)
+                } else if item.kind == CanvasElementKind::Rectangle {
+                    rect.min + vec2(6., 4.) * self.view.zoom as f32
+                } else {
+                    rect.min
+                };
+                let pos = rect.center() + Rot2::from_angle(angle) * (anchor - rect.center());
+                let font = FontId::proportional(size.clamp(2., 256.));
+                let galley = self
+                    .paint
+                    .layout_no_wrap(text.to_owned(), font, stroke.color);
+                self.paint.add(Shape::Text(
+                    TextShape::new(pos, galley, stroke.color).with_angle(angle),
+                ));
+                if item.reference.is_some() {
+                    self.paint.line_segment(
+                        [rect.left_bottom(), rect.right_bottom()],
+                        Stroke::new(1., ACCENT.gamma_multiply(0.65)),
+                    );
+                }
+            }
+        }
+    }
+
+    fn line(&self, item: &CanvasElement, path: &[[f64; 2]], stroke: Stroke) {
+        if path.len() < 2 {
+            return;
+        }
+        self.paint.add(Shape::line(
+            path.iter()
+                .map(|&p| self.pos(item.rotate(p, false)))
+                .collect(),
+            stroke,
+        ));
+    }
+
+    pub fn shape(
+        &self,
+        kind: CanvasElementKind,
+        rect: Rect,
+        angle: f32,
+        rounded: bool,
+        fill: Color32,
+        stroke: Stroke,
+    ) {
+        let mid = rect.center();
+        let rot = Rot2::from_angle(angle);
+        let points = match kind {
+            CanvasElementKind::Ellipse => {
+                let count = ((rect.width().max(rect.height()) * 0.7) as usize).clamp(20, 128);
+                (0..count)
+                    .map(|i| {
+                        mid + rot
+                            * (Vec2::angled(std::f32::consts::TAU * i as f32 / count as f32)
+                                * rect.size()
+                                * 0.5)
+                    })
+                    .collect()
+            }
+            CanvasElementKind::Diamond => [
+                rect.center_top(),
+                rect.right_center(),
+                rect.center_bottom(),
+                rect.left_center(),
+            ]
+            .into_iter()
+            .map(|p| mid + rot * (p - mid))
+            .collect(),
+            CanvasElementKind::Unknown => {
+                self.paint
+                    .rect_stroke(rect, 3, Stroke::new(1., Color32::GRAY), StrokeKind::Inside);
+                if rect.width() > 92. && rect.height() > 28. {
+                    self.paint.text(
+                        mid,
+                        Align2::CENTER_CENTER,
+                        "Unsupported",
+                        FontId::proportional(11.),
+                        Color32::GRAY,
+                    );
+                }
+                return;
+            }
+            _ if angle == 0. => {
+                let radius = if rounded {
+                    (rect.height().min(rect.width()) * 0.25).min(18. * self.view.zoom as f32)
+                } else {
+                    0.
+                };
+                self.paint
+                    .rect(rect, radius, fill, stroke, StrokeKind::Middle);
+                return;
+            }
+            _ => [
+                rect.left_top(),
+                rect.right_top(),
+                rect.right_bottom(),
+                rect.left_bottom(),
+            ]
+            .into_iter()
+            .map(|p| mid + rot * (p - mid))
+            .collect(),
+        };
+        self.paint.add(Shape::convex_polygon(points, fill, stroke));
+    }
+}
+
+pub(super) fn ink(raw: &str, opacity: f64, fallback: Color32) -> Color32 {
+    if let Some([r, g, b, a]) = canvas_rgba(raw) {
+        Color32::from_rgba_unmultiplied(r, g, b, (f64::from(a) * opacity).round() as u8)
+    } else {
+        fallback
+    }
+}

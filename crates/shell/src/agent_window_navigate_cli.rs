@@ -6,7 +6,8 @@ use facet::Facet;
 /// include notebooks, examples, models, profiles (or rules), system-prompt,
 /// rules/history[/PROFILE], commands, registry, registry/things, registry/operations, registry/functions,
 /// registry/type/NAME, mods, mods/add, chat/ID, chat/ID/context[/rich|/json] and notebook/ID.
-/// Portal pages include home, resources, resource-groups and subscriptions.
+/// Portal pages include home, resources, resource-groups, subscriptions and excalidraw.
+/// Use excalidraw/folders or excalidraw/ID[/editor|/export|/history] for a managed drawing.
 #[derive(Debug, Facet)]
 pub struct AgentWindowNavigateArgs {
     #[facet(figue::positional)]

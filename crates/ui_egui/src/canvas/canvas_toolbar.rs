@@ -1,0 +1,424 @@
+use super::canvas_change::CanvasChange;
+use super::canvas_dialog::CanvasDialog;
+use super::canvas_editor::CanvasEditor;
+use super::canvas_painter::ACCENT;
+use super::canvas_painter::ink;
+use super::canvas_tool::CanvasTool;
+use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasElementKind;
+use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+use eframe::egui::Align2;
+use eframe::egui::Button;
+use eframe::egui::Color32;
+use eframe::egui::CursorIcon;
+use eframe::egui::FontId;
+use eframe::egui::Frame;
+use eframe::egui::Margin;
+use eframe::egui::Rect;
+use eframe::egui::RichText;
+use eframe::egui::Sense;
+use eframe::egui::Shape;
+use eframe::egui::Stroke;
+use eframe::egui::StrokeKind;
+use eframe::egui::Ui;
+use eframe::egui::Vec2;
+use eframe::egui::vec2;
+
+impl CanvasEditor {
+    pub fn toolbar(&mut self, ui: &mut Ui) {
+        let available = ui.available_width();
+        let width = if available > 765. {
+            36.
+        } else if available > 570. {
+            31.
+        } else {
+            27.
+        };
+        Frame::NONE
+            .inner_margin(Margin::symmetric(6, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(2., 3.);
+                    for (tool, name, key) in CanvasTool::ITEMS {
+                        if tool_button(ui, tool, self.tool == tool, name, key, width) {
+                            self.choose(tool);
+                        }
+                    }
+                    ui.add_space(4.);
+                    if ui
+                        .button("Icons")
+                        .on_hover_text("Search CT icons  ·  Alt+Q")
+                        .clicked()
+                    {
+                        self.icons(self.doc.viewport.center);
+                    }
+                    if ui
+                        .button("Link")
+                        .on_hover_text("Insert an inert CT address or drop a resource tab here")
+                        .clicked()
+                    {
+                        self.dialog = Some(CanvasDialog::Reference {
+                            at: self.doc.viewport.center,
+                            address: String::new(),
+                        });
+                        self.focus = true;
+                    }
+                    if ui
+                        .selectable_label(self.locked, "Lock")
+                        .on_hover_text("Keep drawing with this tool  ·  Q")
+                        .clicked()
+                    {
+                        self.locked = !self.locked;
+                        self.focus = true;
+                    }
+                    let line = matches!(
+                        self.tool,
+                        CanvasTool::Draw(CanvasElementKind::Arrow | CanvasElementKind::Line)
+                    );
+                    if line
+                        && ui
+                            .selectable_label(self.curved, "Curve")
+                            .on_hover_text("Smooth through corners  ·  A again with Arrow active")
+                            .clicked()
+                    {
+                        self.curved = !self.curved;
+                        self.focus = true;
+                    }
+                    if !self.path.is_empty() && ui.button("Finish").clicked() {
+                        self.end_path();
+                    }
+                    ui.menu_button("More", |ui| {
+                        if ui.button("Paste image    Ctrl+V").clicked() {
+                            self.special(CanvasChange::Paste(self.doc.viewport.center));
+                            ui.close();
+                        }
+                        if ui.button("Insert image file    9").clicked() {
+                            self.choose(CanvasTool::Draw(CanvasElementKind::Image));
+                            ui.close();
+                        }
+                        if ui.button("Fit drawing    Shift+1").clicked() {
+                            self.act(CanvasAction::Fit {
+                                selection: false,
+                                zoom_in: false,
+                            });
+                            ui.close();
+                        }
+                        if ui.button("Select all    Ctrl+A").clicked() {
+                            self.act(CanvasAction::SelectAll);
+                            ui.close();
+                        }
+                        if !self.doc.selection.is_empty() {
+                            if ui.button("Fit selection    Shift+2").clicked() {
+                                self.act(CanvasAction::Fit {
+                                    selection: true,
+                                    zoom_in: true,
+                                });
+                                ui.close();
+                            }
+                            if ui.button("Duplicate    Ctrl+D").clicked() {
+                                self.act(CanvasAction::Duplicate { delta: [16., 16.] });
+                                ui.close();
+                            }
+                            if ui.button("Delete    Del").clicked() {
+                                self.act(CanvasAction::Delete);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    pub fn footer(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            if ui
+                .button("−")
+                .on_hover_text("Zoom out  ·  Ctrl+−")
+                .clicked()
+            {
+                self.zoom(1. / 1.2, None);
+                self.focus = true;
+            }
+            let zoom = self.doc.viewport.zoom * 100.;
+            let zoom = if zoom < 10. {
+                format!("{zoom:.1}%")
+            } else {
+                format!("{zoom:.0}%")
+            };
+            if ui
+                .button(zoom)
+                .on_hover_text("Reset zoom  ·  Ctrl+0")
+                .clicked()
+            {
+                self.zoom(1. / self.doc.viewport.zoom, None);
+                self.focus = true;
+            }
+            if ui.button("+").on_hover_text("Zoom in  ·  Ctrl++").clicked() {
+                self.zoom(1.2, None);
+                self.focus = true;
+            }
+            if ui
+                .button("Fit")
+                .on_hover_text("Fit all  ·  Shift+1")
+                .clicked()
+            {
+                self.act(CanvasAction::Fit {
+                    selection: false,
+                    zoom_in: false,
+                });
+                self.focus = true;
+            }
+            ui.add_space(4.);
+            if ui
+                .add_enabled(
+                    self.summary.revision.undo.is_some() || self.saving,
+                    Button::new("Undo"),
+                )
+                .on_hover_text("Ctrl+Z")
+                .clicked()
+            {
+                self.history_action(CanvasHistoryAction::Undo);
+            }
+            if ui
+                .add_enabled(
+                    self.summary.revision.redo.is_some() || self.busy,
+                    Button::new("Redo"),
+                )
+                .on_hover_text("Ctrl+Shift+Z / Ctrl+Y")
+                .clicked()
+            {
+                self.history_action(CanvasHistoryAction::Redo);
+            }
+            if !self.doc.selection.is_empty() && ui.available_width() > 70. {
+                ui.menu_button("Style", |ui| self.style_menu(ui));
+            }
+            if ui.available_width() > 135. {
+                ui.add_space(6.);
+                let hint = if self.busy {
+                    "Processing…".to_owned()
+                } else if !self.path.is_empty() {
+                    "Click to bend · Enter to finish".to_owned()
+                } else if self.saving {
+                    "Saving…".to_owned()
+                } else if self.doc.selection.is_empty() {
+                    format!(
+                        "{} elements  ·  r{}",
+                        self.doc.drawing().elements.len(),
+                        self.summary.revision.number
+                    )
+                } else {
+                    format!(
+                        "{} selected  ·  r{}",
+                        self.doc.selection.len(),
+                        self.summary.revision.number
+                    )
+                };
+                ui.add(eframe::egui::Label::new(RichText::new(hint).weak().small()).truncate());
+            }
+        });
+    }
+
+    fn style_menu(&mut self, ui: &mut Ui) {
+        for (fill, label) in [(false, "Stroke"), (true, "Fill")] {
+            ui.strong(label);
+            ui.horizontal(|ui| {
+                let colors = if fill {
+                    [
+                        "transparent",
+                        "#ffe3e3",
+                        "#d3f9d8",
+                        "#d0ebff",
+                        "#fff3bf",
+                        "#e5dbff",
+                    ]
+                } else {
+                    [
+                        "#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00", "#6741d9",
+                    ]
+                };
+                for color in colors {
+                    let bg = ink(color, 1., Color32::TRANSPARENT);
+                    let label = if color == "transparent" { "∕" } else { "" };
+                    if ui
+                        .add(
+                            Button::new(label)
+                                .min_size(Vec2::splat(23.))
+                                .fill(bg)
+                                .stroke(Stroke::new(1., Color32::from_gray(160))),
+                        )
+                        .on_hover_text(color)
+                        .clicked()
+                    {
+                        self.act(CanvasAction::Style {
+                            stroke: (!fill).then(|| color.into()),
+                            fill: fill.then(|| color.into()),
+                            weight: None,
+                            rounded: None,
+                        });
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            for width in [1., 2., 4.] {
+                if ui.button(format!("{width} px")).clicked() {
+                    self.act(CanvasAction::Style {
+                        weight: Some(width),
+                        stroke: None,
+                        fill: None,
+                        rounded: None,
+                    });
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            for (label, rounded) in [("Sharp", false), ("Round", true)] {
+                if ui.button(label).clicked() {
+                    self.act(CanvasAction::Style {
+                        weight: None,
+                        stroke: None,
+                        fill: None,
+                        rounded: Some(rounded),
+                    });
+                }
+            }
+        });
+    }
+}
+
+fn tool_button(
+    ui: &mut Ui,
+    tool: CanvasTool,
+    active: bool,
+    name: &str,
+    key: &str,
+    side: f32,
+) -> bool {
+    let (r, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    let p = ui.painter();
+    let dark = ui.visuals().dark_mode;
+    let color = if active && !dark {
+        ACCENT
+    } else {
+        ui.visuals().text_color()
+    };
+    let stroke = Stroke::new(1.65, color);
+    if active || response.hovered() {
+        p.rect_filled(
+            r,
+            6,
+            if active {
+                if dark {
+                    Color32::from_rgb(68, 56, 135)
+                } else {
+                    Color32::from_rgb(230, 225, 255)
+                }
+            } else {
+                ui.visuals().widgets.hovered.weak_bg_fill
+            },
+        );
+    }
+    let center = r.center() - Vec2::splat(1.5);
+    let at = |x: f32, y: f32| center + vec2(x, y) * (side / 34.);
+    let line = |points: &[(f32, f32)]| {
+        p.add(Shape::line(
+            points.iter().map(|&(x, y)| at(x, y)).collect(),
+            stroke,
+        ));
+    };
+    let box_rect = Rect::from_min_max(at(-8., -6.), at(8., 6.));
+    match tool {
+        CanvasTool::Select => {
+            line(&[(-6., -8.), (8., 0.), (1., 1.), (-2., 8.), (-6., -8.)]);
+            line(&[(1., 1.), (7., 8.)]);
+        }
+        CanvasTool::Hand => line(&[
+            (-5., 7.),
+            (-9., -1.),
+            (-8., -3.),
+            (-5., 0.),
+            (-5., -7.),
+            (-3., -8.),
+            (-2., -2.),
+            (-1., -9.),
+            (1., -9.),
+            (1., -2.),
+            (3., -7.),
+            (5., -7.),
+            (5., -1.),
+            (7., -5.),
+            (8., -3.),
+            (7., 4.),
+            (4., 8.),
+            (-5., 7.),
+        ]),
+        CanvasTool::Erase => line(&[
+            (-3., 7.),
+            (-8., 2.),
+            (2., -8.),
+            (9., -1.),
+            (1., 7.),
+            (-3., 7.),
+            (8., 7.),
+            (1., 7.),
+            (-5., 1.),
+        ]),
+        CanvasTool::Draw(kind) => match kind {
+            CanvasElementKind::Rectangle => {
+                p.rect_stroke(box_rect, 2, stroke, StrokeKind::Middle);
+            }
+            CanvasElementKind::Diamond => {
+                line(&[(0., -8.), (8., 0.), (0., 8.), (-8., 0.), (0., -8.)])
+            }
+            CanvasElementKind::Ellipse => {
+                p.circle_stroke(center, side * 0.22, stroke);
+            }
+            CanvasElementKind::Text => line(&[
+                (-7., -4.),
+                (-7., -7.),
+                (7., -7.),
+                (7., -4.),
+                (7., -7.),
+                (0., -7.),
+                (0., 7.),
+                (-3., 7.),
+                (3., 7.),
+            ]),
+            CanvasElementKind::Line => line(&[(-8., 6.), (8., -6.)]),
+            CanvasElementKind::Arrow => {
+                line(&[(-8., 6.), (7., -6.), (6., 1.), (7., -6.), (0., -6.)])
+            }
+            CanvasElementKind::Freedraw => line(&[
+                (-8., 8.),
+                (-6., 2.),
+                (5., -9.),
+                (9., -5.),
+                (-2., 6.),
+                (-8., 8.),
+                (-6., 2.),
+                (-2., 6.),
+            ]),
+            CanvasElementKind::Image => {
+                p.rect_stroke(box_rect, 2, stroke, StrokeKind::Middle);
+                line(&[(-7., 4.), (-3., 0.), (0., 3.), (3., -1.), (8., 4.)]);
+                p.circle_filled(at(-3., -3.), 1.45, color);
+            }
+            _ => {}
+        },
+    }
+    if side >= 31. {
+        let label = key.rsplit(" / ").next().unwrap_or(key);
+        p.text(
+            r.right_bottom() - Vec2::splat(2.),
+            Align2::RIGHT_BOTTOM,
+            label,
+            FontId::proportional(8.),
+            color.gamma_multiply(0.72),
+        );
+    }
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(format!("{name}  ·  {key}"))
+        .clicked()
+}

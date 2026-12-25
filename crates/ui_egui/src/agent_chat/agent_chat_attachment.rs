@@ -85,7 +85,9 @@ impl AgentChatAttachment {
         });
     }
 
-    pub(super) fn take_paste_shortcut(ui: &Ui, composer_id: Id) -> bool {
+    /// Consume the focused editor's unmatched V release once, including
+    /// for the native drawing surface when the clipboard has no text.
+    pub(crate) fn take_paste_shortcut(ui: &Ui, composer_id: Id) -> bool {
         ui.ctx().data_mut(|data| {
             let id = Id::new("agent_chat_paste_target");
             if data.get_temp::<Id>(id) != Some(composer_id) {

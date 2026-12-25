@@ -162,6 +162,7 @@ pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
         PortalPage::History => i!("../assets/history.svg"),
         PortalPage::Tags => TAGS_ICON,
         PortalPage::Auditing => i!("../assets/auditing.svg"),
+        PortalPage::Excalidraw => i!("../assets/excalidraw.svg"),
         PortalPage::Notebooks => i!("../assets/notebook.svg"),
         PortalPage::NotebookExamples => i!("../assets/starting-points.svg"),
         PortalPage::AgentChat => AGENT_CHAT_ICON,

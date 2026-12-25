@@ -246,6 +246,22 @@ impl PortalAddress {
                 )
                 .map(Some);
             }
+            PortalTabTarget::Page(PortalPage::Excalidraw) => {
+                return Ok(Some("ct excalidraw list".into()));
+            }
+            PortalTabTarget::CanvasFolders => return Ok(Some("ct excalidraw folders".into())),
+            PortalTabTarget::Canvas { id, view } => {
+                let verb = match view {
+                    crate::canvas::CanvasView::Editor => "show",
+                    crate::canvas::CanvasView::History => "history",
+                    crate::canvas::CanvasView::Export => "export",
+                };
+                return Ok(Some(if *view == crate::canvas::CanvasView::Export {
+                    format!("ct excalidraw {verb} {id} --help")
+                } else {
+                    format!("ct excalidraw {verb} {id}")
+                }));
+            }
             PortalTabTarget::Page(PortalPage::Notebooks) => {
                 return Ok(Some("ct notebook list".into()));
             }
@@ -625,6 +641,8 @@ impl PortalAddress {
 
     fn identifier(target: &PortalTabTarget) -> Option<String> {
         Some(match target {
+            PortalTabTarget::Canvas { id, .. } => id.to_string(),
+            PortalTabTarget::CanvasFolders => return None,
             PortalTabTarget::ManagementGroup(id) => id.expanded_form(),
             PortalTabTarget::Subscription(id) => id.expanded_form(),
             PortalTabTarget::ResourceGroup(id) => id.expanded_form(),
@@ -930,6 +948,13 @@ impl PortalAddress {
                     }
                 }
                 ui.add_space(6.0);
+                if let Some(tab) = tab_id
+                    && let Some(format) = format
+                {
+                    ui.data_mut(|data| {
+                        data.insert_temp(eframe::egui::Id::new(("address-for-tab", tab)), format)
+                    });
+                }
                 let title = self.target.title();
                 let address = format
                     .and_then(|format| self.value(format))
@@ -1293,6 +1318,35 @@ impl MyApp {
     ) -> Option<&CloudTerrastodonAccountAlias> {
         let catalogue = self.account_picker.catalogue.as_ref().ok()?;
         Some(&catalogue.by_id(account_id).ok()?.alias)
+    }
+
+    /// Resolve an already displayed address without selecting its tab or
+    /// dispatching an operation. Unvisited tabs use an available local ID.
+    pub(crate) fn canvas_tab_address(&self, ui: &Ui, tab: PortalTabId) -> Option<String> {
+        let target = self.tabs.tab(tab)?.target();
+        if let Some(address) = self
+            .portal_addresses
+            .get(&tab)
+            .filter(|a| &a.target == target)
+        {
+            let format = ui.data(|data| {
+                data.get_temp::<PortalAddressFormat>(eframe::egui::Id::new((
+                    "address-for-tab",
+                    tab,
+                )))
+            });
+            if let Some(value) = format
+                .or_else(|| address.default_format())
+                .and_then(|format| address.value(format))
+            {
+                return Some(value.to_owned());
+            }
+        }
+        PortalAddress::identifier(target).or_else(|| {
+            PortalAddress::cli_command(target, None, None)
+                .ok()
+                .flatten()
+        })
     }
 
     pub(crate) fn show_portal_address(

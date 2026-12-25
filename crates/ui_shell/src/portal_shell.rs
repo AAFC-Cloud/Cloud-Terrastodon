@@ -458,6 +458,10 @@ impl PortalShell {
         if !content.contains(pointer) || !ui.rect_contains_pointer(content) {
             return;
         }
+        // Resource content can accept a tab as data without moving the tab.
+        if host.handle_custom_workspace_drop(ui, destination, bounds, content, pointer) {
+            return;
+        }
         if let Some(drag) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) {
             let tabs = drag.tabs(host.tabs());
             if tabs.is_empty() {
@@ -483,9 +487,6 @@ impl PortalShell {
                 host.on_active_context_changed();
                 ui.ctx().request_repaint();
             }
-            return;
-        }
-        if host.handle_custom_workspace_drop(ui, destination, bounds, content, pointer) {
             return;
         }
         if let Some((drag, split)) =

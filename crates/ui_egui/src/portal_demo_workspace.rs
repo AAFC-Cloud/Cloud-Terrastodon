@@ -1,5 +1,6 @@
 use crate::agent_chat::AgentChat;
 use crate::azure_devops_organization_picker::AzureDevOpsOrganizationPicker;
+use crate::canvas::CanvasLibrary;
 use crate::notebook_registry::NotebookRegistry;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_helix_content::PortalHelixContent;
@@ -16,6 +17,7 @@ pub(crate) struct PortalDemoWorkspace {
     pub history: PortalHistory,
     pub chat: AgentChat,
     pub notebooks: NotebookRegistry,
+    pub canvases: CanvasLibrary,
     pub azure: PortalAzureContent,
     pub azure_tabs: HashMap<PortalTabId, PortalAzureContent>,
     pub organizations: AzureDevOpsOrganizationPicker,

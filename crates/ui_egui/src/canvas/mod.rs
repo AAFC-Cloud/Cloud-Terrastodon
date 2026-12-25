@@ -1,0 +1,30 @@
+#[cfg(test)]
+mod canvas_benchmark;
+mod canvas_change;
+mod canvas_dialog;
+mod canvas_editor;
+mod canvas_export_form;
+mod canvas_gesture;
+#[cfg(test)]
+mod canvas_interaction_tests;
+mod canvas_keyboard;
+mod canvas_library;
+mod canvas_overlay;
+mod canvas_overview;
+mod canvas_painter;
+mod canvas_pointer;
+mod canvas_result;
+mod canvas_tab_drop;
+mod canvas_texture;
+mod canvas_textures;
+mod canvas_tool;
+mod canvas_toolbar;
+mod canvas_ui;
+mod canvas_view;
+mod canvas_worker;
+mod canvas_writer;
+pub(crate) use canvas_library::CanvasLibrary;
+pub(crate) use canvas_library::poll;
+pub(crate) use canvas_tab_drop::tab_drop;
+pub(crate) use canvas_ui::show;
+pub(crate) use canvas_view::CanvasView;

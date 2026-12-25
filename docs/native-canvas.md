@@ -2,6 +2,42 @@
 
 Use `ct excalidraw` for local drawings. The CLI and desktop editor share a managed library in the active CT profile. An import creates a new document with its own history. It never edits the selected file. An export needs a new destination. No cloud account is needed.
 
+## Open the desktop editor
+
+Select **Excalidraw** in the main navigation. **Overview** lists recently edited drawings. Each preview includes the last open viewport and any empty space in that view. An item outside that view stays out of the preview. Use **Folders** to configure discovery roots, then **Scan folders**. New drawings and imported copies open in **Editor**. **Export** creates a separate file. **History** can restore an earlier revision as another undoable edit.
+
+The editor saves gestures automatically. Selection and view changes are saved separately from content edits. A concurrent edit from another window or the CLI can interrupt saving. Use **Keep these changes in a new drawing** to preserve your work before reloading.
+
+| Task | Controls |
+| --- | --- |
+| Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
+| Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Shift for equal sides |
+| Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
+| Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
+| Draw freehand or erase | P, X or 7 for freehand and E or 0 to erase |
+| Write or edit text | T or 8 to add text. Double-click a label to edit it |
+| Insert imagery | Ctrl+V on the focused drawing or 9 for a PNG or JPEG path |
+| Insert a registry icon | Alt+Q, type a few letters, use the arrow keys and Enter |
+| Insert a CT reference | Drag a tab onto the drawing or use Link. The address is text. The original tab stays open |
+| Keep drawing with the chosen tool | Q |
+| Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize |
+| Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |
+| Pan or zoom | Space+drag, middle drag, H or scroll to pan. Ctrl+scroll zooms at the pointer. Ctrl+0 resets zoom |
+| Frame content | Shift+1 for the drawing, Shift+2 for the selection or Shift+3 to allow zooming in on the selection |
+| Undo or redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
+
+Use the process ID from your own running CT window for scripted navigation. The following commands target the current tab. Omit `--current` to open a new tab.
+
+```powershell
+ct agent window navigate excalidraw --current --pid $windowId
+ct agent window navigate excalidraw/folders --current --pid $windowId
+ct agent window navigate "excalidraw/$id/editor" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
+```
+
+For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale.
+
 ## Start a drawing
 
 ```powershell

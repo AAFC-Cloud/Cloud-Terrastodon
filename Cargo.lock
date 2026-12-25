@@ -2006,6 +2006,7 @@ dependencies = [
  "cloud_terrastodon_command",
  "cloud_terrastodon_config",
  "cloud_terrastodon_ctmp",
+ "cloud_terrastodon_excalidraw",
  "cloud_terrastodon_execution",
  "cloud_terrastodon_hcl",
  "cloud_terrastodon_iconography",

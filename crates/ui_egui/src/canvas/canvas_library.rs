@@ -1,0 +1,296 @@
+use super::canvas_editor::CanvasEditor;
+use super::canvas_result::CanvasResult;
+use super::canvas_textures::CanvasTextures;
+use super::canvas_view::CanvasView;
+use super::canvas_worker::CanvasWorker;
+use crate::app::MyApp;
+use crate::background_load;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_target::PortalTabTarget;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_excalidraw::CanvasDiscovery;
+use cloud_terrastodon_excalidraw::CanvasId;
+use cloud_terrastodon_excalidraw::CanvasSnapshot;
+use cloud_terrastodon_excalidraw::CanvasStore;
+use cloud_terrastodon_excalidraw::CanvasSummary;
+use eframe::egui::Context;
+use eyre::Result;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+use std::time::Instant;
+
+type Inventory = (Vec<CanvasSummary>, Vec<PathBuf>);
+type Task<T> = Option<Receiver<Result<T>>>;
+
+pub(crate) struct CanvasLibrary {
+    pub(super) store: CanvasStore,
+    pub(super) editors: HashMap<CanvasId, CanvasEditor>,
+    pub(super) textures: CanvasTextures,
+    pub(super) rows: Vec<CanvasSummary>,
+    pub(super) folders: Vec<PathBuf>,
+    pub(super) discovery: Option<CanvasDiscovery>,
+    pub(super) scanning: Task<CanvasDiscovery>,
+    pub(super) job: Task<CanvasResult>,
+    pub(super) inventory: Task<Inventory>,
+    loading: HashMap<CanvasId, Task<CanvasSnapshot>>,
+    pub(super) load_error: HashMap<CanvasId, String>,
+    next_refresh: Option<Instant>,
+    pub(super) error: Option<String>,
+    pub(super) message: Option<String>,
+    pub(super) name: String,
+    pub(super) import_path: String,
+    pub(super) folder_path: String,
+    pub(super) search: String,
+}
+
+impl Default for CanvasLibrary {
+    fn default() -> Self {
+        Self::new(CanvasStore::app_home())
+    }
+}
+
+impl CanvasLibrary {
+    pub(super) fn new(store: CanvasStore) -> Self {
+        Self {
+            store,
+            editors: HashMap::new(),
+            textures: CanvasTextures::default(),
+            rows: Vec::new(),
+            folders: Vec::new(),
+            discovery: None,
+            scanning: None,
+            job: None,
+            inventory: None,
+            loading: HashMap::new(),
+            load_error: HashMap::new(),
+            next_refresh: None,
+            error: None,
+            message: None,
+            name: String::new(),
+            import_path: String::new(),
+            folder_path: String::new(),
+            search: String::new(),
+        }
+    }
+
+    pub(crate) fn demo(account: CloudTerrastodonAccountId) -> Self {
+        Self::new(CanvasStore::new(
+            CanvasStore::app_home()
+                .directory
+                .join("demo")
+                .join(account.to_string()),
+        ))
+    }
+
+    pub(crate) fn title(&self, id: CanvasId) -> Option<&str> {
+        self.editors
+            .get(&id)
+            .map(|e| e.summary.title.as_str())
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.title.as_str())
+            })
+    }
+
+    pub(crate) fn can_refresh(&self, target: &PortalTabTarget) -> bool {
+        self.job.is_none()
+            && self.scanning.is_none()
+            && match target {
+                PortalTabTarget::Canvas { id, .. } => {
+                    self.editors.get(id).is_none_or(CanvasEditor::clean)
+                }
+                _ => true,
+            }
+    }
+
+    pub(crate) fn refresh(&mut self, target: &PortalTabTarget) {
+        if !self.can_refresh(target) {
+            return;
+        }
+        self.next_refresh = None;
+        self.inventory = None;
+        self.load_error.clear();
+        self.textures.retry();
+        self.error = None;
+        self.message = None;
+        match target {
+            PortalTabTarget::Canvas { id, .. } => {
+                self.editors.remove(id);
+                self.loading.remove(id);
+            }
+            PortalTabTarget::CanvasFolders => self.discovery = None,
+            _ => {}
+        }
+    }
+
+    pub(super) fn refresh_visible(&mut self, ctx: &Context) {
+        // Poll only while this service is visible. Each read is off-thread.
+        let now = Instant::now();
+        if self.inventory.is_none() && self.next_refresh.is_none_or(|when| now >= when) {
+            let store = self.store.clone();
+            self.inventory = Some(background_load::launch_context(ctx, move || {
+                Ok((store.list()?, store.folders()?))
+            }));
+            self.next_refresh = Some(now + Duration::from_secs(3));
+        }
+        ctx.request_repaint_after(Duration::from_secs(3));
+    }
+
+    pub(super) fn ensure(&mut self, ctx: &Context, id: CanvasId) {
+        if let Some(editor) = self.editors.get_mut(&id) {
+            editor.last_visible = Instant::now();
+            return;
+        }
+        if self.load_error.contains_key(&id)
+            || self.loading.contains_key(&id)
+            || self.loading.len() >= 3
+        {
+            return;
+        }
+        let store = self.store.clone();
+        self.loading.insert(
+            id,
+            Some(background_load::launch_context(ctx, move || store.open(id))),
+        );
+    }
+
+    pub(super) fn scan(&mut self, worker: &CanvasWorker) {
+        if self.scanning.is_some() {
+            return;
+        }
+        let store = self.store.clone();
+        let scope = worker.scope.clone();
+        self.error = None;
+        self.scanning = Some(background_load::launch_context(&worker.ctx, move || {
+            store.discover(&scope)
+        }));
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        worker: &CanvasWorker,
+        label: &'static str,
+        task: impl FnOnce(&CanvasStore) -> Result<CanvasResult> + Send + 'static,
+    ) {
+        if self.job.is_some() {
+            return;
+        }
+        self.error = None;
+        self.message = None;
+        match worker.launch(label, task) {
+            Ok(rx) => self.job = Some(rx),
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    fn receive(&mut self, worker: &CanvasWorker) -> Option<CanvasId> {
+        if let Some(result) = background_load::receive(&mut self.inventory) {
+            match result {
+                Ok((rows, folders)) => {
+                    for row in &rows {
+                        if let Some(editor) = self.editors.get(&row.id)
+                            && editor.clean()
+                            && row.revision.number >= editor.summary.revision.number
+                            && editor.summary != *row
+                        {
+                            self.editors.remove(&row.id);
+                        }
+                    }
+                    if self.folders != folders {
+                        self.discovery = None;
+                        self.scanning = None;
+                    }
+                    self.rows = rows;
+                    self.folders = folders;
+                }
+                Err(e) => self.error = Some(format!("{e:#}")),
+            }
+        }
+        self.loading.retain(|&id, rx| {
+            let Some(result) = background_load::receive(rx) else {
+                return true;
+            };
+            match result {
+                Ok(snapshot) => {
+                    self.editors.insert(id, CanvasEditor::new(snapshot));
+                }
+                Err(e) => {
+                    self.load_error.insert(id, format!("{e:#}"));
+                }
+            }
+            false
+        });
+        if let Some(result) = background_load::receive(&mut self.scanning) {
+            match result {
+                Ok(data) => self.discovery = Some(data),
+                Err(e) => self.error = Some(format!("{e:#}")),
+            }
+        }
+        let mut changed = false;
+        self.editors.retain(|_, editor| {
+            if editor.saving {
+                let previous = editor.summary.revision.number;
+                editor.poll(&worker.ctx);
+                changed |= previous != editor.summary.revision.number || !editor.saving;
+            }
+            editor.finish(worker);
+            !editor.clean() || editor.last_visible.elapsed() < Duration::from_secs(45)
+        });
+        if changed {
+            self.next_refresh = None;
+            self.inventory = None;
+        }
+        if let Some(result) = background_load::receive(&mut self.job) {
+            self.inventory = None;
+            self.next_refresh = None;
+            match result {
+                Ok(CanvasResult::Opened(snapshot)) => {
+                    let id = snapshot.summary.id;
+                    self.editors.insert(id, CanvasEditor::new(*snapshot));
+                    self.name.clear();
+                    self.import_path.clear();
+                    return Some(id);
+                }
+                Ok(CanvasResult::Folders(folders)) => {
+                    self.folders = folders;
+                    self.folder_path.clear();
+                    self.discovery = None;
+                }
+                Ok(CanvasResult::Exported(receipt)) => {
+                    self.message = Some(format!(
+                        "Created {} · r{}\n{}",
+                        receipt.path.display(),
+                        receipt.revision,
+                        receipt.warnings.join("\n")
+                    ));
+                }
+                Err(e) => self.error = Some(format!("{e:#}")),
+            }
+        }
+        None
+    }
+}
+
+pub(crate) fn poll(app: &mut MyApp, ctx: &Context) {
+    if app.canvases.editors.is_empty()
+        && app.canvases.inventory.is_none()
+        && app.canvases.job.is_none()
+        && app.canvases.loading.is_empty()
+        && app.canvases.scanning.is_none()
+    {
+        return;
+    }
+    let worker = CanvasWorker::new(app, ctx);
+    if let Some(id) = app.canvases.receive(&worker) {
+        let target = CanvasView::Editor.target(id);
+        if app.tabs.active().page() == PortalPage::Excalidraw {
+            app.navigate_current_tab(target);
+        } else {
+            app.open_background_tab(target);
+        }
+    }
+}

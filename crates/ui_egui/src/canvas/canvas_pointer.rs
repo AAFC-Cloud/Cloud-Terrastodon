@@ -1,0 +1,360 @@
+use super::canvas_editor::CanvasEditor;
+use super::canvas_gesture::CanvasGesture;
+use super::canvas_painter::CanvasPainter;
+use super::canvas_tool::CanvasTool;
+use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasElementKind;
+use cloud_terrastodon_excalidraw::CanvasRect;
+use eframe::egui::CursorIcon;
+use eframe::egui::Key;
+use eframe::egui::Modifiers;
+use eframe::egui::PointerButton;
+use eframe::egui::Pos2;
+use eframe::egui::Response;
+use eframe::egui::Ui;
+use eframe::egui::Vec2;
+
+impl CanvasEditor {
+    pub fn pointer(&mut self, ui: &Ui, response: &Response, surface: &CanvasPainter) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else {
+            return;
+        };
+        let over = response.contains_pointer() && surface.area.contains(pos);
+        let (primary, middle, release, double, space, m, scroll, zoom) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.button_pressed(PointerButton::Middle),
+                i.pointer.primary_released() || i.pointer.button_released(PointerButton::Middle),
+                i.pointer.button_double_clicked(PointerButton::Primary),
+                i.key_down(Key::Space),
+                i.modifiers,
+                i.smooth_scroll_delta(),
+                i.zoom_delta(),
+            )
+        });
+        if over {
+            let cursor = match (&self.gesture, self.tool) {
+                (Some(CanvasGesture::Pan { .. }), _) => CursorIcon::Grabbing,
+                (_, CanvasTool::Hand) => CursorIcon::Grab,
+                _ if space => CursorIcon::Grab,
+                (Some(CanvasGesture::Move { .. }), _) => CursorIcon::Move,
+                (Some(CanvasGesture::Resize { .. }), _) => CursorIcon::ResizeNwSe,
+                (_, CanvasTool::Draw(CanvasElementKind::Text)) => CursorIcon::Text,
+                (_, CanvasTool::Select) => CursorIcon::Default,
+                _ => CursorIcon::Crosshair,
+            };
+            ui.ctx().set_cursor_icon(cursor);
+            if self.gesture.is_none() {
+                if zoom != 1. {
+                    self.zoom(f64::from(zoom), Some(surface.local(pos)));
+                } else if scroll != Vec2::ZERO {
+                    let mut view = self.doc.viewport;
+                    view.center[0] -= f64::from(scroll.x) / view.zoom;
+                    view.center[1] -= f64::from(scroll.y) / view.zoom;
+                    self.view(view);
+                }
+            }
+        }
+        if over && (primary || middle) {
+            response.request_focus();
+            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+            if middle || space || self.tool == CanvasTool::Hand {
+                self.gesture = Some(CanvasGesture::Pan {
+                    origin,
+                    view: self.doc.viewport,
+                });
+            } else if !self.busy && self.conflict.is_none() {
+                self.begin(surface, origin, m);
+            }
+        }
+        let at = surface.world(pos);
+        if let Some(gesture) = self.gesture.as_mut() {
+            match gesture {
+                CanvasGesture::Pan { origin, view } => {
+                    let d = pos - *origin;
+                    let mut next = *view;
+                    next.center[0] -= f64::from(d.x) / view.zoom;
+                    next.center[1] -= f64::from(d.y) / view.zoom;
+                    self.view(next);
+                }
+                CanvasGesture::Draw { kind, start, end } => {
+                    *end = if m.shift {
+                        constrain(*start, at, kind.is_path())
+                    } else {
+                        at
+                    };
+                }
+                CanvasGesture::Pencil(points) => {
+                    if points
+                        .last()
+                        .is_none_or(|&last| surface.pos(last).distance(pos) > 1.25)
+                    {
+                        points.push(at);
+                    }
+                }
+                CanvasGesture::Move { start, delta, .. } => {
+                    *delta = [at[0] - start[0], at[1] - start[1]];
+                    if m.shift {
+                        delta[usize::from(delta[0].abs() > delta[1].abs())] = 0.;
+                    }
+                }
+                CanvasGesture::Box { end, .. } => *end = at,
+                CanvasGesture::Vertex { at: point, .. } => *point = at,
+                CanvasGesture::Resize { fixed, corner } => {
+                    *corner = at;
+                    if let Some(item) = self.doc.selected()
+                        && (m.shift != (item.kind == CanvasElementKind::Image))
+                    {
+                        let ratio = item.bounds.height / item.bounds.width.max(0.00001);
+                        let dx = at[0] - fixed[0];
+                        let dy = at[1] - fixed[1];
+                        if dy.abs() > dx.abs() * ratio {
+                            corner[0] = fixed[0] + dy.abs() / ratio * dx.signum();
+                        } else {
+                            corner[1] = fixed[1] + dx.abs() * ratio * dy.signum();
+                        }
+                    }
+                }
+                CanvasGesture::Erase(ids) => {
+                    if let Some(item) = self.doc.drawing().hit(at, surface.view.zoom)
+                        && !ids.contains(&item.id)
+                    {
+                        ids.push(item.id.clone());
+                    }
+                }
+            }
+        }
+        if release && let Some(gesture) = self.gesture.take() {
+            self.release(surface, gesture, at, double, m);
+        }
+    }
+
+    fn begin(&mut self, surface: &CanvasPainter, pos: Pos2, m: Modifiers) {
+        let at = surface.world(pos);
+        match self.tool {
+            CanvasTool::Select => {
+                if let Some(item) = self.doc.selected()
+                    && item.angle == 0.
+                {
+                    if item.kind.is_path() {
+                        if let Some(index) = item
+                            .points
+                            .iter()
+                            .position(|&p| surface.pos(p).distance(pos) <= 7.)
+                        {
+                            self.gesture = Some(CanvasGesture::Vertex { index, at });
+                            return;
+                        }
+                    } else {
+                        let b = surface.rect(item.bounds);
+                        for (corner, opposite) in [
+                            (b.left_top(), b.right_bottom()),
+                            (b.right_top(), b.left_bottom()),
+                            (b.left_bottom(), b.right_top()),
+                            (b.right_bottom(), b.left_top()),
+                        ] {
+                            if corner.distance(pos) <= 7. {
+                                self.gesture = Some(CanvasGesture::Resize {
+                                    fixed: surface.world(opposite),
+                                    corner: at,
+                                });
+                                return;
+                            }
+                        }
+                    }
+                }
+                let mut ids = self.doc.selection.clone();
+                if let Some(hit) = self.doc.drawing().hit(at, surface.view.zoom) {
+                    if m.shift && ids.contains(&hit.id) {
+                        ids.retain(|id| *id != hit.id);
+                        self.act(CanvasAction::Select { ids });
+                        return;
+                    }
+                    if !ids.contains(&hit.id) {
+                        if !m.shift {
+                            ids.clear();
+                        }
+                        ids.push(hit.id.clone());
+                        self.act(CanvasAction::Select { ids });
+                    }
+                    self.gesture = Some(CanvasGesture::Move {
+                        start: at,
+                        delta: [0.; 2],
+                        copy: m.alt,
+                    });
+                } else {
+                    if !m.shift {
+                        ids.clear();
+                        self.act(CanvasAction::Select { ids: Vec::new() });
+                    }
+                    self.gesture = Some(CanvasGesture::Box {
+                        start: at,
+                        end: at,
+                        initial: ids,
+                    });
+                }
+            }
+            CanvasTool::Draw(CanvasElementKind::Text) => self.text(at, false),
+            CanvasTool::Draw(CanvasElementKind::Freedraw) => {
+                self.gesture = Some(CanvasGesture::Pencil(vec![at]))
+            }
+            CanvasTool::Draw(kind) => {
+                let start = self.path.last().copied().unwrap_or(at);
+                self.gesture = Some(CanvasGesture::Draw {
+                    kind,
+                    start,
+                    end: at,
+                });
+            }
+            CanvasTool::Erase => self.gesture = Some(CanvasGesture::Erase(Vec::new())),
+            CanvasTool::Hand => {}
+        }
+    }
+
+    fn release(
+        &mut self,
+        surface: &CanvasPainter,
+        gesture: CanvasGesture,
+        at: [f64; 2],
+        double: bool,
+        m: Modifiers,
+    ) {
+        let moved = |d: [f64; 2]| d[0].hypot(d[1]) * surface.view.zoom > 2.;
+        match gesture {
+            CanvasGesture::Pan { .. } => {}
+            CanvasGesture::Draw { kind, start, end } => {
+                let drag = moved([start[0] - end[0], start[1] - end[1]]);
+                if kind.is_path() {
+                    if self.path.is_empty() && drag {
+                        self.add_path(kind, vec![start, end]);
+                    } else if self.path.is_empty() {
+                        self.path.push(start);
+                    } else {
+                        let last = surface.pos(start).distance(surface.pos(end)) <= 6.;
+                        if !last {
+                            self.path.push(end);
+                        }
+                        if double || last {
+                            self.end_path();
+                        }
+                    }
+                } else if drag {
+                    let mut bounds = CanvasRect::between(start, end);
+                    bounds.width = bounds.width.max(1.);
+                    bounds.height = bounds.height.max(1.);
+                    self.act(CanvasAction::Shape { kind, bounds });
+                    self.after_draw();
+                }
+            }
+            CanvasGesture::Pencil(mut points) => {
+                if points.len() == 1 {
+                    points.push([at[0] + 0.1, at[1] + 0.1]);
+                }
+                self.add_path(CanvasElementKind::Freedraw, points);
+            }
+            CanvasGesture::Move { delta, copy, .. } => {
+                if moved(delta) {
+                    self.act(if copy {
+                        CanvasAction::Duplicate { delta }
+                    } else {
+                        CanvasAction::Move { delta }
+                    });
+                } else if double
+                    && self.doc.selected().is_some_and(|item| {
+                        item.kind == CanvasElementKind::Text && item.reference.is_none()
+                    })
+                {
+                    self.text(at, true);
+                }
+            }
+            CanvasGesture::Box {
+                start,
+                end,
+                mut initial,
+            } => {
+                if moved([start[0] - end[0], start[1] - end[1]]) {
+                    let rect = CanvasRect::between(start, end);
+                    for item in &self.doc.drawing().elements {
+                        if !item.locked
+                            && rect.intersects(item.visible_bounds())
+                            && !initial.contains(&item.id)
+                        {
+                            initial.push(item.id.clone());
+                        }
+                    }
+                    self.act(CanvasAction::Select { ids: initial });
+                } else if double && !m.shift {
+                    self.text(at, false);
+                }
+            }
+            CanvasGesture::Resize { fixed, corner } => {
+                let bounds = CanvasRect::between(fixed, corner);
+                if bounds.width > 0.
+                    && bounds.height > 0.
+                    && self.doc.selected().is_some_and(|e| e.bounds != bounds)
+                {
+                    self.act(CanvasAction::Resize { bounds });
+                }
+            }
+            CanvasGesture::Vertex { index, at } => {
+                if self
+                    .doc
+                    .selected()
+                    .and_then(|e| e.points.get(index))
+                    .is_some_and(|p| moved([p[0] - at[0], p[1] - at[1]]))
+                {
+                    self.act(CanvasAction::SetPoint { index, at });
+                }
+            }
+            CanvasGesture::Erase(ids) => {
+                if !ids.is_empty() {
+                    self.actions(&[CanvasAction::Select { ids }, CanvasAction::Delete]);
+                }
+            }
+        }
+    }
+
+    pub fn end_path(&mut self) {
+        let points = std::mem::take(&mut self.path);
+        if let CanvasTool::Draw(kind) = self.tool
+            && points.len() >= 2
+        {
+            self.add_path(kind, points);
+        } else {
+            self.after_draw();
+        }
+    }
+
+    fn add_path(&mut self, kind: CanvasElementKind, points: Vec<[f64; 2]>) {
+        self.act(CanvasAction::Path {
+            kind,
+            points,
+            curved: self.curved && kind != CanvasElementKind::Freedraw,
+        });
+        self.after_draw();
+    }
+
+    fn after_draw(&mut self) {
+        if !self.locked && self.tool != CanvasTool::Draw(CanvasElementKind::Freedraw) {
+            self.tool = CanvasTool::Select;
+        }
+    }
+}
+
+fn constrain([x, y]: [f64; 2], p: [f64; 2], line: bool) -> [f64; 2] {
+    let (dx, dy) = (p[0] - x, p[1] - y);
+    if line {
+        let step = std::f64::consts::FRAC_PI_4;
+        let angle = (dy.atan2(dx) / step).round() * step;
+        [
+            x + dx.hypot(dy) * angle.cos(),
+            y + dx.hypot(dy) * angle.sin(),
+        ]
+    } else {
+        let side = dx.abs().max(dy.abs());
+        [x + side * dx.signum(), y + side * dy.signum()]
+    }
+}

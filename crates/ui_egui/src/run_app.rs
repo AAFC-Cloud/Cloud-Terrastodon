@@ -1,5 +1,5 @@
+use crate::GuiLaunch;
 use crate::app::MyApp;
-use crate::gui_work_cache::GuiWorkCache;
 use crate::portal_typography;
 use crate::win32_window::DEFAULT_WINDOW_INNER_SIZE;
 use crate::win32_window::MIN_WINDOW_INNER_SIZE;
@@ -42,14 +42,14 @@ pub async fn run_app(
     log_capture: LogBuffer,
     executor: &CloudTerrastodonExecutor,
 ) -> eyre::Result<()> {
-    run_app_with_work_cache_boxed(
+    egui_main_with_options(
         app_info,
         azure_devops_organization,
         authentication,
         account_store,
         log_capture,
         executor,
-        GuiWorkCache::CallerOwned,
+        GuiLaunch::default(),
     )
     .await
 }
@@ -58,14 +58,14 @@ pub async fn run_app(
 /// (notably `cloud_terrastodon_entrypoint`) do not monomorphize `MyApp` drop glue
 /// or `CancellableScopeFuture` state machines into their shared codegen unit.
 #[inline(never)]
-pub(crate) fn run_app_with_work_cache_boxed<'a>(
+pub fn egui_main_with_options<'a>(
     app_info: String,
     azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
     authentication: eyre::Result<Option<AzureBearerAuthenticationSelection>>,
     account_store: CloudTerrastodonAccountStore,
     log_capture: LogBuffer,
     executor: &'a CloudTerrastodonExecutor,
-    work_cache: GuiWorkCache,
+    launch: GuiLaunch,
 ) -> Pin<Box<dyn Future<Output = eyre::Result<()>> + 'a>> {
     Box::pin(run_app_with_work_cache(
         app_info,
@@ -74,7 +74,7 @@ pub(crate) fn run_app_with_work_cache_boxed<'a>(
         account_store,
         log_capture,
         executor,
-        work_cache,
+        launch,
     ))
 }
 
@@ -85,8 +85,11 @@ pub(crate) async fn run_app_with_work_cache(
     account_store: CloudTerrastodonAccountStore,
     log_capture: LogBuffer,
     executor: &CloudTerrastodonExecutor,
-    work_cache: GuiWorkCache,
+    launch: GuiLaunch,
 ) -> eyre::Result<()> {
+    info!("Hello from egui!");
+    let background = launch.background_size;
+    let work_cache = launch.work_cache();
     let (_shutdown, run) = executor.with_async_child_scope(move |executor| async move {
         let viewport = ViewportBuilder::default()
             .with_inner_size(DEFAULT_WINDOW_INNER_SIZE)
@@ -99,8 +102,13 @@ pub(crate) async fn run_app_with_work_cache(
             viewport,
             persist_window: false,
             persistence_path: Some(AppDir::Config.join("egui_window_state.ron")),
-            window_builder: Some(Box::new(|builder| {
-                clear_eframe_persisted_window_geometry(builder, DEFAULT_WINDOW_INNER_SIZE)
+            window_builder: Some(Box::new(move |builder| {
+                let builder =
+                    clear_eframe_persisted_window_geometry(builder, DEFAULT_WINDOW_INNER_SIZE);
+                match background {
+                    Some(size) => size.configure(builder),
+                    None => builder,
+                }
             })),
             run_and_return: true,
             ..Default::default()
@@ -163,7 +171,9 @@ pub(crate) async fn run_app_with_work_cache(
                                 app.windows_focus_sync =
                                     WindowsFocusSync::from_creation_context(cc);
                             }
-                            app.initialize_window_placement(cc);
+                            if background.is_none() {
+                                app.initialize_window_placement(cc);
+                            }
                             app.restore_portal_history(cc.storage);
                             app.record_portal_visit();
                             Ok(Box::new(app))

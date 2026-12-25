@@ -1,4 +1,5 @@
 use crate::authorization_request_view::AuthorizationRequestView;
+use crate::canvas::CanvasView;
 use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_user_section::EntraUserSection;
@@ -34,6 +35,7 @@ use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
+use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookId;
@@ -140,6 +142,11 @@ pub enum PortalTabTarget {
     ThemeResource {
         theme_id: ShellThemeId,
         section: ShellThemeSection,
+    },
+    CanvasFolders,
+    Canvas {
+        id: CanvasId,
+        view: CanvasView,
     },
 }
 
@@ -277,6 +284,8 @@ impl PortalTabTarget {
                 profile,
                 rule: Some(id),
             } => Cow::Owned(format!("{profile} · {id}")),
+            Self::CanvasFolders => Cow::Borrowed("Excalidraw · Folders"),
+            Self::Canvas { id, view } => Cow::Owned(format!("Canvas {id} · {}", view.label())),
             Self::Notebook { id, view } => {
                 if *view == NotebookView::Editor {
                     Cow::Owned(format!("Notebook {id}"))
@@ -330,6 +339,7 @@ impl PortalTabTarget {
             Self::ResourceOutput { resource, .. } => resource.inventory(),
             Self::LocalPath(_) => PortalPage::WorkDirs,
             Self::Notebook { .. } => PortalPage::Notebooks,
+            Self::CanvasFolders | Self::Canvas { .. } => PortalPage::Excalidraw,
             Self::ThemeResource { .. } => PortalPage::Theme,
         }
     }

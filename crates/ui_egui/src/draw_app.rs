@@ -129,6 +129,7 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
 
     fn on_frame_begin(&mut self, ui: &mut Ui) {
         self.poll_agent_chat(ui.ctx());
+        crate::canvas::poll(self, ui.ctx());
         crate::notebook_ui::poll_notebook_runs(self, ui.ctx());
         self.activity_now = Instant::now();
         self.prepare_activity_frame(self.activity_now);
@@ -280,6 +281,9 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         content: Rect,
         pointer: Pos2,
     ) -> bool {
+        if crate::canvas::tab_drop(self, ui, destination, pointer) {
+            return true;
+        }
         let Some((drag, split)) =
             navigation_drop(ui, bounds, content, pointer, self.tabs.is_split())
         else {
@@ -335,7 +339,8 @@ impl MyApp {
     pub(crate) fn show_portal_tab(&mut self, ui: &mut Ui, target: PortalTabTarget) {
         let tab = self.tabs.active_id();
         let pane = self.tabs.active_pane();
-        let standard_heading = !target.page().is_entra()
+        let standard_heading = target.page() != PortalPage::Excalidraw
+            && !target.page().is_entra()
             && !target.page().is_about_section()
             && !target.page().is_audit_section()
             && !target.page().is_pim_section()
@@ -512,6 +517,9 @@ impl MyApp {
                 resource_output_ui(self, ui, &resource, format)
             }
             PortalTabTarget::LocalPath(path) => local_path_ui(self, ui, &path),
+            target @ (PortalTabTarget::Page(PortalPage::Excalidraw)
+            | PortalTabTarget::CanvasFolders
+            | PortalTabTarget::Canvas { .. }) => crate::canvas::show(self, ui, &target),
             PortalTabTarget::Page(PortalPage::Home) => portal_home(self, ui),
             target @ (PortalTabTarget::Page(PortalPage::History)
             | PortalTabTarget::TabHistory
@@ -668,6 +676,7 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
                 || page.is_audit_section()
                 || page.is_pim_section()
                 || page.is_shell_section()
+                || *page == PortalPage::Excalidraw
                 || *page == PortalPage::History
         }
         PortalTabTarget::Chat { .. }
@@ -699,6 +708,8 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
         | PortalTabTarget::ModAdd
         | PortalTabTarget::ModVersion(_)
         | PortalTabTarget::Notebook { .. }
+        | PortalTabTarget::CanvasFolders
+        | PortalTabTarget::Canvas { .. }
         | PortalTabTarget::ThemeResource { .. } => true,
         _ => false,
     }

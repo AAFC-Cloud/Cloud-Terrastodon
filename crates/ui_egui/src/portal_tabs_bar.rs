@@ -44,6 +44,15 @@ impl MyApp {
         {
             return Cow::Owned(format!("{} · {}", title, view.label()));
         }
+        if let PortalTabTarget::Canvas { id, view } = target
+            && let Some(title) = self.canvases.title(*id)
+        {
+            return if *view == crate::canvas::CanvasView::Editor {
+                Cow::Borrowed(title)
+            } else {
+                Cow::Owned(format!("{title} · {}", view.label()))
+            };
+        }
         if let PortalTabTarget::Notebook { id, view } = target
             && let Some(title) = self.notebooks.title_for(*id)
         {

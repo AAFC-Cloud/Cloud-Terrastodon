@@ -1,0 +1,155 @@
+# Use CT's real window and semantic commands with synthetic drawings in a fresh profile.
+# The app renders offscreen, without restoring a window or authenticating an account.
+[CmdletBinding()]
+param(
+    [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
+    [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-review-" + [guid]::NewGuid())),
+    [string[]] $Sizes = @('1280x800','900x610')
+)
+$ErrorActionPreference = 'Stop'
+$Executable = (Resolve-Path -LiteralPath $Executable).Path
+$previousProfile = $env:CLOUD_TERRASTODON_PROFILE
+$previousMods = $env:CTMP_HOME
+if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
+if (!$Sizes -or ($Sizes | Where-Object {$_ -notmatch '^[0-9]+x[0-9]+$'})) {throw 'Use WIDTHxHEIGHT sizes.'}
+$root = (New-Item -ItemType Directory -Path $FixtureRoot).FullName
+$env:CLOUD_TERRASTODON_PROFILE = Join-Path $root 'profile'
+$env:CTMP_HOME = Join-Path $root 'mods'
+
+function Invoke-ReviewCanvasCommand {
+    $response = & $Executable --output-format json excalidraw @args
+    if ($LASTEXITCODE -ne 0) {throw "Canvas command failed ($LASTEXITCODE) $args"}
+    $response | ConvertFrom-Json
+}
+
+function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary]$Pages) {
+    $log = Join-Path $root "$Size-egui.log"
+    $stderr = Join-Path $root "$Size-egui.err"
+    if (Test-Path -LiteralPath $log) {throw 'Choose distinct review sizes.'}
+    $process = Start-Process -FilePath $Executable -ArgumentList @('egui','--auth-source','none','--background-size',$Size) -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $stderr
+    try {
+        # Wait for the specific window. Never send an untargeted window command.
+        $deadline = [DateTime]::UtcNow.AddSeconds(35)
+        $ready = $false
+        do {
+            Start-Sleep -Milliseconds 500
+            if ($process.HasExited) {throw "Review process exited with $($process.ExitCode). See $stderr"}
+            $null = & $Executable agent window tab list --pid $process.Id 2>$null
+            $ready = $LASTEXITCODE -eq 0
+        } while (!$ready -and [DateTime]::UtcNow -lt $deadline)
+        if (!$ready) {throw "Review process did not open. See $stderr"}
+        foreach ($entry in $Pages.GetEnumerator()) {
+            if ($process.HasExited) {throw 'Review window stopped.'}
+            $null = & $Executable agent window navigate $entry.Value --pid $process.Id --current
+            if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
+            # Give the renderer a chance to replace loading indicators with thumbnails.
+            Start-Sleep -Milliseconds 1750
+            $path = Join-Path $root "CT-Excalidraw-$($entry.Key)-$Size.png"
+            $null = & $Executable agent window capture $path --pid $process.Id
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $path)) {throw "Capture failed for $($entry.Key)"}
+            Write-Output $path
+        }
+    } finally {
+        if (!$process.HasExited) {
+            $process.Refresh()
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) {
+                Write-Warning "Close review window $($process.Id) before rebuilding."
+            }
+        }
+        $process.Dispose()
+    }
+}
+
+try {
+    $fixtures = (Resolve-Path (Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures')).Path
+    $null = Invoke-ReviewCanvasCommand add-folder $fixtures
+    $null = Invoke-ReviewCanvasCommand import (Join-Path $fixtures 'jsoncanvas/sample.canvas')
+    $routing = (Invoke-ReviewCanvasCommand new 'Incident routing').id
+    $steps = @'
+[
+  {"op":"shape","kind":"rectangle","bounds":{"x":-388,"y":-40,"width":168,"height":80}},
+  {"op":"style","stroke":"#364fc7","fill":"#edf2ff"},
+  {"op":"text","at":[-357,-12],"text":"New alert"},
+  {"op":"path","kind":"arrow","points":[[-208,0],[-119,0]]},
+  {"op":"shape","kind":"diamond","bounds":{"x":-107,"y":-86,"width":214,"height":172}},
+  {"op":"style","stroke":"#e67700","fill":"#fff3bf"},
+  {"op":"text","at":[-34,-12],"text":"Critical?"},
+  {"op":"path","kind":"arrow","points":[[70,-43],[145,-102],[217,-102]],"curved":true},
+  {"op":"path","kind":"arrow","points":[[70,43],[145,102],[217,102]],"curved":true},
+  {"op":"shape","kind":"rectangle","bounds":{"x":230,"y":-142,"width":180,"height":80}},
+  {"op":"style","stroke":"#c92a2a","fill":"#ffe3e3"},
+  {"op":"text","at":[256,-114],"text":"Page on-call"},
+  {"op":"shape","kind":"rectangle","bounds":{"x":230,"y":62,"width":180,"height":80}},
+  {"op":"style","stroke":"#2b8a3e","fill":"#d3f9d8"},
+  {"op":"text","at":[266,90],"text":"Queue task"},
+  {"op":"select","ids":[]},
+  {"op":"view","viewport":{"center":[158,0],"zoom":1.25,"size":[760,472]}}
+]
+'@
+    $null = Invoke-ReviewCanvasCommand edit $routing --actions $steps
+    $diagram = (Invoke-ReviewCanvasCommand new 'Release pipeline').id
+    $steps = @'
+[
+  {"op":"shape","kind":"rectangle","bounds":{"x":-382,"y":-161,"width":194,"height":134}},
+  {"op":"style","stroke":"#5f3dc4","fill":"#f3f0ff"},
+  {"op":"text","at":[-316,-69],"text":"Repos"},
+  {"op":"shape","kind":"rectangle","bounds":{"x":-97,"y":-161,"width":194,"height":134}},
+  {"op":"style","stroke":"#1864ab","fill":"#e7f5ff"},
+  {"op":"text","at":[-83,-69],"text":"Container registry"},
+  {"op":"shape","kind":"rectangle","bounds":{"x":188,"y":-161,"width":194,"height":134}},
+  {"op":"style","stroke":"#087f5b","fill":"#e6fcf5"},
+  {"op":"text","at":[231,-69],"text":"Kubernetes"},
+  {"op":"path","kind":"arrow","points":[[-178,-94],[-109,-94]]},
+  {"op":"style","stroke":"#495057","weight":2.5},
+  {"op":"path","kind":"arrow","points":[[107,-94],[176,-94]]},
+  {"op":"style","stroke":"#495057","weight":2.5},
+  {"op":"shape","kind":"rectangle","bounds":{"x":188,"y":89,"width":194,"height":134}},
+  {"op":"style","stroke":"#0b7285","fill":"#e3fafc"},
+  {"op":"text","at":[249,181],"text":"Storage"},
+  {"op":"shape","kind":"rectangle","bounds":{"x":-97,"y":89,"width":194,"height":134}},
+  {"op":"style","stroke":"#e67700","fill":"#fff9db"},
+  {"op":"text","at":[-42,181],"text":"Key vault"},
+  {"op":"path","kind":"arrow","points":[[285,-16],[285,77]]},
+  {"op":"style","stroke":"#495057","weight":2.5},
+  {"op":"path","kind":"arrow","points":[[219,-16],[181,35],[61,44],[16,78]],"curved":true},
+  {"op":"style","stroke":"#495057","weight":2.5},
+  {"op":"text","at":[-378,102],"text":"Runtime access"},
+  {"op":"style","stroke":"#364fc7"},
+  {"op":"text","at":[-378,143],"text":"Read secrets and\npersist build output."},
+  {"op":"style","stroke":"#495057"},
+  {"op":"select","ids":[]}
+]
+'@
+    $null = Invoke-ReviewCanvasCommand edit $diagram --actions $steps
+    $icons = @(
+        @{Name='AzureDevOpsReposIcon'; X=-285; Y=-109}
+        @{Name='AzureContainerRegistryIcon'; X=0; Y=-109}
+        @{Name='AzureKubernetesServiceIcon'; X=285; Y=-109}
+        @{Name='AzureKeyVaultIcon'; X=0; Y=141}
+        @{Name='AzureStorageAccountIcon'; X=285; Y=141}
+    )
+    foreach ($icon in $icons) {
+        $null = Invoke-ReviewCanvasCommand icon $diagram $icon.Name --x $icon.X --y $icon.Y --width 62
+    }
+    $view = '[{"op":"select","ids":[]},{"op":"view","viewport":{"center":[0,31],"zoom":1.0,"size":[890,600]}}]'
+    $null = Invoke-ReviewCanvasCommand edit $diagram --actions $view
+    $pages = [ordered]@{
+        'Overview' = 'excalidraw'
+        'Editor' = "excalidraw/$diagram"
+        'Export' = "excalidraw/$diagram/export"
+        'History' = "excalidraw/$diagram/history"
+        'Folders' = 'excalidraw/folders'
+    }
+    foreach ($size in $Sizes) {
+        if ([int]($size.Split('x')[0]) -lt 1200) {
+            $view = '[{"op":"view","viewport":{"center":[0,31],"zoom":0.55,"size":[505,400]}}]'
+            $null = Invoke-ReviewCanvasCommand edit $diagram --actions $view
+        }
+        Save-ReviewCanvasLayouts $size $pages
+    }
+    [pscustomobject]@{Root=$root; Canvas=$diagram; Detail=$routing}
+}
+finally {
+    $env:CLOUD_TERRASTODON_PROFILE = $previousProfile
+    $env:CTMP_HOME = $previousMods
+}
