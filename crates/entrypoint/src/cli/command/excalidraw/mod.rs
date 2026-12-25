@@ -1,6 +1,7 @@
 mod canvas_operation;
 mod excalidraw_add_folder_cli;
 mod excalidraw_cli;
+mod excalidraw_copy_cli;
 mod excalidraw_discover_cli;
 mod excalidraw_edit_actions_argument_cli;
 mod excalidraw_edit_cli;

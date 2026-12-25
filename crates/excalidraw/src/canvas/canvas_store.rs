@@ -75,9 +75,28 @@ impl CanvasStore {
         source: Option<PathBuf>,
         scene: CanvasScene,
     ) -> Result<CanvasSnapshot> {
+        let change = if source.is_some() { "Import" } else { "Create" };
+        self.create_document(title, source, CanvasDocument::open(scene)?, change)
+    }
+
+    /// Fork the displayed drawing within this library, including an unsaved
+    /// edit after a writer conflict. Reuse immutable original assets, preserve
+    /// the viewport and start a separate history without touching the source.
+    pub fn save_copy(&self, title: String, document: &CanvasDocument) -> Result<CanvasSnapshot> {
+        self.create_document(title, None, document.clone(), "Copy")
+    }
+
+    fn create_document(
+        &self,
+        title: String,
+        source: Option<PathBuf>,
+        mut document: CanvasDocument,
+        change: &str,
+    ) -> Result<CanvasSnapshot> {
         let title = title.trim().to_owned();
         ensure!(!title.is_empty(), "Give the canvas a name");
-        let document = CanvasDocument::open(scene)?;
+        document.viewport.validate()?;
+        document.selection.clear();
         let id = CanvasId::new();
         let directory = self.document_dir(id);
         fs::create_dir_all(self.directory.join("documents"))?;
@@ -85,7 +104,7 @@ impl CanvasStore {
         let revision = CanvasRevision {
             number: 0,
             saved_at: Timestamp::now(),
-            change: if source.is_some() { "Import" } else { "Create" }.into(),
+            change: change.into(),
             scene: 0,
             undo: None,
             redo: None,

@@ -85,6 +85,14 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The real CLI fixture now inspects and exports r1 after undo, reimports five elements, confirms the head stayed empty and then redoes the original edit. Six temporary drawings were created. The two-width egui test picks an older row, views its Export form, checks the stored head, then clicks Restore and verifies the revision of that semantic action.
 - The CLI now uses the same per-account library as the desktop when its executor has a demo scope. This includes assets and folder preferences. Existing authorization and account selection are unchanged.
 
+### Closing and recovering a drawing
+
+- Ordinary desktop shutdown flushes debounced selection and viewport changes. It waits for a queued image or save to finish before allowing the existing work-item guard to proceed. A failed concurrent save and unfinished text, references or multi-point paths stay available for review. A forced cancellation or process termination cannot provide that guarantee.
+- The regression delays a paste, zooms, requests close, verifies the new viewport on reopen, then creates a conflict with a second writer. A rejected copy with an empty title leaves the draft available. A successful recovery keeps both the newly saved external version and a fresh two-element drawing with its own undo history.
+- Export → Copy in CT and `ct excalidraw copy ID TITLE [--revision N]` use the same local copy operation. The new drawing shares immutable image bytes and retains the selected viewport. A recovery discards its in-memory conflict only after the new drawing has committed.
+
+- The built executable’s CLI check created seven isolated drawings, including a copy of a prior revision. A background 1024 × 720 window closed normally. Opening the saved document through the CLI confirmed the latest 628 × 531 editor viewport, 55% zoom and unchanged revision 6. Workspace switching now checks both directions for pending saves and unfinished drawings.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

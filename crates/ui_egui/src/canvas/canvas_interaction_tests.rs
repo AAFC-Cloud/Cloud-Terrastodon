@@ -403,6 +403,103 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
         .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_flushes_a_pending_view_and_preserves_an_edit_during_conflict_recovery() -> Result<()>
+{
+    use super::canvas_close::CanvasClose;
+    use super::canvas_dialog::CanvasDialog;
+    use super::canvas_library::CanvasLibrary;
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let Drawing {
+                mut editor, worker, ..
+            } = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let id = editor.summary.id;
+            let mut library = CanvasLibrary::new(worker.store.clone());
+            let (release, wait) = std::sync::mpsc::sync_channel(1);
+            editor.paste_from(&worker, [20., 30.], move || {
+                wait.recv_timeout(Duration::from_secs(8))?;
+                CanvasRaster::from_rgba(4, 2, [12, 36, 201, 255].repeat(8))
+            });
+            editor.finish(&worker);
+            editor.zoom(1.75, Some([133., 211.]));
+            let saved_view = editor.doc.viewport;
+            library.editors.insert(id, editor);
+            assert!(library.has_draft());
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Saving);
+            release.send(())?;
+            let finish = async |library: &mut CanvasLibrary| {
+                timeout(Duration::from_secs(10), async {
+                    loop {
+                        let status = library.prepare_close(&worker);
+                        if status != CanvasClose::Saving {
+                            break status;
+                        }
+                        tokio::time::sleep(Duration::from_millis(3)).await;
+                    }
+                })
+                .await
+            };
+            assert_eq!(finish(&mut library).await?, CanvasClose::Ready);
+            assert!(!library.has_draft());
+            let reopened = worker.store.open(id)?;
+            assert_eq!(reopened.summary.viewport, saved_view);
+            assert_eq!(reopened.summary.revision.number, 1);
+            assert_eq!(reopened.summary.elements, 1);
+            let mut editor = library.editors.remove(&id).unwrap();
+            editor.text([0., 0.], false);
+            if let Some(CanvasDialog::Text { value, .. }) = &mut editor.dialog {
+                value.push_str("Keep this");
+            }
+            library.editors.insert(id, editor);
+            assert!(library.has_draft());
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Review(id));
+            let external = worker.store.apply(&reopened, &[CanvasAction::Delete])?;
+            let editor = library.editors.get_mut(&id).unwrap();
+            editor.dialog = None;
+            editor.act(CanvasAction::Text {
+                at: [0., 0.],
+                text: "Keep this".into(),
+            });
+            let draft = editor.doc.clone();
+            assert_eq!(finish(&mut library).await?, CanvasClose::Review(id));
+            assert!(library.editors[&id].conflict.is_some());
+            // An invalid name fails publication. The actual draft must survive.
+            library.save_copy(&worker, " ".into(), draft.clone(), Some(id));
+            timeout(Duration::from_secs(5), async {
+                while library.job.is_some() {
+                    assert!(library.receive(&worker).is_none());
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(library.error.is_some());
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Review(id));
+            library.save_copy(&worker, "Recovered drawing".into(), draft.clone(), Some(id));
+            let copied = timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(copy) = library.receive(&worker) {
+                        break copy;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(!library.editors.contains_key(&id));
+            let recovered = worker.store.open(copied)?;
+            assert!(recovered.document.same_content(&draft));
+            assert_eq!(recovered.summary.revision.number, 0);
+            assert_eq!(recovered.summary.viewport, saved_view);
+            assert_eq!(recovered.summary.elements, 2);
+            assert_eq!(worker.store.open(id)?.summary, external.summary);
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Ready);
+            worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
 #[tokio::test]
 async fn overview_rows_are_clickable_without_double_registering_widgets() -> Result<()> {
     use super::canvas_library::CanvasLibrary;

@@ -6,7 +6,7 @@ Use `ct excalidraw` for local drawings. The CLI and desktop editor share a manag
 
 Select **Excalidraw** in the main navigation. **Overview** lists recently edited drawings. Each preview includes the last open viewport and any empty space in that view. An item outside that view stays out of the preview. Use **Folders** to configure discovery roots, then **Scan folders**. New drawings and imported copies open in **Editor**. **Export** creates a separate file. **History** previews any saved revision without replacing the drawing. Choose **Saved viewport** to compare the same location across revisions. **Restore** adds another undoable edit.
 
-The editor saves gestures automatically. Selection and view changes are saved separately from content edits. A concurrent edit from another window or the CLI can interrupt saving. Use **Keep these changes in a new drawing** to preserve your work before reloading.
+The editor saves gestures automatically. Selection and view changes are saved separately from content edits. A concurrent edit from another window or the CLI can interrupt saving. Use **Keep these changes in a new drawing** to preserve your work before reloading. Normal window close waits for queued writes and flushes a recent pan or zoom immediately. If an unfinished path, changed text or save conflict needs attention, CT returns to the drawing. A forced stop or crash can still lose in-flight work.
 
 | Task | Controls |
 | --- | --- |
@@ -58,11 +58,14 @@ ct excalidraw history $id
 ct excalidraw undo $id
 ct excalidraw redo $id
 ct excalidraw show $id --revision 1
+ct excalidraw copy $id 'Alternative layout' --revision 1
 ct excalidraw export $id ./first-pass.excalidraw --revision 1
 ct excalidraw export $id ./request-flow.excalidraw
 ```
 
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
+
+Use **Export → Copy in CT** or `ct excalidraw copy ID TITLE` to make an independent drawing inside the current library. A copy starts at revision zero with the same viewport and original image data. Its edits and history stay separate.
 
 The **Revision** selector in **Export** follows the version selected in **History**. Choose **Use current** to return to the latest version. Earlier versions share the last saved viewport of this drawing. The undo timeline records changes to content, so there is no separate historical camera position. Exporting an earlier revision leaves the current drawing and redo chain intact.
 

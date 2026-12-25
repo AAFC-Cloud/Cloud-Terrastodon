@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod canvas_benchmark;
 mod canvas_change;
+mod canvas_close;
 mod canvas_dialog;
 mod canvas_editor;
 mod canvas_export_form;
@@ -25,6 +26,7 @@ mod canvas_ui;
 mod canvas_view;
 mod canvas_worker;
 mod canvas_writer;
+pub(crate) use canvas_close::guard_window_close;
 pub(crate) use canvas_library::CanvasLibrary;
 pub(crate) use canvas_library::poll;
 pub(crate) use canvas_tab_drop::tab_drop;

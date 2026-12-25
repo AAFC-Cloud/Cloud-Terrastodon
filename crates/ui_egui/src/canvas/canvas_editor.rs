@@ -74,11 +74,12 @@ impl CanvasEditor {
         }
     }
 
+    pub fn pending_save(&self) -> bool {
+        self.saving || self.busy || self.view_due.is_some() || !self.changes.is_empty()
+    }
+
     pub fn clean(&self) -> bool {
-        !self.saving
-            && !self.busy
-            && self.view_due.is_none()
-            && self.changes.is_empty()
+        !self.pending_save()
             && self.conflict.is_none()
             && self.dialog.is_none()
             && self.gesture.is_none()
@@ -145,6 +146,15 @@ impl CanvasEditor {
         }
         self.changes.push(change);
         self.busy = true;
+    }
+
+    /// Normal camera writes are debounced. Flush even a just-completed pan
+    /// when closing, once any pending insertion has produced its new head.
+    pub fn flush_view(&mut self, worker: &CanvasWorker) {
+        if self.view_due.is_some() {
+            self.view_due = Some(Instant::now());
+        }
+        self.finish(worker);
     }
 
     pub fn finish(&mut self, worker: &CanvasWorker) {

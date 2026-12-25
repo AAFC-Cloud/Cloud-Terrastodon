@@ -12,6 +12,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::scope_navigation::navigation_tile;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
+use eframe::egui::Button;
 use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
 use eframe::egui::Frame;
@@ -161,8 +162,18 @@ impl CanvasLibrary {
                 ui.visuals().error_fg_color,
                 format!("Changes could not be saved. {e}"),
             );
-            let save_copy = ui.button("Keep these changes in a new drawing").clicked();
-            let reload = ui.button("Discard unsaved changes and reload").clicked();
+            let save_copy = ui
+                .add_enabled(
+                    self.job.is_none(),
+                    Button::new("Keep these changes in a new drawing"),
+                )
+                .clicked();
+            let reload = ui
+                .add_enabled(
+                    self.job.is_none(),
+                    Button::new("Discard unsaved changes and reload"),
+                )
+                .clicked();
             if reload {
                 self.editors.remove(&id);
                 return None;
@@ -170,13 +181,7 @@ impl CanvasLibrary {
             if save_copy {
                 let doc = editor.doc.clone();
                 let title = format!("{} (recovered)", editor.summary.title);
-                self.submit(worker, "Recovering canvas", move |store| {
-                    Ok(CanvasResult::Opened(Box::new(store.create(
-                        title,
-                        None,
-                        doc.scene().clone(),
-                    )?)))
-                });
+                self.save_copy(worker, title, doc, Some(id));
                 return None;
             }
         }
@@ -228,9 +233,19 @@ impl CanvasLibrary {
                     }
                     return None;
                 }
+                let mut copy = None;
                 let export = ScrollArea::vertical()
                     .show(ui, |ui| {
-                        ui.heading("Export drawing");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.heading("Export drawing");
+                            if let Some(source) = editor.timeline.source(&head) {
+                                ui.add_space(10.);
+                                copy = editor
+                                    .export
+                                    .copy_menu(ui, ready, source)
+                                    .map(|name| (name, source.document.clone()));
+                            }
+                        });
                         ui.label("Create a new local file. Existing files are never replaced.");
                         ui.add_space(12.);
                         editor.timeline.picker(ui, worker, &head);
@@ -251,7 +266,9 @@ impl CanvasLibrary {
                         }
                     })
                     .inner;
-                if let Some((path, options, snapshot)) = export {
+                if let Some((title, doc)) = copy {
+                    self.save_copy(worker, title, doc, None);
+                } else if let Some((path, options, snapshot)) = export {
                     self.submit(worker, "Exporting canvas", move |store| {
                         store
                             .export_with(&snapshot, &path, options)

@@ -1,4 +1,5 @@
 use super::excalidraw_add_folder_cli::ExcalidrawAddFolderArgs;
+use super::excalidraw_copy_cli::ExcalidrawCopyArgs;
 use super::excalidraw_discover_cli::ExcalidrawDiscoverArgs;
 use super::excalidraw_edit_cli::ExcalidrawEditArgs;
 use super::excalidraw_export_cli::ExcalidrawExportArgs;
@@ -41,6 +42,8 @@ pub enum ExcalidrawCommand {
     List(ExcalidrawListArgs),
     /// Create a blank drawing in the local canvas library.
     New(ExcalidrawNewArgs),
+    /// Copy the current or a previous revision into a new drawing.
+    Copy(ExcalidrawCopyArgs),
     /// Import a local Excalidraw, embedded PNG/SVG or JSON Canvas file without changing it.
     Import(ExcalidrawImportArgs),
     /// Inspect the visible elements, IDs, selection, revision and last viewport.
@@ -77,6 +80,7 @@ impl ExcalidrawArgs {
             ExcalidrawCommand::Image(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::List(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::New(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::Copy(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Import(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Folders(args) => Box::pin(args.invoke(executor)).await,

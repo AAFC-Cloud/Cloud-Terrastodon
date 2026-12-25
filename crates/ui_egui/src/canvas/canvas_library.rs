@@ -9,6 +9,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_excalidraw::CanvasDiscovery;
+use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasStore;
@@ -26,6 +27,7 @@ type Task<T> = Option<Receiver<Result<T>>>;
 
 pub(crate) struct CanvasLibrary {
     pub(super) store: CanvasStore,
+    pub(super) closing: bool,
     pub(super) editors: HashMap<CanvasId, CanvasEditor>,
     pub(super) textures: CanvasTextures,
     pub(super) rows: Vec<CanvasSummary>,
@@ -55,6 +57,7 @@ impl CanvasLibrary {
     pub(super) fn new(store: CanvasStore) -> Self {
         Self {
             store,
+            closing: false,
             editors: HashMap::new(),
             textures: CanvasTextures::default(),
             rows: Vec::new(),
@@ -165,6 +168,22 @@ impl CanvasLibrary {
         }));
     }
 
+    pub(super) fn save_copy(
+        &mut self,
+        worker: &CanvasWorker,
+        title: String,
+        doc: CanvasDocument,
+        recovery: Option<CanvasId>,
+    ) {
+        self.submit(worker, "Saving drawing copy", move |store| {
+            let snapshot = Box::new(store.save_copy(title, &doc)?);
+            Ok(match recovery {
+                Some(id) => CanvasResult::Recovered(id, snapshot),
+                None => CanvasResult::Opened(snapshot),
+            })
+        });
+    }
+
     pub(super) fn submit(
         &mut self,
         worker: &CanvasWorker,
@@ -182,7 +201,7 @@ impl CanvasLibrary {
         }
     }
 
-    fn receive(&mut self, worker: &CanvasWorker) -> Option<CanvasId> {
+    pub(super) fn receive(&mut self, worker: &CanvasWorker) -> Option<CanvasId> {
         if let Some(result) = background_load::receive(&mut self.inventory) {
             match result {
                 Ok((rows, folders)) => {
@@ -248,6 +267,14 @@ impl CanvasLibrary {
                     self.editors.insert(id, CanvasEditor::new(*snapshot));
                     self.name.clear();
                     self.import_path.clear();
+                    return Some(id);
+                }
+                Ok(CanvasResult::Recovered(original, snapshot)) => {
+                    // Release the conflicted editor only after the new head
+                    // has been published. The external edit stays untouched.
+                    self.editors.remove(&original);
+                    let id = snapshot.summary.id;
+                    self.editors.insert(id, CanvasEditor::new(*snapshot));
                     return Some(id);
                 }
                 Ok(CanvasResult::Folders(folders)) => {

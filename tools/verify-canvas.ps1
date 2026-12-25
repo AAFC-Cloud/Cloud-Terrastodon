@@ -42,6 +42,8 @@ try {
     if ((Invoke-CanvasFixture show $id).summary.elements -ne 0) {throw "Undo failed"}
     $old = Invoke-CanvasFixture show $id --revision 1
     if ($old.summary.elements -ne 5 -or $old.summary.revision.number -ne 1) {throw "Historical inspection failed"}
+    $fork = Invoke-CanvasFixture copy $id 'Independent copy' --revision 1
+    if ($fork.id -eq $id -or $fork.elements -ne 5 -or $fork.revision.number -ne 0) {throw "Independent drawing copy failed"}
     $copy = Join-Path $root 'revision-one.excalidraw'
     $receipt = Invoke-CanvasFixture export $id $copy --revision 1
     if ($receipt.revision -ne 1 -or (Invoke-CanvasFixture import $copy).elements -ne 5) {throw "Historical export failed"}

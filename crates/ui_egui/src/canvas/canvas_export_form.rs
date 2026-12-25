@@ -7,6 +7,7 @@ use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::DragValue;
+use eframe::egui::Key;
 use eframe::egui::Layout;
 use eframe::egui::RichText;
 use eframe::egui::TextEdit;
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 
 pub(super) struct CanvasExportForm {
     path: String,
+    copy_name: String,
     format: CanvasFormat,
     scale: f64,
     embed: bool,
@@ -27,6 +29,7 @@ impl Default for CanvasExportForm {
     fn default() -> Self {
         Self {
             path: String::new(),
+            copy_name: String::new(),
             format: CanvasFormat::Excalidraw,
             scale: 1.,
             embed: false,
@@ -37,6 +40,37 @@ impl Default for CanvasExportForm {
 }
 
 impl CanvasExportForm {
+    pub fn copy_menu(
+        &mut self,
+        ui: &mut Ui,
+        ready: bool,
+        source: &CanvasSnapshot,
+    ) -> Option<String> {
+        let mut copy = None;
+        ui.menu_button("Copy in CT", |ui| {
+            ui.set_min_width(235.);
+            ui.strong(format!("Copy revision {}", source.summary.revision.number));
+            ui.label("The copy starts a separate history.");
+            let suggested = format!("{} (copy)", source.summary.title);
+            let input = ui.add(
+                TextEdit::singleline(&mut self.copy_name)
+                    .hint_text(&suggested)
+                    .desired_width(235.),
+            );
+            if ui.add_enabled(ready, Button::new("Create copy")).clicked()
+                || (ready && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+            {
+                copy = Some(if self.copy_name.trim().is_empty() {
+                    suggested
+                } else {
+                    std::mem::take(&mut self.copy_name)
+                });
+                ui.close();
+            }
+        });
+        copy
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,

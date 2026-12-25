@@ -301,6 +301,10 @@ impl MyApp {
             self.work_tracker.is_empty()? && self.account_operation.is_none(),
             "Finish or cancel background work before changing demo mode."
         );
+        ensure!(
+            !self.canvases.has_draft(),
+            "Finish saving or editing the drawing before changing demo mode."
+        );
         self.sync_azure_content();
 
         if let Some(account) = account {
@@ -753,7 +757,9 @@ impl App for MyApp {
         cloud_terrastodon_shell::with_display_catalogue(self.mods.snapshot.clone(), || {
             self.poll_window_control(ctx)
         });
-        self.guard_work_item_window_close(ctx);
+        if !crate::canvas::guard_window_close(self, ctx) {
+            self.guard_work_item_window_close(ctx);
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -808,6 +814,7 @@ impl App for MyApp {
                 self.draw_app(ui);
             }
             self.show_work_item_leave_prompt(ui);
+            self.canvases.show_saving(ui);
             self.show_account_operation(ui.ctx());
             // Channel delivery does not wake eframe. Continue receiving results even
             // when the active page has no animated spinner or is showing other data.
