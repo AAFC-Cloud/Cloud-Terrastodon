@@ -286,6 +286,103 @@ async fn close_flushes_a_pending_view_and_preserves_an_edit_during_conflict_reco
 }
 
 #[tokio::test]
+async fn filtered_overview_and_hover_preview_keep_the_saved_crop() -> Result<()> {
+    use crate::canvas::CanvasLibrary;
+    use crate::canvas::canvas_painter::zoom_label;
+    use cloud_terrastodon_excalidraw::CanvasViewport;
+    use eframe::egui::Shape;
+    assert_eq!(zoom_label(0.00002), "<0.1%");
+    assert_eq!(zoom_label(0.0349), "3.5%");
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let store = CanvasStore::new(temp.path().to_owned());
+            let other = store.create("First".into(), None, CanvasScene::blank()?)?;
+            let blank = store.create("Saved detail".into(), None, CanvasScene::blank()?)?;
+            let viewport = CanvasViewport {
+                center: [1040., -560.],
+                zoom: 1.25,
+                size: [220., 124.],
+            };
+            let drawing = store.apply(
+                &blank,
+                &[
+                    CanvasAction::Text {
+                        at: [0., 0.],
+                        text: "OUTSIDE".into(),
+                    },
+                    CanvasAction::Text {
+                        at: [1010., -575.],
+                        text: "INSIDE".into(),
+                    },
+                    CanvasAction::View { viewport },
+                ],
+            )?;
+            let id = drawing.summary.id;
+            let mut library = CanvasLibrary::new(store.clone());
+            library.rows = vec![other.summary, drawing.summary.clone()];
+            library.editors.insert(id, CanvasEditor::new(drawing));
+            library.search = "  DETAIL ".into();
+            let worker = CanvasWorker {
+                ctx: Context::default(),
+                store,
+                tracker: AppWorkTracker::new(),
+                scope: scope.clone(),
+            };
+            worker.ctx.global_style_mut(|style| {
+                style.animation_time = 0.;
+                style.interaction.tooltip_delay = 0.;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
+            let mut draw = |events| {
+                let mut out = worker.ctx.run_ui(
+                    RawInput {
+                        events,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(820., 650.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(library.overview(ui, &worker).is_none());
+                    },
+                );
+                out.textures_delta.clear();
+                out.shapes
+                    .into_iter()
+                    .filter_map(|primitive| match primitive.shape {
+                        Shape::Text(t) => {
+                            Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            draw(vec![]);
+            let row = draw(vec![]);
+            assert!(row.iter().any(|(t, _)| t.starts_with("125%")));
+            assert!(!row.iter().any(|(t, _)| t == "First" || t == "OUTSIDE"));
+            let small = row.iter().find(|(t, _)| t == "INSIDE").unwrap().1;
+            draw(vec![Event::PointerMoved(small.center())]);
+            draw(vec![]);
+            let expanded = draw(vec![]);
+            assert!(expanded.iter().any(|(t, _)| t == "Last view at 125%"));
+            assert!(
+                expanded
+                    .iter()
+                    .any(|(t, r)| t == "INSIDE" && r.width() > small.width() * 2.)
+            );
+            assert!(
+                !expanded
+                    .iter()
+                    .any(|(t, _)| t == "OUTSIDE" || t.contains("use of widget ID"))
+            );
+            assert_eq!(library.editors[&id].doc.viewport, viewport);
+            worker.tracker.finish(&scope).await?;
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn overview_rows_are_clickable_without_double_registering_widgets() -> Result<()> {
     use crate::canvas::canvas_library::CanvasLibrary;
     use crate::canvas::canvas_view::CanvasView;

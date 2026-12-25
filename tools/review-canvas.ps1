@@ -41,6 +41,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             $ready = $LASTEXITCODE -eq 0
         } while (!$ready -and [DateTime]::UtcNow -lt $deadline)
         if (!$ready) {throw "Review process did not open. See $stderr"}
+        $details = @{}
         foreach ($entry in $Pages.GetEnumerator()) {
             if ($process.HasExited) {throw 'Review window stopped.'}
             if ($entry.Key -eq 'Labels') {
@@ -68,11 +69,27 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
                         $view.center = @(-1424,-536)
                     }
                     $view.zoom = 1.0
+                    $details[$id] = $view
                     $action = ConvertTo-Json -Depth 4 -Compress -InputObject @(@{op='view'; viewport=$view})
                 }
                 $null = Invoke-ReviewCanvasCommand edit $id --actions $action
                 if ($entry.Key -eq '4K-Junction') { Start-Sleep -Milliseconds 6200 }
                 else { Start-Sleep -Milliseconds 4200 }
+            }
+            if ($entry.Key -eq '4K-Saved-Views') {
+                # The first and last drawings are now zoomed to details. Keep
+                # the middle one fitted for a direct comparison in Overview.
+                if ($details.Count -ne 2) {throw 'Expected both detail views.'}
+                $latest = Invoke-ReviewCanvasCommand list
+                foreach ($id in $details.Keys) {
+                    $saved = ($latest.documents | Where-Object id -eq $id).viewport
+                    $expected = $details[$id]
+                    if (!$saved -or $saved.zoom -ne $expected.zoom -or
+                            $saved.center[0] -ne $expected.center[0] -or $saved.center[1] -ne $expected.center[1] -or
+                            $saved.size[0] -ne $expected.size[0] -or $saved.size[1] -ne $expected.size[1]) {
+                        throw "Last view changed on return to Overview for $id"
+                    }
+                }
             }
             $path = Join-Path $root "CT-Excalidraw-$($entry.Key)-$Size.png"
             $null = & $Executable agent window capture $path --pid $process.Id
@@ -114,6 +131,7 @@ try {
         $pages['4K-Overview'] = 'excalidraw'
         $pages['4K-Detail'] = $pages['4K-1']
         $pages['4K-Junction'] = $pages['4K-64']
+        $pages['4K-Saved-Views'] = 'excalidraw'
         foreach ($size in $Sizes) {
             Save-ReviewCanvasLayouts $size $pages
         }

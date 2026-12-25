@@ -407,6 +407,19 @@ impl CanvasPainter {
     }
 }
 
+pub(super) fn zoom_label(scale: f64) -> String {
+    let percent = 100. * scale;
+    if percent < 0.1 {
+        "<0.1%".into()
+    } else if percent < 10. {
+        format!("{percent:.1}%")
+    } else if percent >= 1_000_000. {
+        format!("{scale:.2e}×")
+    } else {
+        format!("{percent:.0}%")
+    }
+}
+
 pub(super) fn ink(raw: &str, opacity: f64, fallback: Color32) -> Color32 {
     if let Some([r, g, b, a]) = canvas_rgba(raw) {
         Color32::from_rgba_unmultiplied(r, g, b, (f64::from(a) * opacity).round() as u8)

@@ -3,6 +3,7 @@ use super::canvas_editor::CanvasEditor;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::ink;
+use super::canvas_painter::zoom_label;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
@@ -202,14 +203,8 @@ impl CanvasEditor {
                 self.zoom(1. / 1.2, None);
                 self.focus = true;
             }
-            let zoom = self.doc.viewport.zoom * 100.;
-            let zoom = if zoom < 10. {
-                format!("{zoom:.1}%")
-            } else {
-                format!("{zoom:.0}%")
-            };
             if ui
-                .button(zoom)
+                .button(zoom_label(self.doc.viewport.zoom))
                 .on_hover_text("Reset zoom  ·  Ctrl+0")
                 .clicked()
             {

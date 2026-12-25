@@ -317,6 +317,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Allow cancellation between image files, layers and PNG bands. Protect the final create-only publication in both the desktop and CLI paths. For a file cut, prepare the selection outside the protected operation and commit the removal only after delivery succeeds. A failure racing the final multi-file renames can still leave some originals. Report their folder and keep those files.
 - Nightly formatting, scoped Clippy, 127 core tests and 63 selected desktop tests passed. The tests cancel before publication of each format and try the same filename again. They also verify that a canceled cut leaves the source revision and file destination untouched. These are in-process cancellation tests, not a power-loss simulation.
 
+### Enlarge the saved viewport in Overview
+
+- Show the saved zoom beside each drawing. Hovering over its thumbnail paints the same area at a larger scale. In narrow layouts keep the date on a separate line. Normal table rendering uses visible row indices directly. A title search keeps the matching indices and avoids a second scan per result.
+- The filtered-table test draws two labels, one far outside a saved 125% viewport. Only the in-view label appears, in both the row and the larger hover preview. The editor viewport stays unchanged. Scoped Clippy and 64 selected desktop checks passed.
+- Ran `./tools/review-canvas.ps1 -ImageBenchmark -Sizes 1640x900,980x650` against the rebuilt debug executable. Visually compared the fitted Overview with the final saved views. The 64-image drawing showed the four-image junction at 100%, the 16-image drawing stayed fitted, and the single image showed its chart detail at 100%. Both runs also verified the saved centers, zoom levels and viewport sizes via the CLI. The 64-image test measured 44 / 126 ms to load the cached fitted views at 1× / 2×. Headless CPU p95 was 0.384 / 0.349 ms when warm. All 116 transition frames ran without further reads, missing textures or uploads.
+- Before these display changes the rebuilt CLI at `0a06ce41` passed `./tools/verify-canvas.ps1`. The 1, 16 and 64 image transfer test preserved portable file hashes, image bytes and undo/redo behavior in a separate library. The largest portable export took 812 ms and the import took 1.31 s with 138.22 MiB peak process working set. Three managed opens took 226–264 ms including startup.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

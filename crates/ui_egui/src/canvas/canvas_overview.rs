@@ -1,6 +1,7 @@
 use super::canvas_library::CanvasLibrary;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::CanvasPainter;
+use super::canvas_painter::zoom_label;
 use super::canvas_result::CanvasResult;
 use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
@@ -155,13 +156,19 @@ impl CanvasLibrary {
             return None;
         }
         let filter = self.search.trim().to_lowercase();
-        let rows: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|r| filter.is_empty() || r.title.to_lowercase().contains(&filter))
-            .map(|r| r.id)
-            .collect();
-        if rows.is_empty() {
+        // Keep the normal virtualized view proportional to visible rows.
+        // A filter needs indices only, never a second search for each hit.
+        let matches = (!filter.is_empty()).then(|| {
+            self.rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    row.title.to_lowercase().contains(&filter).then_some(index)
+                })
+                .collect::<Vec<_>>()
+        });
+        let count = matches.as_ref().map_or(self.rows.len(), Vec::len);
+        if count == 0 {
             ui.weak("No drawings match this title.");
             return None;
         }
@@ -192,31 +199,45 @@ impl CanvasLibrary {
                 }
             })
             .body(|body| {
-                body.rows(if wide { 99. } else { 76. }, rows.len(), |mut row| {
-                    let id = rows[row.index()];
-                    let mut area = Rect::NOTHING;
+                body.rows(if wide { 99. } else { 76. }, count, |mut row| {
+                    let index = matches
+                        .as_ref()
+                        .map_or(row.index(), |rows| rows[row.index()]);
+                    let id = self.rows[index].id;
+                    let mut thumbnail = Rect::NOTHING;
                     row.col(|ui| {
-                        area = ui.max_rect().intersect(ui.clip_rect());
+                        thumbnail = ui.max_rect().intersect(ui.clip_rect());
                         self.thumbnail(ui, id)
                     });
-                    let Some(entry) = self.rows.iter().find(|entry| entry.id == id) else {
-                        return;
-                    };
+                    let mut area = thumbnail;
+                    let entry = &self.rows[index];
+                    let view = self
+                        .editors
+                        .get(&id)
+                        .map_or(entry.viewport, |editor| editor.doc.viewport);
+                    let zoom = zoom_label(view.zoom);
                     let time = format_timestamp(entry.revision.saved_at);
                     row.col(|ui| {
                         area = area.union(ui.max_rect().intersect(ui.clip_rect()));
                         ui.vertical(|ui| {
-                            ui.add_space(if wide { 24. } else { 12. });
+                            ui.add_space(if wide { 24. } else { 7. });
                             ui.add(
                                 Label::new(RichText::new(&entry.title).strong().size(15.))
                                     .truncate(),
                             );
                             let details = if wide {
-                                format!("r{}  ·  {}", entry.revision.number, entry.revision.change)
+                                format!(
+                                    "{zoom}  ·  r{}  ·  {}",
+                                    entry.revision.number, entry.revision.change
+                                )
                             } else {
-                                format!("{} items · {time}", entry.elements)
+                                let unit = if entry.elements == 1 { "item" } else { "items" };
+                                format!("{zoom}  ·  {} {unit}", entry.elements)
                             };
                             ui.add(Label::new(RichText::new(details).weak().small()).truncate());
+                            if !wide {
+                                ui.add(Label::new(RichText::new(&time).weak().small()).truncate());
+                            }
                         });
                     });
                     if wide {
@@ -229,14 +250,14 @@ impl CanvasLibrary {
                         });
                     }
                     if area.is_positive() {
-                        targets.push((id, area));
+                        targets.push((id, area, thumbnail));
                     }
                 });
             });
         // A TableRow's response is the union of all its cells but keeps the
         // first cell's ID. Use a separate, stable hit target for the whole
         // visible row so the portal can add drag and context-menu semantics.
-        for (id, area) in targets {
+        for (id, area, thumbnail) in targets {
             let response = ui
                 .interact(
                     area,
@@ -252,6 +273,25 @@ impl CanvasLibrary {
                 PortalTabOpen::from_navigation_response(&response, || CanvasView::Editor.target(id))
             {
                 open = Some(request);
+            } else if response.hover_pos().is_some_and(|p| thumbnail.contains(p))
+                && let Some(editor) = self.editors.get(&id)
+            {
+                response.on_hover_ui_at_pointer(|ui| {
+                    let view = editor.doc.viewport;
+                    let max = vec2(404., 266.).min(ui.ctx().content_rect().size() * 0.65);
+                    let [w, h] = view.preview([f64::from(max.x), f64::from(max.y)]).size;
+                    let (frame, _) =
+                        ui.allocate_exact_size(vec2(w as f32, h as f32), Sense::hover());
+                    CanvasPainter::preview(
+                        ui.make_persistent_id(("canvas-detail", id)),
+                        ui.painter(),
+                        frame,
+                        view,
+                        &editor.doc,
+                        &mut self.textures,
+                    );
+                    ui.weak(format!("Last view at {}", zoom_label(view.zoom)));
+                });
             }
         }
         open
