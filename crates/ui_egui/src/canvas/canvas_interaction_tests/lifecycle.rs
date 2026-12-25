@@ -450,6 +450,32 @@ async fn shutdown_owns_a_cancelled_blocking_job_until_its_last_result() -> Resul
 }
 
 #[tokio::test]
+async fn failed_image_capture_after_editor_drop_reaches_the_work_tracker() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let Drawing {
+                mut editor, worker, ..
+            } = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            let (ready, wait) = tokio::sync::oneshot::channel();
+            let (resume, block) = std::sync::mpsc::sync_channel(1);
+            editor.paste_from(&worker, [0., 0.], move || {
+                ready.send(()).unwrap();
+                block.recv_timeout(Duration::from_secs(8))?;
+                Err(eyre::eyre!("Synthetic capture failed after close"))
+            });
+            timeout(Duration::from_secs(5), wait).await??;
+            drop(editor);
+            resume.send(())?;
+            drain_tracked_work(&worker).await?;
+            let error = worker.tracker.finish(&scope).await.unwrap_err();
+            assert!(format!("{error:#}").contains("Synthetic capture failed after close"));
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn failure_after_the_canvas_receiver_is_dropped_reaches_the_tracker() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

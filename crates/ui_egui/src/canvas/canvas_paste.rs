@@ -18,6 +18,7 @@ use std::sync::OnceLock;
 use std::sync::mpsc;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 /// A live preview is independent of the durable undo stack. Once its change
 /// commits, the regular texture cache can take ownership without a flash.
@@ -25,7 +26,7 @@ pub(super) struct CanvasPaste {
     received: mpsc::Receiver<CanvasPastePreview>,
     preview: Option<CanvasPastePreview>,
     digest: Arc<OnceLock<CanvasAssetDigest>>,
-    next: Option<oneshot::Sender<()>>,
+    next: watch::Sender<()>,
 }
 
 impl CanvasPaste {
@@ -167,10 +168,12 @@ impl CanvasEditor {
         let key = Arc::clone(&digest);
         // Tokio may start later tasks first. Admit this drawing's requests
         // in gesture order, then let the image workers proceed concurrently.
-        let previous = self.pastes.back_mut().and_then(|paste| paste.next.take());
-        let (next, gate) = oneshot::channel();
+        // Leave the previous gate intact if the tracker rejects admission.
+        let previous = self.pastes.back().map(|paste| paste.next.clone());
+        let (next, gate) = watch::channel(());
+        const LABEL: &str = "Preparing canvas image";
         let task = async move |scope| {
-            if let Some(mut previous) = previous {
+            if let Some(previous) = previous {
                 previous.closed().await;
             }
             let mut gate = Some(gate);
@@ -197,17 +200,13 @@ impl CanvasEditor {
                     },
                 )
                 .await;
-            if let Err(Err(error)) = complete.send(output) {
-                tracing::warn!(?error, "Canvas image preparation lost its receiver");
-            }
-            Ok(())
+            CanvasWorker::deliver(LABEL, output, |value| complete.send(value))
         };
-        if let Err(error) = worker.tracker.spawn(
-            &worker.scope,
-            &Handle::current(),
-            "Preparing canvas image".into(),
-            task,
-        ) {
+        if let Err(error) =
+            worker
+                .tracker
+                .spawn(&worker.scope, &Handle::current(), LABEL.into(), task)
+        {
             self.unseen_failure = true;
             self.error = Some(format!("{error:#}"));
             return;
@@ -216,7 +215,7 @@ impl CanvasEditor {
             received,
             preview: None,
             digest,
-            next: Some(next),
+            next,
         });
         self.special(CanvasChange::Paste(result));
     }

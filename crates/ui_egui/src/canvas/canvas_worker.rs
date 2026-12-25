@@ -30,6 +30,30 @@ impl CanvasWorker {
         }
     }
 
+    /// A live editor owns file errors. If it closed before delivery, the
+    /// tracked job owns the failure instead. Always report cancellation.
+    pub fn deliver<T>(
+        label: &'static str,
+        result: Result<T>,
+        send: impl FnOnce(Result<T>) -> Result<(), Result<T>>,
+    ) -> Result<()> {
+        let cancellation = result
+            .as_ref()
+            .err()
+            .and_then(CancellationErrorExt::as_cancellation)
+            .cloned();
+        if let Err(undelivered) = send(result) {
+            if let Err(error) = &undelivered {
+                tracing::warn!(%label, ?error, "Canvas job lost its receiver");
+            }
+            return undelivered.map(drop);
+        }
+        if let Some(reason) = cancellation {
+            return Err(reason.into());
+        }
+        Ok(())
+    }
+
     pub fn launch<T: Send + 'static>(
         &self,
         label: &'static str,
@@ -51,25 +75,11 @@ impl CanvasWorker {
                 let handle = tokio::task::spawn_blocking(move || {
                     span.in_scope(|| {
                         let result = operation.with_scope(|job| task(&store, &job));
-                        let cancellation = result
-                            .as_ref()
-                            .err()
-                            .and_then(CancellationErrorExt::as_cancellation)
-                            .cloned();
-                        let delivery = tx.send(result);
+                        let delivery = Self::deliver(label, result, |value| {
+                            tx.send(value).map_err(|error| error.0)
+                        });
                         ctx.request_repaint_of(ViewportId::ROOT);
-                        // File errors delivered to a live editor are handled
-                        // there. An undelivered failure belongs to the tracker.
-                        if let Err(undelivered) = delivery {
-                            if let Err(error) = &undelivered.0 {
-                                tracing::warn!(%label, ?error, "Canvas job lost its receiver");
-                            }
-                            return undelivered.0.map(drop);
-                        }
-                        if let Some(reason) = cancellation {
-                            return Err(reason.into());
-                        }
-                        Ok(())
+                        delivery
                     })
                 });
                 // A blocking thread cannot be aborted by dropping its handle.

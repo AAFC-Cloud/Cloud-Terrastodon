@@ -408,6 +408,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Reproduced the case from Neon's review where a 2,048-pixel resident image had a pending 256-pixel replacement, the neighbors disappeared and the user requested native detail. Before the fix the queue kept the shrink. A non-shrinking frame now accepts only improvements over the resident level. A pressure replacement must fit in the per-frame reserve.
 - The headless fixture checks an immediate new request and just one additional publication, at 2,560 × 1,440. A separate import with zero-area and screen-collapsed elements previously queued an image read. Now it requests none. All 78 regular headless canvas tests and both larger pressure tests passed. Six sources in split panes peaked at 123.078 MiB with up to 8 MiB uploaded in a frame and no neighboring evictions.
 
+### Keep late paste failures visible after close
+
+- Held a synthetic clipboard capture until its editor was dropped. The failure used to vanish from the work tracker. Deliver paste jobs through the same policy as file jobs. A live editor owns ordinary errors, the tracker receives undelivered failures, and cancellation is acknowledged through both paths.
+- Share the waiter on the previous paste without consuming its gate before tracker admission. The next paste can still start on the first free capture or encoder slot. No real clipboard was involved.
+- The three formerly failing regressions, all 78 regular headless editor tests and scoped Clippy passed. A repeat with 64 distinct synthetic 4K captures at 12.5% zoom submitted in 1.19 ms, first appeared at 58 ms, half saved in 11.11 s and all saved in 22.03 s. Of 1,375 headless frames one exceeded 16.67 ms. CPU p95 was 2.17 ms and maximum 30.60 ms, excluding GPU presentation.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
