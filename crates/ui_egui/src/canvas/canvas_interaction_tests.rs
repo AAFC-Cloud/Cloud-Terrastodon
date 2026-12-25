@@ -326,6 +326,98 @@ async fn connections_follow_live_drags_and_ctrl_releases_an_endpoint() -> Result
 }
 
 #[tokio::test]
+async fn icon_shortcut_scrolls_the_virtual_list_and_inserts_the_fuzzy_result() -> Result<()> {
+    use super::canvas_dialog::CanvasDialog;
+    use cloud_terrastodon_excalidraw::CanvasIcon;
+    use eframe::egui::Shape;
+    CancellationToken::new().with_async_scope(async |scope| {
+        let temp = tempfile::tempdir()?;
+        let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+        canvas.size = vec2(700., 540.);
+        canvas.frame(vec![]);
+        canvas.key(Key::Q, Modifiers::ALT);
+        let list = CanvasIcon::search("")?;
+        let last = list.last().unwrap();
+        let visible = |output: FullOutput, name: &str| output.shapes.iter().any(|part| {
+            matches!(&part.shape, Shape::Text(t) if t.galley.text().contains(name)
+                && part.clip_rect.contains(t.pos + t.galley.size() / 2.))
+        });
+        assert!(matches!(canvas.editor.dialog, Some(CanvasDialog::Icons { .. })));
+        assert!(!visible(canvas.frame(vec![]), &last.name));
+        for _ in 1..list.len() {
+            canvas.key(Key::ArrowDown, Modifiers::NONE);
+        }
+        let selected = matches!(&canvas.editor.dialog, Some(CanvasDialog::Icons { selected, .. }) if *selected + 1 == list.len());
+        assert!(selected);
+        assert!(visible(canvas.frame(vec![]), &last.name), "Missing {}", last.name);
+        canvas.frame(vec![Event::Text("strg acct".into())]);
+        assert!(visible(canvas.frame(vec![]), "Storage account"));
+        canvas.key(Key::Enter, Modifiers::NONE);
+        canvas.drain().await?;
+        let item = canvas.editor.doc.selected().unwrap();
+        let asset = canvas.editor.doc.scene().asset(item.file_id.as_ref().unwrap()).unwrap();
+        let bytes = canvas.worker.store.assets().read(asset.digest().unwrap())?;
+        assert_eq!(bytes, CanvasIcon::svg("AzureStorageAccountIcon")?.as_bytes());
+        canvas.worker.tracker.finish(&scope).await
+    }).await
+}
+
+#[tokio::test]
+async fn clearing_an_existing_label_in_the_dialog_is_undoable_and_empty_image_paths_stay_open()
+-> Result<()> {
+    use super::canvas_dialog::CanvasDialog;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(120., 250.), pos2(320., 350.), PointerButton::Primary);
+            let owner = canvas.editor.doc.selected().unwrap().id.clone();
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(matches!(
+                canvas.editor.dialog,
+                Some(CanvasDialog::Label { .. })
+            ));
+            canvas.frame(vec![Event::Text("Visible".into())]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(vec![]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.key(Key::A, Modifiers::COMMAND);
+            canvas.key(Key::Backspace, Modifiers::NONE);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(vec![]);
+            assert!(canvas.editor.dialog.is_none());
+            assert!(canvas.editor.doc.drawing().label_for(&owner).is_none());
+            canvas.drain().await?;
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert_eq!(
+                canvas
+                    .editor
+                    .doc
+                    .drawing()
+                    .label_for(&owner)
+                    .unwrap()
+                    .text
+                    .as_deref(),
+                Some("Visible")
+            );
+            canvas.key(Key::Num9, Modifiers::NONE);
+            canvas.frame(vec![Event::Text("\"  \"".into())]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(matches!(
+                canvas.editor.dialog,
+                Some(CanvasDialog::Image { .. })
+            ));
+            canvas.key(Key::Escape, Modifiers::NONE);
+            canvas.drain().await?;
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn bound_text_edits_drag_previews_and_arrow_labels_use_the_same_selection() -> Result<()> {
     use super::canvas_dialog::CanvasDialog;
     CancellationToken::new()

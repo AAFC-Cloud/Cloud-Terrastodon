@@ -284,7 +284,7 @@ impl CanvasDocument {
             action,
             CanvasAction::Move { .. } | CanvasAction::Resize { .. } | CanvasAction::Delete
         ) {
-            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene))?;
+            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene), &self.drawing)?;
         }
         self.rebuild()
     }
@@ -373,7 +373,7 @@ impl CanvasDocument {
         if bounds != owner.bounds {
             // Expanding the box also moves its connected arrow endpoints.
             self.edit_selection(&CanvasAction::Resize { bounds })?;
-            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene))?;
+            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene), &self.drawing)?;
             self.rebuild()?;
             owner.bounds = bounds;
         }
@@ -456,6 +456,17 @@ impl CanvasDocument {
             }
         }
         let scene = Arc::make_mut(&mut self.scene);
+        if matches!(action, CanvasAction::Move { .. }) {
+            // JSON Canvas edges are positioned by their nodes. Moving a
+            // connector without a target must never detach its bindings.
+            for edge in self.drawing.elements.iter().filter(|item| item.json_edge) {
+                selected.remove(edge.id.0.as_str());
+            }
+            ensure!(
+                !selected.is_empty(),
+                "Move a connected node to reposition a JSON Canvas edge"
+            );
+        }
         let mut found = 0;
         // The projection and live scene are in the same stacking order.
         for (fields, item) in scene
@@ -523,7 +534,7 @@ impl CanvasDocument {
                         item.can_edit_text(),
                         "Select editable text or a JSON Canvas caption"
                     );
-                    if item.has_json_caption() || item.card.is_some() {
+                    if item.json_edge || item.json_node.is_some() {
                         super::JsonCanvas::set_content(fields, item, text)
                     } else {
                         text_geometry(fields, text)

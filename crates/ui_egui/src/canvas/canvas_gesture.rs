@@ -32,6 +32,7 @@ pub(super) enum CanvasGesture {
         start: [f64; 2],
         delta: [f64; 2],
         copy: bool,
+        integer: bool,
     },
     Resize {
         fixed: [f64; 2],
@@ -57,7 +58,10 @@ impl CanvasGesture {
     /// the editable record and creates a durable revision.
     pub fn preview(&self, doc: &CanvasDocument, item: &CanvasElement) -> Option<CanvasElement> {
         let mut preview = self.project(doc, item)?;
-        preview.layout_json_preview(item).ok()?;
+        if let Err(error) = preview.layout_json_preview(item) {
+            tracing::warn!(%error, element = %item.id.0, "Could not lay out a canvas drag preview");
+            return None;
+        }
         Some(preview)
     }
 
@@ -87,7 +91,9 @@ impl CanvasGesture {
                 ..item.clone()
             });
         }
-        if !doc.selection.contains(&item.id) {
+        if !doc.selection.contains(&item.id)
+            || item.json_edge && matches!(self, Self::Move { copy: false, .. })
+        {
             if item.kind != CanvasElementKind::Arrow {
                 return None;
             }

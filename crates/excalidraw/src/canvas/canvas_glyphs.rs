@@ -1,8 +1,6 @@
-use epaint_default_fonts::NOTO_EMOJI_REGULAR;
-use epaint_default_fonts::UBUNTU_LIGHT;
+use super::canvas_font::CanvasFont;
 use eyre::Result;
 use eyre::eyre;
-use skrifa::FontRef;
 use skrifa::MetadataProvider;
 use skrifa::instance::LocationRef;
 use skrifa::instance::Size;
@@ -21,20 +19,13 @@ impl CanvasGlyphs {
     pub fn line(line: &str, size: f32) -> Result<(String, f64)> {
         let mut pen = Self::default();
         let size = Size::new(size);
-        let fonts = [
-            FontRef::new(UBUNTU_LIGHT)?,
-            FontRef::new(NOTO_EMOJI_REGULAR)?,
-        ];
-        let faces = fonts
-            .iter()
-            .map(|font| {
-                (
-                    font.charmap(),
-                    font.outline_glyphs(),
-                    font.glyph_metrics(size, LocationRef::default()),
-                )
-            })
-            .collect::<Vec<_>>();
+        let faces = CanvasFont::fonts()?.each_ref().map(|font| {
+            (
+                &font.characters,
+                font.face.outline_glyphs(),
+                font.face.glyph_metrics(size, LocationRef::default()),
+            )
+        });
         for ch in line.chars() {
             let (id, (_, glyphs, metrics)) = faces
                 .iter()

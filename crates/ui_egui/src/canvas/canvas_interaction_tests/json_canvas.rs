@@ -133,6 +133,75 @@ fn world(canvas: &Drawing, point: [f64; 2]) -> Pos2 {
 }
 
 #[tokio::test]
+async fn fractional_zoom_moves_and_resizes_json_nodes_without_rounding_on_export() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../excalidraw/tests/fixtures/jsoncanvas/sample.canvas");
+            let sample: JsonCanvas = facet_json::from_str(&std::fs::read_to_string(&path)?)?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            canvas.editor.flush_view(&canvas.worker);
+            canvas.drain().await?;
+            let snapshot = canvas.worker.store.import(&path)?;
+            let id = snapshot.summary.id;
+            canvas.editor = CanvasEditor::new(snapshot);
+            canvas.frame(vec![]);
+            canvas.key(Key::Num1, Modifiers::SHIFT);
+            canvas.frame(vec![]);
+            let node = &sample.nodes[2];
+            let edge = &sample.edges[0];
+            assert!(canvas.editor.doc.viewport.zoom < 1.);
+            let b = canvas
+                .editor
+                .doc
+                .drawing()
+                .element(&node.id)
+                .unwrap()
+                .bounds;
+            let [x, y] = b.center();
+            let from = world(&canvas, [x, y]);
+            let to = world(&canvas, [x + 15.36, y + 8.9]);
+            canvas.drag(from, to, PointerButton::Primary);
+            let moved = canvas.editor.doc.selected().unwrap().bounds;
+            assert_eq!(moved, b.translated([15., 9.]));
+            let [x, y] = moved.end();
+            let from = world(&canvas, [x, y]);
+            let to = world(&canvas, [x + 12.38, y + 10.19]);
+            canvas.pointer(from, PointerButton::Primary, true);
+            canvas.frame(vec![Event::PointerMoved(to)]);
+            let doc = &canvas.editor.doc;
+            let preview = canvas
+                .editor
+                .gesture
+                .as_ref()
+                .unwrap()
+                .preview(doc, doc.drawing().element(&node.id).unwrap())
+                .unwrap();
+            assert_eq!(preview.bounds.width, b.width + 12.);
+            assert_eq!(preview.bounds.height, b.height + 10.);
+            canvas.pointer(to, PointerButton::Primary, false);
+            let doc = &canvas.editor.doc;
+            assert_eq!(doc.selected().unwrap().bounds, preview.bounds);
+            assert_eq!(doc.selected().unwrap().card, preview.card);
+            let route = doc.drawing().element(&edge.id).unwrap();
+            assert!(route.path().len() > 2);
+            assert_eq!(route.points[0][0], preview.bounds.end()[0]);
+            canvas.editor.flush_view(&canvas.worker);
+            canvas.drain().await?;
+            let out = dir.path().join("edited.canvas");
+            let store = &canvas.worker.store;
+            store.export(&store.open(id)?, &out, false)?;
+            let updated: JsonCanvas = facet_json::from_str(&std::fs::read_to_string(out)?)?;
+            assert_eq!(updated.edges, sample.edges);
+            assert_eq!(updated.nodes[2].width, node.width + 12);
+            assert_eq!(updated.nodes[2].y, node.y + 9);
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn selecting_a_group_heading_and_curved_edge_edits_only_their_captions() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

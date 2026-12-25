@@ -4,6 +4,7 @@ use super::CanvasEdgeCaption;
 use super::CanvasElementKind;
 use super::CanvasLabel;
 use super::CanvasRect;
+use super::JsonCanvasEdge;
 use super::JsonCanvasNode;
 use super::JsonCanvasNodeKind;
 use super::JsonCanvasSide;
@@ -43,6 +44,9 @@ pub struct CanvasElement {
     pub start_arrow: bool,
     pub end_arrow: bool,
     pub bindings: [Option<CanvasBinding>; 2],
+    /// Interchange identity is independent of card layout and rotation.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub json_node: Option<JsonCanvasNodeKind>,
     pub json_edge: bool,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub json_sides: Option<[JsonCanvasSide; 2]>,
@@ -91,11 +95,34 @@ impl CanvasElement {
         let has = |key: &str| fields.get(key).is_some_and(|v| v.as_str() != "null");
         let custom = fields
             .get("customData")
-            .and_then(|value| facet_json::from_str::<SceneFields>(value.as_str()).ok());
+            .filter(|value| value.as_str().trim_start().starts_with('{'))
+            .map(|value| facet_json::from_str::<SceneFields>(value.as_str()))
+            .transpose()
+            .wrap_err_with(|| format!("Reading extension fields on element {id}"))?;
+        let metric = |key: &str, default: f64| -> Result<f64> {
+            if !has(key) {
+                return Ok(default);
+            }
+            number(fields, key)
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| eyre!("Invalid {key} on {id}"))
+        };
+        let angle = metric("angle", 0.)?;
+        ensure!(
+            angle.to_degrees().is_finite() && (angle as f32).is_finite(),
+            "Invalid angle on {id}"
+        );
+        let weight = metric("strokeWidth", 1.)?;
+        ensure!(
+            weight >= 0. && weight <= f64::from(f32::MAX),
+            "Invalid strokeWidth on {id}"
+        );
+        let opacity = metric("opacity", 100.)?.clamp(0., 100.) / 100.;
         let reference = custom.as_ref().and_then(|data| string(data, "ctReference"));
         let mut item = Self {
             id: ExcalidrawElementId(id),
             card: None,
+            json_node: None,
             kind,
             bounds,
             points,
@@ -107,14 +134,12 @@ impl CanvasElement {
             },
             json_sides: None,
             edge_caption: None,
-            json_edge: custom
-                .as_ref()
-                .is_some_and(|data| data.contains_key("ctJsonEdge")),
-            angle: number(fields, "angle").unwrap_or_default(),
+            json_edge: false,
+            angle,
             stroke: string(fields, "strokeColor").unwrap_or_else(|| "#1e1e1e".into()),
             fill: string(fields, "backgroundColor").unwrap_or_else(|| "transparent".into()),
-            weight: number(fields, "strokeWidth").unwrap_or(1.0),
-            opacity: number(fields, "opacity").unwrap_or(100.).clamp(0., 100.) / 100.,
+            weight,
+            opacity,
             text: string(fields, "text")
                 .or_else(|| custom.as_ref().and_then(|data| string(data, "ctCaption"))),
             font_size: number(fields, "fontSize")
@@ -140,23 +165,62 @@ impl CanvasElement {
             locked: fields.get("locked").is_some_and(|v| v.as_str() == "true")
                 || kind == CanvasElementKind::Unknown,
         };
-        if item.angle == 0.
-            && let Some(raw) = custom.as_ref().and_then(|data| data.get("ctJsonNode"))
-            && let Ok(node) = facet_json::from_str::<JsonCanvasNode>(raw.as_str())
-            && matches!(
+        if let Some(raw) = custom.as_ref().and_then(|data| data.get("ctJsonEdge")) {
+            let edge: JsonCanvasEdge = facet_json::from_str(raw.as_str())
+                .wrap_err_with(|| format!("Reading CT JSON Canvas edge on {}", item.id.0))?;
+            ensure!(
+                item.kind == CanvasElementKind::Arrow,
+                "Conflicting CT edge type on {}",
+                item.id.0
+            );
+            item.json_edge = true;
+            // Older CT copies could have absent Excalidraw bindings after
+            // moving an edge. Recover its ports from the preserved record
+            // without rewriting the imported Excalidraw file.
+            for (binding, id) in item.bindings.iter_mut().zip([edge.from_node, edge.to_node]) {
+                if binding.is_none() {
+                    *binding = Some(CanvasBinding {
+                        element_id: id,
+                        fixed_point: None,
+                        mode: None,
+                    });
+                }
+            }
+        }
+        if let Some(raw) = custom.as_ref().and_then(|data| data.get("ctJsonNode")) {
+            let node: JsonCanvasNode = facet_json::from_str(raw.as_str())
+                .wrap_err_with(|| format!("Reading CT JSON Canvas node on {}", item.id.0))?;
+            let compatible = matches!(
                 (item.kind, node.kind),
                 (CanvasElementKind::Rectangle, JsonCanvasNodeKind::Group)
+                    | (CanvasElementKind::Image, JsonCanvasNodeKind::File)
                     | (
                         CanvasElementKind::Text,
                         JsonCanvasNodeKind::Text
                             | JsonCanvasNodeKind::Link
                             | JsonCanvasNodeKind::File
                     )
-            )
-        {
-            item.card = Some(Box::new(CanvasCard::layout(&item, node.kind)?));
+            );
+            ensure!(
+                compatible && !item.json_edge,
+                "Conflicting CT JSON Canvas types on {}",
+                item.id.0
+            );
+            item.json_node = Some(node.kind);
         }
         Ok(item)
+    }
+
+    /// Resolve display text only for a renderable projection, after the
+    /// geometry-only pass that reattaches edges during an edit.
+    pub(super) fn layout_card(&mut self) -> Result<()> {
+        if let Some(kind) = self.json_node
+            && self.angle == 0.
+            && self.kind != CanvasElementKind::Image
+        {
+            self.card = Some(Box::new(CanvasCard::layout(self, kind)?));
+        }
+        Ok(())
     }
 
     pub fn visible_bounds(&self) -> CanvasRect {

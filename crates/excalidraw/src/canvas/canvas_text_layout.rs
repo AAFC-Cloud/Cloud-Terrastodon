@@ -1,11 +1,6 @@
-use epaint_default_fonts::NOTO_EMOJI_REGULAR;
-use epaint_default_fonts::UBUNTU_LIGHT;
+use super::canvas_font::CanvasFont;
 use eyre::Result;
 use eyre::ensure;
-use skrifa::FontRef;
-use skrifa::MetadataProvider;
-use skrifa::instance::LocationRef;
-use skrifa::instance::Size;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Resolve soft line breaks in world units. The unwrapped source stays in
@@ -17,32 +12,28 @@ pub(super) struct CanvasTextLayout {
 }
 
 impl CanvasTextLayout {
+    /// Preserve a recognisable prefix on even a one-line card. Keep whole
+    /// graphemes, including joined emoji, in the visible portion.
+    pub fn abbreviated(line: &str, size: f64, limit: f64) -> Result<String> {
+        let width = CanvasFont::measure(size)?;
+        let mut used = width("…");
+        let mut end = 0;
+        for cluster in line.graphemes(true) {
+            used += width(cluster);
+            if used > limit {
+                break;
+            }
+            end += cluster.len();
+        }
+        Ok(format!("{}…", line[..end].trim_end()))
+    }
+
     pub fn measure(source: &str, font_size: f64, line_height: f64, limit: f64) -> Result<Self> {
         ensure!(
             font_size > 0. && font_size.is_finite() && line_height > 0. && line_height.is_finite(),
             "Invalid text metrics"
         );
-        let fonts = [
-            FontRef::new(UBUNTU_LIGHT)?,
-            FontRef::new(NOTO_EMOJI_REGULAR)?,
-        ];
-        let faces = fonts.each_ref().map(|font| {
-            (
-                font.charmap(),
-                font.glyph_metrics(Size::new(font_size as f32), LocationRef::default()),
-            )
-        });
-        let width = |word: &str| -> f64 {
-            word.chars()
-                .map(|ch| {
-                    faces
-                        .iter()
-                        .find_map(|(map, metrics)| metrics.advance_width(map.map(ch)?))
-                        .map(f64::from)
-                        .unwrap_or(font_size * 0.6)
-                })
-                .sum()
-        };
+        let width = CanvasFont::measure(font_size)?;
         let limit = limit.max(1.);
         let mut longest = 0_f64;
         let mut text = String::with_capacity(source.len());

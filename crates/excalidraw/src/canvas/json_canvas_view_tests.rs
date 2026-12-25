@@ -12,6 +12,182 @@ use std::fs;
 const SAMPLE: &str = include_str!("../../tests/fixtures/jsoncanvas/sample.canvas");
 
 #[test]
+fn integer_boxes_do_not_silently_round_or_collapse_on_import() -> Result<()> {
+    let mut sample: JsonCanvas = facet_json::from_str(SAMPLE)?;
+    for (x, width) in [
+        (9_007_199_254_740_993, 320),
+        (9_007_199_254_740_992, 1),
+        (i64::MAX, 400),
+    ] {
+        sample.nodes[0].x = x;
+        sample.nodes[0].width = width;
+        let error = JsonCanvas::import(&facet_json::to_string(&sample)?).unwrap_err();
+        assert!(format!("{error:#}").contains("integer bounds"), "{error:#}");
+    }
+    sample.nodes[0].x = 9_007_199_254_740_992;
+    sample.nodes[0].width = 320;
+    let scene = JsonCanvas::import(&facet_json::to_string(&sample)?)?;
+    let doc = CanvasDocument::open(scene)?;
+    let exact = JsonCanvas::export(&doc, &HashMap::new(), false)?;
+    assert_eq!(facet_json::from_str::<JsonCanvas>(&exact)?, sample);
+    Ok(())
+}
+
+#[test]
+fn warn_on_malformed_optional_values_but_keep_them_in_editable_scenes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let mut scene = JsonCanvas::import(SAMPLE)?;
+    let edge = scene.elements.last_mut().unwrap();
+    edge.remove("customData");
+    set(edge, "startBinding", &"future binding")?;
+    set(edge, "endBinding", &Option::<u8>::None)?;
+    set(&mut scene.header, "appState", &"future state")?;
+    let doc = CanvasDocument::open(scene)?;
+    let warnings = &doc.drawing().warnings;
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("startBinding"));
+    assert!(warnings[1].contains("appState"));
+    let output = doc.scene().excalidraw_json(&store.assets())?;
+    assert!(output.contains("future binding"));
+    assert!(output.contains("future state"));
+    Ok(())
+}
+
+#[test]
+fn compact_cards_retain_prefixes_and_windows_line_endings_in_the_source() -> Result<()> {
+    let mut sample: JsonCanvas = facet_json::from_str(SAMPLE)?;
+    sample.nodes[0].width = 130;
+    sample.nodes[0].label = Some("Infrastructure planning and delivery".into());
+    sample.nodes[0].background_style = Some(super::JsonCanvasBackgroundStyle::Other(
+        "future-tile".into(),
+    ));
+    sample.nodes[2].height = 48;
+    sample.nodes[2].file = Some("operations-and-architecture/runbook.pdf".into());
+    sample.nodes[3].text = Some("Notes\r\n- [Read me](doc.md)\r\nNext".into());
+    let json = facet_json::to_string(&sample)?;
+    let doc = CanvasDocument::open(JsonCanvas::import(&json)?)?;
+    let items = &doc.drawing().elements;
+    for (i, prefix) in [(0, "Infr"), (2, "oper")] {
+        let card = items[i].card.as_ref().unwrap();
+        let display = &card.lines.last().unwrap().text;
+        assert!(
+            display.starts_with(prefix) && display.ends_with('…'),
+            "{display}"
+        );
+        assert!(card.abbreviated);
+    }
+    let links = &items[3].card.as_ref().unwrap().lines;
+    assert_eq!(links[1].text, "•  Read me");
+    assert_eq!(
+        facet_json::from_str::<JsonCanvas>(&JsonCanvas::export(&doc, &HashMap::new(), false)?)?,
+        sample
+    );
+    Ok(())
+}
+
+#[test]
+fn moving_an_attached_edge_only_through_its_nodes_keeps_the_curve_and_ids() -> Result<()> {
+    let sample: JsonCanvas = facet_json::from_str(SAMPLE)?;
+    let original = &sample.edges[0];
+    let doc = CanvasDocument::open(JsonCanvas::import(SAMPLE)?)?;
+    let mut ids = vec![original.id.clone()];
+    let edge_only = doc.apply(&[CanvasAction::Select { ids: ids.clone() }])?;
+    let movement = CanvasAction::Move { delta: [20., -7.] };
+    let error = edge_only
+        .apply(std::slice::from_ref(&movement))
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("connected node"));
+    ids.push(original.from_node.clone());
+    let mut changed = doc.apply(&[CanvasAction::Select { ids: ids.clone() }, movement])?;
+    let mut expected = sample.clone();
+    expected.nodes[2].x += 20;
+    expected.nodes[2].y -= 7;
+    for _ in 0..2 {
+        let item = changed.drawing().element(&original.id).unwrap();
+        assert_eq!(
+            item.bindings[0].as_ref().unwrap().element_id,
+            original.from_node
+        );
+        assert_eq!(
+            item.bindings[1].as_ref().unwrap().element_id,
+            original.to_node
+        );
+        assert!(item.path().len() > 2);
+        assert_eq!(
+            facet_json::from_str::<JsonCanvas>(&JsonCanvas::export(
+                &changed,
+                &HashMap::new(),
+                false
+            )?)?,
+            expected
+        );
+        // A third-party save may remove CT's header and Excalidraw bindings.
+        // The edge record still identifies both endpoint nodes.
+        let mut scene = changed.scene().clone();
+        scene.header.remove("ctJsonCanvas");
+        let arrow = scene.elements.last_mut().unwrap();
+        arrow.remove("startBinding");
+        arrow.remove("endBinding");
+        changed = CanvasDocument::open(scene)?.apply(&[
+            CanvasAction::Select { ids: ids.clone() },
+            CanvasAction::Move { delta: [3., 0.] },
+        ])?;
+        expected.nodes[2].x += 3;
+    }
+    ids.push(original.to_node.clone());
+    let doubled = doc.apply(&[
+        CanvasAction::Select { ids },
+        CanvasAction::Duplicate { delta: [55., 50.] },
+    ])?;
+    let result: JsonCanvas =
+        facet_json::from_str(&JsonCanvas::export(&doubled, &HashMap::new(), false)?)?;
+    assert_eq!(result.edges.len(), 2);
+    assert_ne!(result.edges[0].from_node, result.edges[1].from_node);
+    assert_ne!(result.edges[0].to_node, result.edges[1].to_node);
+    Ok(())
+}
+
+#[test]
+fn rotated_card_edits_sync_metadata_and_invalid_metrics_cannot_reach_paint() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let mut scene = JsonCanvas::import(SAMPLE)?;
+    set(&mut scene.elements[3], "angle", &0.125)?;
+    let doc = CanvasDocument::open(scene.clone())?;
+    let text = &doc.drawing().elements[3];
+    assert!(text.card.is_none());
+    let edited = doc.apply(&[
+        CanvasAction::Select {
+            ids: vec![text.id.clone()],
+        },
+        CanvasAction::SetText {
+            text: "Public notes".into(),
+        },
+    ])?;
+    assert_eq!(edited.selected().unwrap().bounds, text.bounds);
+    assert!(
+        !edited
+            .scene()
+            .excalidraw_json(&store.assets())?
+            .contains("github.com/obsidianmd")
+    );
+    assert!(JsonCanvas::export(&edited, &HashMap::new(), false).is_err());
+    let mut malformed = scene.clone();
+    set(&mut malformed.elements[2], "strokeWidth", &-1.)?;
+    assert!(CanvasDocument::open(malformed).is_err());
+    let mut invalid = scene.clone();
+    set(&mut invalid.elements[0], "angle", &"not a number")?;
+    assert!(CanvasDocument::open(invalid).is_err());
+    let mut data = SceneFields::new();
+    set(&mut data, "ctJsonNode", &"damaged")?;
+    set(&mut scene.elements[3], "customData", &data)?;
+    let error = CanvasDocument::open(scene).unwrap_err();
+    assert!(format!("{error:#}").contains("CT JSON Canvas node"));
+    Ok(())
+}
+
+#[test]
 fn text_card_edits_replace_both_live_copies_without_resizing_or_moving_ports() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().join("library"));

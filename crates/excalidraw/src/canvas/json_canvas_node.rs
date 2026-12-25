@@ -1,5 +1,6 @@
 use super::CanvasElementKind;
 use super::CanvasRect;
+use super::JsonCanvasBackgroundStyle;
 use super::JsonCanvasNodeKind;
 use super::canvas_document::new_record;
 use super::json_canvas::canvas_color;
@@ -30,10 +31,30 @@ pub struct JsonCanvasNode {
     pub subpath: Option<String>,
     pub url: Option<String>,
     pub background: Option<String>,
-    pub background_style: Option<String>,
+    pub background_style: Option<JsonCanvasBackgroundStyle>,
 }
 
 impl JsonCanvasNode {
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.id.0.is_empty() && self.width > 0 && self.height > 0,
+            "Invalid node ID or dimensions for {}",
+            self.id.0
+        );
+        // A rounded world coordinate, or cancellation at the far edge,
+        // cannot later be serialized as the original integer rectangle.
+        for (start, size) in [(self.x, self.width), (self.y, self.height)] {
+            let origin = start as f64;
+            let far = origin + size as f64;
+            ensure!(
+                origin as i128 == i128::from(start) && (far - origin) as i128 == i128::from(size),
+                "Cannot represent the integer bounds of node {} exactly",
+                self.id.0
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn bounds(&self) -> CanvasRect {
         CanvasRect {
             x: self.x as f64,
@@ -48,11 +69,6 @@ impl JsonCanvasNode {
         original: &SceneFields,
         image: Option<SceneFields>,
     ) -> Result<SceneFields> {
-        ensure!(
-            !self.id.0.is_empty() && self.width > 0 && self.height > 0,
-            "Invalid node ID or dimensions for {}",
-            self.id.0
-        );
         let mut custom = SceneFields::new();
         set(&mut custom, "ctJsonNode", original)?;
         let mut fields = match image {

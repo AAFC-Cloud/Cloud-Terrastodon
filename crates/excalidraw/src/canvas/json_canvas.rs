@@ -1,3 +1,4 @@
+use super::CanvasBinding;
 use super::CanvasDocument;
 use super::CanvasElement;
 use super::CanvasElementKind;
@@ -5,9 +6,9 @@ use super::CanvasScene;
 use super::JsonCanvasEdge;
 use super::JsonCanvasNode;
 use super::JsonCanvasSide;
+use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::path_geometry;
 use super::json_canvas_companions::JsonCanvasCompanions;
-use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::edit;
@@ -52,6 +53,7 @@ impl JsonCanvas {
         let mut bounds = HashMap::new();
         for (node, raw) in model.nodes.iter().zip(nodes) {
             ensure!(seen.insert(&node.id), "Duplicate node ID {}", node.id.0);
+            node.validate()?;
             bounds.insert(node.id.clone(), node.bounds());
             let image = match &mut companions {
                 Some(assets) => assets.image(node, &mut scene)?,
@@ -72,8 +74,9 @@ impl JsonCanvas {
 
     /// Recompute imported edge anchors after a node moves. Removing an
     /// endpoint also removes its edges as part of the same undoable edit.
-    pub(super) fn reattach(scene: &mut CanvasScene) -> Result<()> {
-        if !scene.header.contains_key("ctJsonCanvas") {
+    pub(super) fn reattach(scene: &mut CanvasScene, before: &super::CanvasDrawing) -> Result<()> {
+        // External editors can keep customData and drop top-level extensions.
+        if !before.elements.iter().any(|e| e.json_edge) {
             return Ok(());
         }
         let mut nodes = HashMap::new();
@@ -246,7 +249,11 @@ impl JsonCanvas {
                     allow_lossy || n.fract() == 0.,
                     "Fractional coordinates need rounding for JSON Canvas. Allow lossy export to continue."
                 );
-                let value = n.round() as i64;
+                let value = integer_coordinate(n)?;
+                ensure!(
+                    allow_lossy || !matches!(name, "width" | "height") || value > 0,
+                    "JSON Canvas requires positive node dimensions. Allow lossy export to set a minimum size of one."
+                );
                 set(
                     &mut node,
                     name,
@@ -291,16 +298,23 @@ impl JsonCanvas {
             if let Some(label) = labels.get(&item.id) {
                 set(&mut edge, "label", label)?;
             }
-            for (key, side, binding, point) in [
-                ("fromNode", "fromSide", "startBinding", item.points.first()),
-                ("toNode", "toSide", "endBinding", item.points.last()),
-            ] {
+            for (index, (key, side, point)) in [
+                ("fromNode", "fromSide", item.points.first()),
+                ("toNode", "toSide", item.points.last()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let point = point.copied().ok_or_else(|| eyre!("Path has no points"))?;
-                let bound = fields
-                    .get(binding)
-                    .and_then(|v| facet_json::from_str::<SceneFields>(v.as_str()).ok())
-                    .and_then(|f| string(&f, "elementId"))
-                    .map(ExcalidrawElementId)
+                let binding = if item.kind == CanvasElementKind::Arrow {
+                    item.bindings[index].clone()
+                } else {
+                    // Legacy lines can carry a target even though only
+                    // arrows participate in interactive snapping.
+                    CanvasBinding::read(fields, BINDING_KEYS[index])
+                };
+                let bound = binding
+                    .map(|binding| binding.element_id)
                     .filter(|id| shape_bounds.contains_key(id));
                 let near = document.drawing().elements.iter().rev().find(|e| {
                     shape_bounds.contains_key(&e.id) && e.bounds.expand(12.).contains(point)
@@ -319,8 +333,8 @@ impl JsonCanvas {
                     set(&mut anchor, "id", &id)?;
                     set(&mut anchor, "type", &"text")?;
                     set(&mut anchor, "text", &"")?;
-                    set(&mut anchor, "x", &(point[0].round() as i64))?;
-                    set(&mut anchor, "y", &(point[1].round() as i64))?;
+                    set(&mut anchor, "x", &integer_coordinate(point[0])?)?;
+                    set(&mut anchor, "y", &integer_coordinate(point[1])?)?;
                     set(&mut anchor, "width", &1)?;
                     set(&mut anchor, "height", &1)?;
                     nodes.push(anchor);
@@ -346,6 +360,11 @@ impl JsonCanvas {
         Self::import(&output).wrap_err("Verifying exported JSON Canvas references")?;
         Ok(output)
     }
+}
+
+fn integer_coordinate(value: f64) -> Result<i64> {
+    i64::try_from(value.round() as i128)
+        .wrap_err("Coordinate is outside the signed 64-bit JSON Canvas range")
 }
 
 fn update_color(record: &mut SceneFields, item: &CanvasElement) -> Result<()> {
@@ -375,9 +394,10 @@ fn custom(fields: &SceneFields, key: &str) -> Result<Option<SceneFields>> {
     let Some(raw) = fields.get("customData") else {
         return Ok(None);
     };
-    let Ok(data) = facet_json::from_str::<SceneFields>(raw.as_str()) else {
+    if !raw.as_str().trim_start().starts_with('{') {
         return Ok(None);
-    };
+    }
+    let data: SceneFields = facet_json::from_str(raw.as_str())?;
     Ok(data
         .get(key)
         .map(|v| facet_json::from_str(v.as_str()))

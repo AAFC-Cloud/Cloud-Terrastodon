@@ -83,13 +83,13 @@ impl CanvasCard {
                         width: w,
                         height: Self::HEADING,
                     };
-                    card.wrap(source, heading, 21., false, tone)?;
+                    card.wrap(source, heading, 21., 1.25, false, tone)?;
                 }
             }
             JsonCanvasNodeKind::Text => {
                 let display = preview_markdown(source);
                 card.abbreviated = display != source;
-                card.wrap(&display, body, item.font_size, false, ink)?;
+                card.wrap(&display, body, item.font_size, item.line_height, false, ink)?;
             }
             JsonCanvasNodeKind::File | JsonCanvasNodeKind::Link => {
                 let label = if kind == JsonCanvasNodeKind::File {
@@ -147,7 +147,7 @@ impl CanvasCard {
                         color: tone,
                     });
                 }
-                card.wrap(source, content, font, centered, ink)?;
+                card.wrap(source, content, font, 1.25, centered, ink)?;
                 if !centered
                     && badge.is_some()
                     && let [_, title] = &mut card.lines[..]
@@ -164,24 +164,29 @@ impl CanvasCard {
         source: &str,
         area: CanvasRect,
         font: f64,
+        line_height: f64,
         centered: bool,
         color: [u8; 4],
     ) -> Result<()> {
-        let row = font * 1.25;
+        let row = font * line_height;
         let rows = (area.height / row).floor().max(0.) as usize;
         if rows == 0 || area.width <= 0. {
             self.abbreviated |= !source.is_empty();
             return Ok(());
         }
-        let layout = CanvasTextLayout::measure(source, font, 1.25, area.width)?;
+        let layout = CanvasTextLayout::measure(source, font, line_height, area.width)?;
         let more = layout.height > area.height + 1e-6;
         self.abbreviated |= more || layout.width > area.width + 1e-6;
         let x = if centered { area.center()[0] } else { area.x };
         for (i, line) in layout.text.split('\n').take(rows).enumerate() {
-            let value = if more && i + 1 == rows { "…" } else { line };
+            let value = if more && i + 1 == rows {
+                CanvasTextLayout::abbreviated(line, font, area.width)?
+            } else {
+                line.to_owned()
+            };
             if !value.is_empty() {
                 self.lines.push(CanvasCardLine {
-                    text: value.to_owned(),
+                    text: value,
                     position: [x, area.y + i as f64 * row],
                     size: font,
                     centered,
@@ -205,6 +210,7 @@ fn preview_markdown(source: &str) -> String {
     source
         .split('\n')
         .map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
             let Some(rest) = line
                 .strip_prefix("- [")
                 .or_else(|| line.strip_prefix("* ["))
@@ -230,7 +236,15 @@ impl CanvasElement {
     /// Keep drag previews in sync without parsing the source scene.
     pub fn layout_json_preview(&mut self, old: &Self) -> Result<()> {
         if self.json_edge && self.points != old.points {
-            self.layout_edge_caption()?;
+            if self.bounds.width == old.bounds.width && self.edge_caption.is_some() {
+                let [x, y] = super::canvas_label::arrow_anchor(self, Some(0.5));
+                if let Some(caption) = &mut self.edge_caption {
+                    caption.bounds.x = x - caption.bounds.width * 0.5;
+                    caption.bounds.y = y - caption.bounds.height * 0.5;
+                }
+            } else {
+                self.layout_edge_caption()?;
+            }
         }
         if let Some(card) = &self.card
             && (self.bounds.width != old.bounds.width || self.bounds.height != old.bounds.height)
@@ -241,11 +255,7 @@ impl CanvasElement {
     }
 
     pub fn has_json_caption(&self) -> bool {
-        self.json_edge
-            || self
-                .card
-                .as_ref()
-                .is_some_and(|card| card.kind == JsonCanvasNodeKind::Group)
+        self.json_edge || self.json_node == Some(JsonCanvasNodeKind::Group)
     }
 
     pub fn can_edit_text(&self) -> bool {
@@ -253,9 +263,8 @@ impl CanvasElement {
             || self.kind == CanvasElementKind::Text
                 && self.reference.is_none()
                 && self
-                    .card
-                    .as_ref()
-                    .is_none_or(|card| card.kind == JsonCanvasNodeKind::Text)
+                    .json_node
+                    .is_none_or(|kind| kind == JsonCanvasNodeKind::Text)
     }
 }
 

@@ -413,7 +413,7 @@ fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<Strin
         let alignment = item.text_align().unwrap_or(CanvasTextAlign::Start);
         if item.on_arrow() {
             let area = b.expand(4.);
-            xml.push_str(&format!(r#"<rect x="{}" y="{}" width="{}" height="{}" rx="3" stroke="none" fill="{background}"/>"#, area.x,area.y,area.width,area.height));
+            xml.push_str(&format!(r#"<rect x="{}" y="{}" width="{}" height="{}" rx="3" stroke="none" fill="{background}"/>"#, area.x, area.y, area.width, area.height));
         }
         let (tx, ty) = if item.edge_caption.is_some() {
             (b.x, b.y)

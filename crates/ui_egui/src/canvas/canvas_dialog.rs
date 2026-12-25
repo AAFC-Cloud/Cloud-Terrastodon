@@ -45,6 +45,10 @@ pub(super) enum CanvasDialog {
     },
 }
 
+fn image_path(input: &str) -> &str {
+    input.trim().trim_matches('"').trim()
+}
+
 impl CanvasEditor {
     pub fn choose(&mut self, tool: CanvasTool) {
         if self.gesture.is_some() || self.conflict.is_some() {
@@ -141,7 +145,8 @@ impl CanvasEditor {
                 ui.set_width((ui.ctx().content_rect().width() - 64.).clamp(210., 408.));
                 let editing = matches!(&dialog, CanvasDialog::Text { edit: true, .. });
                 let caption = editing && self.doc.selected().is_some_and(|item| item.has_json_caption());
-                let card = editing && self.doc.selected().is_some_and(|item| item.card.is_some());
+                let text_card = editing && self.doc.selected().is_some_and(|item| item.json_node.is_some() && !item.has_json_caption());
+                let existing_label = matches!(&dialog, CanvasDialog::Label { original, .. } if !original.is_empty());
                 let title = match &dialog {
                     CanvasDialog::Text { .. } if caption => "Edit caption",
                     CanvasDialog::Icons { .. } => "Insert icon",
@@ -165,14 +170,18 @@ impl CanvasEditor {
                 let ready;
                 let field = match &mut dialog {
                     CanvasDialog::Text { value, .. } | CanvasDialog::Label { value, .. } => {
-                        ui.weak("Enter to save · Shift+Enter for a new line");
+                        ui.weak(if existing_label || caption {
+                            "Enter saves · Clear to remove · Shift+Enter adds a line"
+                        } else {
+                            "Enter to save · Shift+Enter for a new line"
+                        });
                         let r = ui.add(
                             TextEdit::multiline(value)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(3)
                                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                         );
-                        ready = !value.trim().is_empty() || card || (caption && value.is_empty());
+                        ready = !value.trim().is_empty() || text_card || ((existing_label || caption) && value.is_empty());
                         r
                     }
                     CanvasDialog::Reference { address, .. } => {
@@ -192,7 +201,7 @@ impl CanvasEditor {
                                 .desired_width(f32::INFINITY)
                                 .hint_text("Image path"),
                         );
-                        ready = !path.trim().is_empty();
+                        ready = !image_path(path).is_empty();
                         r
                     }
                     CanvasDialog::Icons {
@@ -226,40 +235,46 @@ impl CanvasEditor {
                             ui.weak("No matching icons");
                         }
                         ui.add_space(4.);
-                        ScrollArea::vertical()
-                            .max_height((ui.ctx().content_rect().height() * 0.46).min(330.))
-                            .show(ui, |ui| {
-                                for (index, icon) in items.iter().enumerate() {
-                                    let response = ui
-                                        .horizontal(|ui| {
-                                            if let Ok(svg) = CanvasIcon::svg(&icon.key) {
-                                                ui.add(
-                                                    Image::from_bytes(
-                                                        format!("bytes://ct-icon-{}.svg", icon.key),
-                                                        svg.as_bytes(),
-                                                    )
-                                                    .fit_to_exact_size(Vec2::splat(23.)),
-                                                );
-                                            }
-                                            let button =
-                                                Button::selectable(index == *selected, &icon.name);
-                                            let response = ui.add_sized(
-                                                [ui.available_width() * 0.65, 28.],
-                                                button,
-                                            );
-                                            ui.label(RichText::new(&icon.category).weak().small());
-                                            response
-                                        })
-                                        .inner;
-                                    if (r.changed() || up || down) && index == *selected {
-                                        response.scroll_to_me(None);
+                        let row = 28.;
+                        let step = row + ui.spacing().item_spacing.y;
+                        let height = (ui.ctx().content_rect().height() * 0.46).clamp(row, 330.);
+                        let mut scroll = ScrollArea::vertical().max_height(height);
+                        // Position the list before virtualizing it. A selected
+                        // offscreen row has no Response to scroll into view.
+                        if self.focus || r.changed() || up || down {
+                            let top = (*selected as f32 * step - (height - row) * 0.5).max(0.);
+                            scroll = scroll.vertical_scroll_offset(top);
+                        }
+                        scroll.show_rows(ui, row, items.len(), |ui, range| {
+                            for index in range {
+                                let icon = &items[index];
+                                let svg = match CanvasIcon::svg(&icon.key) {
+                                    Ok(svg) => svg,
+                                    Err(error) => {
+                                        let label = format!("{} · Preview unavailable", icon.name);
+                                        ui.add_sized([ui.available_width(), row],
+                                            eframe::egui::Label::new(RichText::new(label).color(ui.visuals().error_fg_color)).truncate())
+                                            .on_hover_text(format!("{error:#}"));
+                                        continue;
                                     }
-                                    if response.clicked() {
-                                        *selected = index;
-                                        apply = true;
-                                    }
+                                };
+                                let response = ui.horizontal(|ui| {
+                                    let image = Image::from_bytes(
+                                        format!("bytes://ct-icon-{}.svg", icon.key),
+                                        svg.as_bytes(),
+                                    ).fit_to_exact_size(Vec2::splat(23.));
+                                    let button = Button::selectable(index == *selected,
+                                        (image, icon.name.as_str())).truncate();
+                                    let response = ui.add_sized([ui.available_width() * 0.72, row], button);
+                                    ui.add(eframe::egui::Label::new(RichText::new(&icon.category).weak().small()).truncate());
+                                    response
+                                }).inner;
+                                if response.clicked() {
+                                    *selected = index;
+                                    apply = true;
                                 }
-                            });
+                            }
+                        });
                         r
                     }
                 };
@@ -295,7 +310,7 @@ impl CanvasEditor {
                 worker,
                 self.doc.viewport,
                 at,
-                vec![PathBuf::from(path.trim().trim_matches('"'))],
+                vec![PathBuf::from(image_path(&path))],
             ),
             CanvasDialog::Reference { at, address } => self.act(CanvasAction::Reference {
                 at,

@@ -114,8 +114,16 @@ impl CanvasEditor {
                         points.push(at);
                     }
                 }
-                CanvasGesture::Move { start, delta, .. } => {
+                CanvasGesture::Move {
+                    start,
+                    delta,
+                    integer,
+                    ..
+                } => {
                     *delta = [at[0] - start[0], at[1] - start[1]];
+                    if *integer {
+                        *delta = delta.map(f64::round);
+                    }
                     if m.shift {
                         delta[usize::from(delta[0].abs() > delta[1].abs())] = 0.;
                     }
@@ -143,6 +151,14 @@ impl CanvasEditor {
                         } else {
                             corner[1] = fixed[1] + dx.abs() * ratio * dy.signum();
                         }
+                    }
+                    if self
+                        .doc
+                        .selected()
+                        .is_some_and(|item| item.json_node.is_some())
+                    {
+                        *fixed = fixed.map(f64::round);
+                        *corner = corner.map(f64::round);
                     }
                 }
                 CanvasGesture::Erase(ids) => {
@@ -221,6 +237,9 @@ impl CanvasEditor {
                         start: at,
                         delta: [0.; 2],
                         copy: m.alt,
+                        integer: self.doc.drawing().elements.iter().any(|item| {
+                            item.json_node.is_some() && self.doc.selection.contains(&item.id)
+                        }),
                     });
                 } else {
                     if !m.shift {

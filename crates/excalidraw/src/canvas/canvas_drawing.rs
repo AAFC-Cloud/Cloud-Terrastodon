@@ -2,6 +2,7 @@ use super::CanvasElement;
 use super::CanvasElementKind;
 use super::CanvasRect;
 use super::CanvasScene;
+use super::canvas_binding::BINDING_KEYS;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
@@ -27,7 +28,8 @@ impl CanvasDrawing {
         let mut elements = Vec::new();
         let mut ids = HashSet::new();
         for fields in scene.elements.iter().filter(|f| !deleted(f)) {
-            let item = CanvasElement::read(fields)?;
+            let mut item = CanvasElement::read(fields)?;
+            item.layout_card()?;
             let id = &item.id.0;
             ensure!(ids.insert(id.clone()), "Repeated visible element ID {id}");
             if item.kind == CanvasElementKind::Unknown {
@@ -48,14 +50,34 @@ impl CanvasDrawing {
                     "Image {id} has no supported local image data. The original record is retained."
                 ));
             }
+            if item.kind == CanvasElementKind::Arrow {
+                for (key, binding) in BINDING_KEYS.into_iter().zip(&item.bindings) {
+                    if binding.is_none() && fields.get(key).is_some_and(|v| v.as_str() != "null") {
+                        warnings.push(format!(
+                            "Arrow {id} has an unrecognized {key}. CT left that end free and retained the original field."
+                        ));
+                    }
+                }
+            }
             elements.push(item);
         }
-        let background = scene
-            .header
-            .get("appState")
-            .and_then(|v| facet_json::from_str::<SceneFields>(v.as_str()).ok())
-            .and_then(|state| string(&state, "viewBackgroundColor"))
-            .unwrap_or_else(|| "#ffffff".into());
+        let background = scene.header.get("appState")
+            .filter(|value| value.as_str() != "null")
+            .and_then(|value| {
+                let Ok(state) = facet_json::from_str::<SceneFields>(value.as_str()) else {
+                    warnings.push("Unrecognized appState. CT kept the original value and used a white background.".into());
+                    return None;
+                };
+                let raw = state.get("viewBackgroundColor")?;
+                if raw.as_str() == "null" {
+                    return None;
+                }
+                let color = string(&state, "viewBackgroundColor");
+                if color.is_none() {
+                    warnings.push("Invalid viewBackgroundColor. CT kept the original value and used a white background.".into());
+                }
+                color
+            }).unwrap_or_else(|| "#ffffff".into());
         let mut drawing = Self {
             elements,
             background,
