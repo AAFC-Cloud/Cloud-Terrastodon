@@ -40,7 +40,7 @@ fn registered_rename_validates_the_title_and_keeps_the_drawing_address() -> Resu
 
     let temp = tempfile::tempdir()?;
     let store = CanvasStore::new(temp.path().to_owned());
-    let initial = store.create("First".into(), None, CanvasScene::blank()?)?;
+    let initial = store.create("First".parse()?, None, CanvasScene::blank()?)?;
     let id = initial.summary.id;
     let app = App::new("cloud_terrastodon", "test");
     let invalid = ["excalidraw", "rename", &id.to_string(), "  "];

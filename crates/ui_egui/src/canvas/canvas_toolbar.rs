@@ -115,7 +115,7 @@ impl CanvasEditor {
                                 !self.busy && self.drop_blocker().is_none(),
                                 Button::new("Rename drawing…"),
                             )
-                            .on_hover_text("Change the library name and keep the original file")
+                            .on_hover_text("Change the drawing name in your library")
                             .clicked()
                         {
                             self.dialog = Some(CanvasDialog::Rename {

@@ -13,7 +13,7 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
         .with_async_scope(async |scope| {
             let temp = tempfile::tempdir()?;
             let store = CanvasStore::new(temp.path().to_owned());
-            let blank = store.create("Past".into(), None, CanvasScene::blank()?)?;
+            let blank = store.create("Past".parse()?, None, CanvasScene::blank()?)?;
             let one = store.apply(
                 &blank,
                 &[CanvasAction::Text {
@@ -251,8 +251,10 @@ async fn close_flushes_a_pending_view_and_preserves_an_edit_during_conflict_reco
             let draft = editor.doc.clone();
             assert_eq!(finish(&mut library).await?, CanvasClose::Review(id));
             assert!(library.editors[&id].conflict.is_some());
-            // An invalid name fails publication. The actual draft must survive.
-            library.save_copy(&worker, " ".into(), draft.clone(), Some(id));
+            // An invalid viewport fails publication. The actual draft must survive.
+            let mut invalid = draft.clone();
+            invalid.viewport.zoom = 0.;
+            library.save_copy(&worker, "Invalid".parse()?, invalid, Some(id));
             timeout(Duration::from_secs(5), async {
                 while library.job.is_some() {
                     assert!(library.receive(&worker).is_none());
@@ -262,7 +264,12 @@ async fn close_flushes_a_pending_view_and_preserves_an_edit_during_conflict_reco
             .await?;
             assert!(library.error.is_some());
             assert_eq!(library.prepare_close(&worker), CanvasClose::Review(id));
-            library.save_copy(&worker, "Recovered drawing".into(), draft.clone(), Some(id));
+            library.save_copy(
+                &worker,
+                "Recovered drawing".parse()?,
+                draft.clone(),
+                Some(id),
+            );
             let copied = timeout(Duration::from_secs(5), async {
                 loop {
                     if let Some(copy) = library.receive(&worker) {
@@ -297,8 +304,8 @@ async fn filtered_overview_and_hover_preview_keep_the_saved_crop() -> Result<()>
         .with_async_scope(async |scope| {
             let temp = tempfile::tempdir()?;
             let store = CanvasStore::new(temp.path().to_owned());
-            let other = store.create("First".into(), None, CanvasScene::blank()?)?;
-            let blank = store.create("Saved detail".into(), None, CanvasScene::blank()?)?;
+            let other = store.create("First".parse()?, None, CanvasScene::blank()?)?;
+            let blank = store.create("Saved detail".parse()?, None, CanvasScene::blank()?)?;
             let viewport = CanvasViewport {
                 center: [1040., -560.],
                 zoom: 1.25,
@@ -395,7 +402,7 @@ async fn overview_rows_are_clickable_without_double_registering_widgets() -> Res
             for title in ["First drawing", "Second drawing", "Last drawing"] {
                 let snapshot = library
                     .store
-                    .create(title.into(), None, CanvasScene::blank()?)?;
+                    .create(title.parse()?, None, CanvasScene::blank()?)?;
                 library.rows.push(snapshot.summary.clone());
                 library
                     .editors

@@ -649,6 +649,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The suggested loss of typed cancellation through `eyre::WrapErr` did not reproduce. Before and after the change, PNG, SVG and direct zlib reader cancellation returned a downcastable `CancellationError`. Keep the useful inflation context. Added cancellation on a second image read after successful indexing and a late layout save after rename. The stale writer cannot replace the newer title or size.
 - Windows checks passed all 205 non-benchmark core tests and core all-target Clippy. These tests use controlled cancellation scopes, without signalling a running desktop process.
 
+### One validated name for each managed drawing
+
+- Traced the remaining raw title inputs from the Neon review. Creation, internal copies, recovery, imports, new/copy CLI arguments and the library worker now use `CanvasTitle` at their respective boundaries. Empty optional fields take their suggested name. Blank explicit titles are invalid. The same parser drives rename readiness and checks for an unsaved draft. Submit consumes that parsed name and retains the draft if unavailable. Help text applies to both imported and newly created drawings.
+- Checked the remaining review questions. The modal covers the editor, and `drop_blocker` covers conflicts and open dialogs. The opacity control compares selected owners. The large image string shortcut first validates UTF-8 and borrows an unescaped Facet string, then verifies the exact files-map positions. Discovery records resolved roots, checks that they stay pinned and skips nested links and on-demand placeholders.
+- Windows checks passed 205 core tests, 97 focused editor tests and four-package Clippy. The rebuilt CLI ran `tools/verify-canvas.ps1` against an empty synthetic profile. New, copy and rename rejected whitespace with the title diagnostic before looking up the supplied missing IDs. Inventory stayed empty. Valid new/copy names were trimmed and the remaining edit, history, discovery and round-trip checks passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

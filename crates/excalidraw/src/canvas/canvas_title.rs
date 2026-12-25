@@ -12,6 +12,16 @@ use std::str::FromStr;
 pub struct CanvasTitle(String);
 
 impl CanvasTitle {
+    /// An empty optional field uses the displayed suggestion. Explicit
+    /// names from the CLI and rename dialog must always stand on their own.
+    pub fn with_fallback(input: &str, suggestion: &str) -> Result<Self> {
+        if input.trim().is_empty() {
+            suggestion.parse()
+        } else {
+            input.parse()
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -61,7 +71,13 @@ mod tests {
             facet_json::to_string(&title)?,
             facet_json::to_string(&title.as_str())?
         );
+        assert_eq!(
+            CanvasTitle::with_fallback("  Team flow ✓  ", "Untitled")?,
+            title
+        );
+        assert!(CanvasTitle::with_fallback("", "  ").is_err());
         for blank in ["", "  ", "\r\n\t"] {
+            assert_eq!(CanvasTitle::with_fallback(blank, title.as_str())?, title);
             assert!(blank.parse::<CanvasTitle>().is_err());
             assert!(facet_json::from_str::<CanvasTitle>(&facet_json::to_string(&blank)?).is_err());
         }

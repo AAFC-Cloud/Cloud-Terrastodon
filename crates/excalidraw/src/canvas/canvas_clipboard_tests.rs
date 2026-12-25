@@ -178,7 +178,7 @@ fn portable_images_keep_source_bytes_across_stores_and_colliding_file_ids() -> R
 fn failed_delivery_never_cuts_and_successful_transfer_is_undoable() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().join("profile"));
-    let src = store.save_copy("Source".into(), &diagram()?)?;
+    let src = store.save_copy("Source".parse()?, &diagram()?)?;
     let src = store.apply(&src, &[CanvasAction::SelectAll])?;
     assert!(
         store
@@ -282,7 +282,7 @@ fn pasted_json_canvas_graph_reconnects_only_to_its_own_nodes() -> Result<()> {
     assert_eq!(graph.edges.len(), 2);
     assert_ne!(graph.edges[0].from_node, graph.edges[1].from_node);
     assert_ne!(graph.edges[0].to_node, graph.edges[1].to_node);
-    let empty = store.create("Graph".into(), None, CanvasScene::blank()?)?;
+    let empty = store.create("Graph".parse()?, None, CanvasScene::blank()?)?;
     let wire = CanvasClipboard::copy(&doc)?.to_text(&store.assets())?;
     let head = CancellationToken::new()
         .with_scope(|scope| store.paste_elements(&empty, &wire, [700., 300.], &scope))?;
@@ -348,7 +348,7 @@ fn nonfinite_paste_positions_fail_before_extracting_clipboard_assets() -> Result
     )?;
     let text = CanvasClipboard::copy(&doc)?.to_text(&source.assets())?;
     let destination = CanvasStore::new(dir.path().join("target"));
-    let base = destination.create("Empty".into(), None, CanvasScene::blank()?)?;
+    let base = destination.create("Empty".parse()?, None, CanvasScene::blank()?)?;
     for at in [[f64::NAN, 0.], [0., f64::INFINITY]] {
         assert!(destination.paste_text(&base, text.clone(), at).is_err());
         assert!(

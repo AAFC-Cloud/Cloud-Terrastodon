@@ -13,7 +13,7 @@ fn demo_drawing_history_and_roots_stay_in_the_selected_library() -> Result<()> {
     let selected = CloudTerrastodonAccountId::new(Uuid::new_v4());
     let other = CloudTerrastodonAccountId::new(Uuid::new_v4());
     let demo = base.clone().for_account(Some(selected));
-    let doc = demo.create("Demo only".into(), None, CanvasScene::blank()?)?;
+    let doc = demo.create("Demo only".parse()?, None, CanvasScene::blank()?)?;
     demo.apply(&doc, &[box_action()])?;
     let root = tempfile::tempdir()?;
     demo.configure_folder(root.path(), true)?;
@@ -46,7 +46,7 @@ fn old_image_revisions_open_and_conflicting_payloads_fail_before_export() -> Res
         CanvasImageMime::Png,
         CanvasRect::between([0., 0.], [64., 64.]),
     )?;
-    let base = store.save_copy("Image".into(), &doc)?;
+    let base = store.save_copy("Image".parse()?, &doc)?;
     let id = base.summary.id;
     let path = store.scene_path(id, 0);
     let mut scene: SceneFields = read(&path)?;
@@ -107,8 +107,8 @@ fn old_image_revisions_open_and_conflicting_payloads_fail_before_export() -> Res
 fn one_damaged_head_leaves_other_drawings_available_and_reports_the_problem() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = CanvasStore::new(root.path().to_owned());
-    let good = store.create("Editable".into(), None, CanvasScene::blank()?)?;
-    let bad = store.create("Broken".into(), None, CanvasScene::blank()?)?;
+    let good = store.create("Editable".parse()?, None, CanvasScene::blank()?)?;
+    let bad = store.create("Broken".parse()?, None, CanvasScene::blank()?)?;
     let path = store.document_dir(bad.summary.id).join("head.json");
     fs::write(&path, "{")?;
     let current = store.list()?;
@@ -130,7 +130,7 @@ fn stale_selection_is_normalized_without_weakening_the_head_comparison() -> Resu
     use crate::ExcalidrawElementId;
     let root = tempfile::tempdir()?;
     let store = CanvasStore::new(root.path().to_owned());
-    let blank = store.create("Selection".into(), None, CanvasScene::blank()?)?;
+    let blank = store.create("Selection".parse()?, None, CanvasScene::blank()?)?;
     let drawn = store.apply(&blank, &[box_action()])?;
     let mut summary = drawn.summary;
     let original = summary.selection[0].clone();
@@ -153,7 +153,7 @@ fn explicit_edits_wait_out_an_overlapping_layout_save() -> Result<()> {
     use std::time::Duration;
     let root = tempfile::tempdir()?;
     let store = CanvasStore::new(root.path().to_owned());
-    let doc = store.create("Wait for writer".into(), None, CanvasScene::blank()?)?;
+    let doc = store.create("Wait for writer".parse()?, None, CanvasScene::blank()?)?;
     let held = store.lock_head(&doc.summary)?;
     let (started, start) = mpsc::sync_channel(0);
     let (finished, finish) = mpsc::sync_channel(1);
@@ -185,7 +185,7 @@ fn box_action() -> CanvasAction {
 fn actions_are_atomic_and_restore_branches_across_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().to_owned());
-    let blank = store.create("Sample".into(), None, CanvasScene::blank()?)?;
+    let blank = store.create("Sample".parse()?, None, CanvasScene::blank()?)?;
     let id = blank.summary.id;
     assert!(
         store
@@ -301,7 +301,7 @@ fn renaming_preserves_source_history_and_the_latest_pane_layout() -> Result<()> 
 fn stale_layout_cannot_replace_a_view_selection_or_drawing() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().to_owned());
-    let blank = store.create("Concurrent views".into(), None, CanvasScene::blank()?)?;
+    let blank = store.create("Concurrent views".parse()?, None, CanvasScene::blank()?)?;
     let id = blank.summary.id;
     let mut resized = blank.document.clone();
     resized.viewport.size = [920., 480.];

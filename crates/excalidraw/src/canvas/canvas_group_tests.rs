@@ -88,7 +88,7 @@ fn grouping_keeps_labels_tombstones_and_unknown_fields_at_the_top_selected_layer
 fn nested_groups_round_trip_and_duplicates_have_independent_group_ids() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CanvasStore::new(temp.path().to_owned());
-    let base = store.create("Steps".into(), None, CanvasScene::blank()?)?;
+    let base = store.create("Steps".parse()?, None, CanvasScene::blank()?)?;
     let inner = store.apply(
         &base,
         &[

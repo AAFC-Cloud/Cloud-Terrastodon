@@ -92,7 +92,7 @@ fn a_selection_file_can_paste_multiple_large_images_as_one_undoable_edit() -> Re
     let path = dir.path().join("transfer.json");
     fs::write(&path, &text)?;
     assert_eq!(CanvasPortableJson::open(&path, None)?.images.len(), 3);
-    let base = store.create("Destination".into(), None, CanvasScene::blank()?)?;
+    let base = store.create("Destination".parse()?, None, CanvasScene::blank()?)?;
     let pasted = CancellationToken::new()
         .with_scope(|scope| store.paste_elements_from_file(&base, &path, [50., 70.], &scope))?;
     let scene = pasted.document.scene();

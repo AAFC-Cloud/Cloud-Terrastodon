@@ -18,9 +18,20 @@ function Invoke-CanvasFixture {
     $response | ConvertFrom-Json
 }
 try {
-    $canvas = Invoke-CanvasFixture new 'Request flow'
+    # Invalid explicit titles fail before publication or even looking up a source.
+    foreach ($command in 'new', 'copy', 'rename') {
+        $arguments = @($command)
+        if ($command -ne 'new') { $arguments += [guid]::NewGuid().ToString() }
+        $arguments += '   '
+        $failure = & $Executable --output-format json excalidraw @arguments 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Give the canvas a name')) {
+            throw "Expected title validation for $command. $failure"
+        }
+    }
+    if ((Invoke-CanvasFixture list).documents.Count) { throw 'A blank name created a drawing' }
+    $canvas = Invoke-CanvasFixture new '  Request flow  '
     $id = $canvas.id
-    if (!$id) { throw "New did not return a canvas ID" }
+    if (!$id -or $canvas.title -cne 'Request flow') { throw "New did not return an ID and normalized name" }
     $actions = @'
 [
   {"op":"shape","kind":"rectangle","bounds":{"x":-360,"y":-40,"width":200,"height":80}},
@@ -56,8 +67,11 @@ try {
     if ($undone.elements -ne 0 -or $undone.title -ne 'Revised flow') {throw 'Undo after rename failed'}
     $old = Invoke-CanvasFixture show $id --revision 1
     if ($old.summary.elements -ne 5 -or $old.summary.revision.number -ne 1) {throw "Historical inspection failed"}
-    $fork = Invoke-CanvasFixture copy $id 'Independent copy' --revision 1
-    if ($fork.id -eq $id -or $fork.elements -ne 5 -or $fork.revision.number -ne 0) {throw "Independent drawing copy failed"}
+    $fork = Invoke-CanvasFixture copy $id '  Independent copy  ' --revision 1
+    if ($fork.id -eq $id -or $fork.title -cne 'Independent copy' -or
+            $fork.elements -ne 5 -or $fork.revision.number -ne 0) {
+        throw "Independent drawing copy failed"
+    }
     $move = ConvertTo-Json -Depth 6 -Compress -InputObject @(
         @{op='select'; ids=@($inspection.drawing.elements[2].id)}
         @{op='move'; delta=@(40,20)}

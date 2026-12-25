@@ -3,6 +3,7 @@ use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_excalidraw::CanvasScene;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use cloud_terrastodon_excalidraw::CanvasSummary;
+use cloud_terrastodon_excalidraw::CanvasTitle;
 use eyre::Result;
 use facet::Facet;
 
@@ -11,7 +12,7 @@ use facet::Facet;
 pub struct ExcalidrawNewArgs {
     /// Display name of the new document.
     #[facet(figue::positional)]
-    pub title: String,
+    pub title: CanvasTitle,
 }
 
 impl ExcalidrawNewArgs {

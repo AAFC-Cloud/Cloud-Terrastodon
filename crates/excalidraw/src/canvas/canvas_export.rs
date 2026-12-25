@@ -224,7 +224,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let store = CanvasStore::new(dir.path().join("library"));
         let assets = store.assets();
-        let base = store.create("Two originals".into(), None, CanvasScene::blank()?)?;
+        let base = store.create("Two originals".parse()?, None, CanvasScene::blank()?)?;
         let mut doc = base.document.clone();
         for (x, value) in [(0., 64), (100., 192)] {
             let png = CanvasRaster::from_rgba(4, 4, [value, 32, 120, 255].repeat(16))?.png()?;
@@ -275,7 +275,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let store = CanvasStore::new(dir.path().join("library"));
-        let drawing = store.create("Blank".into(), None, CanvasScene::blank()?)?;
+        let drawing = store.create("Blank".parse()?, None, CanvasScene::blank()?)?;
         for ext in ["excalidraw", "canvas", "png", "svg"] {
             let path = dir.path().join(format!("drawing.{ext}"));
             let options = CanvasExportOptions::default();
@@ -300,7 +300,7 @@ mod tests {
     fn export_is_create_only_and_publishes_original_assets() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = CanvasStore::new(dir.path().join("store"));
-        let base = store.create("Example".into(), None, CanvasScene::blank()?)?;
+        let base = store.create("Example".parse()?, None, CanvasScene::blank()?)?;
         let bytes = include_bytes!("../../tests/fixtures/excalidraw/smiley.png");
         let document = base.document.insert_image(
             &store.assets(),

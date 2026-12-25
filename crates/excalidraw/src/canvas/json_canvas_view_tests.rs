@@ -194,7 +194,7 @@ fn text_card_edits_replace_both_live_copies_without_resizing_or_moving_ports() -
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().join("library"));
     let mut sample: JsonCanvas = facet_json::from_str(SAMPLE)?;
-    let initial = store.create("Card wording".into(), None, JsonCanvas::import(SAMPLE)?)?;
+    let initial = store.create("Card wording".parse()?, None, JsonCanvas::import(SAMPLE)?)?;
     let id = sample.nodes[3].id.clone();
     let mut saved = initial;
     for value in ["Revised link\n- [Docs](local.md)", ""] {
@@ -290,7 +290,7 @@ fn caption_edits_survive_history_and_keep_extensions_in_both_formats() -> Result
     set(&mut edges[0], "existingVendorFlag", &u64::MAX)?;
     set(&mut root, "edges", &edges)?;
     let scene = JsonCanvas::import(&facet_json::to_string(&root)?)?;
-    let initial = store.create("Captions".into(), None, scene)?;
+    let initial = store.create("Captions".parse()?, None, scene)?;
     let label = "Owner & <review>";
     let selected = |id| CanvasAction::Select { ids: vec![id] };
     let group = sample.nodes[0].id.clone();

@@ -84,7 +84,7 @@ mod tests {
         assert_eq!(hit.name, "Storage account");
         let folder = tempfile::tempdir()?;
         let store = CanvasStore::new(folder.path().to_owned());
-        let doc = store.create("Icons".into(), None, CanvasScene::blank()?)?;
+        let doc = store.create("Icons".parse()?, None, CanvasScene::blank()?)?;
         let placed = CanvasIcon::insert(&store, &doc, hit.key, doc.document.viewport.center, None)?;
         let item = placed.document.selected().unwrap();
         assert_eq!(item.kind, CanvasElementKind::Image);

@@ -3,6 +3,7 @@ use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use cloud_terrastodon_excalidraw::CanvasSummary;
+use cloud_terrastodon_excalidraw::CanvasTitle;
 use eyre::Result;
 use facet::Facet;
 
@@ -14,7 +15,7 @@ pub struct ExcalidrawCopyArgs {
     pub id: CanvasId,
     /// Display name of the new drawing.
     #[facet(figue::positional)]
-    pub title: String,
+    pub title: CanvasTitle,
     /// Copy a previous revision without restoring it first.
     #[facet(figue::named)]
     pub revision: Option<u64>,

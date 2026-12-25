@@ -172,7 +172,7 @@ fn older_and_unknown_markers_survive_unrelated_edits() -> Result<()> {
 fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().join("library"));
-    let base = store.create("Exports".into(), None, CanvasScene::blank()?)?;
+    let base = store.create("Exports".parse()?, None, CanvasScene::blank()?)?;
     let doc = store.apply(
         &base,
         &[
@@ -258,7 +258,7 @@ fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
 fn cropped_mirrored_image_uses_original_pixels_and_preserves_the_source() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().join("library"));
-    let base = store.create("Image test".into(), None, CanvasScene::blank()?)?;
+    let base = store.create("Image test".parse()?, None, CanvasScene::blank()?)?;
     let mut pixels = vec![0; 40 * 10 * 4];
     for (n, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         px.copy_from_slice(&[if n % 40 < 20 { 250 } else { 0 }, 32, 76, 255]);

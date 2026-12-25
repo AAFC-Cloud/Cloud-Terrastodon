@@ -3,6 +3,7 @@ use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasExportOptions;
 use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
+use cloud_terrastodon_excalidraw::CanvasTitle;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::DragValue;
@@ -45,7 +46,7 @@ impl CanvasExportForm {
         ui: &mut Ui,
         ready: bool,
         source: &CanvasSnapshot,
-    ) -> Option<String> {
+    ) -> Option<CanvasTitle> {
         let mut copy = None;
         ui.menu_button("Copy in CT", |ui| {
             ui.set_min_width(235.);
@@ -57,14 +58,16 @@ impl CanvasExportForm {
                     .hint_text(&suggested)
                     .desired_width(235.),
             );
+            let title = CanvasTitle::with_fallback(&self.copy_name, &suggested);
+            if let Err(error) = &title {
+                ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+            }
+            let ready = ready && title.is_ok();
             if ui.add_enabled(ready, Button::new("Create copy")).clicked()
                 || (ready && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
             {
-                copy = Some(if self.copy_name.trim().is_empty() {
-                    suggested
-                } else {
-                    std::mem::take(&mut self.copy_name)
-                });
+                copy = title.ok();
+                self.copy_name.clear();
                 ui.close();
             }
         });

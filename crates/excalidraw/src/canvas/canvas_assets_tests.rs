@@ -209,7 +209,7 @@ fn unavailable_preview_cache_still_allows_a_durable_paste_and_portable_export() 
     fs::write(&occupied, b"unrelated contents")?;
     let source = CanvasRaster::from_rgba(1280, 720, [8, 35, 110, 192].repeat(1280 * 720))?;
     let image = CanvasImage::paste(&assets, &source)?;
-    let blank = store.create("No derived cache".into(), None, CanvasScene::blank()?)?;
+    let blank = store.create("No derived cache".parse()?, None, CanvasScene::blank()?)?;
     let placed = image.insert(&store, &blank, None, None, None)?;
     let reopened = store.open(placed.summary.id)?;
     let digest = image.digest();

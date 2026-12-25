@@ -83,7 +83,7 @@ async fn file_drops_are_pane_local_and_keep_originals_in_input_order() -> Result
             RgbImage::from_pixel(1024, 640, Rgb([93, 41, 125])).save(&path)?;
             let bytes = fs::read(&path)?;
             let other = fixtures().join("smiley_embedded_v2.png");
-            let base = store.create("Drops".into(), None, CanvasScene::blank()?)?;
+            let base = store.create("Drops".parse()?, None, CanvasScene::blank()?)?;
             let id = base.summary.id;
             let mut editor = CanvasEditor::new(base);
             let mut textures = CanvasTextures::default();
@@ -241,7 +241,7 @@ async fn mixed_formats_land_inside_the_receiving_pane_without_replacing_the_acti
                 files.push(path);
             }
             let mut editor =
-                CanvasEditor::new(store.create("Split".into(), None, CanvasScene::blank()?)?);
+                CanvasEditor::new(store.create("Split".parse()?, None, CanvasScene::blank()?)?);
             editor.focus = false;
             let mut active = editor.doc.viewport;
             active.size = [2060., 1240.];

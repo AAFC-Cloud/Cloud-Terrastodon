@@ -138,7 +138,7 @@ fn wrapping_reflows_from_original_and_selecting_the_label_moves_the_container() 
 fn labels_stay_with_an_arrow_and_its_targets_across_copy_delete_and_undo() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CanvasStore::new(temp.path().to_owned());
-    let blank = store.create("Review".into(), None, CanvasScene::blank()?)?;
+    let blank = store.create("Review".parse()?, None, CanvasScene::blank()?)?;
     let original = store.apply(
         &blank,
         &[
@@ -239,7 +239,7 @@ fn moving_an_existing_ct_label_preserves_its_inset_frame_and_unknown_fields() ->
 fn static_and_json_exports_keep_labels_with_their_meaning() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CanvasStore::new(temp.path().join("library"));
-    let blank = store.create("Review".into(), None, CanvasScene::blank()?)?;
+    let blank = store.create("Review".parse()?, None, CanvasScene::blank()?)?;
     let doc = store.apply(
         &blank,
         &[

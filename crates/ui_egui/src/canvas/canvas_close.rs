@@ -8,6 +8,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasResourceAddress;
+use cloud_terrastodon_excalidraw::CanvasTitle;
 use eframe::egui::Context;
 use eframe::egui::Modal;
 use eframe::egui::Ui;
@@ -30,7 +31,9 @@ impl CanvasEditor {
             || (self.unseen_failure && self.error.is_some())
             || self.path.len() >= 2
             || match &self.dialog {
-                Some(CanvasDialog::Rename { value }) => value.trim() != self.summary.title.as_str(),
+                Some(CanvasDialog::Rename { value }) => {
+                    value.parse::<CanvasTitle>().ok().as_ref() != Some(&self.summary.title)
+                }
                 Some(CanvasDialog::Label { value, original }) => {
                     value != original && (!original.is_empty() || !value.trim().is_empty())
                 }

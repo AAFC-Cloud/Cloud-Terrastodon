@@ -74,7 +74,7 @@ impl CanvasStore {
 
     pub fn create(
         &self,
-        title: String,
+        title: CanvasTitle,
         source: Option<PathBuf>,
         scene: CanvasScene,
     ) -> Result<CanvasSnapshot> {
@@ -85,18 +85,21 @@ impl CanvasStore {
     /// Fork the displayed drawing within this library, including an unsaved
     /// edit after a writer conflict. Reuse immutable original assets, preserve
     /// the viewport and start a separate history without touching the source.
-    pub fn save_copy(&self, title: String, document: &CanvasDocument) -> Result<CanvasSnapshot> {
+    pub fn save_copy(
+        &self,
+        title: CanvasTitle,
+        document: &CanvasDocument,
+    ) -> Result<CanvasSnapshot> {
         self.create_document(title, None, document.clone(), "Copy")
     }
 
     pub(super) fn create_document(
         &self,
-        title: String,
+        title: CanvasTitle,
         source: Option<PathBuf>,
         mut document: CanvasDocument,
         change: &str,
     ) -> Result<CanvasSnapshot> {
-        let title = CanvasTitle::try_from(title)?;
         document.viewport.validate()?;
         document.selection.clear();
         let id = CanvasId::new();

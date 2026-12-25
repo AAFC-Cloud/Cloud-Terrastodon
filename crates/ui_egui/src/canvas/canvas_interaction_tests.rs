@@ -49,7 +49,7 @@ struct Drawing {
 
 impl Drawing {
     fn new(scope: &CancellationScope, store: CanvasStore) -> Result<Self> {
-        let snapshot = store.create("Headless".into(), None, CanvasScene::blank()?)?;
+        let snapshot = store.create("Headless".parse()?, None, CanvasScene::blank()?)?;
         let worker = CanvasWorker {
             ctx: Context::default(),
             store,

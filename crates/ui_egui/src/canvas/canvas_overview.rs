@@ -10,6 +10,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasScene;
+use cloud_terrastodon_excalidraw::CanvasTitle;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -59,14 +60,10 @@ impl CanvasLibrary {
                 || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
                 && self.job.is_none()
             {
-                let name = if self.name.trim().is_empty() {
-                    "Untitled canvas".to_owned()
-                } else {
-                    self.name.clone()
-                };
+                let name = self.name.clone();
                 self.submit(worker, "Creating canvas", move |store| {
                     Ok(CanvasResult::Opened(Box::new(store.create(
-                        name,
+                        CanvasTitle::with_fallback(&name, "Untitled canvas")?,
                         None,
                         CanvasScene::blank()?,
                     )?)))

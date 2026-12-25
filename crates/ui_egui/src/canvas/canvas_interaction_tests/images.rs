@@ -238,7 +238,7 @@ async fn first_paint_counts_visible_placements_then_returns_to_the_normal_hint()
             let cold = image([206, 52, 41, 255])?;
             let hidden = image([31, 96, 234, 255])?;
             let doc = warm.place(&drawing.editor.doc, [-100., 0.], None)?;
-            drawing.editor = CanvasEditor::new(store.save_copy("Warm".into(), &doc)?);
+            drawing.editor = CanvasEditor::new(store.save_copy("Warm".parse()?, &doc)?);
             timeout(Duration::from_secs(5), async {
                 while drawing.textures.get(warm.digest()).is_none() {
                     drawing.frame(vec![]);
@@ -248,7 +248,7 @@ async fn first_paint_counts_visible_placements_then_returns_to_the_normal_hint()
             let doc = warm.place(&doc, [0., 0.], None)?;
             let doc = cold.place(&doc, [100., 0.], None)?;
             let doc = hidden.place(&doc, [2000., 0.], None)?;
-            drawing.editor = CanvasEditor::new(store.save_copy("Four placements".into(), &doc)?);
+            drawing.editor = CanvasEditor::new(store.save_copy("Four placements".parse()?, &doc)?);
             let shows_progress = |drawing: &mut Drawing| {
                 drawing.frame(vec![]).shapes.iter().any(|paint| {
                     matches!(&paint.shape, Shape::Text(text) if text.galley.text() == "2 of 3 images shown")
@@ -289,7 +289,7 @@ async fn a_failed_original_keeps_its_preview_and_waits_for_an_explicit_retry() -
             let path = assets.directory.join(key.to_string());
             std::fs::write(&path, b"synthetic damage")?;
             let doc = image.place(&drawing.editor.doc, [0., 0.], Some(1280.0.try_into()?))?;
-            let snapshot = store.save_copy("Detail failure".into(), &doc)?;
+            let snapshot = store.save_copy("Detail failure".parse()?, &doc)?;
             drawing.editor = CanvasEditor::new(snapshot);
             let labels = |drawing: &mut Drawing| {
                 drawing

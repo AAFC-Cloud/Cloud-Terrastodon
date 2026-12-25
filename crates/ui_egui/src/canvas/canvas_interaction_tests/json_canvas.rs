@@ -18,7 +18,7 @@ async fn companion_import_is_a_distinct_opt_in_from_overview_and_discovery() -> 
             let root = dir.path().join("out");
             fs::create_dir(&root)?;
             let store = CanvasStore::new(dir.path().join("source"));
-            let doc = store.create("Photo".into(), None, CanvasScene::blank()?)?;
+            let doc = store.create("Photo".parse()?, None, CanvasScene::blank()?)?;
             let pixels = CanvasRaster::from_rgba(8, 4, [0, 60, 160, 255].repeat(32))?;
             let source = CanvasImage::paste(&store.assets(), &pixels)?;
             let image = source.insert(

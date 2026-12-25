@@ -151,7 +151,7 @@ mod tests {
         let mut library = CanvasLibrary::new(CanvasStore::new(dir.path().to_owned()));
         let snapshot = library
             .store
-            .create("Destination".into(), None, CanvasScene::blank()?)?;
+            .create("Destination".parse()?, None, CanvasScene::blank()?)?;
         let id = snapshot.summary.id;
         let mut editor = CanvasEditor::new(snapshot);
         editor.doc.viewport.zoom = 2.;

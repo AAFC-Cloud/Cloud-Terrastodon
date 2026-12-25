@@ -618,7 +618,7 @@ async fn measure_grids(
         } else {
             format!("{count} screenshots")
         };
-        let base = store.create(title, None, CanvasScene::blank()?)?;
+        let base = store.create(title.parse()?, None, CanvasScene::blank()?)?;
         let mut doc = base.document.clone();
         let columns = count.isqrt();
         for (i, image) in images.iter().enumerate() {

@@ -87,7 +87,7 @@ async fn stale_commands_offer_recovery_and_never_run_later_transfers() -> Result
                     }
                     _ => 2,
                 };
-                let copy = store.save_copy("Recovered".into(), &editor.doc)?;
+                let copy = store.save_copy("Recovered".parse()?, &editor.doc)?;
                 let reopened = store.open(copy.summary.id)?;
                 assert_eq!(reopened.summary.elements, count, "{operation}");
                 assert_eq!(reopened.document.drawing(), editor.doc.drawing());
@@ -229,7 +229,7 @@ async fn conflict_reopens_unsubmitted_input_on_the_copy_as_an_independent_edit()
                 let mut library = CanvasLibrary::new(store.clone());
                 let doc = drawing.editor.doc.clone();
                 library.editors.insert(id, drawing.editor);
-                library.save_copy(&drawing.worker, "Recovered".into(), doc.clone(), Some(id));
+                library.save_copy(&drawing.worker, "Recovered".parse()?, doc.clone(), Some(id));
                 let copied = timeout(Duration::from_secs(5), async {
                     loop {
                         if let Some(copy) = library.receive(&drawing.worker) {

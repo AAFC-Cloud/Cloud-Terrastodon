@@ -140,7 +140,7 @@ fn middle_panel_press_requires_a_recent_hit_on_the_same_drawing() -> Result<()> 
 
     let temp = tempfile::tempdir()?;
     let store = CanvasStore::new(temp.path().to_owned());
-    let snapshot = store.create("Pan".into(), None, CanvasScene::blank()?)?;
+    let snapshot = store.create("Pan".parse()?, None, CanvasScene::blank()?)?;
     let id = snapshot.summary.id;
     let mut library = CanvasLibrary::new(store);
     library.editors.insert(id, CanvasEditor::new(snapshot));
@@ -223,7 +223,7 @@ async fn hidden_or_conflicted_drawing_cancels_only_the_live_pointer_gesture() ->
 fn completion_is_bound_to_the_original_visit_not_the_current_drawing() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CanvasStore::new(temp.path().to_owned());
-    let head = store.create("Origin".into(), None, CanvasScene::blank()?)?;
+    let head = store.create("Origin".parse()?, None, CanvasScene::blank()?)?;
     let mut library = CanvasLibrary::new(store);
     let mut tabs = PortalTabs::default();
     tabs.open(PortalTabTarget::Page(PortalPage::Excalidraw));

@@ -20,6 +20,7 @@ use cloud_terrastodon_excalidraw::CanvasInventory;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use cloud_terrastodon_excalidraw::CanvasSummary;
+use cloud_terrastodon_excalidraw::CanvasTitle;
 use eframe::egui::Context;
 use eyre::Result;
 use std::collections::HashMap;
@@ -233,7 +234,7 @@ impl CanvasLibrary {
     pub(super) fn save_copy(
         &mut self,
         worker: &CanvasWorker,
-        title: String,
+        title: CanvasTitle,
         doc: CanvasDocument,
         recovery: Option<CanvasId>,
     ) {

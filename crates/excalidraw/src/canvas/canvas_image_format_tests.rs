@@ -72,7 +72,7 @@ fn portable_exports_keep_the_original_stream_and_flattened_exports_show_the_stil
         let image = CanvasImage::read(&store.assets(), &path)?;
         assert_eq!(*image.digest(), CanvasAssetDigest::of(&bytes));
         assert_eq!(image.size(), [16, 16]);
-        let blank = store.create("Codec".into(), None, CanvasScene::blank()?)?;
+        let blank = store.create("Codec".parse()?, None, CanvasScene::blank()?)?;
         let saved = image.insert(&store, &blank, None, None, Some(16.0.try_into()?))?;
         let doc = &saved.document;
         let key = doc.selected().unwrap().file_id.as_ref().unwrap();

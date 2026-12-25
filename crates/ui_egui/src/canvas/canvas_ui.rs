@@ -230,9 +230,13 @@ impl CanvasLibrary {
                 return None;
             }
             if save_copy {
-                let doc = editor.doc.clone();
-                let title = format!("{} (recovered)", editor.summary.title);
-                self.save_copy(worker, title, doc, Some(id));
+                match format!("{} (recovered)", editor.summary.title).parse() {
+                    Ok(title) => {
+                        let doc = editor.doc.clone();
+                        self.save_copy(worker, title, doc, Some(id));
+                    }
+                    Err(error) => self.error = Some(format!("{error:#}")),
+                }
                 return None;
             }
         }

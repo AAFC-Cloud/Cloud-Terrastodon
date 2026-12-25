@@ -11,7 +11,7 @@ fn normal_idle_and_minimized_windows_sleep_while_offscreen_command_windows_stay_
     use eframe::egui::ViewportId;
     let temp = tempfile::tempdir()?;
     let store = CanvasStore::new(temp.path().to_owned());
-    let head = store.create("Refresh".into(), None, CanvasScene::blank()?)?;
+    let head = store.create("Refresh".parse()?, None, CanvasScene::blank()?)?;
     let id = head.summary.id;
     let mut library = CanvasLibrary::new(store);
     library.editors.insert(id, CanvasEditor::new(head));
@@ -297,7 +297,7 @@ async fn cancelling_a_save_before_first_poll_leaves_a_recoverable_draft() -> Res
             assert!(editor.conflict.is_some());
             assert!(editor.has_draft());
             assert_eq!(original.summary, worker.store.open(id)?.summary);
-            let recovered = worker.store.save_copy("Recovered".into(), &editor.doc)?;
+            let recovered = worker.store.save_copy("Recovered".parse()?, &editor.doc)?;
             assert_eq!(recovered.document.drawing().elements.len(), 1);
             assert_eq!(
                 recovered.document.drawing().elements[0].text.as_deref(),

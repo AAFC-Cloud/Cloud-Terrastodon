@@ -361,7 +361,7 @@ fn short_references_use_plain_text_and_keep_opaque_punctuation() -> Result<()> {
 fn history_and_editable_exports_recover_the_entire_address() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().to_owned());
-    let blank = store.create("References".into(), None, CanvasScene::blank()?)?;
+    let blank = store.create("References".parse()?, None, CanvasScene::blank()?)?;
     let inserted = store.apply(&blank, &[insert()?])?;
     let long = format!("ct excalidraw icons {}", "label&<v1>".repeat(24));
     let edited = store.apply(&inserted, &[CanvasAction::SelectAll, change(&long)?])?;

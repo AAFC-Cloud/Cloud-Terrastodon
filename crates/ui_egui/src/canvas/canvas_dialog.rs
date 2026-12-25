@@ -7,6 +7,7 @@ use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasIcon;
 use cloud_terrastodon_excalidraw::CanvasImageMime;
 use cloud_terrastodon_excalidraw::CanvasResourceAddress;
+use cloud_terrastodon_excalidraw::CanvasTitle;
 use eframe::egui::Button;
 use eframe::egui::Event;
 use eframe::egui::Image;
@@ -157,6 +158,7 @@ impl CanvasEditor {
             return;
         };
         let mut apply = false;
+        let mut rename = None;
         let mut cancel = false;
         let response =
             Modal::new(ui.id().with(("canvas-dialog", self.summary.id))).show(ui.ctx(), |ui| {
@@ -198,7 +200,7 @@ impl CanvasEditor {
                 let ready;
                 let field = match &mut dialog {
                     CanvasDialog::Rename { value } => {
-                        ui.weak("Only the name in your library changes. Your source file and drawing history stay the same.");
+                        ui.weak("Change the drawing name in your library. The view and history stay the same.");
                         let mut output = TextEdit::singleline(value)
                             .desired_width(f32::INFINITY)
                             .hint_text("Drawing name")
@@ -210,7 +212,8 @@ impl CanvasEditor {
                             )));
                             output.state.store(ui.ctx(), output.response.id);
                         }
-                        ready = !value.trim().is_empty() && value.trim() != self.summary.title.as_str();
+                        rename = value.parse::<CanvasTitle>().ok().filter(|title| title != &self.summary.title);
+                        ready = rename.is_some();
                         output.response.response
                     }
                     CanvasDialog::Text { value, .. } | CanvasDialog::Label { value, .. } => {
@@ -356,10 +359,11 @@ impl CanvasEditor {
             return;
         }
         match dialog {
-            CanvasDialog::Rename { value } => {
-                match value.parse() {
-                    Ok(title) => self.special(CanvasChange::Rename(title)),
-                    Err(error) => self.error = Some(format!("{error:#}")),
+            CanvasDialog::Rename { .. } => {
+                if let Some(title) = rename {
+                    self.special(CanvasChange::Rename(title));
+                } else {
+                    self.dialog = Some(dialog);
                 }
                 self.focus = true;
                 return;

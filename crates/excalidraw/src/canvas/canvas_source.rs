@@ -4,6 +4,7 @@ use super::CanvasFormat;
 use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasStore;
+use super::CanvasTitle;
 use super::EmbeddedScene;
 use super::JsonCanvas;
 use super::canvas_portable_json::CanvasPortableJson;
@@ -151,17 +152,12 @@ impl CanvasStore {
         let title = stem
             .rsplit_once('.')
             .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("excalidraw"))
-            .map_or(stem, |(title, _)| title)
-            .trim();
-        let title = if title.is_empty() {
-            "Imported canvas"
-        } else {
-            title
-        };
+            .map_or(stem, |(title, _)| title);
+        let title = CanvasTitle::with_fallback(title, "Imported canvas")?;
         let source = std::path::absolute(path)?;
         let doc = CanvasDocument::open(scene)?;
         publish_when_ready(scope, "Publishing imported canvas", || {
-            self.create_document(title.to_owned(), Some(source), doc, "Import")
+            self.create_document(title, Some(source), doc, "Import")
         })
     }
 }
