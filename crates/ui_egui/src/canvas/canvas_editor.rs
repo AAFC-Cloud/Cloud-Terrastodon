@@ -16,6 +16,7 @@ use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasSummary;
 use cloud_terrastodon_excalidraw::CanvasViewport;
+use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use eframe::egui::Id;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -39,7 +40,7 @@ pub(super) struct CanvasEditor {
     pub path: Vec<[f64; 2]>,
     /// An interior vertex selected in the current path. This transient
     /// selection never changes the document or enters its undo history.
-    pub bend: Option<usize>,
+    bend: Option<(ExcalidrawElementId, usize)>,
     pub gesture: Option<CanvasGesture>,
     pub gesture_surface: Option<Id>,
     pub gesture_seen: bool,
@@ -148,7 +149,9 @@ impl CanvasEditor {
         match self.doc.apply(actions) {
             Ok(next) => {
                 let same_content = next.same_content(&self.doc);
+                let selection_changed = next.selection != self.doc.selection;
                 if !same_content
+                    || selection_changed
                     || actions.iter().any(|action| {
                         matches!(
                             action,
@@ -156,10 +159,10 @@ impl CanvasEditor {
                         )
                     })
                 {
-                    self.bend = None;
+                    self.reset_edit_targets();
                 }
                 if same_content {
-                    if next.viewport != self.doc.viewport || next.selection != self.doc.selection {
+                    if next.viewport != self.doc.viewport || selection_changed {
                         self.mark_view();
                     }
                 } else {
@@ -176,9 +179,42 @@ impl CanvasEditor {
         }
     }
 
+    /// Only the path and interior vertex that the user picked can be
+    /// nudged or deleted as a point. Never reuse the index on a new path.
+    pub fn active_bend(&self) -> Option<(usize, [f64; 2])> {
+        let (id, index) = self.bend.as_ref()?;
+        let path = self.doc.selected()?;
+        (path.id == *id && path.is_bend(*index)).then(|| (*index, path.points[*index]))
+    }
+
+    pub fn select_bend(&mut self, index: usize) {
+        self.bend = self
+            .doc
+            .selected()
+            .filter(|path| path.is_bend(index))
+            .map(|path| (path.id.clone(), index));
+    }
+
+    pub fn clear_bend(&mut self) -> bool {
+        self.bend.take().is_some()
+    }
+
+    /// A pan owns only the viewport. In particular, it can continue while
+    /// a batch of background image insertions changes the drawing.
+    pub fn editing_gesture(&self) -> bool {
+        !matches!(self.gesture, None | Some(CanvasGesture::Pan { .. }))
+    }
+
+    fn reset_edit_targets(&mut self) {
+        self.clear_bend();
+        if self.editing_gesture() {
+            self.gesture = None;
+        }
+    }
+
     pub fn delete_selection(&mut self) {
-        self.act(match self.bend {
-            Some(index) => CanvasAction::RemovePoint { index },
+        self.act(match self.active_bend() {
+            Some((index, _)) => CanvasAction::RemovePoint { index },
             None => CanvasAction::Delete,
         });
     }
@@ -254,8 +290,7 @@ impl CanvasEditor {
         if self.conflict.is_some() || self.dialog.is_some() {
             return false;
         }
-        if !self.path.is_empty() || !matches!(self.gesture, None | Some(CanvasGesture::Pan { .. }))
-        {
+        if !self.path.is_empty() || self.editing_gesture() {
             self.error =
                 Some("Finish the drawing gesture first. Press Enter to finish a path.".into());
             return false;
@@ -271,7 +306,7 @@ impl CanvasEditor {
             self.changes.push(CanvasChange::View(self.doc.clone()));
         }
         if change.replaces_document() {
-            self.bend = None;
+            self.reset_edit_targets();
             self.history_hint = Some(match change {
                 CanvasChange::History(CanvasHistoryAction::Undo | CanvasHistoryAction::Redo) => {
                     CanvasHistoryHint::Traversing
@@ -352,8 +387,8 @@ impl CanvasEditor {
             self.timeline = CanvasTimeline::default();
         }
         self.summary = writer.head.summary.clone();
-        if writer.replace || writer.recovery.is_some() {
-            self.bend = None;
+        let replaced = writer.replace || writer.recovery.is_some();
+        if replaced {
             let view = self.doc.viewport;
             self.doc = writer
                 .recovery
@@ -370,6 +405,9 @@ impl CanvasEditor {
         }
         let notices = std::mem::take(&mut writer.notices);
         drop(writer);
+        if replaced {
+            self.reset_edit_targets();
+        }
         if !notices.is_empty() {
             self.unseen_failure = true;
             let messages = self.error.get_or_insert_default();

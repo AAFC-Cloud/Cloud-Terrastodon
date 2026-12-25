@@ -1,6 +1,5 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
-use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
@@ -150,13 +149,8 @@ impl CanvasEditor {
     }
 
     fn key(&mut self, key: Key, m: Modifiers, at: [f64; 2], worker: &CanvasWorker) -> bool {
-        // A point drag owns its target until it finishes. A command
-        // that changes selection here would apply the release elsewhere.
-        if matches!(
-            self.gesture,
-            Some(CanvasGesture::Bend { .. } | CanvasGesture::Vertex { .. })
-        ) && key != Key::Escape
-        {
+        // The drag owns its targets until release or cancellation.
+        if self.editing_gesture() && key != Key::Escape {
             return false;
         }
         let cmd = m.command || m.ctrl;
@@ -189,7 +183,7 @@ impl CanvasEditor {
                 zoom_in: key == Key::Num3,
             }),
             Key::Escape => {
-                if self.gesture.take().is_some() || self.bend.take().is_some() {
+                if self.gesture.take().is_some() || self.clear_bend() {
                     return true;
                 }
                 if !self.path.is_empty() {
@@ -217,16 +211,13 @@ impl CanvasEditor {
                     Key::ArrowUp => [0., -step],
                     _ => [0., step],
                 };
-                if let Some(index) = self.bend {
-                    if let Some(item) = self.doc.selected().filter(|e| e.is_bend(index)) {
-                        let [x, y] = item.points[index];
-                        self.act(CanvasAction::SetPoint {
-                            index,
-                            at: [x + delta[0], y + delta[1]],
-                            bind: false,
-                        });
-                        self.bend = Some(index);
-                    }
+                if let Some((index, [x, y])) = self.active_bend() {
+                    self.act(CanvasAction::SetPoint {
+                        index,
+                        at: [x + delta[0], y + delta[1]],
+                        bind: false,
+                    });
+                    self.select_bend(index);
                 } else {
                     self.act(CanvasAction::Move { delta });
                 }

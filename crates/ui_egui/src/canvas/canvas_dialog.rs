@@ -57,7 +57,7 @@ impl CanvasEditor {
         if self.gesture.is_some() || self.conflict.is_some() {
             return;
         }
-        self.bend = None;
+        self.clear_bend();
         if tool == CanvasTool::Draw(CanvasElementKind::Arrow) && self.tool == tool {
             self.curved = !self.curved;
             return;

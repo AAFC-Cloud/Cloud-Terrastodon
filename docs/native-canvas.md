@@ -23,7 +23,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
 | Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
-| Add a bend | Select a line or arrow and drag a pale midpoint handle. Zoom in for handles on short segments. A handle behind a label appears when you hover |
+| Add a bend | Select a line or arrow and drag a pale midpoint handle. Return to the starting point or press Esc during the drag to cancel. Zoom in for handles on short segments. A handle behind a label appears when you hover |
 | Move or remove a bend | Click an interior vertex. Nudge it with arrow keys, hold Shift for larger steps, press Delete or Backspace to remove the bend, or Esc to select the whole path again |
 | Draw freehand or erase | P, X or 7 for freehand and E or 0 to erase |
 | Write or edit text | T or 8, or double-click a blank spot. Enter saves, Shift+Enter inserts a line break and Esc cancels |

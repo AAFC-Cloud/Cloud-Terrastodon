@@ -505,6 +505,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Bound each Catmull–Rom span using the control polygons of two cubic Bézier halves. This requires no allocation or offscreen tessellation. Rotate the resulting bounds around the same source pivot used to draw the path. The fitted export, PNG and SVG center pixel, ordinary picks and rotated picks now agree.
 - Ran focused Clippy and all 162 active core tests. The new regression failed on white instead of purple before the change, then passed with both renderers.
 
+### Keep drags attached to their original selection
+
+- Neon’s review through `c720befb` flagged selection changes during drags. Before the fix, replaying Ctrl+A and Delete during a move removed both shapes. Switching between lines during a midpoint drag wrote a new vertex into the other line on release.
+- Ignore editing shortcuts while a drawing gesture is active, except Esc. Cancel the edit on a change of selection, document or recovery head. A pan can continue while images arrive. Track an active bend by element ID and point index, and validate it before nudging, removing or showing the point. Returning to the start of a midpoint drag cancels the insertion. A ring shows the active handle over a label without obscuring it.
+- Both new headless tests failed before the fix. Afterward all 87 active canvas UI tests and scoped Clippy passed, including move and resize previews, switching lines during both kinds of point edit, cancellation, and handle visibility. The two existing dependency warnings concern unrelated UI modules. Confirmed that card lines below two screen points are skipped before font sizing and that the resource reference reader validates the address against the visible text.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

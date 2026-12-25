@@ -138,7 +138,10 @@ impl CanvasEditor {
                 } => {
                     // A click on a midpoint can still edit the label. Start
                     // inserting only once the pointer has cleared the handle.
-                    if point.is_some() || origin.distance(pos) >= 10. {
+                    let distance = origin.distance(pos);
+                    if distance <= 2. {
+                        *point = None;
+                    } else if point.is_some() || distance >= 10. {
                         *point = Some(at);
                     }
                 }
@@ -200,7 +203,7 @@ impl CanvasEditor {
     }
 
     fn begin(&mut self, surface: &CanvasPainter, pos: Pos2, m: Modifiers) {
-        self.bend = None;
+        self.clear_bend();
         let at = surface.world(pos);
         match self.tool {
             CanvasTool::Select => {
@@ -419,8 +422,8 @@ impl CanvasEditor {
                     }
                 } else if double && !m.shift && !m.alt {
                     self.edit_text(at);
-                } else if self.doc.selected().is_some_and(|e| e.is_bend(index)) {
-                    self.bend = Some(index);
+                } else {
+                    self.select_bend(index);
                 }
             }
             CanvasGesture::Erase(ids) => {

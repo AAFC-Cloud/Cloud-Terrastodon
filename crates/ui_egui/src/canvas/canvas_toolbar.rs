@@ -171,7 +171,7 @@ impl CanvasEditor {
                                 self.act(CanvasAction::Duplicate { delta: [16., 16.] });
                                 ui.close();
                             }
-                            let delete = if self.bend.is_some() {
+                            let delete = if self.active_bend().is_some() {
                                 "Remove bend    Del"
                             } else {
                                 "Delete    Del"
@@ -274,12 +274,16 @@ impl CanvasEditor {
                     "Drag to connect · Ctrl for a free arrow".to_owned()
                 } else if self.saving {
                     "Saving…".to_owned()
-                } else if self.bend.is_some() {
+                } else if self.active_bend().is_some() {
                     "Bend · Arrows to move · Del to remove · Esc to leave".to_owned()
                 } else if self.tool == CanvasTool::Select
-                    && self.doc.selected().is_some_and(|e| e.can_edit_bends())
+                    && let Some(path) = self.doc.selected().filter(|e| e.can_edit_bends())
                 {
-                    "Drag a midpoint to bend · Click a bend to edit".to_owned()
+                    if path.points.len() == 2 {
+                        "Drag a midpoint to bend".to_owned()
+                    } else {
+                        "Drag a midpoint to bend · Click a bend to edit".to_owned()
+                    }
                 } else if self.doc.selected().is_some_and(|e| e.can_edit_reference()) {
                     "Enter to edit reference".to_owned()
                 } else if self.doc.selected().is_some_and(|e| e.has_json_caption()) {

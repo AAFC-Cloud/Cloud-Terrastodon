@@ -152,7 +152,9 @@ impl CanvasEditor {
                         if !label.is_some_and(|rect| rect.contains(p)) {
                             return false;
                         }
-                        if selected || hover(p) {
+                        if selected {
+                            painter.circle_stroke(p, 7., Stroke::new(2.5, ACCENT));
+                        } else if hover(p) {
                             painter.circle_stroke(p, 7., border);
                         }
                         true
@@ -176,13 +178,20 @@ impl CanvasEditor {
                             );
                         }
                     }
+                    let active = match &self.gesture {
+                        Some(CanvasGesture::Vertex { index, .. }) => Some(*index),
+                        Some(CanvasGesture::Bend {
+                            index, at: Some(_), ..
+                        }) if preview.is_some() => Some(*index),
+                        _ => self.active_bend().map(|(index, _)| index),
+                    };
                     for (index, p) in surface.vertices(item) {
-                        if covered(p, self.bend == Some(index)) {
+                        if covered(p, active == Some(index)) {
                             continue;
                         }
                         let bound = (index == 0 && item.bindings[0].is_some())
                             || (index + 1 == item.points.len() && item.bindings[1].is_some());
-                        if self.bend == Some(index) {
+                        if active == Some(index) {
                             painter.circle(p, 6., ACCENT, Stroke::new(1.5, Color32::WHITE));
                             painter.circle_stroke(p, 7., border);
                         } else if bound {
