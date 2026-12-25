@@ -32,6 +32,7 @@ mod json_canvas;
 mod library;
 mod lifecycle;
 mod recovery;
+mod references;
 mod split;
 
 struct Drawing {

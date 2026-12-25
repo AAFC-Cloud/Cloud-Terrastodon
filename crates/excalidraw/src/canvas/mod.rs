@@ -9,6 +9,7 @@ mod canvas_binding_mode;
 #[cfg(test)]
 mod canvas_binding_tests;
 mod canvas_card;
+mod canvas_card_kind;
 mod canvas_card_line;
 mod canvas_clipboard;
 #[cfg(test)]
@@ -53,6 +54,9 @@ mod canvas_pyramid;
 mod canvas_raster;
 mod canvas_rect;
 mod canvas_render;
+mod canvas_resource_address;
+#[cfg(test)]
+mod canvas_resource_tests;
 mod canvas_revision;
 mod canvas_scene;
 mod canvas_snapshot;
@@ -86,6 +90,7 @@ pub use canvas_assets::*;
 pub use canvas_binding::*;
 pub use canvas_binding_mode::*;
 pub use canvas_card::*;
+pub use canvas_card_kind::*;
 pub use canvas_card_line::*;
 pub use canvas_clipboard::*;
 pub use canvas_coordinate::*;
@@ -116,6 +121,7 @@ pub use canvas_label::*;
 pub use canvas_paint::*;
 pub use canvas_raster::*;
 pub use canvas_rect::*;
+pub use canvas_resource_address::*;
 pub use canvas_revision::*;
 pub use canvas_scene::*;
 pub use canvas_snapshot::*;

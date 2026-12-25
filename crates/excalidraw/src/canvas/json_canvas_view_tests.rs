@@ -1,8 +1,8 @@
 use super::CanvasAction;
+use super::CanvasCardKind;
 use super::CanvasDocument;
 use super::CanvasStore;
 use super::JsonCanvas;
-use super::JsonCanvasNodeKind;
 use crate::CanvasExportOptions;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::set;
@@ -252,7 +252,7 @@ fn node_cards_and_side_aware_edges_preserve_the_official_sample() -> Result<()> 
     assert_eq!(file.reference.as_ref(), sample.nodes[2].file.as_ref());
     let links = drawing.element(&sample.nodes[3].id).unwrap();
     let card = links.card.as_ref().unwrap();
-    assert_eq!(card.kind, JsonCanvasNodeKind::Text);
+    assert_eq!(card.kind, CanvasCardKind::Text);
     assert!(card.abbreviated);
     assert!(card.lines.iter().any(|l| l.text.contains("Github")));
     assert_eq!(links.text, sample.nodes[3].text);
@@ -328,7 +328,7 @@ fn caption_edits_survive_history_and_keep_extensions_in_both_formats() -> Result
         point[1] += 100.;
     }
     displaced.bounds.y += 100.;
-    displaced.layout_json_preview(arrow)?;
+    displaced.layout_preview(arrow)?;
     let next = displaced.edge_caption.as_ref().unwrap().bounds;
     assert!((next.y - caption.bounds.y - 100.).abs() < 1e-6);
     assert!(!displaced.hit(corner, 0.));

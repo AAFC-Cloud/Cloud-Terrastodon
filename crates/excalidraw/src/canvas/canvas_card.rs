@@ -1,3 +1,4 @@
+use super::CanvasCardKind;
 use super::CanvasCardLine;
 use super::CanvasElement;
 use super::CanvasElementKind;
@@ -8,11 +9,11 @@ use super::canvas_text_layout::CanvasTextLayout;
 use eyre::Result;
 use facet::Facet;
 
-/// Display-only layout for JSON Canvas nodes. The original Markdown, URL,
+/// Display-only layout for JSON Canvas nodes and CT addresses. The original Markdown, URL,
 /// file path and extension data never come from these shortened lines.
 #[derive(Clone, Debug, Facet, PartialEq)]
 pub struct CanvasCard {
-    pub kind: JsonCanvasNodeKind,
+    pub kind: CanvasCardKind,
     pub border: [u8; 4],
     pub fill: [u8; 4],
     pub accent: [u8; 4],
@@ -22,26 +23,31 @@ pub struct CanvasCard {
 }
 
 impl CanvasCard {
+    pub const RESOURCE_SIZE: [f64; 2] = [384., 86.];
     pub const RADIUS: f64 = 12.;
     pub const HEADING: f64 = 32.;
 
     pub fn header(&self) -> f64 {
-        if self.kind == JsonCanvasNodeKind::Group && !self.lines.is_empty() {
+        if self.kind == CanvasCardKind::Group && !self.lines.is_empty() {
             Self::HEADING
         } else {
             0.
         }
     }
 
-    pub(super) fn layout(item: &CanvasElement, kind: JsonCanvasNodeKind) -> Result<Self> {
-        let source = item.text.as_deref().unwrap_or_default();
+    pub(super) fn layout(item: &CanvasElement, kind: CanvasCardKind) -> Result<Self> {
+        let source = item
+            .resource_address()
+            .or(item.text.as_deref())
+            .unwrap_or_default();
         let w = item.bounds.width;
         let h = item.bounds.height;
         let default = item.stroke == "#1e1e1e";
         let accent = if default {
             match kind {
-                JsonCanvasNodeKind::File => [54, 99, 171, 255],
-                JsonCanvasNodeKind::Link => [16, 124, 116, 255],
+                CanvasCardKind::Resource => [24, 100, 171, 255],
+                CanvasCardKind::File => [54, 99, 171, 255],
+                CanvasCardKind::Link => [16, 124, 116, 255],
                 _ => [75, 90, 118, 255],
             }
         } else {
@@ -51,8 +57,8 @@ impl CanvasCard {
         let ink = [29, 40, 65, 255];
         let fill = match canvas_rgba(&item.fill) {
             Some([_, _, _, 0]) | None => match kind {
-                JsonCanvasNodeKind::Group => blend(white, accent, 8),
-                JsonCanvasNodeKind::Text => white,
+                CanvasCardKind::Group => blend(white, accent, 8),
+                CanvasCardKind::Text => white,
                 _ => blend(white, accent, 5),
             },
             Some(rgba) => rgba,
@@ -75,7 +81,7 @@ impl CanvasCard {
         };
         let tone = blend(ink, accent, 70);
         match kind {
-            JsonCanvasNodeKind::Group => {
+            CanvasCardKind::Group => {
                 if !source.is_empty() {
                     let heading = CanvasRect {
                         x: 0.,
@@ -86,16 +92,18 @@ impl CanvasCard {
                     card.wrap(source, heading, 21., 1.25, false, tone)?;
                 }
             }
-            JsonCanvasNodeKind::Text => {
+            CanvasCardKind::Text => {
                 let display = preview_markdown(source);
                 card.abbreviated = display != source;
                 card.wrap(&display, body, item.font_size, item.line_height, false, ink)?;
             }
-            JsonCanvasNodeKind::File | JsonCanvasNodeKind::Link => {
-                let label = if kind == JsonCanvasNodeKind::File {
+            CanvasCardKind::File | CanvasCardKind::Link | CanvasCardKind::Resource => {
+                let label = if kind == CanvasCardKind::File {
                     "FILE"
-                } else {
+                } else if kind == CanvasCardKind::Link {
                     "LINK"
+                } else {
+                    "CT"
                 };
                 let (badge, content, centered, font) = if h >= 134. && w >= 120. {
                     let y = (h * 0.5 - 50.).max(padding);
@@ -234,7 +242,7 @@ fn preview_markdown(source: &str) -> String {
 
 impl CanvasElement {
     /// Keep drag previews in sync without parsing the source scene.
-    pub fn layout_json_preview(&mut self, old: &Self) -> Result<()> {
+    pub fn layout_preview(&mut self, old: &Self) -> Result<()> {
         if self.json_edge && self.points != old.points {
             if self.bounds.width == old.bounds.width && self.edge_caption.is_some() {
                 let [x, y] = super::canvas_label::arrow_anchor(self, Some(0.5));
@@ -246,10 +254,8 @@ impl CanvasElement {
                 self.layout_edge_caption()?;
             }
         }
-        if let Some(card) = &self.card
-            && (self.bounds.width != old.bounds.width || self.bounds.height != old.bounds.height)
-        {
-            self.card = Some(Box::new(CanvasCard::layout(self, card.kind)?));
+        if self.bounds.width != old.bounds.width || self.bounds.height != old.bounds.height {
+            self.layout_card()?;
         }
         Ok(())
     }

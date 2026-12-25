@@ -58,7 +58,7 @@ impl CanvasGesture {
     /// the editable record and creates a durable revision.
     pub fn preview(&self, doc: &CanvasDocument, item: &CanvasElement) -> Option<CanvasElement> {
         let mut preview = self.project(doc, item)?;
-        if let Err(error) = preview.layout_json_preview(item) {
+        if let Err(error) = preview.layout_preview(item) {
             tracing::warn!(%error, element = %item.id.0, "Could not lay out a canvas drag preview");
             return None;
         }

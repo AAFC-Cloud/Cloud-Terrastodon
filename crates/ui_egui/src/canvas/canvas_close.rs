@@ -43,7 +43,9 @@ impl CanvasEditor {
                     };
                     value != original && (*edit || !value.trim().is_empty())
                 }
-                Some(CanvasDialog::Reference { address, .. }) => !address.trim().is_empty(),
+                Some(CanvasDialog::Reference {
+                    address, original, ..
+                }) => address.trim_matches(' ') != original.as_deref().unwrap_or_default(),
                 _ => false,
             }
     }

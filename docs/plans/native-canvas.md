@@ -440,6 +440,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Pass typed coordinates and widths from the CLI into view and image placement. Raw geometry is still checked for overflow or height underflow after calculating the aspect ratio. Identify the failed icon projection in a registry error.
 - Rebuilt CT. The full isolated CLI smoke test now matches each argument failure to its own diagnostic on an existing and a missing document. All 147 regular document tests, 78 headless editor tests and scoped Clippy passed.
 
+### Edit an inert resource reference
+
+- Insert an ordinary Excalidraw text element with `customData.ctReference` and the complete `originalText`. CT lays out a card separately from the interchange record. Tab drops leave the original tabs alone. A long or shortened address is editable in full by double-click, Enter or the typed `set_reference` action. Imported JSON Canvas file and URL cards remain inert and read-only.
+- An address must be one nonempty line. Reject JSON numbers even though the pinned Facet String proxy accepted them. Keep text and metadata from other editors intact if their wording has diverged. On Enter without a submittable value the active field now keeps keyboard focus.
+- Verified all 151 active document tests, 79 headless editor tests and Clippy across the four touched packages. Included the prior focus failure, cancel, undo, duplicate, soft wrapping, conflicting text, foreign fields, tab ownership and editable Excalidraw, SVG and PNG round trips.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

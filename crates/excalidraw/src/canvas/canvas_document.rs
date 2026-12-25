@@ -1,12 +1,14 @@
 use super::CanvasAction;
 use super::CanvasAssetDigest;
 use super::CanvasAssets;
+use super::CanvasCard;
 use super::CanvasClipboard;
 use super::CanvasDrawing;
 use super::CanvasElement;
 use super::CanvasElementKind;
 use super::CanvasImageMime;
 use super::CanvasRect;
+use super::CanvasResourceAddress;
 use super::CanvasScene;
 use super::CanvasViewport;
 use super::canvas_binding::BINDING_KEYS;
@@ -15,6 +17,7 @@ use super::canvas_text_layout::CanvasTextLayout;
 use crate::ExcalidrawElementBase;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::number;
@@ -237,28 +240,19 @@ impl CanvasDocument {
                 }
                 self.push(record)?;
             }
-            CanvasAction::Text { at, text } | CanvasAction::Reference { at, address: text } => {
-                let mut record = new_record(
-                    CanvasElementKind::Text,
-                    CanvasRect {
-                        x: at[0],
-                        y: at[1],
-                        ..Default::default()
-                    },
-                )?;
-                set(&mut record, "fontSize", &20.)?;
-                set(&mut record, "fontFamily", &2)?;
-                set(&mut record, "textAlign", &"left")?;
-                set(&mut record, "verticalAlign", &"top")?;
-                set(&mut record, "autoResize", &true)?;
-                set(&mut record, "lineHeight", &1.25)?;
+            CanvasAction::Text { at, text } => {
+                let mut record = text_record(*at, 20.)?;
                 text_geometry(&mut record, text)?;
-                if matches!(action, CanvasAction::Reference { .. }) {
-                    let mut data = SceneFields::new();
-                    set(&mut data, "ctReference", text)?;
-                    set(&mut record, "customData", &data)?;
-                    set(&mut record, "strokeColor", &"#1864ab")?;
-                }
+                self.push(record)?;
+            }
+            CanvasAction::Reference { at, address } => {
+                let mut record = text_record(*at, 16.)?;
+                let [width, height] = CanvasCard::RESOURCE_SIZE;
+                set(&mut record, "width", &width)?;
+                set(&mut record, "height", &height)?;
+                set(&mut record, "autoResize", &false)?;
+                set(&mut record, "strokeColor", &"#1864ab")?;
+                set_reference(&mut record, address)?;
                 self.push(record)?;
             }
             CanvasAction::Label { text } => self.change_label(Some(text))?,
@@ -278,6 +272,7 @@ impl CanvasDocument {
             | CanvasAction::Delete
             | CanvasAction::Style { .. }
             | CanvasAction::SetPoint { .. }
+            | CanvasAction::SetReference { .. }
             | CanvasAction::SetText { .. } => self.edit_selection(action)?,
         }
         if matches!(
@@ -440,6 +435,7 @@ impl CanvasDocument {
         if matches!(
             action,
             CanvasAction::SetPoint { .. }
+                | CanvasAction::SetReference { .. }
                 | CanvasAction::SetText { .. }
                 | CanvasAction::Resize { .. }
         ) {
@@ -498,6 +494,9 @@ impl CanvasDocument {
                     set(fields, "height", &bounds.height)?;
                     if item.kind == CanvasElementKind::Text {
                         set(fields, "autoResize", &false)?;
+                        if let Some(address) = item.resource_address() {
+                            wrap_reference(fields, address)?;
+                        }
                     }
                     Ok(())
                 }
@@ -528,6 +527,16 @@ impl CanvasDocument {
                         }
                     }
                     path_geometry(fields, &points)
+                }
+                CanvasAction::SetReference { address } => {
+                    ensure!(
+                        item.can_edit_reference(),
+                        "Select one editable CT reference"
+                    );
+                    if item.resource_address() == Some(address.as_str()) {
+                        return Ok(());
+                    }
+                    set_reference(fields, address)
                 }
                 CanvasAction::SetText { text } => {
                     ensure!(
@@ -640,6 +649,48 @@ pub(super) fn translate(fields: &mut SceneFields, delta: [f64; 2]) -> Result<()>
         set(fields, key, &value)?;
     }
     Ok(())
+}
+
+fn text_record([x, y]: [f64; 2], size: f64) -> Result<SceneFields> {
+    let mut record = new_record(
+        CanvasElementKind::Text,
+        CanvasRect {
+            x,
+            y,
+            ..Default::default()
+        },
+    )?;
+    set(&mut record, "fontSize", &size)?;
+    set(&mut record, "fontFamily", &2)?;
+    set(&mut record, "textAlign", &"left")?;
+    set(&mut record, "verticalAlign", &"top")?;
+    set(&mut record, "autoResize", &true)?;
+    set(&mut record, "lineHeight", &1.25)?;
+    Ok(record)
+}
+
+fn set_reference(fields: &mut SceneFields, address: &CanvasResourceAddress) -> Result<()> {
+    let mut data = custom_data(fields)?.unwrap_or_default();
+    set(&mut data, "ctReference", address)?;
+    set(fields, "customData", &data)?;
+    wrap_reference(fields, address.as_str())
+}
+
+/// Keep an ordinary Excalidraw text element readable outside CT. A legacy
+/// auto-sized reference can still grow to fit its new address.
+fn wrap_reference(fields: &mut SceneFields, address: &str) -> Result<()> {
+    if fields
+        .get("autoResize")
+        .is_none_or(|value| value.as_str() != "false")
+    {
+        return text_geometry(fields, address);
+    }
+    let size = number(fields, "fontSize").unwrap_or(20.);
+    let height = number(fields, "lineHeight").unwrap_or(1.25);
+    let width = number(fields, "width").ok_or_else(|| eyre!("Missing reference width"))?;
+    let layout = CanvasTextLayout::measure(address, size, height, width)?;
+    set(fields, "text", &layout.text)?;
+    set(fields, "originalText", &address)
 }
 
 fn text_geometry(fields: &mut SceneFields, text: &str) -> Result<()> {

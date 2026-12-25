@@ -1,0 +1,203 @@
+use super::CanvasAction;
+use super::CanvasCardKind;
+use super::CanvasDocument;
+use super::CanvasExportOptions;
+use super::CanvasHistoryAction;
+use super::CanvasResourceAddress;
+use super::CanvasScene;
+use super::CanvasStore;
+use super::JsonCanvas;
+use crate::interactive_scene_fields::custom_data;
+use crate::interactive_scene_fields::number;
+use crate::interactive_scene_fields::set;
+use crate::interactive_scene_fields::string;
+use eyre::Result;
+use teamy_cancellation::CancellationToken;
+
+const ADDRESS: &str = "ct excalidraw list";
+
+fn insert() -> Result<CanvasAction> {
+    Ok(CanvasAction::Reference {
+        at: [40., -8.],
+        address: ADDRESS.parse()?,
+    })
+}
+
+fn change(value: &str) -> Result<CanvasAction> {
+    Ok(CanvasAction::SetReference {
+        address: value.parse()?,
+    })
+}
+
+#[test]
+fn address_actions_require_one_line_and_keep_the_wire_spelling() -> Result<()> {
+    let numeric = change("123")?;
+    let encoded = facet_json::to_string(&numeric)?;
+    assert!(encoded.contains(r#""address":"123""#));
+    assert_eq!(facet_json::from_str::<CanvasAction>(&encoded)?, numeric);
+    let action = change(ADDRESS)?;
+    let json = facet_json::to_string(&action)?;
+    assert_eq!(facet_json::from_str::<CanvasAction>(&json)?, action);
+    for raw in ["null", "false", "123", "{}", "[]"] {
+        let command = json.replace(&facet_json::to_string(&ADDRESS)?, raw);
+        assert!(
+            facet_json::from_str::<CanvasAction>(&command).is_err(),
+            "{command}"
+        );
+    }
+    for bad in [
+        "",
+        " ",
+        " ct",
+        "ct ",
+        "ct\nx",
+        "ct\rx",
+        "ct\tx",
+        "ct\0x",
+        "ct\u{2028}x",
+        "ct\u{2029}x",
+    ] {
+        assert!(bad.parse::<CanvasResourceAddress>().is_err());
+        let raw = facet_json::to_string(&bad)?;
+        for action in [insert()?, change(ADDRESS)?] {
+            let command =
+                facet_json::to_string(&action)?.replace(&facet_json::to_string(&ADDRESS)?, &raw);
+            assert!(
+                facet_json::from_str::<CanvasAction>(&command).is_err(),
+                "{command}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_a_card_preserves_opaque_data_and_unchanged_edits_are_free() -> Result<()> {
+    let mut scene = CanvasDocument::open(CanvasScene::blank()?)?
+        .apply(&[insert()?])?
+        .scene()
+        .clone();
+    let fields = &mut scene.elements[0];
+    let mut data = custom_data(fields)?.unwrap();
+    set(&mut data, "foreign", &u64::MAX)?;
+    set(fields, "customData", &data)?;
+    let before = number(fields, "version").unwrap();
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
+    assert!(doc.same_content(&doc.apply(&[change(ADDRESS)?])?));
+    let long = format!("ct excalidraw icons {}", "Aé 🚆 ".repeat(30).trim());
+    let changed = doc.apply(&[change(&long)?])?;
+    let selected = changed.selected().unwrap();
+    let card = selected.card.as_ref().unwrap();
+    assert_eq!(card.kind, CanvasCardKind::Resource);
+    assert!(card.abbreviated);
+    assert_eq!(card.lines[0].text, "CT");
+    assert_eq!(selected.resource_address(), Some(long.as_str()));
+    assert!(selected.can_edit_reference() && !selected.can_edit_text());
+    let fields = &changed.scene().elements[0];
+    assert_eq!(number(fields, "version"), Some(before + 1.));
+    assert_eq!(string(fields, "originalText").as_ref(), Some(&long));
+    assert!(string(fields, "text").unwrap().contains('\n'));
+    let custom = custom_data(fields)?.unwrap();
+    assert_eq!(custom["foreign"].as_str(), u64::MAX.to_string());
+    assert_eq!(string(&custom, "ctReference").as_ref(), Some(&long));
+    let mut preview = selected.clone();
+    preview.bounds.height = 32.;
+    preview.bounds.width = 200.;
+    preview.layout_preview(selected)?;
+    assert!(preview.card.is_none());
+    let small = changed.apply(&[CanvasAction::Resize {
+        bounds: preview.bounds,
+    }])?;
+    let item = small.selected().unwrap();
+    assert!(item.card.is_none());
+    assert_eq!(item.resource_address(), Some(long.as_str()));
+    let two = small.apply(&[
+        CanvasAction::Duplicate { delta: [0., 100.] },
+        change(ADDRESS)?,
+    ])?;
+    assert_eq!(
+        two.drawing().elements[0].resource_address(),
+        Some(long.as_str())
+    );
+    assert_eq!(two.drawing().elements[1].resource_address(), Some(ADDRESS));
+    assert!(
+        two.apply(&[CanvasAction::SelectAll, change(ADDRESS)?])
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn foreign_text_links_files_and_conflicting_metadata_stay_untouched() -> Result<()> {
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[insert()?])?;
+    for (key, value) in [
+        ("text", "edited elsewhere"),
+        ("originalText", "edited elsewhere"),
+        ("text", "ct\n\nexcalidraw list"),
+    ] {
+        let mut scene = doc.scene().clone();
+        set(&mut scene.elements[0], key, &value)?;
+        let foreign = CanvasDocument::open(scene.clone())?;
+        assert!(!foreign.drawing().elements[0].can_edit_reference());
+        assert!(
+            foreign
+                .apply(&[CanvasAction::SelectAll, change("other")?])
+                .is_err()
+        );
+        assert_eq!(foreign.scene(), &scene);
+    }
+    let sample = r#"{"nodes":[
+        {"type":"file","id":"a","x":1,"y":2,"width":300,"height":100,"file":"a.md"},
+        {"type":"link","id":"b","x":1,"y":2,"width":300,"height":100,"url":"https://example.invalid"},
+        {"type":"text","id":"c","x":1,"y":2,"width":300,"height":100,"text":"ct excalidraw list"}
+    ],"edges":[]}"#;
+    let imported = CanvasDocument::open(JsonCanvas::import(sample)?)?;
+    for node in &imported.drawing().elements {
+        assert!(node.resource_address().is_none());
+        let select = CanvasAction::Select {
+            ids: vec![node.id.clone()],
+        };
+        assert!(imported.apply(&[select, change("other")?]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn history_and_editable_exports_recover_the_entire_address() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let blank = store.create("References".into(), None, CanvasScene::blank()?)?;
+    let inserted = store.apply(&blank, &[insert()?])?;
+    let long = format!("ct excalidraw icons {}", "label&<v1>".repeat(24));
+    let edited = store.apply(&inserted, &[CanvasAction::SelectAll, change(&long)?])?;
+    let previous = store.change_history(&edited, CanvasHistoryAction::Undo)?;
+    assert_eq!(previous.document.drawing(), inserted.document.drawing());
+    let latest = store.change_history(&previous, CanvasHistoryAction::Redo)?;
+    assert_eq!(latest.document.drawing(), edited.document.drawing());
+    for ext in ["excalidraw", "png", "svg"] {
+        let path = dir.path().join(format!("card.{ext}"));
+        CancellationToken::new().with_scope(|scope| {
+            store.export(
+                &latest,
+                &path,
+                CanvasExportOptions {
+                    embed_scene: ext != "excalidraw",
+                    ..Default::default()
+                },
+                &scope,
+            )
+        })?;
+        let copy = store.import(&path)?;
+        assert_eq!(copy.document.drawing(), edited.document.drawing());
+        assert_eq!(
+            copy.document.drawing().elements[0].resource_address(),
+            Some(long.as_str())
+        );
+        if ext == "svg" {
+            let xml = std::fs::read_to_string(path)?;
+            assert!(xml.contains(">CT</text>"));
+            assert!(!xml.contains("<v1>"));
+        }
+    }
+    Ok(())
+}

@@ -5,6 +5,7 @@ use super::canvas_worker::CanvasWorker;
 use crate::app::MyApp;
 use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_ui_shell::portal_pane_id::PortalPaneId;
 use cloud_terrastodon_ui_shell::portal_tab_drag::PortalTabDrag;
@@ -92,8 +93,12 @@ impl CanvasTabDrop {
             for tab in payload.tabs(tabs) {
                 let address =
                     address(tab).ok_or_else(|| eyre!("Tab {} has no address to insert.", tab.0))?;
-                let at = [center[0], center[1] + actions.len() as f64 * 32.];
-                actions.push(CanvasAction::Reference { at, address });
+                let spacing = CanvasCard::RESOURCE_SIZE[1] + 16.;
+                let at = [center[0], center[1] + actions.len() as f64 * spacing];
+                actions.push(CanvasAction::Reference {
+                    at,
+                    address: address.try_into()?,
+                });
             }
         }
         Ok(Some(Self { id, actions }))
@@ -211,7 +216,9 @@ mod tests {
             output.textures_delta.clear();
         }
         let item = library.editors[&id].doc.selected().unwrap();
-        assert_eq!(item.reference.as_deref(), Some(address));
+        assert_eq!(item.resource_address(), Some(address));
+        assert!(item.can_edit_reference());
+        assert!(item.card.as_ref().unwrap().badge.is_some());
         assert_eq!([item.bounds.x, item.bounds.y], [40., -8.]);
         assert_eq!(tabs.tab(tab).unwrap().target(), &source);
         assert_eq!(tabs.active(), &target);

@@ -1,9 +1,11 @@
 use super::CanvasBinding;
 use super::CanvasCard;
+use super::CanvasCardKind;
 use super::CanvasEdgeCaption;
 use super::CanvasElementKind;
 use super::CanvasLabel;
 use super::CanvasRect;
+use super::CanvasResourceAddress;
 use super::JsonCanvasEdge;
 use super::JsonCanvasNode;
 use super::JsonCanvasNodeKind;
@@ -56,6 +58,9 @@ pub struct CanvasElement {
     pub edge_caption: Option<Box<CanvasEdgeCaption>>,
     pub locked: bool,
     pub reference: Option<String>,
+    /// A consistent inert CT address, distinct from imported file and URL nodes.
+    #[facet(default)]
+    pub is_resource_reference: bool,
 }
 
 impl CanvasElement {
@@ -126,6 +131,7 @@ impl CanvasElement {
             bounds,
             points,
             reference,
+            is_resource_reference: false,
             bindings: if kind == CanvasElementKind::Arrow {
                 BINDING_KEYS.map(|key| CanvasBinding::read(fields, key))
             } else {
@@ -206,17 +212,40 @@ impl CanvasElement {
             );
             item.json_node = Some(node.kind);
         }
+        if item.kind == CanvasElementKind::Text
+            && item.label.is_none()
+            && item.json_node.is_none()
+            && let (Some(address), Some(display)) = (&item.reference, &item.text)
+        {
+            item.is_resource_reference =
+                CanvasResourceAddress::matches_text(address, &custom, fields, display);
+        }
         Ok(item)
+    }
+
+    pub fn resource_address(&self) -> Option<&str> {
+        self.reference
+            .as_deref()
+            .filter(|_| self.is_resource_reference)
+    }
+
+    pub fn can_edit_reference(&self) -> bool {
+        !self.locked && self.resource_address().is_some()
     }
 
     /// Resolve display text only for a renderable projection, after the
     /// geometry-only pass that reattaches edges during an edit.
     pub(super) fn layout_card(&mut self) -> Result<()> {
-        if let Some(kind) = self.json_node
-            && self.angle == 0.
-            && self.kind != CanvasElementKind::Image
-        {
-            self.card = Some(Box::new(CanvasCard::layout(self, kind)?));
+        self.card = None;
+        if self.angle == 0. && self.kind != CanvasElementKind::Image {
+            let kind = if self.is_resource_reference && self.bounds.height >= 46. {
+                Some(CanvasCardKind::Resource)
+            } else {
+                self.json_node.map(Into::into)
+            };
+            if let Some(kind) = kind {
+                self.card = Some(Box::new(CanvasCard::layout(self, kind)?));
+            }
         }
         Ok(())
     }

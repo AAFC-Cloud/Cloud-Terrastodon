@@ -1,5 +1,6 @@
 use super::CanvasElementKind;
 use super::CanvasRect;
+use super::CanvasResourceAddress;
 use super::CanvasViewport;
 use crate::ExcalidrawElementId;
 use facet::Facet;
@@ -35,7 +36,10 @@ pub enum CanvasAction {
     UnbindLabel,
     Reference {
         at: [f64; 2],
-        address: String,
+        address: CanvasResourceAddress,
+    },
+    SetReference {
+        address: CanvasResourceAddress,
     },
     Select {
         ids: Vec<ExcalidrawElementId>,
@@ -91,6 +95,7 @@ impl CanvasAction {
             [CanvasAction::Label { .. }] => "Edit label",
             [CanvasAction::UnbindLabel] => "Unbind label",
             [CanvasAction::Reference { .. }] => "Insert reference",
+            [CanvasAction::SetReference { .. }] => "Edit reference",
             [CanvasAction::Style { .. }] => "Change style",
             [CanvasAction::Move { .. }] => "Move",
             [CanvasAction::Delete] => "Delete",

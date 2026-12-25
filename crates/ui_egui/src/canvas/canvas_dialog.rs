@@ -6,6 +6,7 @@ use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasIcon;
 use cloud_terrastodon_excalidraw::CanvasImageMime;
+use cloud_terrastodon_excalidraw::CanvasResourceAddress;
 use eframe::egui::Button;
 use eframe::egui::Image;
 use eframe::egui::Key;
@@ -32,6 +33,7 @@ pub(super) enum CanvasDialog {
     Reference {
         at: [f64; 2],
         address: String,
+        original: Option<String>,
     },
     Image {
         at: [f64; 2],
@@ -126,6 +128,15 @@ impl CanvasEditor {
                 original,
             });
             self.focus = true;
+        } else if owner.can_edit_reference()
+            && let Some(address) = owner.resource_address()
+        {
+            self.dialog = Some(CanvasDialog::Reference {
+                at,
+                address: address.to_owned(),
+                original: Some(address.to_owned()),
+            });
+            self.focus = true;
         } else if owner.can_edit_text() {
             self.text(at, true);
         } else {
@@ -155,6 +166,7 @@ impl CanvasEditor {
                     CanvasDialog::Label { .. } => "Edit label",
                     CanvasDialog::Text { edit: true, .. } => "Edit text",
                     CanvasDialog::Text { .. } => "Add text",
+                    CanvasDialog::Reference { original: Some(_), .. } => "Edit resource reference",
                     CanvasDialog::Reference { .. } => "Insert resource reference",
                 };
                 ui.heading(title);
@@ -167,6 +179,9 @@ impl CanvasEditor {
                 if !can_submit {
                     ui.weak("Finish the pending operation before applying this change.");
                 }
+                // A single-line TextEdit surrenders focus on Enter. Read the
+                // key before the widget and retain focus on an invalid draft.
+                let submitted = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
                 let ready;
                 let field = match &mut dialog {
                     CanvasDialog::Text { value, .. } | CanvasDialog::Label { value, .. } => {
@@ -184,14 +199,19 @@ impl CanvasEditor {
                         ready = !value.trim().is_empty() || text_card || ((existing_label || caption) && value.is_empty());
                         r
                     }
-                    CanvasDialog::Reference { address, .. } => {
+                    CanvasDialog::Reference { address, original, .. } => {
                         ui.weak("Paste a CT address. The reference is never executed.");
                         let r = ui.add(
                             TextEdit::singleline(address)
                                 .desired_width(f32::INFINITY)
                                 .hint_text("ct excalidraw list"),
                         );
-                        ready = !address.trim().is_empty();
+                        let value = address.trim_matches(' ');
+                        let valid = CanvasResourceAddress::valid(value);
+                        if !valid && !value.is_empty() {
+                            ui.colored_label(ui.visuals().error_fg_color, "Use a single line without control characters.");
+                        }
+                        ready = valid && original.as_deref() != Some(value);
                         r
                     }
                     CanvasDialog::Image { path, .. } => {
@@ -278,11 +298,11 @@ impl CanvasEditor {
                         r
                     }
                 };
-                if self.focus {
+                if self.focus || (submitted && !(ready && can_submit)) {
                     field.request_focus();
                     self.focus = false;
-                } else if ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
-                    apply = ready;
+                } else if submitted {
+                    apply = true;
                 }
                 ui.add_space(10.);
                 ui.horizontal(|ui| {
@@ -312,10 +332,17 @@ impl CanvasEditor {
                 at,
                 vec![PathBuf::from(image_path(&path))],
             ),
-            CanvasDialog::Reference { at, address } => self.act(CanvasAction::Reference {
+            CanvasDialog::Reference {
                 at,
-                address: address.trim().to_owned(),
-            }),
+                address,
+                original,
+            } => match address.trim_matches(' ').parse() {
+                Ok(address) if original.is_some() => {
+                    self.act(CanvasAction::SetReference { address })
+                }
+                Ok(address) => self.act(CanvasAction::Reference { at, address }),
+                Err(error) => self.error = Some(format!("{error:#}")),
+            },
             CanvasDialog::Icons {
                 at,
                 items,

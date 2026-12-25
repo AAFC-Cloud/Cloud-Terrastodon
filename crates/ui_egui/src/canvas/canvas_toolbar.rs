@@ -8,6 +8,7 @@ use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use eframe::egui::Align2;
@@ -63,9 +64,12 @@ impl CanvasEditor {
                         .on_hover_text("Insert an inert CT address or drop a resource tab here")
                         .clicked()
                     {
+                        let [x, y] = self.doc.viewport.center;
+                        let [width, height] = CanvasCard::RESOURCE_SIZE;
                         self.dialog = Some(CanvasDialog::Reference {
-                            at: self.doc.viewport.center,
+                            at: [x - width * 0.5, y - height * 0.5],
                             address: String::new(),
+                            original: None,
                         });
                         self.focus = true;
                     }
@@ -265,6 +269,8 @@ impl CanvasEditor {
                     "Drag to connect · Ctrl for a free arrow".to_owned()
                 } else if self.saving {
                     "Saving…".to_owned()
+                } else if self.doc.selected().is_some_and(|e| e.can_edit_reference()) {
+                    "Enter to edit reference".to_owned()
                 } else if self.doc.selected().is_some_and(|e| e.has_json_caption()) {
                     format!(
                         "Enter to edit caption  ·  r{}",

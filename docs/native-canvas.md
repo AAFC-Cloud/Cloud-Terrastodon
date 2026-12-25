@@ -28,7 +28,8 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Label a shape or arrow | Select it and press Enter, double-click it or click it with the Text tool. Clear an existing label and press Enter to remove it. Alt+click with Text adds separate text. **More** offers **Unbind label** and **Remove label** |
 | Insert imagery | Drop raster images, paste with Ctrl+V, or use 9 for a path |
 | Insert a registry icon | Alt+Q, type a few letters, use the arrow keys and Enter |
-| Insert a CT reference | Drag a tab onto the drawing or use Link. The address is text. The original tab stays open |
+| Insert a CT reference | Drag a tab onto the drawing or use Link. The original tab stays open |
+| Edit a CT reference | Select a card and press Enter or double-click it. Use Ctrl+A and Ctrl+C in the field to copy the complete address. Escape cancels |
 | Keep drawing with the chosen tool | Q |
 | Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize |
 | Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
@@ -109,7 +110,8 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `text` | `at`, `text` | Add independent multiline text |
 | `label` | `text` | Create or edit an attached label on the selected shape or arrow. An empty string removes the label |
 | `unbind_label` | — | Detach the label and select it as independent text |
-| `reference` | `at`, `address` | Add a non-executing address |
+| `reference` | `at`, `address` | Add a card with one line of inert CT address text |
+| `set_reference` | `address` | Change one selected CT reference. File and URL nodes stay read-only |
 | `select` | `ids` | Replace selection, or pass an empty array to clear it |
 | `select_all` | — | Select all unlocked elements |
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
@@ -120,6 +122,8 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |
 | `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |
+
+CT never runs an address in a drawing. It saves the full text in an ordinary Excalidraw text element with `customData.ctReference`. The editor and static exports shorten long addresses to fit their cards. Narrow, short or rotated elements may display as text. If another editor changes the wording independently of the stored address, CT disables reference editing to preserve both.
 
 ## Move a selection between drawings
 

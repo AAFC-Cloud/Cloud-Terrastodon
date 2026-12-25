@@ -288,7 +288,7 @@ impl CanvasEditor {
             CanvasGesture::Text { at, free } => {
                 if !free
                     && let Some(owner) = self.doc.drawing().hit(at, surface.view.zoom)
-                    && (owner.can_label() || owner.can_edit_text())
+                    && (owner.can_label() || owner.can_edit_text() || owner.can_edit_reference())
                 {
                     self.act(CanvasAction::Select {
                         ids: vec![owner.id.clone()],
