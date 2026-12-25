@@ -14,6 +14,7 @@ use super::canvas_binding::BINDING_KEYS;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
+use crate::interactive_scene_fields::json_token;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::string;
@@ -46,6 +47,10 @@ pub struct CanvasElement {
     pub uv: [[f64; 2]; 2],
     pub points: Vec<[f64; 2]>,
     pub rounded: bool,
+    /// Excalidraw elbow arrows use local quadratic corners regardless
+    /// of the generic roundness style.
+    #[facet(default)]
+    pub elbowed: bool,
     /// Elbow routing stores constraints indexed by segment. Moving an
     /// individual point would invalidate the imported route.
     #[facet(default)]
@@ -162,9 +167,10 @@ impl CanvasElement {
             uv: Self::read_uv(fields, kind)?,
             file_id: string(fields, "fileId"),
             rounded: has("roundness") || token(fields, "strokeSharpness") == Some("\"round\""),
+            elbowed: kind == CanvasElementKind::Arrow && token(fields, "elbowed") == Some("true"),
             fixed_route: kind.is_path()
                 && (!matches!(token(fields, "elbowed"), None | Some("false" | "null"))
-                    || has("fixedSegments")),
+                    || has_fixed_segments(fields)),
             start_arrow: has("startArrowhead"),
             end_arrow: has("endArrowhead")
                 || (kind == CanvasElementKind::Arrow && !fields.contains_key("endArrowhead")),
@@ -330,6 +336,17 @@ impl CanvasElement {
             CanvasElementKind::Diamond => x + y <= 1.,
             _ => true,
         }
+    }
+}
+
+/// An empty list carries no segment indices. Treat unrecognized non-null
+/// data as constrained so editing a point cannot invalidate a future format.
+fn has_fixed_segments(fields: &SceneFields) -> bool {
+    match token(fields, "fixedSegments") {
+        None | Some("null") => false,
+        Some(raw) => raw
+            .strip_prefix('[')
+            .is_none_or(|tail| json_token(tail) != "]"),
     }
 }
 

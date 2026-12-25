@@ -134,6 +134,119 @@ fn curved_handles_are_halfway_along_each_rendered_segment() -> Result<()> {
 }
 
 #[test]
+#[allow(
+    clippy::disallowed_types,
+    reason = "Exercise a retained wire field with exact JSON whitespace across edits."
+)]
+fn ordinary_paths_remain_editable_with_an_empty_segment_list() -> Result<()> {
+    use facet_json::RawJson;
+
+    for empty in ["[]", " \n[ \t\r\n ] \t"] {
+        let mut scene = diagram()?.scene().clone();
+        let record = &mut scene.elements[2];
+        record.insert("fixedSegments".into(), RawJson::new(empty));
+        let doc = CanvasDocument::open(scene)?;
+        let path = &doc.drawing().elements[2];
+        assert!(!path.fixed_route);
+        let (index, at) = path.bend_handles(0.).next().unwrap();
+        let moved = [at[0], at[1] - 64.];
+        let changed = doc.apply(&[
+            select(&doc, 2),
+            CanvasAction::InsertPoint { index, at },
+            CanvasAction::SetPoint {
+                index,
+                at: moved,
+                bind: false,
+            },
+        ])?;
+        assert_eq!(changed.selected().unwrap().points[index], moved);
+        let back = changed.apply(&[CanvasAction::RemovePoint { index }])?;
+        assert_eq!(back.selected(), Some(path));
+        assert_eq!(back.scene().elements[2]["fixedSegments"].as_str(), empty);
+    }
+    Ok(())
+}
+
+// Local geometry and fixed segment from upstream packages/element/tests/
+// elbowArrow.test.tsx, "connects elements with a single corner ...".
+#[derive(facet::Facet)]
+struct FixedSegment {
+    index: usize,
+    start: [f64; 2],
+    end: [f64; 2],
+}
+
+fn elbow_fixture() -> Result<CanvasScene> {
+    Ok(CanvasDocument::open(CanvasScene::blank()?)?
+        .apply(&[CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![
+                [0., 0.],
+                [44., 0.],
+                [44., -20.],
+                [195., -20.],
+                [195., 14.15],
+            ],
+            curved: false,
+            bind: false,
+        }])?
+        .scene()
+        .clone())
+}
+
+fn fixed_segment() -> FixedSegment {
+    FixedSegment {
+        index: 3,
+        start: [44., -20.],
+        end: [195., -20.],
+    }
+}
+
+#[test]
+fn elbows_cut_only_the_local_corner_even_with_empty_constraints() -> Result<()> {
+    use crate::interactive_scene_fields::set;
+
+    for segments in [vec![], vec![fixed_segment()]] {
+        let mut scene = elbow_fixture()?;
+        let record = &mut scene.elements[0];
+        set(record, "elbowed", &true)?;
+        set(record, "fixedSegments", &segments)?;
+        let doc = CanvasDocument::open(scene)?;
+        let item = &doc.drawing().elements[0];
+        assert!(item.fixed_route);
+        let path = item.path();
+        assert_eq!(path.first(), item.points.first());
+        assert_eq!(path.last(), item.points.last());
+        // The shorter adjacent leg is 20, so both tangents are 10
+        // from the first corner. A second corner has room for 16.
+        for at in [
+            [34., 0.],
+            [41.5, -2.5],
+            [44., -10.],
+            [179., -20.],
+            [195., -4.],
+        ] {
+            assert!(path.contains(&at), "Missing elbow point {at:?}");
+            assert!(item.hit(at, 0.));
+        }
+        assert!(!item.hit([44., 0.], 0.));
+        assert!(path.iter().all(|&p| item.bounds.expand(1e-10).contains(p)));
+        assert!(
+            doc.apply(&[
+                select(&doc, 0),
+                CanvasAction::SetPoint {
+                    index: 1,
+                    at: [28., 2.],
+                    bind: false
+                }
+            ])
+            .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_or_constrained_bends_leave_the_original_path_intact() -> Result<()> {
     use crate::interactive_scene_fields::set;
     let doc = diagram()?;
@@ -154,17 +267,11 @@ fn invalid_or_constrained_bends_leave_the_original_path_intact() -> Result<()> {
             .is_err()
     );
     assert!(doc.apply(&[select(&doc, 0), insert(1, at)]).is_err());
-    // Logical elbow geometry from upstream linearElementEditor.test.tsx.
-    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[CanvasAction::Path {
-        kind: CanvasElementKind::Arrow,
-        points: vec![[0., 0.], [100., 0.], [100., 100.]],
-        curved: false,
-        bind: false,
-    }])?;
+    let base = elbow_fixture()?;
     for key in ["elbowed", "fixedSegments", "angle", "locked", "type"] {
-        let mut scene = base.scene().clone();
+        let mut scene = base.clone();
         match key {
-            "fixedSegments" => set(&mut scene.elements[0], key, &Vec::<usize>::new())?,
+            "fixedSegments" => set(&mut scene.elements[0], key, &[fixed_segment()])?,
             "type" => set(&mut scene.elements[0], key, &"freedraw")?,
             "angle" => set(&mut scene.elements[0], key, &0.2)?,
             _ => set(&mut scene.elements[0], key, &true)?,

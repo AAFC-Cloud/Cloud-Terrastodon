@@ -11,9 +11,11 @@ use std::borrow::Cow;
 const CURVE_STEPS: u32 = 32;
 
 impl CanvasElement {
-    /// A continuous interpolating spline for rounded multi-point lines.
-    /// The painter, hit test and static export share the same geometry.
+    /// The painter, hit test, labels and static exports use this same path.
     pub fn path(&self) -> Cow<'_, [[f64; 2]]> {
+        if self.elbowed && self.points.len() >= 3 {
+            return Cow::Owned(elbow_path(&self.points));
+        }
         self.routed_curve()
             .unwrap_or_else(|| interpolated_path(&self.points, self.rounded))
     }
@@ -24,7 +26,7 @@ impl CanvasElement {
     /// paths just to decide whether to draw them.
     pub(super) fn spline_bounds(&self) -> CanvasRect {
         let mut bounds = self.bounds;
-        if !self.rounded || self.points.len() < 3 {
+        if self.elbowed || !self.rounded || self.points.len() < 3 {
             return bounds;
         }
         let midpoint = |p: [f64; 2], q: [f64; 2]| [p[0].midpoint(q[0]), p[1].midpoint(q[1])];
@@ -80,6 +82,7 @@ impl CanvasElement {
         })
     }
 
+    /// Project a new interior vertex for both the drag preview and commit.
     pub fn with_bend(&self, index: usize, at: [f64; 2]) -> Result<Self> {
         ensure!(
             self.can_edit_bends(),
@@ -105,6 +108,7 @@ impl CanvasElement {
         Ok(result)
     }
 
+    /// Endpoints and constrained paths have no removable bend here.
     pub fn is_bend(&self, index: usize) -> bool {
         self.can_edit_bends() && index > 0 && index < self.points.len() - 1
     }
@@ -140,6 +144,38 @@ pub(super) fn path_position(path: &[[f64; 2]], fraction: f64) -> Option<([f64; 2
         left -= length;
     }
     Some((*path.last()?, total))
+}
+
+/// Excalidraw shape.ts trims each elbow by up to 16 world units. Never
+/// consume more than half of either leg or change the stored route.
+fn elbow_path(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    const STEPS: u32 = 12;
+    let mut path = vec![points[0]];
+    for triple in points.windows(3) {
+        let [x, y] = triple[1];
+        let offset = |[u, v]: [f64; 2]| [u - x, v - y];
+        let a = offset(triple[0]);
+        let b = offset(triple[2]);
+        let before = a[0].hypot(a[1]);
+        let after = b[0].hypot(b[1]);
+        let radius = 16_f64.min(0.5 * before).min(0.5 * after);
+        if radius == 0. || a[0] * b[0] + a[1] * b[1] != 0. {
+            // Preserve degenerate or non-orthogonal imported vertices.
+            path.push([x, y]);
+            continue;
+        }
+        for step in 0..=STEPS {
+            let t = f64::from(step) / f64::from(STEPS);
+            let left = (1. - t).powi(2) * radius / before;
+            let right = t * t * radius / after;
+            path.push([
+                x + a[0] * left + b[0] * right,
+                y + a[1] * left + b[1] * right,
+            ]);
+        }
+    }
+    path.push(points[points.len() - 1]);
+    path
 }
 
 fn span(points: &[[f64; 2]], i: usize) -> [[f64; 2]; 4] {

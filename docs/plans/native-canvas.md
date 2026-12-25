@@ -511,6 +511,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Ignore editing shortcuts while a drawing gesture is active, except Esc. Cancel the edit on a change of selection, document or recovery head. A pan can continue while images arrive. Track an active bend by element ID and point index, and validate it before nudging, removing or showing the point. Returning to the start of a midpoint drag cancels the insertion. A ring shows the active handle over a label without obscuring it.
 - Both new headless tests failed before the fix. Afterward all 87 active canvas UI tests and scoped Clippy passed, including move and resize previews, switching lines during both kinds of point edit, cancellation, and handle visibility. The two existing dependency warnings concern unrelated UI modules. Confirmed that card lines below two screen points are skipped before font sizing and that the resource reference reader validates the address against the visible text.
 
+### Distinguish empty constraints and draw local elbow corners
+
+- Checked `packages/excalidraw/data/restore.ts`, `packages/element/src/{newElement,types,shape}.ts` and the upstream `elbowArrow.test.tsx` fixture at `82d5847e5`. New ordinary arrows usually omit fixed segments. An explicitly empty list contains no indices to protect. Preserve it verbatim on ordinary paths, even when padded. Elbow arrows and other nonempty or unrecognized constraints still prevent individual edits.
+- Draw local quadratic corners on Excalidraw elbows. Trim by at most 16 world units and at most half of either adjacent leg. Keep degenerate and nonorthogonal vertices intact. The same geometry supplies hit testing, labels and static rendering.
+- Reproduced both failures before the change. The upstream five-point path now passes the tangent and midpoint checks. An insert, move and removal on an ordinary arrow retain the original empty field. All 164 active core tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
