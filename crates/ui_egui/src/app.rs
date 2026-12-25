@@ -7,6 +7,7 @@ use crate::azure_account_picker::AzureAccountPicker;
 use crate::azure_account_profiles::AzureAccountProfiles;
 use crate::azure_devops_organization_picker::AzureDevOpsOrganizationPicker;
 use crate::azure_tenant_manager::AzureTenantManager;
+use crate::canvas::CanvasAddress;
 use crate::canvas::CanvasLibrary;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::cross_window_tab_drag::CrossWindowTabDrag;
@@ -97,6 +98,7 @@ pub struct MyApp {
     pub(crate) window_events: crate::window_event_log::WindowEventLog,
     pub(crate) notebooks: NotebookRegistry,
     pub(crate) canvases: CanvasLibrary,
+    pub(crate) canvas_command: Option<fn(CanvasAddress) -> eyre::Result<String>>,
     pub(crate) nav_worker: crate::nav_snapshot_worker::NavSnapshotWorker,
     pub(crate) mods: crate::mod_manager::ModManager,
     mods_landing_checked: bool,
@@ -220,6 +222,7 @@ impl MyApp {
             window_events: Default::default(),
             notebooks: NotebookRegistry::default(),
             canvases: CanvasLibrary::default(),
+            canvas_command: None,
             nav_worker: Default::default(),
             mods: Default::default(),
             mods_landing_checked: false,

@@ -89,6 +89,7 @@ pub(crate) async fn run_app_with_work_cache(
 ) -> eyre::Result<()> {
     info!("Hello from egui!");
     let background = launch.background_size;
+    let canvas_command = launch.canvas_command;
     let work_cache = launch.work_cache();
     let (_shutdown, run) = executor.with_async_child_scope(move |executor| async move {
         let viewport = ViewportBuilder::default()
@@ -166,6 +167,7 @@ pub(crate) async fn run_app_with_work_cache(
                                 .await
                             })?;
                             app.work_cache = work_cache;
+                            app.canvas_command = canvas_command;
                             #[cfg(windows)]
                             {
                                 app.windows_focus_sync =

@@ -1,4 +1,5 @@
 use crate::BackgroundWindowSize;
+use crate::canvas::CanvasAddress;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_cache::WorkCacheActivity;
 use std::sync::Arc;
@@ -8,6 +9,8 @@ use std::sync::Arc;
 pub struct GuiLaunch {
     pub cache_activity: Option<WorkCacheActivity>,
     pub background_size: Option<BackgroundWindowSize>,
+    /// Render the editor's current request using the host's CLI schema.
+    pub canvas_command: Option<fn(CanvasAddress) -> eyre::Result<String>>,
 }
 
 impl GuiLaunch {

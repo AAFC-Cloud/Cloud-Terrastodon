@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::azure_devops_project_inventory::AzureDevOpsProjectInventory;
 use crate::azure_devops_work_item_scope::AzureDevOpsWorkItemScope;
+use crate::canvas::CanvasAddress;
 use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_user_section::EntraUserSection;
@@ -119,6 +120,7 @@ pub(crate) struct PortalAddress {
     devops_project_name: Option<String>,
     application_client_id: Option<EntraApplicationClientId>,
     cli_command: Result<Option<String>>,
+    canvas: Option<CanvasAddress>,
     identifier: Option<String>,
     azure_portal_url: Option<String>,
 }
@@ -252,15 +254,10 @@ impl PortalAddress {
             PortalTabTarget::CanvasFolders => return Ok(Some("ct excalidraw folders".into())),
             PortalTabTarget::Canvas { id, view } => {
                 let verb = match view {
-                    crate::canvas::CanvasView::Editor => "show",
+                    crate::canvas::CanvasView::Editor | crate::canvas::CanvasView::Export => "show",
                     crate::canvas::CanvasView::History => "history",
-                    crate::canvas::CanvasView::Export => "export",
                 };
-                return Ok(Some(if *view == crate::canvas::CanvasView::Export {
-                    format!("ct excalidraw {verb} {id} --help")
-                } else {
-                    format!("ct excalidraw {verb} {id}")
-                }));
+                return Ok(Some(format!("ct excalidraw {verb} {id}")));
             }
             PortalTabTarget::Page(PortalPage::Notebooks) => {
                 return Ok(Some("ct notebook list".into()));
@@ -1206,7 +1203,7 @@ fn resource_show_command(
     format_shell_command(format!("ct{format_flag} az resource show"), &args)
 }
 
-pub(crate) fn format_shell_command(mut command: String, args: &impl ToArgs) -> Result<String> {
+pub fn format_shell_command(mut command: String, args: &impl ToArgs) -> Result<String> {
     for arg in args.to_args()? {
         let arg = arg.to_string_lossy();
         command.push(' ');
@@ -1377,6 +1374,7 @@ impl MyApp {
                 account_alias: None,
                 devops_project_name: None,
                 application_client_id: None,
+                canvas: None,
                 cli_command: self.helix_cli_command(target),
                 identifier: PortalAddress::identifier(target),
                 azure_portal_url: None,
@@ -1398,6 +1396,7 @@ impl MyApp {
                 account_alias: None,
                 devops_project_name: None,
                 application_client_id: None,
+                canvas: None,
                 cli_command: Ok(self.account_manager.cli_command()),
                 identifier: None,
                 azure_portal_url: None,
@@ -1438,6 +1437,7 @@ impl MyApp {
                 account_alias: None,
                 devops_project_name: None,
                 application_client_id: None,
+                canvas: None,
                 cli_command,
                 identifier: None,
                 azure_portal_url: None,
@@ -1498,6 +1498,7 @@ impl MyApp {
             _ => None,
         };
         let tab = self.tabs.active_id();
+        let canvas = self.canvases.address(target);
         if self.portal_addresses.get(&tab).is_none_or(|address| {
             &address.target != target
                 || address.authentication != authentication
@@ -1505,6 +1506,7 @@ impl MyApp {
                 || address.account_alias.as_ref() != account_alias
                 || address.devops_project_name.as_deref() != devops_project_name
                 || address.application_client_id != application_client_id
+                || address.canvas != canvas
         }) {
             let address = PortalAddress {
                 target: target.clone(),
@@ -1513,15 +1515,19 @@ impl MyApp {
                 account_alias: account_alias.cloned(),
                 devops_project_name: devops_project_name.map(str::to_owned),
                 application_client_id,
-                cli_command: match devops_authentication {
-                    Some(selection) => PortalAddress::devops_cli_command(
+                cli_command: match (canvas.as_ref(), self.canvas_command, devops_authentication) {
+                    (Some(address), Some(format), _) => format(address.clone()).map(Some),
+                    (_, _, Some(selection)) => PortalAddress::devops_cli_command(
                         target,
                         selection,
                         account_alias,
                         Some(&self.azure.azure_devops_projects),
                     ),
-                    None => PortalAddress::cli_command(target, authentication, account_alias),
+                    (_, _, None) => {
+                        PortalAddress::cli_command(target, authentication, account_alias)
+                    }
                 },
+                canvas,
                 identifier: PortalAddress::identifier(target),
                 azure_portal_url: match target {
                     PortalTabTarget::AzureDevOpsProject {
@@ -1576,6 +1582,7 @@ mod tests {
             account_alias: None,
             devops_project_name: None,
             application_client_id: None,
+            canvas: None,
             cli_command: Ok(Some("ct az resource list".to_owned())),
             identifier: None,
             azure_portal_url: Some("https://portal.azure.com/".to_owned()),

@@ -129,11 +129,7 @@ impl CanvasExportForm {
         assets: &CanvasAssets,
         textures: &mut CanvasTextures,
     ) {
-        let options = CanvasExportOptions {
-            current_view: self.is_image() && self.current,
-            scale: self.is_image().then_some(self.scale),
-            ..Default::default()
-        };
+        let options = self.options();
         let doc = &source.document;
         let view = match options.output_view(doc) {
             Ok(view) => view,
@@ -196,7 +192,6 @@ impl CanvasExportForm {
             }
         });
         ui.add_space(10.);
-        let mut options = CanvasExportOptions::default();
         match self.format {
             CanvasFormat::Excalidraw => {
                 ui.label("Editable scene with original images and hidden records. CT revision history stays in this profile.");
@@ -207,7 +202,6 @@ impl CanvasExportForm {
                     &mut self.allow_lossy,
                     "Allow approximate shapes, rounded coordinates and rerouted edges",
                 );
-                options.allow_lossy = self.allow_lossy;
             }
             CanvasFormat::Png | CanvasFormat::Svg => {
                 ui.checkbox(&mut self.current, "Render only the current viewport");
@@ -227,12 +221,31 @@ impl CanvasExportForm {
                     ui.label("The SVG can contain an entire image behind a crop. Choose a flat PNG to share just the visible pixels.");
                 }
                 ui.weak("Fonts, complex SVGs, hand-drawn effects and unsupported elements may look different.");
-                options.current_view = self.current;
-                options.embed_scene = self.embed;
-                options.scale = Some(self.scale);
             }
         }
-        options
+        self.options()
+    }
+
+    fn options(&self) -> CanvasExportOptions {
+        CanvasExportOptions {
+            allow_lossy: self.format == CanvasFormat::JsonCanvas && self.allow_lossy,
+            current_view: self.is_image() && self.current,
+            embed_scene: self.is_image() && self.embed,
+            scale: self.is_image().then_some(self.scale),
+        }
+    }
+
+    fn output_path(&self) -> PathBuf {
+        let mut path = PathBuf::from(self.path.trim().trim_matches('"'));
+        if !path.as_os_str().is_empty() && path.extension().is_none() {
+            path.set_extension(self.format.extension());
+        }
+        path
+    }
+
+    pub fn request(&self) -> Option<(PathBuf, CanvasExportOptions)> {
+        let path = self.output_path();
+        (CanvasFormat::for_path(&path) == Some(self.format)).then(|| (path, self.options()))
     }
 
     fn destination(&mut self, ui: &mut Ui, ready: bool, revision: u64) -> Option<PathBuf> {
@@ -244,10 +257,7 @@ impl CanvasExportForm {
                 .hint_text(hint)
                 .desired_width(f32::INFINITY),
         );
-        let mut path = PathBuf::from(self.path.trim().trim_matches('"'));
-        if !path.as_os_str().is_empty() && path.extension().is_none() {
-            path.set_extension(self.format.extension());
-        }
+        let path = self.output_path();
         let matches = CanvasFormat::for_path(&path) == Some(self.format);
         if !path.as_os_str().is_empty() && !matches {
             ui.colored_label(
@@ -263,5 +273,58 @@ impl CanvasExportForm {
             return Some(path);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_tracks_extension_and_only_the_visible_format_options() {
+        let mut form = CanvasExportForm {
+            path: "  \"Lena's plan\"  ".into(),
+            format: CanvasFormat::Png,
+            scale: 1.5,
+            embed: true,
+            current: true,
+            allow_lossy: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            form.request(),
+            Some((
+                "Lena's plan.png".into(),
+                CanvasExportOptions {
+                    embed_scene: true,
+                    current_view: true,
+                    scale: Some(1.5),
+                    allow_lossy: false,
+                }
+            ))
+        );
+        form.format = CanvasFormat::JsonCanvas;
+        assert_eq!(
+            form.request(),
+            Some((
+                "Lena's plan.canvas".into(),
+                CanvasExportOptions {
+                    allow_lossy: true,
+                    ..Default::default()
+                }
+            ))
+        );
+        form.format = CanvasFormat::Excalidraw;
+        assert_eq!(
+            form.request(),
+            Some((
+                "Lena's plan.excalidraw".into(),
+                CanvasExportOptions::default()
+            ))
+        );
+        form.path = "stale.png".into();
+        assert!(form.request().is_none());
+        form.path.clear();
+        assert!(form.request().is_none());
     }
 }

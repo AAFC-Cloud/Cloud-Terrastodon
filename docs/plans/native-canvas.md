@@ -117,6 +117,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Three concurrent readers can prepare small levels ahead of the next frame. The editor defers upgrades during movement until the camera has been still for 100 ms. Four pinch sweeps across the 64-image drawing previously triggered 26 more reads, ten source decodes, 81.14 MiB of uploads and 623 ms to settle. Repeating the same 116 movement frames used zero extra reads, decodes or uploads, with no missing previews, immediate settling and 0.518 ms CPU p95.
 - The preview shown while the original is encoding samples nine alpha-weighted points per output pixel. The final mip uses coverage from the full image. On 64 individual pastes the provisional preview took 8.27 ms median and saving took 737 ms median. For 12 concurrent 4K paste gestures the first preview appeared after 49 ms and all twelve revisions were durable in 4.84 seconds. Enqueue time was 0.54 ms and CPU p95 was 1.68 ms over 303 panning frames, with a 22.31 ms maximum. Regular checks passed for 79 core tests and 16 focused desktop tests.
 
+### CLI address fidelity
+
+- The CT host generates the address from the registered Excalidraw arguments via Figue and the portal's existing shell quoting. No operation types moved. Export and its preview use the same options as the CLI address. Only a valid destination with a clean saved drawing offers an export. Tab routes remain independent of local output paths.
+- Verified against CT's registered host parser with a historical selection, scale, framing, embedded scene and a path containing spaces, dollar signs, straight and curly quotes. In wide and compact headless layouts, clicking revision 1 and entering a destination kept the original revision 2 drawing unchanged. All 18 selected desktop checks and the new entrypoint integration test passed. Swapping format drops inapplicable options.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

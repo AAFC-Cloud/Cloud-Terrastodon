@@ -34,6 +34,10 @@ pub(super) struct CanvasTimeline {
 }
 
 impl CanvasTimeline {
+    pub fn selected_revision(&self) -> Option<u64> {
+        self.selected
+    }
+
     pub fn poll(&mut self, ui: &mut Ui, worker: &CanvasWorker, id: CanvasId) {
         if self.rows.is_none() && self.history.is_none() {
             let store = worker.store.clone();

@@ -1,4 +1,5 @@
 use super::egui_demo_mode_cli::EguiDemoModeArgs;
+use crate::cli::command::excalidraw::format_canvas_command;
 use crate::version::full_version;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
@@ -100,6 +101,7 @@ impl EguiArgs {
             GuiLaunch {
                 cache_activity,
                 background_size: self.background_size,
+                canvas_command: Some(format_canvas_command),
             },
         )
         .await

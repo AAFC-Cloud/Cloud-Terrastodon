@@ -19,6 +19,8 @@ use super::excalidraw_show_cli::ExcalidrawShowArgs;
 use super::excalidraw_undo_cli::ExcalidrawUndoArgs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_ui_egui::canvas::CanvasAddress;
+use cloud_terrastodon_ui_egui::format_shell_command;
 use eyre::Result;
 use facet::Facet;
 
@@ -72,6 +74,39 @@ pub enum ExcalidrawCommand {
     Interactive(ExcalidrawInteractiveArgs),
 }
 
+impl From<CanvasAddress> for ExcalidrawArgs {
+    fn from(address: CanvasAddress) -> Self {
+        let command = match address {
+            CanvasAddress::List => ExcalidrawCommand::List(ExcalidrawListArgs {}),
+            CanvasAddress::Folders => ExcalidrawCommand::Folders(ExcalidrawFoldersArgs {}),
+            CanvasAddress::Discover => ExcalidrawCommand::Discover(ExcalidrawDiscoverArgs {}),
+            CanvasAddress::History(id) => ExcalidrawCommand::History(ExcalidrawHistoryArgs { id }),
+            CanvasAddress::Show { id, revision } => {
+                ExcalidrawCommand::Show(ExcalidrawShowArgs { id, revision })
+            }
+            CanvasAddress::Export {
+                id,
+                revision,
+                path,
+                options,
+            } => ExcalidrawCommand::Export(ExcalidrawExportArgs {
+                id,
+                path,
+                revision: Some(revision),
+                allow_lossy: options.allow_lossy,
+                embed_scene: options.embed_scene,
+                current_view: options.current_view,
+                scale: options.scale,
+            }),
+        };
+        Self { command }
+    }
+}
+
+pub(in crate::cli::command) fn format_canvas_command(address: CanvasAddress) -> Result<String> {
+    format_shell_command("ct excalidraw".into(), &ExcalidrawArgs::from(address))
+}
+
 impl ExcalidrawArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
@@ -102,3 +137,72 @@ impl ExcalidrawArgs {
 
 cloud_terrastodon_registry::register_thing!(ExcalidrawArgs);
 cloud_terrastodon_registry::register_thing!(ExcalidrawCommand);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Cli;
+    use crate::cli::CloudTerrastodonCommand;
+    use cloud_terrastodon_app::App;
+    use cloud_terrastodon_excalidraw::CanvasExportOptions;
+    use cloud_terrastodon_excalidraw::CanvasId;
+    use figue::ToArgs;
+
+    #[test]
+    fn canvas_addresses_use_the_registered_cli_and_keep_export_choices() -> Result<()> {
+        let app = App::new("cloud_terrastodon", "test");
+        let id = CanvasId::new();
+        let selected = format_canvas_command(CanvasAddress::Show {
+            id,
+            revision: Some(2),
+        })?;
+        let parsed = app
+            .parse_registered_from::<Cli>(selected.split_whitespace().skip(1))?
+            .into_result()
+            .map_err(|error| eyre::eyre!("Failed to parse {selected}: {error:?}"))?
+            .get();
+        let Some(CloudTerrastodonCommand::Excalidraw(ExcalidrawArgs {
+            command: ExcalidrawCommand::Show(show),
+        })) = parsed.host.command
+        else {
+            panic!("Unexpected command for {selected}")
+        };
+        assert_eq!((show.id, show.revision), (id, Some(2)));
+        let path = "design notes/Lena's ‘review’ $draft.png";
+        let address = CanvasAddress::Export {
+            id,
+            revision: 7,
+            path: path.into(),
+            options: CanvasExportOptions {
+                scale: Some(1.75),
+                embed_scene: true,
+                current_view: true,
+                allow_lossy: false,
+            },
+        };
+        let display = format_canvas_command(address.clone())?;
+        #[cfg(windows)]
+        assert!(
+            display.contains("'design notes/Lena''s ‘‘review’’ $draft.png'"),
+            "{display}"
+        );
+        let args = ExcalidrawArgs::from(address).to_args()?;
+        let parsed = app
+            .parse_registered_from::<Cli>(std::iter::once("excalidraw".into()).chain(args))?
+            .into_result()
+            .map_err(|error| eyre::eyre!("Failed to parse {display}: {error:?}"))?
+            .get();
+        let Some(CloudTerrastodonCommand::Excalidraw(ExcalidrawArgs {
+            command: ExcalidrawCommand::Export(export),
+        })) = parsed.host.command
+        else {
+            panic!("Unexpected command for {display}")
+        };
+        assert_eq!(export.id, id);
+        assert_eq!(export.path, std::path::Path::new(path));
+        assert_eq!(export.revision, Some(7));
+        assert_eq!(export.scale, Some(1.75));
+        assert!(export.current_view && export.embed_scene && !export.allow_lossy);
+        Ok(())
+    }
+}

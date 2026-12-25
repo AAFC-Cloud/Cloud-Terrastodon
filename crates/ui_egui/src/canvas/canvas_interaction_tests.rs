@@ -285,6 +285,9 @@ async fn independent_image_preparation_preserves_paste_order_and_the_original_vi
 
 #[tokio::test]
 async fn history_preview_and_export_follow_the_selected_revision_without_a_write() -> Result<()> {
+    use super::CanvasAddress;
+    use super::CanvasLibrary;
+    use super::CanvasView;
     use super::canvas_export_form::CanvasExportForm;
     use super::canvas_timeline::CanvasTimeline;
     use cloud_terrastodon_excalidraw::CanvasHistoryAction;
@@ -392,6 +395,13 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                 let (labels, _, selected) = draw(vec![], true);
                 assert_eq!(selected, Some((1, 1)));
                 assert!(labels.iter().any(|(s, _)| s == "Export r1"), "{labels:?}");
+                let (_, field) = labels
+                    .iter()
+                    .find(|(s, _)| s.starts_with("New file path"))
+                    .unwrap();
+                draw(click(*field, true), true);
+                draw(click(*field, false), true);
+                draw(vec![Event::Text("First draft".into())], true);
                 assert_eq!(store.open(head.summary.id)?.summary, head.summary);
                 draw(vec![], false);
                 let (labels, _, _) = draw(vec![], false);
@@ -400,6 +410,34 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                 assert_eq!(
                     draw(click(*pos, false), false).1,
                     Some(CanvasHistoryAction::Restore(1))
+                );
+                // The selected revision describes History and Export. Returning
+                // to Editor still addresses the unchanged live drawing.
+                let id = head.summary.id;
+                let mut library = CanvasLibrary::new(store.clone());
+                let mut editor = CanvasEditor::new(head.clone());
+                editor.timeline = timeline;
+                editor.export = form;
+                library.editors.insert(id, editor);
+                assert_eq!(
+                    library.address(&CanvasView::History.target(id)),
+                    Some(CanvasAddress::Show {
+                        id,
+                        revision: Some(1)
+                    })
+                );
+                assert_eq!(
+                    library.address(&CanvasView::Export.target(id)),
+                    Some(CanvasAddress::Export {
+                        id,
+                        revision: 1,
+                        path: "First draft.excalidraw".into(),
+                        options: Default::default(),
+                    })
+                );
+                assert_eq!(
+                    library.address(&CanvasView::Editor.target(id)),
+                    Some(CanvasAddress::Show { id, revision: None })
                 );
                 worker.tracker.finish(&scope).await?;
             }

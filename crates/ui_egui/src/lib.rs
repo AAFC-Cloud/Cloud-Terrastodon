@@ -355,6 +355,7 @@ use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_cache::WorkCacheActivity;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 pub use gui_launch::GuiLaunch;
+pub use portal_address::format_shell_command;
 pub use run_app::egui_main_with_options;
 use std::future::Future;
 use std::pin::Pin;
