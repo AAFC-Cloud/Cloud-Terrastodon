@@ -52,6 +52,33 @@ fn preview_workers_budget_actual_source_pixels_and_reuse_verified_levels() -> Re
 }
 
 #[test]
+fn first_indexed_preview_fits_one_rgba_buffer_and_the_encoded_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let image = CanvasRaster::from_rgba(1536, 64, [42, 75, 210, 188].repeat(1536 * 64))?;
+    let png = image.png()?;
+    assert!(CanvasPngPalette::decode(&png)?.is_some());
+    let digest = assets.store(&png)?;
+    let cost = image.bytes().len() + png.len();
+    assert!(assets.preview_with_budget(&digest, 64, cost - 1)?.is_none());
+    let first = assets.preview_with_budget(&digest, 64, cost)?.unwrap();
+    assert!(first.decoded_source);
+    let cached = assets.preview_with_budget(&digest, 64, 0)?.unwrap();
+    assert!(!cached.decoded_source);
+    assert_eq!(first.pixels.bytes(), cached.pixels.bytes());
+    assert!(
+        cached
+            .pixels
+            .bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p == &[42, 75, 210, 188])
+    );
+    Ok(())
+}
+
+#[test]
 fn mip_levels_keep_aspect_and_distinguish_full_resolution_images() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

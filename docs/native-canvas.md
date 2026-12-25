@@ -169,6 +169,12 @@ ct excalidraw export $id ./diagram.svg --embed-scene
 
 Paste a screenshot with `Ctrl+V` over the editor or choose **More → Paste image**. The image appears as a preview while CT saves its pixels. You can pan, zoom or queue more images while it works. Finish saving before changing a shape. Undo follows the order in which you pasted. If your clipboard contains both text and an image, choose **More → Paste image** for the picture. CT can encode three images and capture one more at the same time. If Windows reports that the clipboard changed during capture, copy the intended image and paste it again. When the Windows change counter is unavailable, keep the clipboard unchanged until the preview appears.
 
+Large clipboard images with up to 256 distinct colors can use a lossless PNG palette. Transparency is part of the color, including RGB values under fully transparent pixels. If a new color exceeds the palette, CT keeps all four channels for every pixel. Dropped and imported files keep their exact original bytes. To compare the two encodings on synthetic text, charts, gradients, transparency and dithering, run the following command.
+
+```powershell
+cargo test --locked --offline -p cloud_terrastodon_excalidraw --lib -- palette_costs --ignored --nocapture --test-threads=1
+```
+
 `image` accepts PNG, JPEG (including JFIF), GIF, WebP, BMP and ICO. CT checks the file contents before inserting the image. Animated images display and flatten to a still. The editable Excalidraw export, embedded scene and JSON Canvas asset folder retain the original bytes, including animation. AVIF and arbitrary SVG file insertion are unsupported. You can still use SVG icons and import SVG drawings with embedded scenes.
 
 `images` checks the original sources for a drawing. It returns the element IDs that use each source, its format and size or the reason it could not be read. Add `--current-view` to check the saved viewport, `--revision N` to check an earlier version, or both. This can take longer than loading a thumbnail. The check reads each distinct original once and leaves the preview cache unchanged.

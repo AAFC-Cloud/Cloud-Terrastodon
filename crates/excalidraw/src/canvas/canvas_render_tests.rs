@@ -514,6 +514,7 @@ fn bound_shape_and_arrow_labels_keep_their_centers_in_both_renderers() -> Result
 
 #[test]
 fn native_png_rows_match_the_compositor_across_bands_and_clipped_edges() -> Result<()> {
+    use crate::canvas::canvas_png_palette::CanvasPngPalette;
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().join("library")).assets();
     let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
@@ -526,12 +527,22 @@ fn native_png_rows_match_the_compositor_across_bands_and_clipped_edges() -> Resu
                 } else {
                     [0, 37, 127, 183, 255][x % 5]
                 };
-                raw.extend_from_slice(&[(x * 9) as u8, y * 13, 42 + (i as u8) * 97, alpha]);
+                raw.extend_from_slice(&[(x * 9) as u8, (y % 5) * 13, 42 + (i as u8) * 97, alpha]);
             }
         }
         let source = CanvasRaster::from_rgba(24, 16, raw)?;
-        let image = CanvasImage::paste(&assets, &source)?;
+        let encoded = if i == 0 {
+            source.png()?
+        } else {
+            CanvasPngPalette::encode(&source)?.unwrap()
+        };
+        let image = CanvasImage::save(&assets, &source, &encoded, CanvasImageMime::Png)?;
         doc = image.place(&doc, center, Some(24.0.try_into()?))?;
+        let item = doc.selected().unwrap();
+        assert!(matches!(
+            CanvasPngLayer::open(encoded, false, item, item.bounds, 1024 * 1024)?,
+            CanvasPngLayer::Rows(_)
+        ));
     }
     let doc = doc.apply(&[CanvasAction::View {
         viewport: CanvasViewport {

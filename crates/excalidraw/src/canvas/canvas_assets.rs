@@ -1,6 +1,7 @@
 use super::CanvasAssetDigest;
 use super::CanvasImageLevel;
 use super::CanvasRaster;
+use super::canvas_png_palette::CanvasPngPalette;
 use super::canvas_pyramid::CanvasPyramid;
 use eyre::Context;
 use eyre::Result;
@@ -211,14 +212,31 @@ impl CanvasAssets {
         let Ok(header) = decoder.read_header_info() else {
             return Ok(None);
         };
-        // RGBA8 already has the final layout. Other formats may need a
-        // separate conversion buffer. Include 16-bit source pixels too.
+        let pixels = u64::from(header.width) * u64::from(header.height);
+        // Direct RGBA and supported palettes only need the final buffer.
+        // Check palette eligibility in the existing prefix before admitting
+        // the smaller reservation. Never assume it from the color type.
         let per_pixel = match (header.color_type, header.bit_depth) {
             (_, png::BitDepth::Sixteen) => 12,
             (png::ColorType::Rgba, png::BitDepth::Eight) => 4,
+            (png::ColorType::Indexed, png::BitDepth::Eight) => {
+                if pixels.saturating_mul(4) > allowance as u64 - len {
+                    return Ok(None);
+                }
+                decoder.set_ignore_text_chunk(true);
+                decoder.set_ignore_iccp_chunk(true);
+                if decoder
+                    .read_info()
+                    .ok()
+                    .is_some_and(|r| CanvasPngPalette::read(r.info()).is_some())
+                {
+                    4
+                } else {
+                    8
+                }
+            }
             _ => 8,
         };
-        let pixels = u64::from(header.width) * u64::from(header.height);
         if pixels.saturating_mul(per_pixel) > allowance as u64 - len {
             return Ok(None);
         }

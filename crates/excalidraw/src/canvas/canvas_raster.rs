@@ -1,4 +1,6 @@
 use super::CanvasImageMime;
+use super::canvas_png_palette::CanvasPngPalette;
+use super::canvas_pyramid::CanvasPyramid;
 use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
@@ -55,6 +57,20 @@ impl CanvasRaster {
     }
 
     pub fn png(&self) -> Result<Vec<u8>> {
+        // Only large originals benefit. Keep small assets and derived
+        // detail levels in the existing RGBA format.
+        if self
+            .size()
+            .into_iter()
+            .any(|n| n > CanvasPyramid::DETAIL_SIDE)
+            && let Some(bytes) = CanvasPngPalette::encode(self)?
+        {
+            return Ok(bytes);
+        }
+        self.rgba_png()
+    }
+
+    fn rgba_png(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         let [w, h] = self.size();
         PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Sub)
@@ -63,6 +79,9 @@ impl CanvasRaster {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<(Self, CanvasImageMime)> {
+        if let Some(image) = CanvasPngPalette::decode(bytes)? {
+            return Ok((image, CanvasImageMime::Png));
+        }
         let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
         let format = reader.format().ok_or_else(|| {
             eyre!(
@@ -280,6 +299,64 @@ mod tests {
         let small = image.reduce([2, 1]);
         assert_eq!(small.bytes(), &[0, 100, 60, 255, 8, 18, 240, 128]);
         assert_eq!(image.reduce([1, 1]).bytes(), &[4, 59, 150, 170]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Compare exact indexed PNG vs true color on synthetic rasters."]
+    fn palette_costs() -> Result<()> {
+        use std::time::Instant;
+        let (w, h) = (3840, 2160);
+        let mut raw = [235, 238, 242, 255].repeat(w * h);
+        for (i, row) in raw.chunks_exact_mut(4 * w).enumerate() {
+            for (j, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if i < 90 || j < 550 {
+                    *pixel = [38, 50, 71, 255];
+                } else if i % 32 < 16 && j % 300 < 150 && (i + j * 5) % 29 < 26 {
+                    *pixel = [i as u8, 80, 96, 255];
+                }
+            }
+        }
+        for kind in ["text", "dashboard", "gradient", "alpha", "dither"] {
+            if kind != "text" {
+                for (y, row) in raw.chunks_exact_mut(4 * w).enumerate() {
+                    for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let bar = x % 43 < 17 && (y % 34) < (x / 43 * 7 + y / 34 * 18) % 33;
+                        *p = match kind {
+                            "dashboard" if y < 130 || x < 400 => [35, 44, 75, 255],
+                            "dashboard" if bar => [37, 90, 210, 255],
+                            "dashboard" => [250, 250, 250, 255],
+                            "dither" => [(x * 37 + y * 109) as u8, 118, 123, 255],
+                            "alpha" => [x as u8, 118, 123, x as u8],
+                            _ => [x as u8, y as u8, (x + y) as u8, 255],
+                        }
+                    }
+                }
+            }
+            let image = CanvasRaster::from_rgba(w as u32, h as u32, raw)?;
+            for auto in [false, true] {
+                let start = Instant::now();
+                let bytes = if auto {
+                    image.png()?
+                } else {
+                    image.rgba_png()?
+                };
+                let encoded = start.elapsed().as_secs_f64() * 1000.;
+                let start = Instant::now();
+                let (decoded, _) = CanvasRaster::decode(&bytes)?;
+                let decoded_ms = start.elapsed().as_secs_f64() * 1000.;
+                assert!(image.bytes() == decoded.bytes());
+                let indexed = png::Decoder::new(Cursor::new(&bytes))
+                    .read_header_info()?
+                    .color_type
+                    == png::ColorType::Indexed;
+                println!(
+                    "CTCANVAS raster={kind} auto={auto} indexed={indexed} encode_ms={encoded:.2} decode_ms={decoded_ms:.2} bytes={}",
+                    bytes.len()
+                );
+            }
+            raw = image.into_bytes();
+        }
         Ok(())
     }
 

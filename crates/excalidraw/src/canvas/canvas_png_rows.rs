@@ -1,5 +1,6 @@
 use super::CanvasElement;
 use super::CanvasRect;
+use super::canvas_png_palette::CanvasPngPalette;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -19,6 +20,7 @@ use teamy_cancellation::CancellationScope;
 /// a decoded full-size bitmap per visible column.
 pub(super) struct CanvasPngRows {
     reader: Reader<Cursor<Vec<u8>>>,
+    palette: Option<CanvasPngPalette>,
     row: Vec<u8>,
     source: usize,
     left: usize,
@@ -28,8 +30,8 @@ pub(super) struct CanvasPngRows {
 }
 
 impl CanvasPngRows {
-    /// Restrict direct copies to exact, integer-aligned RGBA pixels.
-    /// Crops, transforms, palettes and animations use the normal renderer.
+    /// Restrict direct copies to integer-aligned RGBA or indexed pixels.
+    /// Crops, transforms and animations use the normal renderer.
     /// Falling outside the reader budget changes only the rendering path.
     pub fn open(
         bytes: &[u8],
@@ -68,9 +70,10 @@ impl CanvasPngRows {
         decoder.set_ignore_iccp_chunk(true);
         let reader = decoder.read_info()?;
         let info = reader.info();
+        let palette = CanvasPngPalette::read(info);
         if info.interlaced
             || info.animation_control.is_some()
-            || info.color_type != ColorType::Rgba
+            || (info.color_type != ColorType::Rgba && palette.is_none())
             || info.bit_depth != BitDepth::Eight
             || w != f64::from(info.width)
             || h != f64::from(info.height)
@@ -81,6 +84,7 @@ impl CanvasPngRows {
         let start = (-x).max(0.) as usize;
         Ok(Some(Self {
             reader,
+            palette,
             row: vec![0; stride],
             source: start.saturating_mul(4),
             left,
@@ -112,10 +116,14 @@ impl CanvasPngRows {
                 return Ok(true);
             }
             scope.bail_if_cancelled()?;
-            ensure!(
-                self.reader.read_row(&mut self.row)?.is_some(),
-                "Truncated canvas PNG"
-            );
+            if let Some(palette) = &self.palette {
+                palette.read_row(&mut self.reader, &mut self.row)?;
+            } else {
+                ensure!(
+                    self.reader.read_row(&mut self.row)?.is_some(),
+                    "Truncated canvas PNG"
+                );
+            }
             self.next += 1;
             if span == 0 || !(first..bottom).contains(&y) {
                 continue;
