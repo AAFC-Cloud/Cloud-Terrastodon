@@ -479,6 +479,69 @@ async fn layer_keys_and_menu_preserve_selection_and_undo_the_paint_order() -> Re
 }
 
 #[tokio::test]
+async fn translucent_arrow_leaves_the_open_circle_clear_and_style_is_one_undo() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasPathEnd;
+    use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
+    use eframe::egui::Shape;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.size = vec2(600., 470.);
+            canvas.frame(Vec::new());
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.drag(pos2(128., 205.), pos2(442., 205.), PointerButton::Primary);
+            canvas.editor.act(CanvasAction::Arrowhead {
+                at: CanvasPathEnd::Start,
+                shape: Some(ExcalidrawArrowhead::CircleOutline),
+            });
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            let before = canvas.editor.summary.revision.number;
+            let style = canvas.menu_position("Style");
+            canvas.click(style);
+            let opacity = canvas.menu_position("Opacity");
+            for _ in 0..6 {
+                canvas.frame(vec![Event::PointerMoved(opacity)]);
+            }
+            let half = canvas.menu_position("50%");
+            canvas.click(half);
+            canvas.drain().await?;
+            let saved = canvas.worker.store.open(canvas.editor.summary.id)?;
+            assert_eq!(saved.summary.revision.number, before + 1);
+            assert_eq!(saved.document.selected().unwrap().opacity, 0.5);
+            let output = canvas.frame(Vec::new());
+            let shaft = output
+                .shapes
+                .iter()
+                .find_map(|part| {
+                    if let Shape::Path(path) = &part.shape
+                        && !path.closed
+                        && let [a, b] = path.points.as_slice()
+                        && (a.y - 205.).abs() < 0.1
+                        && (b.x - 442.).abs() < 0.1
+                    {
+                        return Some(*a);
+                    }
+                    None
+                })
+                .expect("Expected a shaft ending at the arrow tip");
+            assert!(shaft.x > 132. && shaft.x < 142., "start {shaft:?}");
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            let restored = canvas.editor.doc.selected().unwrap();
+            assert_eq!(restored.opacity, 1.);
+            assert_eq!(
+                restored.start_arrowhead,
+                Some(ExcalidrawArrowhead::CircleOutline)
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn arrow_style_menu_distinguishes_uniform_and_mixed_ends() -> Result<()> {
     use cloud_terrastodon_excalidraw::CanvasPathEnd;
 

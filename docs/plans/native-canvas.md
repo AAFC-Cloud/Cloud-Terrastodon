@@ -573,6 +573,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Confirmed the strict free-path export already required loss consent. The actual asymmetry was in the accepted lossy export. A free arrow with an unknown endpoint lost that decoration while an imported JSON edge became a plain arrow. Both use the same conversion now. The transfer script already declares PowerShell 7.3. SVG colors go through RGBA conversion. The drag preview handles attached labels before testing the owner selection.
 - Verified 180 core tests, 91 editor tests and scoped Clippy for all four packages. The two existing UI dependency warnings remain. Translucent marker composition is tracked separately.
 
+### Transparent endpoints and editable opacity
+
+- Tested a review concern in the two static renderers. A half-opacity shaft on transparent paper left alpha 128 inside an open circle in the PNG before the fix. Clip the stroke against the actual convex marker boundary. Both PNG and rendered SVG now give alpha zero in the two hollow centers and half opacity on either side of an inset circle. The native renderer uses the same operation for a translucent mask. An opaque paper fill already hides the shaft and takes the shorter paint path.
+- Checked `actionProperties.tsx` at `82d5847e5`. Style → Opacity uses ten-point steps and updates attached labels together with the owner. The semantic style action accepts integer percentages from 0 through 100. A simultaneous fill, stroke, width or corner edit still only changes the owner. Later labels inherit the owner's opacity. Imported labels with distinct styling remain untouched until edited.
+- Verified 182 active core tests, 92 active editor tests and scoped Clippy over four packages. A 600 × 470 headless editor selected 50%, inspected the actual shaft start and reopened the saved opacity before a single undo. The built CLI moved a connected arrow behind two boxes, faded both arrow and label and then restored both with one undo.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

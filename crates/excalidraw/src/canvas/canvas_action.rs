@@ -86,6 +86,9 @@ pub enum CanvasAction {
         weight: Option<f64>,
         #[facet(default)]
         rounded: Option<bool>,
+        /// Percentage in the Excalidraw 0..=100 range.
+        #[facet(default)]
+        opacity: Option<u8>,
     },
     Layer {
         direction: CanvasLayerMove,

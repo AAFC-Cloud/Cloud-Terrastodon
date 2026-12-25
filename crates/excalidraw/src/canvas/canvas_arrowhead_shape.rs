@@ -1,3 +1,4 @@
+use super::CanvasRect;
 use super::canvas_element::distance_to_segment;
 use crate::ExcalidrawArrowhead;
 use std::f64::consts::TAU;
@@ -43,6 +44,35 @@ impl CanvasArrowheadShape {
             }
         }
         inside
+    }
+
+    /// Draw only the exposed shaft when a translucent marker cannot mask
+    /// the line below it. A zero-or-many circle is inset, so both pieces
+    /// on either side of that circle must survive.
+    pub fn paint_shaft(path: &[[f64; 2]], heads: &[Self], mut line: impl FnMut(&[[f64; 2]])) {
+        let mut pieces: Option<Vec<Vec<[f64; 2]>>> = None;
+        for head in heads {
+            let Self::Hollow(points) = head else { continue };
+            let Some(bounds) = CanvasRect::enclosing(points) else {
+                continue;
+            };
+            let mut exposed = Vec::new();
+            if let Some(paths) = pieces {
+                for path in paths {
+                    split_stroke(&path, points, bounds, &mut exposed);
+                }
+            } else {
+                split_stroke(path, points, bounds, &mut exposed);
+            }
+            pieces = Some(exposed);
+        }
+        if let Some(paths) = pieces {
+            for path in paths {
+                line(&path);
+            }
+        } else {
+            line(path);
+        }
     }
 
     /// Use the same terminal size for a saved path and its live preview.
@@ -197,6 +227,76 @@ impl CanvasArrowheadShape {
         }
         shapes
     }
+}
+
+fn split_stroke(
+    path: &[[f64; 2]],
+    polygon: &[[f64; 2]],
+    bounds: CanvasRect,
+    output: &mut Vec<Vec<[f64; 2]>>,
+) {
+    let mut visible = Vec::new();
+    for &[a, b] in path.array_windows() {
+        if !bounds.intersects(CanvasRect::between(a, b)) {
+            visible.push(a);
+            continue;
+        }
+        let Some((enter, exit)) = inside_marker(a, b, polygon) else {
+            visible.push(a);
+            continue;
+        };
+        let point = |t: f64| std::array::from_fn(|i| a[i] + t * (b[i] - a[i]));
+        if !visible.is_empty() || enter > 0. {
+            visible.push(a);
+        }
+        if enter > 0. {
+            visible.push(point(enter));
+        }
+        if visible.len() > 1 {
+            output.push(std::mem::take(&mut visible));
+        }
+        if exit < 1. {
+            visible.push(point(exit));
+        }
+    }
+    if let Some(&end) = path.last()
+        && !visible.is_empty()
+    {
+        visible.push(end);
+        output.push(visible);
+    }
+}
+
+/// Clip one segment against the inward half-planes of a convex marker.
+/// Both winding directions are valid. A point of tangency hides no length.
+fn inside_marker(a: [f64; 2], b: [f64; 2], polygon: &[[f64; 2]]) -> Option<(f64, f64)> {
+    let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let [first, second, third, ..] = polygon else {
+        return None;
+    };
+    let orientation = side(*first, *second, *third);
+    if orientation == 0. {
+        return None;
+    }
+    let (mut enter, mut exit) = (0_f64, 1_f64);
+    for (&p, &q) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        let start = side(p, q, a) * orientation.signum();
+        let end = side(p, q, b) * orientation.signum();
+        if start < 0. && end < 0. {
+            return None;
+        }
+        if start < 0. {
+            enter = enter.max(start / (start - end));
+        } else if end < 0. {
+            exit = exit.min(start / (start - end));
+        }
+        if enter >= exit {
+            return None;
+        }
+    }
+    Some((enter, exit))
 }
 
 fn arrow_angle(span: f64) -> f64 {

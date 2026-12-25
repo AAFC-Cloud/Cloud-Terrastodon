@@ -553,8 +553,11 @@ fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<Strin
         )),
         CanvasElementKind::Line | CanvasElementKind::Arrow | CanvasElementKind::Freedraw => {
             let path = item.path();
-            xml.push_str(&path_svg(&path, None));
-            for head in item.arrowheads(&path) {
+            let heads = item.arrowheads(&path);
+            CanvasArrowheadShape::paint_shaft(&path, &heads, |piece| {
+                xml.push_str(&path_svg(piece, None));
+            });
+            for head in heads {
                 let fill = match &head {
                     CanvasArrowheadShape::Stroke(_) => None,
                     CanvasArrowheadShape::Solid(_) => Some(stroke.as_str()),

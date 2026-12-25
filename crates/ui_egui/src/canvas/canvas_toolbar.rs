@@ -380,6 +380,7 @@ impl CanvasEditor {
                             fill: fill.then(|| color.into()),
                             weight: None,
                             rounded: None,
+                            opacity: None,
                         });
                     }
                 }
@@ -393,8 +394,36 @@ impl CanvasEditor {
                         stroke: None,
                         fill: None,
                         rounded: None,
+                        opacity: None,
                     });
                 }
+            }
+        });
+        let current = self
+            .doc
+            .selected()
+            .map(|item| (item.opacity * 100.).round() as u8);
+        let title = current.map_or_else(|| "Opacity".to_owned(), |p| format!("Opacity  ·  {p}%"));
+        ui.menu_button(title, |ui| {
+            // Excalidraw's opacity control uses ten-point increments.
+            // A choice is one edit even when many elements are selected.
+            for row in (0..=100).step_by(40) {
+                ui.horizontal(|ui| {
+                    for percent in (row..=100.min(row + 30)).step_by(10) {
+                        if ui
+                            .selectable_label(current == Some(percent), format!("{percent}%"))
+                            .clicked()
+                        {
+                            edit = Some(CanvasAction::Style {
+                                stroke: None,
+                                fill: None,
+                                weight: None,
+                                rounded: None,
+                                opacity: Some(percent),
+                            });
+                        }
+                    }
+                });
             }
         });
         if let Some([start, end]) = arrow {
@@ -415,6 +444,7 @@ impl CanvasEditor {
                         stroke: None,
                         fill: None,
                         rounded: Some(rounded),
+                        opacity: None,
                     });
                 }
             }

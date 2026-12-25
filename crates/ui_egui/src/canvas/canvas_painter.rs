@@ -234,14 +234,22 @@ impl CanvasPainter {
             }
             if item.kind.is_path() {
                 let path = item.path();
-                self.line(item, &path, stroke);
-                for head in item.arrowheads(&path) {
+                let heads = item.arrowheads(&path);
+                let paper = ink(&drawing.background, item.opacity, Color32::WHITE);
+                if paper.a() == 255 {
+                    self.line(item, &path, stroke);
+                } else {
+                    CanvasArrowheadShape::paint_shaft(&path, &heads, |piece| {
+                        self.line(item, piece, stroke);
+                    });
+                }
+                for head in heads {
                     paint_arrowhead(
                         &self.paint,
                         &head,
                         |p| self.pos(item.rotate(p, false)),
                         stroke,
-                        ink(&drawing.background, item.opacity, Color32::WHITE),
+                        paper,
                     );
                 }
             } else if item.kind != CanvasElementKind::Text {

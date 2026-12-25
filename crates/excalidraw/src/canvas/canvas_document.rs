@@ -465,7 +465,7 @@ impl CanvasDocument {
                 })
                 .ok_or_else(|| eyre!("Missing label container"))?;
             let mut fields = new_record(CanvasElementKind::Text, bounds)?;
-            for key in ["frameId", "groupIds"] {
+            for key in ["frameId", "groupIds", "opacity"] {
                 if let Some(value) = scene.elements[index].get(key) {
                     fields.insert(key.to_owned(), value.clone());
                 }
@@ -511,7 +511,14 @@ impl CanvasDocument {
             ensure!(self.selection.len() == 1, "Select exactly one element");
         }
         let mut selected: HashSet<_> = self.selection.iter().map(|id| id.0.as_str()).collect();
-        if matches!(action, CanvasAction::Delete) {
+        if matches!(
+            action,
+            CanvasAction::Delete
+                | CanvasAction::Style {
+                    opacity: Some(_),
+                    ..
+                }
+        ) {
             for item in &self.drawing.elements {
                 if let Some(label) = &item.label
                     && selected.contains(label.container_id.0.as_str())
@@ -643,7 +650,17 @@ impl CanvasDocument {
                     fill,
                     weight,
                     rounded,
+                    opacity,
                 } => {
+                    if let Some(percent) = opacity {
+                        ensure!(*percent <= 100, "Opacity must be between 0 and 100 percent");
+                        set(fields, "opacity", percent)?;
+                        // Excalidraw changes opacity on the attached text too.
+                        // Only the owner should receive other style properties.
+                        if item.label.is_some() {
+                            return Ok(());
+                        }
+                    }
                     for (name, value) in [("strokeColor", stroke), ("backgroundColor", fill)] {
                         if let Some(color) = value {
                             ensure!(

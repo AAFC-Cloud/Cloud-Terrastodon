@@ -36,6 +36,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Keep drawing with the chosen tool | Q |
 | Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize |
 | Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
+| Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. Use 100% to restore full opacity |
 | Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |
 | Move backward or forward one layer | Ctrl+[ or Ctrl+] or **More → Layer**. Add Shift to send to the back or bring to the front. On macOS use Command and add Option for the back or front |
 | Pan or zoom | Space+drag, middle drag, H or scroll to pan. Ctrl+scroll zooms at the pointer. Ctrl+0 resets zoom |
@@ -105,6 +106,8 @@ To bend a straight arrow, select it and apply `{"op":"insert_point","index":1,"a
 
 Use `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"}]'` to send the current selection behind the other elements. Selecting several items keeps their relative order. Labels travel with the selected shape or arrow. A layer step passes a complete label and owner, group or frame. Select the whole group to move it. Use Excalidraw for layer changes inside an imported frame. JSON Canvas stores nodes and edges separately. Moving an edge behind a node requires loss consent to export as JSON Canvas.
 
+For a faint background, select a screenshot and run `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":30}]'`. The editor changes opacity in steps of 10%. The CLI accepts any whole percentage. At 0% the element remains selectable.
+
 Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.
 
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
@@ -145,7 +148,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `insert_point` | `index`, `at` | Bend a line or arrow by inserting a new point immediately before an existing noninitial point |
 | `remove_point` | `index` | Remove one interior vertex. Existing endpoints and attachments stay in place |
 | `set_text` | `text` | Change selected independent text, JSON Canvas text, group heading or edge caption. An empty caption removes it |
-| `style` | Optional `stroke`, `fill`, `weight`, `rounded` | Set hex colors, stroke width or rounding |
+| `style` | Optional `stroke`, `fill`, `weight`, `rounded`, `opacity` | Set hex colors, stroke width, rounding or opacity as a whole percent from 0 to 100 |
 | `arrowhead` | `at` (`start` or `end`), `shape` | Change just one end of the selected arrows. Use JSON `null` for a plain endpoint |
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |

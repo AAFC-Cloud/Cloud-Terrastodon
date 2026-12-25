@@ -45,6 +45,37 @@ fn reciprocal(doc: &CanvasDocument, target: &ExcalidrawElementId) -> Result<Vec<
 }
 
 #[test]
+fn opacity_includes_bound_text_but_other_style_properties_stay_on_the_owner() -> Result<()> {
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([0., 0.], [180., 80.]),
+        },
+        label("Faded"),
+    ])?;
+    let style = |percent| CanvasAction::Style {
+        stroke: Some("#e03131".into()),
+        fill: Some("#d0ebff".into()),
+        weight: Some(3.),
+        rounded: Some(true),
+        opacity: Some(percent),
+    };
+    let faded = doc.apply(&[style(45)])?;
+    let text = caption(&faded);
+    assert_eq!(text.opacity, 0.45);
+    assert_eq!(faded.selected().unwrap().opacity, 0.45);
+    assert_eq!(text.stroke, caption(&doc).stroke);
+    assert_eq!(text.fill, caption(&doc).fill);
+    assert_eq!(text.weight, caption(&doc).weight);
+    assert_eq!(faded.selected().unwrap().stroke, "#e03131");
+    let renewed = faded.apply(&[label(""), label("New label")])?;
+    assert_eq!(caption(&renewed).opacity, 0.45);
+    assert!(doc.apply(&[style(101)]).is_err());
+    assert_eq!(caption(&doc).opacity, 1.);
+    Ok(())
+}
+
+#[test]
 fn wrapping_reflows_from_original_and_selecting_the_label_moves_the_container() -> Result<()> {
     let wording = "Review launch plan\nCafe\u{301} 👩‍💻";
     for kind in [

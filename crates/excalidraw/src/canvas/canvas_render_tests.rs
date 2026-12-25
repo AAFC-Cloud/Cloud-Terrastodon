@@ -66,6 +66,52 @@ fn arrowhead_paint_hit_test_and_terminal_length_agree() -> Result<()> {
 }
 
 #[test]
+fn transparent_paper_leaves_hollow_markers_clear_in_png_and_svg() -> Result<()> {
+    use crate::CanvasPathEnd;
+    use crate::ExcalidrawArrowhead;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[-60., 0.], [60., 0.]],
+            curved: false,
+            bind: false,
+        },
+        CanvasAction::Arrowhead {
+            at: CanvasPathEnd::Start,
+            shape: Some(ExcalidrawArrowhead::CircleOutline),
+        },
+        CanvasAction::Arrowhead {
+            at: CanvasPathEnd::End,
+            shape: Some(ExcalidrawArrowhead::CardinalityZeroOrMany),
+        },
+        CanvasAction::Style {
+            stroke: None,
+            fill: None,
+            weight: None,
+            rounded: None,
+            opacity: Some(50),
+        },
+    ])?;
+    let mut scene = doc.scene().clone();
+    let mut app = SceneFields::new();
+    set(&mut app, "viewBackgroundColor", &"transparent")?;
+    set(&mut scene.header, "appState", &app)?;
+    for image in static_views(&assets, scene, [180., 60.])? {
+        // The first circle is centered on the endpoint, the second is
+        // inset. Keep the line visible on both sides of the second one.
+        assert_eq!(pixel(&image, 33, 30)[3], 0);
+        assert_eq!(pixel(&image, 127, 30)[3], 0);
+        for x in [44, 90, 116, 139] {
+            assert!((120..136).contains(&pixel(&image, x, 30)[3]), "at {x}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn older_and_unknown_markers_survive_unrelated_edits() -> Result<()> {
     use crate::CanvasPathEnd;
     use crate::ExcalidrawArrowhead;
@@ -139,6 +185,7 @@ fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
                 fill: Some("#00ff44".into()),
                 rounded: None,
                 weight: None,
+                opacity: None,
             },
             CanvasAction::Text {
                 at: [10., 66.],
@@ -349,6 +396,7 @@ fn bowed_segment_remains_pickable_and_visible_beyond_the_vertices() -> Result<()
             weight: Some(6.),
             fill: None,
             rounded: None,
+            opacity: None,
         },
     ])?;
     let dir = tempfile::tempdir()?;

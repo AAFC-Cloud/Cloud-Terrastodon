@@ -616,6 +616,7 @@ mod tests {
                 fill: None,
                 weight: None,
                 rounded: None,
+                opacity: None,
             },
         ])?;
         let updated: JsonCanvas =
@@ -627,6 +628,7 @@ mod tests {
                 fill: Some("#abcdef".into()),
                 weight: None,
                 rounded: None,
+                opacity: None,
             },
             CanvasAction::SetPoint {
                 index: 0,
