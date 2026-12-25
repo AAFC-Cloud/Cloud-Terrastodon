@@ -89,8 +89,17 @@ impl CanvasDocument {
             "Unsupported image MIME type"
         );
         validate_box(bounds)?;
+        self.place_image(assets.store(bytes)?, mime, bounds)
+    }
+
+    pub(super) fn place_image(
+        &self,
+        digest: String,
+        mime: &str,
+        bounds: CanvasRect,
+    ) -> Result<Self> {
+        validate_box(bounds)?;
         let mut next = self.clone();
-        let digest = assets.store(bytes)?;
         let scene = Arc::make_mut(&mut next.scene);
         let file_id = scene
             .files
@@ -107,8 +116,9 @@ impl CanvasDocument {
         set(&mut fields, "fileId", &file_id)?;
         set(&mut fields, "status", &"saved")?;
         set(&mut fields, "scale", &[1, 1])?;
+        let item = CanvasElement::read(&fields)?;
         next.push(fields)?;
-        next.rebuild()?;
+        Arc::make_mut(&mut next.drawing).elements.push(item);
         Ok(next)
     }
 

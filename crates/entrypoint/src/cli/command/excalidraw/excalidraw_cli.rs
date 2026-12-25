@@ -4,6 +4,9 @@ use super::excalidraw_edit_cli::ExcalidrawEditArgs;
 use super::excalidraw_export_cli::ExcalidrawExportArgs;
 use super::excalidraw_folders_cli::ExcalidrawFoldersArgs;
 use super::excalidraw_history_cli::ExcalidrawHistoryArgs;
+use super::excalidraw_icon_cli::ExcalidrawIconArgs;
+use super::excalidraw_icons_cli::ExcalidrawIconsArgs;
+use super::excalidraw_image_cli::ExcalidrawImageArgs;
 use super::excalidraw_import_cli::ExcalidrawImportArgs;
 use super::excalidraw_interactive_cli::ExcalidrawInteractiveArgs;
 use super::excalidraw_list_cli::ExcalidrawListArgs;
@@ -28,6 +31,12 @@ pub struct ExcalidrawArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum ExcalidrawCommand {
+    /// Search linked CT icons with fuzzy matching.
+    Icons(ExcalidrawIconsArgs),
+    /// Insert a CT registry icon as a portable vector image.
+    Icon(ExcalidrawIconArgs),
+    /// Insert an original PNG or JPEG into the managed drawing.
+    Image(ExcalidrawImageArgs),
     /// List recently edited managed drawings and their saved viewports.
     List(ExcalidrawListArgs),
     /// Create a blank drawing in the local canvas library.
@@ -63,6 +72,9 @@ pub enum ExcalidrawCommand {
 impl ExcalidrawArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
+            ExcalidrawCommand::Icons(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::Icon(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::Image(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::List(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::New(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Import(args) => Box::pin(args.invoke(executor)).await,

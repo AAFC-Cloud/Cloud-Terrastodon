@@ -42,9 +42,21 @@ try {
     if ((Invoke-CanvasFixture show $id).summary.elements -ne 0) {throw "Undo failed"}
     $null = Invoke-CanvasFixture redo $id
     if (@(Invoke-CanvasFixture history $id).Count -ne 4) {throw "Unexpected history"}
+    $hits = @(Invoke-CanvasFixture icons 'strg acct')
+    if ($hits[0].name -ne 'Storage account') {throw "Fuzzy icon search failed"}
+    $null = Invoke-CanvasFixture icon $id $hits[0].key --x 285 --y 0 --width 84
+    $source = Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures/excalidraw/smiley.png'
+    $image = Invoke-CanvasFixture image $id $source --x 400 --y 0 --width 64
+    if ($image.elements -ne 7) {throw "Image or vector insertion failed"}
+    $null = Invoke-CanvasFixture edit $id --actions '[{"op":"select","ids":[]},{"op":"fit"}]'
     $out = Join-Path $root 'request.excalidraw'
     $null = Invoke-CanvasFixture export $id $out
-    if ((Invoke-CanvasFixture import $out).elements -ne 5) {throw "Drawing round trip failed"}
+    if ((Invoke-CanvasFixture import $out).elements -ne 7) {throw "Drawing round trip failed"}
+    foreach ($ext in 'svg','png') {
+        $render = Join-Path $root "request.$ext"
+        $null = Invoke-CanvasFixture export $id $render --scale 1.25 --current-view --embed-scene
+        if ((Invoke-CanvasFixture import $render).elements -ne 7) {throw "Embedded $ext failed"}
+    }
     $sample = Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures/jsoncanvas/sample.canvas'
     $imported = Invoke-CanvasFixture import $sample
     $null = Invoke-CanvasFixture export $imported.id (Join-Path $root 'sample.canvas')

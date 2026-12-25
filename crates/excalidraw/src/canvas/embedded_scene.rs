@@ -142,6 +142,10 @@ impl EmbeddedScene {
         }
     }
 
+    pub(super) fn png_metadata(scene: &str) -> Result<(String, String)> {
+        Ok((MIME.to_owned(), latin1(&Self::encode(scene)?)))
+    }
+
     /// Insert the same tEXt chunk used by upstream immediately before IEND.
     pub fn attach_png(png: &mut Vec<u8>, scene: &str) -> Result<()> {
         ensure!(

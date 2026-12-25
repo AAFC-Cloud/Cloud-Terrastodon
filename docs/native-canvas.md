@@ -47,6 +47,22 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |
 | `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |
 
+## Images and icons
+
+```powershell
+ct excalidraw icons 'strg acct'
+ct excalidraw icon $id AzureStorageAccountIcon --x 390 --y 40 --width 76
+ct excalidraw image $id ./screenshot.png --width 800
+ct excalidraw export $id ./viewport.png --current-view --scale 2
+ct excalidraw export $id ./diagram.svg --embed-scene
+```
+
+`image` accepts PNG or JPEG. Both image and icon insertion use the center of the current viewport unless you pass a center position. Width is in world units. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
+
+PNG and SVG draw the complete scene by default. Use `--current-view` for the saved viewport and `--scale` for the output size. PNG produces visible pixels. SVG clipping can leave an entire source image inside the file. Both approximate hand-drawn strokes, fonts, complex SVGs and bindings.
+
+**Review before sharing.** `--embed-scene` includes the full editable document, original assets and deleted or offscreen content. Leave it off when only visible pixels should be shared and choose PNG.
+
 ## Find and exchange drawings
 
 `folders` starts empty. Use `add-folder PATH`, `discover` and `remove-folder PATH`. Discovery recurses within the configured roots, skips symlinks and Windows reparse points, and reads the scene payload to distinguish editable images from normal ones. Removing a folder only changes the list. Use `import PATH` to import a file directly.

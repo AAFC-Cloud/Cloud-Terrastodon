@@ -16,6 +16,14 @@ blake3.workspace = true
 cloud_terrastodon_pathing.workspace = true
 crc32fast = "1.5.0"
 flate2 = "1.0.35"
+epaint_default_fonts = "0.36.2"
+png = "0.18.1"
+skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+resvg = { version = "0.45.1", default-features = false }
+cloud_terrastodon_iconography = { workspace = true, features = ["registry"] }
+cloud_terrastodon_iconography_azure = { workspace = true, features = ["all", "registry"] }
+cloud_terrastodon_iconography_azure_devops = { workspace = true, features = ["all", "registry"] }
 jiff.workspace = true
 uuid.workspace = true
 cloud_terrastodon_execution.workspace = true

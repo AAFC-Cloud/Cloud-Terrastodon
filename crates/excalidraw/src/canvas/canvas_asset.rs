@@ -23,6 +23,12 @@ impl CanvasAsset {
         self.digest.as_deref()
     }
 
+    pub fn is_svg(&self) -> bool {
+        self.prefix
+            .as_deref()
+            .is_some_and(|p| p.starts_with("data:image/svg+xml;"))
+    }
+
     pub fn mime_type(&self) -> Option<String> {
         string(&self.metadata, "mimeType")
     }

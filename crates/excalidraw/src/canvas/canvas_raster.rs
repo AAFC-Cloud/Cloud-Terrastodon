@@ -1,0 +1,314 @@
+use super::CanvasAssets;
+use super::canvas_assets::publish;
+use eyre::Context;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use image::ExtendedColorType;
+use image::ImageEncoder;
+use image::ImageFormat;
+use image::ImageReader;
+use image::RgbaImage;
+use image::codecs::png::CompressionType;
+use image::codecs::png::FilterType;
+use image::codecs::png::PngEncoder;
+use resvg::tiny_skia::Pixmap;
+use resvg::tiny_skia::Transform;
+use resvg::usvg;
+use std::fs;
+use std::fs::File;
+use std::io::Cursor;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
+use std::path::Path;
+
+/// An unpremultiplied RGBA raster owned by an image worker. Pixels are consumed
+/// by the texture upload and never retained in the undo stack.
+pub struct CanvasRaster {
+    pixels: RgbaImage,
+}
+
+impl CanvasRaster {
+    /// One on-disk mip pyramid per unique raster. The first 512-pixel level
+    /// and its smaller levels together cost <1.34 MiB even for a square image.
+    pub const PREVIEW_SIDE: u32 = 512;
+    const MAGIC: &[u8; 8] = b"CTMIP001";
+
+    pub fn from_rgba(width: u32, height: u32, bytes: Vec<u8>) -> Result<Self> {
+        ensure!(
+            width > 0
+                && height > 0
+                && u64::from(width) * u64::from(height) == (bytes.len() / 4) as u64
+                && bytes.len().is_multiple_of(4),
+            "Invalid RGBA clipboard dimensions"
+        );
+        Ok(Self {
+            pixels: RgbaImage::from_raw(width, height, bytes)
+                .ok_or_else(|| eyre!("Invalid RGBA pixel buffer"))?,
+        })
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        [self.pixels.width(), self.pixels.height()]
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.pixels.as_raw()
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.pixels.into_raw()
+    }
+
+    pub fn png(&self) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let [w, h] = self.size();
+        PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Sub)
+            .write_image(self.bytes(), w, h, ExtendedColorType::Rgba8)?;
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<(Self, &'static str)> {
+        let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        let mime = match reader.format() {
+            Some(ImageFormat::Png) => "image/png",
+            Some(ImageFormat::Jpeg) => "image/jpeg",
+            _ => return Err(eyre!("Choose a PNG or JPEG image")),
+        };
+        let pixels = reader
+            .decode()
+            .wrap_err("Decoding canvas image")?
+            .into_rgba8();
+        Ok((Self { pixels }, mime))
+    }
+
+    pub(super) fn tree(svg: &[u8]) -> Result<usvg::Tree> {
+        // In particular, the default usvg string resolver may read local
+        // paths. Canvas files and embedded SVGs are not filesystem authority.
+        let options = usvg::Options {
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_string: Box::new(|_, _| None),
+                resolve_data: Box::new(|_, _, _| None),
+            },
+            ..Default::default()
+        };
+        Ok(usvg::Tree::from_str(std::str::from_utf8(svg)?, &options)?)
+    }
+
+    pub fn svg(svg: &[u8], long_side: u32) -> Result<Self> {
+        ensure!(long_side > 0, "Choose a positive raster size");
+        let tree = Self::tree(svg)?;
+        let size = tree.size();
+        let scale = long_side as f32 / size.width().max(size.height());
+        let w = (size.width() * scale).round().max(1.) as u32;
+        let h = (size.height() * scale).round().max(1.) as u32;
+        let mut pixmap = Pixmap::new(w, h).ok_or_else(|| eyre!("Could not allocate SVG raster"))?;
+        resvg::render(
+            &tree,
+            Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        let mut rgba = pixmap.take();
+        Self::unpremultiply(&mut rgba);
+        Self::from_rgba(w, h, rgba)
+    }
+
+    pub(super) fn unpremultiply(rgba: &mut [u8]) {
+        for px in rgba.as_chunks_mut::<4>().0 {
+            if !matches!(px[3], 0 | 255) {
+                let alpha = u32::from(px[3]);
+                for value in &mut px[..3] {
+                    *value = ((u32::from(*value) * 255 + alpha / 2) / alpha).min(255) as u8;
+                }
+            }
+        }
+    }
+
+    pub(super) fn crop(self, [[u, v], [r, t]]: [[f64; 2]; 2]) -> Self {
+        let [w, h] = self.size();
+        let range = |a: f64, b: f64, n: u32| {
+            let x = ((a.min(b) * f64::from(n)).round() as u32).min(n - 1);
+            let end = ((a.max(b) * f64::from(n)).round() as u32).clamp(x + 1, n);
+            (x, end - x)
+        };
+        let (left, width) = range(u, r, w);
+        let (top, height) = range(v, t, h);
+        if w == width && h == height {
+            return self;
+        }
+        Self {
+            pixels: image::imageops::crop_imm(&self.pixels, left, top, width, height).to_image(),
+        }
+    }
+
+    fn dimensions([width, height]: [u32; 2], side: u32) -> [u32; 2] {
+        let longest = width.max(height);
+        if longest <= side {
+            return [width, height];
+        }
+        let scaled = |n: u32| {
+            ((u64::from(n) * u64::from(side) + u64::from(longest / 2)) / u64::from(longest)).max(1)
+                as u32
+        };
+        [scaled(width), scaled(height)]
+    }
+
+    fn shrink(&self, side: u32) -> Self {
+        let [width, height] = Self::dimensions(self.size(), side);
+        Self {
+            pixels: image::imageops::thumbnail(&self.pixels, width, height),
+        }
+    }
+
+    pub fn downsample(self, side: u32) -> Self {
+        if self.size().into_iter().all(|n| n <= side) {
+            self
+        } else {
+            self.shrink(side.max(1))
+        }
+    }
+
+    fn write_preview(&self, path: &Path) -> Result<()> {
+        let mut level = self.shrink(Self::PREVIEW_SIDE);
+        let first = level.size();
+        publish(path, true, |file| {
+            file.write_all(Self::MAGIC)?;
+            for n in level.size() {
+                file.write_all(&n.to_le_bytes())?;
+            }
+            file.write_all(level.bytes())?;
+            let mut side = Self::PREVIEW_SIDE;
+            while side > 32 && level.size().into_iter().max().unwrap_or_default() > 32 {
+                side /= 2;
+                let [w, h] = Self::dimensions(first, side);
+                if level.size() == [w, h] {
+                    continue;
+                }
+                level = Self {
+                    pixels: image::imageops::thumbnail(&level.pixels, w, h),
+                };
+                file.write_all(level.bytes())?;
+            }
+            Ok(())
+        })
+    }
+
+    fn read_preview(path: &Path, side: u32) -> Result<Self> {
+        let mut file = File::open(path)?;
+        let mut magic = [0; 8];
+        file.read_exact(&mut magic)?;
+        ensure!(&magic == Self::MAGIC, "Invalid preview format");
+        let mut dimensions = [0; 2];
+        for n in &mut dimensions {
+            let mut bytes = [0; 4];
+            file.read_exact(&mut bytes)?;
+            *n = u32::from_le_bytes(bytes);
+            ensure!(
+                *n > 0 && *n <= Self::PREVIEW_SIDE,
+                "Invalid preview dimensions"
+            );
+        }
+        let mut offset = 16;
+        let mut size = dimensions;
+        let mut level = Self::PREVIEW_SIDE;
+        while level > side.max(32) && size[0].max(size[1]) > 32 {
+            level /= 2;
+            let target = Self::dimensions(dimensions, level);
+            if target != size {
+                offset += u64::from(size[0] * size[1] * 4);
+                size = target;
+            }
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        let [w, h] = size;
+        let mut bytes = vec![0; (w * h * 4) as usize];
+        file.read_exact(&mut bytes)?;
+        Self::from_rgba(w, h, bytes)
+    }
+}
+
+impl CanvasAssets {
+    fn preview_path(&self, digest: &str) -> Result<std::path::PathBuf> {
+        let key = blake3::Hash::from_hex(digest)?.to_hex();
+        Ok(self.directory.join("mip-v1").join(key.as_str()))
+    }
+
+    /// On paste, compute reduced levels from the clipboard pixels before they
+    /// are released. A first zoomed-out frame need not decode the new PNG.
+    pub fn prepare_preview(&self, digest: &str, image: &CanvasRaster) -> Result<()> {
+        let path = self.preview_path(digest)?;
+        if path.try_exists()? {
+            return Ok(());
+        }
+        fs::create_dir_all(self.directory.join("mip-v1"))?;
+        image.write_preview(&path)
+    }
+
+    /// Called only by background workers. Zoomed-out requests seek directly
+    /// to one level without decoding the source or reading other levels.
+    pub fn raster(&self, digest: &str, is_svg: bool, side: u32) -> Result<CanvasRaster> {
+        ensure!(
+            side > 0 && side.is_power_of_two(),
+            "Expected a power-of-two image level"
+        );
+        if is_svg {
+            return CanvasRaster::svg(&self.read(digest)?, side);
+        }
+        if side <= CanvasRaster::PREVIEW_SIDE
+            && let Ok(raster) = CanvasRaster::read_preview(&self.preview_path(digest)?, side)
+        {
+            return Ok(raster);
+        }
+        let (image, _) = CanvasRaster::decode(&self.read(digest)?)?;
+        if side <= CanvasRaster::PREVIEW_SIDE {
+            fs::create_dir_all(self.directory.join("mip-v1"))?;
+            image.write_preview(&self.preview_path(digest)?)?;
+        } else {
+            self.prepare_preview(digest, &image)?;
+        }
+        Ok(image.downsample(side))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CanvasStore;
+
+    #[test]
+    fn mip_levels_keep_aspect_and_skip_decode_after_first_request() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let assets = CanvasStore::new(dir.path().to_owned()).assets();
+        for (w, h) in [(1001, 678), (65, 297), (8, 6), (378, 424), (37, 1)] {
+            let color = [45, 76, 189, 255];
+            let pixels = CanvasRaster::from_rgba(w, h, color.repeat((w * h) as usize))?;
+            let digest = assets.store(&pixels.png()?)?;
+            let large = assets.raster(&digest, false, 1024)?;
+            assert_eq!(large.bytes(), pixels.bytes());
+            let first = CanvasRaster::dimensions([w, h], 512);
+            for side in [512, 256, 128, 64, 32] {
+                let image = CanvasRaster::read_preview(&assets.preview_path(&digest)?, side)?;
+                assert_eq!(image.size(), CanvasRaster::dimensions(first, side));
+                assert!(image.bytes().as_chunks::<4>().0.iter().all(|p| *p == color));
+            }
+            fs::write(assets.preview_path(&digest)?, b"truncated")?;
+            assert_eq!(
+                assets.raster(&digest, false, 64)?.size(),
+                CanvasRaster::dimensions([w, h], 64)
+            );
+            CanvasRaster::read_preview(&assets.preview_path(&digest)?, 32)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vector_rendering_ignores_external_files_and_preserves_transparency() -> Result<()> {
+        let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20" height="10"><path fill="blue" d="M0 0H10V10H0Z"/><image xlink:href="file:///untrusted.png" x="10" y="0" width="10" height="10"/></svg>"#;
+        let image = CanvasRaster::svg(svg, 64)?;
+        assert_eq!(image.size(), [64, 32]);
+        assert_eq!(&image.bytes()[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&image.bytes()[252..256], &[0, 0, 0, 0]);
+        Ok(())
+    }
+}

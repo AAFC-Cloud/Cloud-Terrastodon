@@ -23,6 +23,14 @@ Work in progress on `feature/ctmp`, starting at `15c4efed`. Review locally befor
 - Built the normal debug executable offline with the locked dependencies. [The executable test](../../tools/verify-canvas.ps1) passed with a new temporary profile. It created three documents, edited a five-element drawing in one batch, verified a curved arrow, reopened history, undid and redid changes, exported and reimported a drawing, and identified five supported files under the explicit fixture root. [User guide and command examples](../native-canvas.md).
 - PNG/SVG output, image performance measurements and desktop interaction remain to be verified.
 
+## Milestone 3 · image pipeline, linked icon sources and static exports
+
+- Linked CT's packaged, zero-sized Azure and Azure DevOps icon types through their existing pure SVG, name and category projections. Nucleo ranks matches. Use Alt+Q for the editor picker. Upstream uses Q alone to lock tools and Shift+G for another action. The selected registry SVG becomes an ordinary portable image.
+- Native PNG and JPEG assets retain their original bytes. The clipboard path encodes RGBA once. Reduced RGBA levels at 512, 256, 128, 64 and 32 pixels share one seekable file per digest. A square pyramid costs less than 1.34 MiB on disk. Corrupt or missing preview headers cause a rebuild from the original. These are derived files, separate from revision data. SVG previews disable file and embedded-image resolution. Ink colors are validated before introducing them into SVG attributes.
+- PNG rendering streams 64 MiB bands and visits intersecting layers in paint order. It uses source pixels and bundled font outlines. SVG uses escaped text, embedded raster images and sanitized static vectors. Embedding a full editable document is explicitly opt-in. Some animated SVG rules, text shaping, rich fonts, bindings and sketch effects are approximated. The Storage account icon triggers unsupported CSS animation warnings from the SVG parser. Its static graphic is visible.
+- All 70 crate tests passed, as did targeted Clippy. The executable test now exercises fuzzy lookup, image and icon insertion, a seven-element Excalidraw round trip, and embedded SVG/PNG reimport. It ended with five managed documents. Inspected the 1350 × 900 PNG output at 1.25×. Pixel tests also cover a cropped, mirrored image and test that a viewport export retains offscreen content only in editable metadata.
+- Editor performance still needs real measurements. Unit tests on the preview files alone do not establish frame time, texture residency or paste latency.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

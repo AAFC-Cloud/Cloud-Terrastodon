@@ -25,6 +25,7 @@ pub struct CanvasElement {
     pub text: Option<String>,
     pub font_size: f64,
     pub file_id: Option<String>,
+    pub uv: [[f64; 2]; 2],
     pub points: Vec<[f64; 2]>,
     pub rounded: bool,
     pub start_arrow: bool,
@@ -88,6 +89,7 @@ impl CanvasElement {
             text: string(fields, "text")
                 .or_else(|| custom.as_ref().and_then(|data| string(data, "ctCaption"))),
             font_size: number(fields, "fontSize").unwrap_or(20.),
+            uv: Self::read_uv(fields, kind)?,
             file_id: string(fields, "fileId"),
             rounded: has("roundness")
                 || fields
@@ -103,6 +105,15 @@ impl CanvasElement {
 
     pub fn visible_bounds(&self) -> CanvasRect {
         let b = self.bounds;
+        let margin = self.weight.max(1.)
+            + if self.kind.is_path() {
+                10. + self.weight
+            } else {
+                0.
+            };
+        if self.angle == 0. {
+            return b.expand(margin);
+        }
         let (s, c) = self.angle.sin_cos();
         let w = b.width * c.abs() + b.height * s.abs();
         let h = b.height * c.abs() + b.width * s.abs();
@@ -113,7 +124,7 @@ impl CanvasElement {
             width: w,
             height: h,
         }
-        .expand(self.weight.max(1.) + if self.kind.is_path() { 10. } else { 0. })
+        .expand(margin)
     }
 
     pub fn rotate(&self, point: [f64; 2], inverse: bool) -> [f64; 2] {

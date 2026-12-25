@@ -3,7 +3,7 @@
 //! dispatched filesystem mutation must complete before cancellation.
 
 macro_rules! register_canvas_operation {
-    ($args:ty, $output:ty, [$($effect:ident),+]) => {
+    ($args:ty, $output:ty, [$($effect:ident),*]) => {
         const _: () = {
             use cloud_terrastodon_app::CliOutput;
             use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -16,7 +16,7 @@ macro_rules! register_canvas_operation {
             use cloud_terrastodon_registry::SingleActionSubspace;
             use facet::Shape;
 
-            const EFFECTS:&[Effect] = &[$(Effect::$effect),+];
+            const EFFECTS:&[Effect] = &[$(Effect::$effect),*];
 
             impl $args {
                 pub async fn invoke(self, executor:&CloudTerrastodonExecutor) -> Result<CliOutput> {

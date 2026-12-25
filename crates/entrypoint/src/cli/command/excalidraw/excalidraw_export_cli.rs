@@ -1,6 +1,7 @@
 use super::canvas_operation::register_canvas_operation;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_excalidraw::CanvasExport;
+use cloud_terrastodon_excalidraw::CanvasExportOptions;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use eyre::Result;
@@ -12,17 +13,35 @@ use std::path::PathBuf;
 pub struct ExcalidrawExportArgs {
     #[facet(figue::positional)]
     pub id: CanvasId,
-    /// New .excalidraw, .json or .canvas destination.
+    /// New .excalidraw, .json, .canvas, .png or .svg destination.
     #[facet(figue::positional)]
     pub path: PathBuf,
     /// Allow approximate JSON Canvas shapes, integer geometry and routed edges.
     #[facet(figue::named, default)]
     pub allow_lossy: bool,
+    /// Embed the complete editable scene in PNG/SVG, including deleted and offscreen content.
+    #[facet(figue::named, default)]
+    pub embed_scene: bool,
+    /// Render only the last saved viewport for PNG/SVG.
+    #[facet(figue::named, default)]
+    pub current_view: bool,
+    /// Positive image scale multiplier for PNG/SVG.
+    #[facet(figue::named)]
+    pub scale: Option<f64>,
 }
 
 impl ExcalidrawExportArgs {
     fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasExport> {
-        store.export(&store.open(self.id)?, &self.path, self.allow_lossy)
+        store.export_with(
+            &store.open(self.id)?,
+            &self.path,
+            CanvasExportOptions {
+                allow_lossy: self.allow_lossy,
+                embed_scene: self.embed_scene,
+                current_view: self.current_view,
+                scale: self.scale,
+            },
+        )
     }
 }
 

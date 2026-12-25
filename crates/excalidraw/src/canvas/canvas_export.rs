@@ -1,9 +1,11 @@
+use super::CanvasExportOptions;
 use super::CanvasFormat;
 use super::CanvasId;
 use super::CanvasSnapshot;
 use super::CanvasStore;
 use super::JsonCanvas;
 use super::canvas_assets::publish;
+use super::canvas_render::CanvasRender;
 use eyre::Context;
 use eyre::Result;
 use eyre::bail;
@@ -36,9 +38,35 @@ impl CanvasStore {
         path: &Path,
         allow_lossy: bool,
     ) -> Result<CanvasExport> {
+        self.export_with(
+            snapshot,
+            path,
+            CanvasExportOptions {
+                allow_lossy,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn export_with(
+        &self,
+        snapshot: &CanvasSnapshot,
+        path: &Path,
+        options: CanvasExportOptions,
+    ) -> Result<CanvasExport> {
+        let allow_lossy = options.allow_lossy;
         let format = CanvasFormat::for_path(path).ok_or_else(|| {
-            eyre!("Choose an export filename ending in .excalidraw, .json or .canvas")
+            eyre!("Choose an export filename ending in .excalidraw, .json, .canvas, .png or .svg")
         })?;
+        ensure!(
+            matches!(format, CanvasFormat::Png | CanvasFormat::Svg)
+                || (!options.embed_scene && !options.current_view && options.scale.is_none()),
+            "Scale, current view and embedded scenes apply only to PNG or SVG"
+        );
+        ensure!(
+            format == CanvasFormat::JsonCanvas || !allow_lossy,
+            "Lossy conversion applies only to JSON Canvas"
+        );
         ensure!(
             !path.try_exists()?,
             "Destination already exists. Choose a new file."
@@ -76,7 +104,23 @@ impl CanvasStore {
                 receipt.warnings.push("Existing external references are preserved as paths without reading or copying the referenced files.".into());
             }
             CanvasFormat::Png | CanvasFormat::Svg => {
-                bail!("Choose .excalidraw or .canvas for an editable document");
+                let assets = self.assets();
+                let render = CanvasRender::new(&snapshot.document, &assets, options)?;
+                publish(path, false, |file| {
+                    if format == CanvasFormat::Png {
+                        render.png(file)
+                    } else {
+                        render.svg(file)
+                    }
+                })?;
+                receipt.warnings.push("Static rendering approximates hand-drawn strokes, complex SVGs, fonts and bindings. Unsupported elements appear as outlines.".into());
+                receipt.warnings.push(if options.embed_scene {
+                    "This image includes the full editable drawing, original assets, deleted records and offscreen elements. Review before sharing."
+                } else if format==CanvasFormat::Svg {
+                    "No editable scene. SVG clipping and cropping can leave the whole underlying image in the output. Use a flat PNG to share visible pixels only."
+                } else {
+                    "Flattened PNG contains visible pixels only. Keep the source drawing to edit it later."
+                }.into());
             }
         }
         Ok(receipt)
