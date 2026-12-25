@@ -47,7 +47,7 @@ ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
 
-For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale.
+For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas.
 
 The first open after a preview format update may rebuild reduced images from the originals. CT keeps older previews separate. A detected read error or damaged preview triggers a fallback to verified original pixels. Zooming beyond the original resolution reuses the available pixels.
 
@@ -107,7 +107,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
 | `resize` | `bounds` | Set the selected shape's position and dimensions |
 | `set_point` | `index`, `at`, optional `bind` | Move one path vertex by zero-based index |
-| `set_text` | `text` | Change selected independent text |
+| `set_text` | `text` | Change selected independent text, JSON Canvas text, group heading or edge caption. An empty caption removes it |
 | `style` | Optional `stroke`, `fill`, `weight`, `rounded` | Set hex colors, stroke width or rounding |
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |
@@ -161,6 +161,8 @@ PNG and SVG draw the complete scene by default. Use `--current-view` for the sav
 
 - **Excalidraw** (`.excalidraw`, `.json`) preserves unmodeled properties, unsupported element records, original image bytes and tombstones. Review the full file before sharing. Hidden records and their assets may still be present. The separate CT revision history is omitted. On import, ASCII whitespace and missing padding in a base64 image are accepted. A malformed base64 payload stops the import and names the image. Unsupported URL forms are retained without opening them. A read-only or unavailable preview cache can slow display, but the original image remains available for export.
 - **JSON Canvas** (`.canvas`) preserves the node and edge records from imported [JSON Canvas 1.0 files](https://jsoncanvas.org/spec/1.0/). File paths, backgrounds and URLs remain references. Their targets are never loaded automatically. Converting a drawing with other shapes, free endpoints or fractional coordinates requires `--allow-lossy`. Nodes use integer geometry, paths are rerouted, and unsupported styles may be lost. Keep the exported `.canvas.assets` directory alongside its drawing.
+  - Select a group heading or connector and press **Enter** to change the caption. Clear it to remove it. Connectors follow node sides and carry their captions at the midpoint of the rendered path.
+  - Select a text card and press **Enter** for the full source. The preview wraps lines and shows simple Markdown list links by name. Overflow is clipped to the card. A clipped preview or shortened link leaves the stored text intact. General Markdown formatting and group background images are not rendered.
 - **Embedded images** use the scene stored inside an Excalidraw PNG or SVG. The flattened image itself is never used as a substitute for missing metadata.
 
 See [the implementation ledger](plans/native-canvas.md) for evidence and limitations.

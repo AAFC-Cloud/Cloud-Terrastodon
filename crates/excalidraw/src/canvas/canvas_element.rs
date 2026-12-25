@@ -1,7 +1,12 @@
 use super::CanvasBinding;
+use super::CanvasCard;
+use super::CanvasEdgeCaption;
 use super::CanvasElementKind;
 use super::CanvasLabel;
 use super::CanvasRect;
+use super::JsonCanvasNode;
+use super::JsonCanvasNodeKind;
+use super::JsonCanvasSide;
 use super::canvas_binding::BINDING_KEYS;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
@@ -26,6 +31,8 @@ pub struct CanvasElement {
     pub weight: f64,
     pub opacity: f64,
     pub text: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub card: Option<Box<CanvasCard>>,
     pub font_size: f64,
     pub line_height: f64,
     pub label: Option<CanvasLabel>,
@@ -37,6 +44,10 @@ pub struct CanvasElement {
     pub end_arrow: bool,
     pub bindings: [Option<CanvasBinding>; 2],
     pub json_edge: bool,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub json_sides: Option<[JsonCanvasSide; 2]>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub edge_caption: Option<Box<CanvasEdgeCaption>>,
     pub locked: bool,
     pub reference: Option<String>,
 }
@@ -82,8 +93,9 @@ impl CanvasElement {
             .get("customData")
             .and_then(|value| facet_json::from_str::<SceneFields>(value.as_str()).ok());
         let reference = custom.as_ref().and_then(|data| string(data, "ctReference"));
-        Ok(Self {
+        let mut item = Self {
             id: ExcalidrawElementId(id),
+            card: None,
             kind,
             bounds,
             points,
@@ -93,6 +105,8 @@ impl CanvasElement {
             } else {
                 [None, None]
             },
+            json_sides: None,
+            edge_caption: None,
             json_edge: custom
                 .as_ref()
                 .is_some_and(|data| data.contains_key("ctJsonEdge")),
@@ -125,11 +139,36 @@ impl CanvasElement {
                 || (kind == CanvasElementKind::Arrow && !fields.contains_key("endArrowhead")),
             locked: fields.get("locked").is_some_and(|v| v.as_str() == "true")
                 || kind == CanvasElementKind::Unknown,
-        })
+        };
+        if item.angle == 0.
+            && let Some(raw) = custom.as_ref().and_then(|data| data.get("ctJsonNode"))
+            && let Ok(node) = facet_json::from_str::<JsonCanvasNode>(raw.as_str())
+            && matches!(
+                (item.kind, node.kind),
+                (CanvasElementKind::Rectangle, JsonCanvasNodeKind::Group)
+                    | (
+                        CanvasElementKind::Text,
+                        JsonCanvasNodeKind::Text
+                            | JsonCanvasNodeKind::Link
+                            | JsonCanvasNodeKind::File
+                    )
+            )
+        {
+            item.card = Some(Box::new(CanvasCard::layout(&item, node.kind)?));
+        }
+        Ok(item)
     }
 
     pub fn visible_bounds(&self) -> CanvasRect {
-        let b = self.bounds;
+        let mut b = self.route_bounds();
+        if let Some(caption) = &self.edge_caption {
+            b = b.union(caption.bounds);
+        }
+        if let Some(card) = &self.card {
+            let header = card.header();
+            b.y -= header;
+            b.height += header;
+        }
         let margin = self.weight.max(1.)
             + if self.kind.is_path() {
                 10. + self.weight
@@ -165,13 +204,24 @@ impl CanvasElement {
     pub fn hit(&self, point: [f64; 2], tolerance: f64) -> bool {
         let point = self.rotate(point, true);
         let tolerance = tolerance + self.weight / 2.;
+        if self
+            .edge_caption
+            .as_ref()
+            .is_some_and(|caption| caption.bounds.expand(4. + tolerance).contains(point))
+        {
+            return true;
+        }
         if self.kind.is_path() {
             return self
                 .path()
                 .windows(2)
                 .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= tolerance);
         }
-        let b = self.bounds.expand(tolerance);
+        let mut b = self.bounds.expand(tolerance);
+        if let Some(card) = &self.card {
+            b.y -= card.header();
+            b.height += card.header();
+        }
         if !b.contains(point) {
             return false;
         }
@@ -188,7 +238,8 @@ impl CanvasElement {
     /// A continuous interpolating spline for rounded multi-point lines.
     /// The painter, hit test and static export share the same geometry.
     pub fn path(&self) -> std::borrow::Cow<'_, [[f64; 2]]> {
-        interpolated_path(&self.points, self.rounded)
+        self.routed_curve()
+            .unwrap_or_else(|| interpolated_path(&self.points, self.rounded))
     }
 }
 

@@ -5,12 +5,14 @@ param(
     [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-review-" + [guid]::NewGuid())),
     [string[]] $Sizes = @('1280x800','900x610'),
-    [switch] $ImageBenchmark
+    [switch] $ImageBenchmark,
+    [switch] $JsonCanvas
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
+if ($ImageBenchmark -and $JsonCanvas) {throw 'Choose one review fixture.'}
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
 if (!$Sizes -or ($Sizes | Where-Object {$_ -notmatch '^[0-9]+x[0-9]+$'})) {throw 'Use WIDTHxHEIGHT sizes.'}
 $root = (New-Item -ItemType Directory -Path $FixtureRoot).FullName
@@ -53,7 +55,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
-            if ($ImageBenchmark -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+            if (($ImageBenchmark -or $JsonCanvas) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
                 # Use the viewport the editor just recorded. Put the first
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
@@ -120,7 +122,33 @@ try {
     }
     $fixtures = (Resolve-Path (Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures')).Path
     $null = Invoke-ReviewCanvasCommand add-folder $fixtures
-    $null = Invoke-ReviewCanvasCommand import (Join-Path $fixtures 'jsoncanvas/sample.canvas')
+    $source = Join-Path $fixtures 'jsoncanvas/sample.canvas'
+    $sample = (Invoke-ReviewCanvasCommand import $source).id
+    if ($JsonCanvas) {
+        $reference = Get-Content -LiteralPath $source -Raw | ConvertFrom-Json
+        $edited = (Invoke-ReviewCanvasCommand copy $sample 'Documentation').id
+        $captions = ConvertTo-Json -Depth 5 -Compress -InputObject @(
+            @{op='select'; ids=@($reference.nodes[0].id)}
+            @{op='set_text'; text='Documentation'}
+            @{op='select'; ids=@($reference.edges[0].id)}
+            @{op='set_text'; text='Read'}
+            @{op='select'; ids=@()}
+        )
+        $null = Invoke-ReviewCanvasCommand edit $edited --actions $captions
+        $pages = [ordered]@{
+            'JSON-Canvas' = "excalidraw/$sample"
+            'JSON-Edited' = "excalidraw/$edited"
+        }
+        foreach ($size in $Sizes) {
+            Save-ReviewCanvasLayouts $size $pages
+        }
+        foreach ($extension in 'svg', 'png', 'canvas') {
+            $null = Invoke-ReviewCanvasCommand export $sample (Join-Path $root "sample.$extension")
+            $null = Invoke-ReviewCanvasCommand export $edited (Join-Path $root "edited.$extension")
+        }
+        [pscustomobject]@{Root=$root; Canvas=$sample; Edited=$edited}
+        return
+    }
     $routing = (Invoke-ReviewCanvasCommand new 'Incident routing').id
     $steps = @'
 [

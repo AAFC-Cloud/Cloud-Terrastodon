@@ -535,10 +535,14 @@ impl CanvasDocument {
                 }
                 CanvasAction::SetText { text } => {
                     ensure!(
-                        item.kind == CanvasElementKind::Text && item.reference.is_none(),
-                        "Select editable text"
+                        item.can_edit_text(),
+                        "Select editable text or a JSON Canvas caption"
                     );
-                    text_geometry(fields, text)
+                    if item.has_json_caption() || item.card.is_some() {
+                        super::JsonCanvas::set_content(fields, item, text)
+                    } else {
+                        text_geometry(fields, text)
+                    }
                 }
                 CanvasAction::Style {
                     stroke,

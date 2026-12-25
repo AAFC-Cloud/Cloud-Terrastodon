@@ -99,6 +99,42 @@ impl JsonCanvas {
         Ok(())
     }
 
+    /// Keep visible text and the interchange record in sync. An editable
+    /// export must not keep stale wording in the custom data of a live card.
+    pub(super) fn set_content(
+        fields: &mut SceneFields,
+        item: &CanvasElement,
+        text: &str,
+    ) -> Result<()> {
+        let key = if item.json_edge {
+            "ctJsonEdge"
+        } else {
+            "ctJsonNode"
+        };
+        let raw = fields
+            .get("customData")
+            .ok_or_else(|| eyre!("Missing JSON Canvas metadata"))?;
+        let mut data: SceneFields = facet_json::from_str(raw.as_str())?;
+        let record = data
+            .get(key)
+            .ok_or_else(|| eyre!("Missing JSON Canvas record"))?;
+        let mut original: SceneFields = facet_json::from_str(record.as_str())?;
+        if item.has_json_caption() {
+            if text.is_empty() {
+                original.remove("label");
+            } else {
+                set(&mut original, "label", &text)?;
+            }
+            set(&mut data, "ctCaption", &text)?;
+        } else {
+            set(&mut original, "text", &text)?;
+            set(fields, "text", &text)?;
+            set(fields, "originalText", &text)?;
+        }
+        set(&mut data, key, &original)?;
+        set(fields, "customData", &data)
+    }
+
     /// Preserve a native JSON Canvas's extensions. Approximate other shapes
     /// only on explicit opt-in. Image file paths must refer to bytes the
     /// caller publishes adjacent to the .canvas file.

@@ -85,7 +85,7 @@ fn inset_ratio(kind: CanvasElementKind) -> f64 {
 
 /// Use distance along the drawn curve for current Excalidraw files. Older
 /// labels are attached to the middle vertex or the middle of the center span.
-fn arrow_anchor(arrow: &CanvasElement, position: Option<f64>) -> [f64; 2] {
+pub(super) fn arrow_anchor(arrow: &CanvasElement, position: Option<f64>) -> [f64; 2] {
     let path = arrow.path();
     let Some(&last) = path.last() else {
         return arrow.bounds.center();
@@ -150,7 +150,7 @@ impl CanvasElement {
 
     pub fn can_label(&self) -> bool {
         (self.kind.is_shape() || self.kind == CanvasElementKind::Arrow)
-            && !self.json_edge
+            && !self.has_json_caption()
             && self.text.is_none()
     }
 

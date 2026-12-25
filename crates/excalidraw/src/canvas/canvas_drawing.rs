@@ -61,6 +61,7 @@ impl CanvasDrawing {
             background,
             warnings,
         };
+        drawing.resolve_json_routes()?;
         drawing.resolve_labels();
         Ok(drawing)
     }

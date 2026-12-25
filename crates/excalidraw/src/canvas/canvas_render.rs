@@ -1,4 +1,5 @@
 use super::CanvasAssets;
+use super::CanvasCard;
 use super::CanvasDocument;
 use super::CanvasElement;
 use super::CanvasElementKind;
@@ -266,7 +267,10 @@ impl<'a> CanvasRender<'a> {
 }
 
 fn color(raw: &str) -> String {
-    let [r, g, b, a] = canvas_rgba(raw).unwrap_or([30, 30, 30, 255]);
+    rgba(canvas_rgba(raw).unwrap_or([30, 30, 30, 255]))
+}
+
+fn rgba([r, g, b, a]: [u8; 4]) -> String {
     match a {
         0 => "none".to_owned(),
         255 => format!("#{r:02x}{g:02x}{b:02x}"),
@@ -282,6 +286,76 @@ fn polyline(points: &[[f64; 2]]) -> String {
     format!(r#"<polyline points="{data}" fill="none"/>"#)
 }
 
+/// Render positioned text identically for normal labels and JSON Canvas
+/// cards. Polygonal PNG glyphs and accessible SVG text share the same anchor.
+fn text_line(
+    xml: &mut String,
+    line: &str,
+    [tx, baseline]: [f64; 2],
+    size: f64,
+    alignment: CanvasTextAlign,
+    stroke: &str,
+    outline: bool,
+) -> Result<()> {
+    if outline {
+        let (path, advance) = CanvasGlyphs::line(line, size as f32)?;
+        let tx = tx - advance * alignment.fraction();
+        xml.push_str(&format!(r#"<path fill="{stroke}" stroke="none" transform="translate({tx} {baseline})" d="{path}"/>"#));
+    } else {
+        let anchor = match alignment {
+            CanvasTextAlign::Start => "start",
+            CanvasTextAlign::Center => "middle",
+            CanvasTextAlign::End => "end",
+        };
+        let line: String = line
+            .chars()
+            .filter(|c| *c == '\t' || !c.is_control())
+            .collect();
+        let safe = line
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        xml.push_str(&format!(r#"<text xml:space="preserve" text-anchor="{anchor}" stroke="none" fill="{stroke}" x="{tx}" y="{baseline}" font-family="sans-serif" font-size="{size}">{safe}</text>"#));
+    }
+    Ok(())
+}
+
+impl CanvasCard {
+    fn vector(&self, xml: &mut String, bounds: CanvasRect, outline: bool) -> Result<()> {
+        let (x, y, w, h) = (bounds.x, bounds.y, bounds.width, bounds.height);
+        let border = rgba(self.border);
+        let fill = rgba(self.fill);
+        let radius = Self::RADIUS.min(w.min(h) * 0.5);
+        let top = -self.header();
+        let height = h - top;
+        // Nested viewports clip glyphs even when a viewer uses a wider font.
+        xml.push_str(&format!(r#"<g transform="translate({x} {y})"><rect width="{w}" height="{h}" rx="{radius}" fill="{fill}" stroke="{border}"/><svg y="{top}" width="{w}" height="{height}" viewBox="0 {top} {w} {height}" overflow="hidden">"#));
+        if let Some(badge) = self.badge {
+            let accent = rgba(self.accent);
+            xml.push_str(&format!(r#"<rect x="{}" y="{}" width="{}" height="{}" rx="8" stroke="none" fill="{accent}"/>"#, badge.x, badge.y, badge.width, badge.height));
+        }
+        for line in &self.lines {
+            let anchor = if line.centered {
+                CanvasTextAlign::Center
+            } else {
+                CanvasTextAlign::Start
+            };
+            let [x, y] = line.position;
+            text_line(
+                xml,
+                &line.text,
+                [x, y + line.size],
+                line.size,
+                anchor,
+                &rgba(line.color),
+                outline,
+            )?;
+        }
+        xml.push_str("</svg></g>");
+        Ok(())
+    }
+}
+
 fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<String> {
     let b = item.bounds;
     let [cx, cy] = b.center();
@@ -295,6 +369,11 @@ fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<Strin
         item.weight,
         color(&item.fill)
     );
+    if let Some(card) = &item.card {
+        card.vector(&mut xml, b, outline)?;
+        xml.push_str("</g>\n");
+        return Ok(xml);
+    }
     match item.kind {
         CanvasElementKind::Rectangle => {
             let radius = if item.rounded {
@@ -325,46 +404,38 @@ fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<Strin
         )),
         CanvasElementKind::Image | CanvasElementKind::Text => {}
     }
-    if let Some(text) = &item.text {
-        let size = item.font_size;
-        let alignment = item
-            .label
+    if let Some(text) = item.display_text() {
+        let b = item
+            .edge_caption
             .as_ref()
-            .map_or(CanvasTextAlign::Start, |label| label.alignment[0]);
-        if item.label.as_ref().is_some_and(|label| label.on_arrow) {
+            .map_or(b, |caption| caption.bounds);
+        let size = item.font_size;
+        let alignment = item.text_align().unwrap_or(CanvasTextAlign::Start);
+        if item.on_arrow() {
             let area = b.expand(4.);
             xml.push_str(&format!(r#"<rect x="{}" y="{}" width="{}" height="{}" rx="3" stroke="none" fill="{background}"/>"#, area.x,area.y,area.width,area.height));
         }
-        let (tx, ty) = if item.kind.is_path() {
+        let (tx, ty) = if item.edge_caption.is_some() {
+            (b.x, b.y)
+        } else if item.kind.is_path() {
             (cx, cy - size - 5.)
         } else if item.kind == CanvasElementKind::Rectangle {
             (x + 6., y + 4.)
         } else {
             (x, y)
         };
+        let tx = tx + b.width * alignment.fraction();
         for (i, line) in text.lines().enumerate() {
             let baseline = ty + size * (1. + i as f64 * item.line_height);
-            if outline {
-                let (path, advance) = CanvasGlyphs::line(line, size as f32)?;
-                let tx = tx + (b.width - advance) * alignment.fraction();
-                xml.push_str(&format!(r#"<path fill="{stroke}" stroke="none" transform="translate({tx} {baseline})" d="{path}"/>"#));
-            } else {
-                let tx = tx + b.width * alignment.fraction();
-                let anchor = match alignment {
-                    CanvasTextAlign::Start => "start",
-                    CanvasTextAlign::Center => "middle",
-                    CanvasTextAlign::End => "end",
-                };
-                let line: String = line
-                    .chars()
-                    .filter(|c| *c == '\t' || !c.is_control())
-                    .collect();
-                let safe = line
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;");
-                xml.push_str(&format!(r#"<text xml:space="preserve" text-anchor="{anchor}" stroke="none" fill="{stroke}" x="{tx}" y="{baseline}" font-family="sans-serif" font-size="{size}">{safe}</text>"#));
-            }
+            text_line(
+                &mut xml,
+                line,
+                [tx, baseline],
+                size,
+                alignment,
+                &stroke,
+                outline,
+            )?;
         }
     }
     xml.push_str("</g>\n");

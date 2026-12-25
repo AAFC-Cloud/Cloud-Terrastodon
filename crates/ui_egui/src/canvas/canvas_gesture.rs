@@ -56,6 +56,12 @@ impl CanvasGesture {
     /// Project a drag directly into the painter. Only its release rewrites
     /// the editable record and creates a durable revision.
     pub fn preview(&self, doc: &CanvasDocument, item: &CanvasElement) -> Option<CanvasElement> {
+        let mut preview = self.project(doc, item)?;
+        preview.layout_json_preview(item).ok()?;
+        Some(preview)
+    }
+
+    fn project(&self, doc: &CanvasDocument, item: &CanvasElement) -> Option<CanvasElement> {
         if matches!(
             self,
             Self::Pan { .. }

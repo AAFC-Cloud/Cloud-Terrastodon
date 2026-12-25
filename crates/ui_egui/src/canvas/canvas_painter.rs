@@ -1,6 +1,7 @@
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_textures::CanvasTextures;
+use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
@@ -186,6 +187,10 @@ impl CanvasPainter {
                 }
                 continue;
             }
+            if let Some(card) = &item.card {
+                self.card(item, card, rect, stroke.width);
+                continue;
+            }
             if item.kind.is_path() {
                 let path = item.path();
                 self.line(item, &path, stroke);
@@ -202,11 +207,15 @@ impl CanvasPainter {
                     stroke,
                 );
             }
-            if let Some(text) = item.text.as_deref()
+            if let Some(text) = item.display_text()
                 && !text.is_empty()
             {
                 let size = (item.font_size * self.view.zoom) as f32;
-                if item.label.as_ref().is_some_and(|label| label.on_arrow) {
+                let rect = item
+                    .edge_caption
+                    .as_ref()
+                    .map_or(rect, |caption| self.rect(caption.bounds));
+                if item.on_arrow() {
                     self.paint.rect_filled(
                         rect.expand(4. * self.view.zoom as f32),
                         0,
@@ -224,7 +233,7 @@ impl CanvasPainter {
                 }
                 let angle = item.angle as f32;
                 let font = FontId::proportional(size.clamp(2., 256.));
-                if let Some(label) = &item.label {
+                if let Some(align) = item.text_align() {
                     let row = size * item.line_height as f32;
                     let rotate = Rot2::from_angle(angle);
                     for (index, line) in text.split('\n').enumerate() {
@@ -236,8 +245,7 @@ impl CanvasPainter {
                                 .layout_no_wrap(line.to_owned(), font.clone(), stroke.color);
                         let anchor = rect.min
                             + vec2(
-                                (rect.width() - galley.size().x)
-                                    * label.alignment[0].fraction() as f32,
+                                (rect.width() - galley.size().x) * align.fraction() as f32,
                                 row * index as f32 + (row - galley.size().y) * 0.5,
                             );
                         let pos = rect.center() + rotate * (anchor - rect.center());
@@ -270,6 +278,51 @@ impl CanvasPainter {
             }
         }
         issues
+    }
+
+    fn card(&self, item: &CanvasElement, card: &CanvasCard, rect: Rect, weight: f32) {
+        let zoom = self.view.zoom as f32;
+        let color = |[r, g, b, a]: [u8; 4]| {
+            Color32::from_rgba_unmultiplied(r, g, b, (f64::from(a) * item.opacity).round() as u8)
+        };
+        let radius = (CanvasCard::RADIUS as f32 * zoom).min(rect.width().min(rect.height()) * 0.5);
+        self.paint.rect(
+            rect,
+            radius,
+            color(card.fill),
+            Stroke::new(weight, color(card.border)),
+            StrokeKind::Middle,
+        );
+        let mut clip = rect;
+        clip.min.y -= card.header() as f32 * zoom;
+        let paint = self.paint.with_clip_rect(clip);
+        if let Some(badge) = card.badge {
+            paint.rect_filled(
+                self.rect(badge.translated([item.bounds.x, item.bounds.y])),
+                8. * zoom,
+                color(card.accent),
+            );
+        }
+        for line in &card.lines {
+            let size = line.size as f32 * zoom;
+            if size < 2. {
+                continue;
+            }
+            let [x, y] = line.position;
+            let at = self.pos([item.bounds.x + x, item.bounds.y + y + line.size * 0.625]);
+            let align = if line.centered {
+                Align2::CENTER_CENTER
+            } else {
+                Align2::LEFT_CENTER
+            };
+            paint.text(
+                at,
+                align,
+                &line.text,
+                FontId::proportional(size.min(256.)),
+                color(line.color),
+            );
+        }
     }
 
     fn line(&self, item: &CanvasElement, path: &[[f64; 2]], stroke: Stroke) {

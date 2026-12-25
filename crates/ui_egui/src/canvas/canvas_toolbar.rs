@@ -270,6 +270,15 @@ impl CanvasEditor {
                     "Drag to connect · Ctrl for a free arrow".to_owned()
                 } else if self.saving {
                     "Saving…".to_owned()
+                } else if self.doc.selected().is_some_and(|e| e.has_json_caption()) {
+                    format!(
+                        "Enter to edit caption  ·  r{}",
+                        self.summary.revision.number
+                    )
+                } else if self.doc.selected().is_some_and(|e| {
+                    e.card.as_ref().is_some_and(|card| card.abbreviated) && e.can_edit_text()
+                }) {
+                    "Enter to see the original text".to_owned()
                 } else if self.doc.selected().is_some_and(|e| e.can_label()) {
                     format!("Enter to label  ·  r{}", self.summary.revision.number)
                 } else if self.doc.selection.is_empty() {

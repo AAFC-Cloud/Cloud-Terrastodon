@@ -135,6 +135,23 @@ try {
     $sample = Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures/jsoncanvas/sample.canvas'
     $imported = Invoke-CanvasFixture import $sample
     $null = Invoke-CanvasFixture export $imported.id (Join-Path $root 'sample.canvas')
+    $original = Get-Content -LiteralPath $sample -Raw | ConvertFrom-Json
+    $editedSample = ConvertTo-Json -Depth 5 -Compress -InputObject @(
+        @{op='select'; ids=@($original.nodes[0].id)}
+        @{op='set_text'; text='Architecture'}
+        @{op='select'; ids=@($original.edges[0].id)}
+        @{op='set_text'; text='Read'}
+    )
+    $null = Invoke-CanvasFixture edit $imported.id --actions $editedSample
+    $captions = Join-Path $root 'captions.canvas'
+    $null = Invoke-CanvasFixture export $imported.id $captions
+    $projection = Get-Content -LiteralPath $captions -Raw | ConvertFrom-Json
+    if ($projection.nodes[0].label -ne 'Architecture' -or $projection.edges[0].label -ne 'Read' -or $projection.nodes[3].text -cne $original.nodes[3].text) {throw 'JSON Canvas captions or Markdown changed unexpectedly'}
+    $null = Invoke-CanvasFixture undo $imported.id
+    $reverted = Join-Path $root 'restored.canvas'
+    $null = Invoke-CanvasFixture export $imported.id $reverted
+    $prior = Get-Content -LiteralPath $reverted -Raw | ConvertFrom-Json
+    if ($prior.nodes[0].label -ne $original.nodes[0].label -or $prior.edges[0].label) {throw 'JSON Canvas caption undo did not restore both labels'}
     $null = Invoke-CanvasFixture add-folder (Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures')
     $results = Invoke-CanvasFixture discover
     if ($results.files.Count -ne 5) {throw "Expected four embedded scenes and one JSON Canvas"}

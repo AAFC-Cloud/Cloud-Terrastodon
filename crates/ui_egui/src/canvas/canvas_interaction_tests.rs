@@ -28,6 +28,7 @@ use teamy_cancellation::CancellationToken;
 use tokio::time::timeout;
 
 mod images;
+mod json_canvas;
 mod library;
 mod lifecycle;
 mod recovery;

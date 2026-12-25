@@ -122,7 +122,7 @@ impl CanvasEditor {
                 original,
             });
             self.focus = true;
-        } else if owner.kind == CanvasElementKind::Text && owner.reference.is_none() {
+        } else if owner.can_edit_text() {
             self.text(at, true);
         } else {
             return false;
@@ -139,7 +139,11 @@ impl CanvasEditor {
         let response =
             Modal::new(ui.id().with(("canvas-dialog", self.summary.id))).show(ui.ctx(), |ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 64.).clamp(210., 408.));
+                let editing = matches!(&dialog, CanvasDialog::Text { edit: true, .. });
+                let caption = editing && self.doc.selected().is_some_and(|item| item.has_json_caption());
+                let card = editing && self.doc.selected().is_some_and(|item| item.card.is_some());
                 let title = match &dialog {
+                    CanvasDialog::Text { .. } if caption => "Edit caption",
                     CanvasDialog::Icons { .. } => "Insert icon",
                     CanvasDialog::Image { .. } => "Insert image",
                     CanvasDialog::Label { original, .. } if original.is_empty() => "Add label",
@@ -168,7 +172,7 @@ impl CanvasEditor {
                                 .desired_rows(3)
                                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                         );
-                        ready = !value.trim().is_empty();
+                        ready = !value.trim().is_empty() || card || (caption && value.is_empty());
                         r
                     }
                     CanvasDialog::Reference { address, .. } => {
