@@ -93,11 +93,14 @@ impl CanvasStore {
                     .header
                     .contains_key("ctJsonCanvas")
                 {
-                    receipt.warnings.push("JSON Canvas links and files are represented as inert labels. External editors may drop CT extension data.".into());
+                    receipt.warnings.push("JSON Canvas references remain inert unless imported as images. External editors may drop CT extension data.".into());
                 }
             }
             CanvasFormat::JsonCanvas => {
                 receipt.assets = self.export_json_canvas(snapshot, path, allow_lossy)?;
+                if receipt.assets.is_some() {
+                    receipt.warnings.push("Keep the drawing and its matching .assets folder together. Use Import with images or import --with-assets to restore these originals in CT.".into());
+                }
                 if allow_lossy {
                     receipt.warnings.push("JSON Canvas uses integer boxes and routed edges. Drawing styles, curve points, rotation and unsupported elements can be approximated. The original revision is unchanged.".into());
                 }
@@ -132,11 +135,7 @@ impl CanvasStore {
         path: &Path,
         allow_lossy: bool,
     ) -> Result<Option<PathBuf>> {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| eyre!("Expected a UTF-8 output filename"))?;
-        let asset_dir = format!("{name}.assets");
+        let asset_dir = super::json_canvas_companions::directory_name(path)?;
         let directory = path.with_file_name(&asset_dir);
         let mut images = HashMap::new();
         let mut copies = BTreeMap::new();

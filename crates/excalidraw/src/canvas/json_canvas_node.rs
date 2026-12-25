@@ -43,21 +43,37 @@ impl JsonCanvasNode {
         }
     }
 
-    pub(super) fn record(&self, original: &SceneFields) -> Result<SceneFields> {
+    pub(super) fn record(
+        &self,
+        original: &SceneFields,
+        image: Option<SceneFields>,
+    ) -> Result<SceneFields> {
         ensure!(
             !self.id.0.is_empty() && self.width > 0 && self.height > 0,
             "Invalid node ID or dimensions for {}",
             self.id.0
         );
+        let mut custom = SceneFields::new();
+        set(&mut custom, "ctJsonNode", original)?;
+        let mut fields = match image {
+            Some(fields) => fields,
+            None => self.card(&mut custom)?,
+        };
+        set(&mut fields, "id", &self.id)?;
+        set(&mut fields, "customData", &custom)?;
+        if let Some(color) = &self.color {
+            set(&mut fields, "strokeColor", &canvas_color(color))?;
+        }
+        Ok(fields)
+    }
+
+    fn card(&self, custom: &mut SceneFields) -> Result<SceneFields> {
         let kind = if self.kind == JsonCanvasNodeKind::Group {
             CanvasElementKind::Rectangle
         } else {
             CanvasElementKind::Text
         };
         let mut fields = new_record(kind, self.bounds())?;
-        set(&mut fields, "id", &self.id)?;
-        let mut custom = SceneFields::new();
-        set(&mut custom, "ctJsonNode", original)?;
         let text = match self.kind {
             JsonCanvasNodeKind::Group => self.label.clone().unwrap_or_default(),
             JsonCanvasNodeKind::Text => self
@@ -80,10 +96,10 @@ impl JsonCanvasNode {
             self.kind,
             JsonCanvasNodeKind::File | JsonCanvasNodeKind::Link
         ) {
-            set(&mut custom, "ctReference", &text)?;
+            set(custom, "ctReference", &text)?;
         }
         if self.kind == JsonCanvasNodeKind::Group {
-            set(&mut custom, "ctCaption", &text)?;
+            set(custom, "ctCaption", &text)?;
         } else {
             set(&mut fields, "text", &text)?;
             set(&mut fields, "originalText", &text)?;
@@ -93,10 +109,6 @@ impl JsonCanvasNode {
             set(&mut fields, "textAlign", &"left")?;
             set(&mut fields, "verticalAlign", &"top")?;
             set(&mut fields, "autoResize", &false)?;
-        }
-        set(&mut fields, "customData", &custom)?;
-        if let Some(color) = &self.color {
-            set(&mut fields, "strokeColor", &canvas_color(color))?;
         }
         Ok(fields)
     }

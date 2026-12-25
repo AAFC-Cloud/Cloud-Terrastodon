@@ -1,5 +1,10 @@
 use super::CanvasAsset;
+use super::CanvasAssetDigest;
 use super::CanvasAssets;
+use super::CanvasElementKind;
+use super::CanvasImageMime;
+use super::CanvasRect;
+use super::canvas_document::new_record;
 use crate::ExcalidrawAppState;
 use crate::ExcalidrawInteractiveDocument;
 use crate::interactive_scene_fields::SceneFields;
@@ -9,6 +14,7 @@ use eyre::Result;
 use facet::Facet;
 use std::collections::BTreeMap;
 use std::io::Write;
+use uuid::Uuid;
 
 /// CT's revision payload. Asset bytes are never serialized into the edit log.
 /// Wire fields are kept separately from the typed, render-ready projection
@@ -22,6 +28,31 @@ pub struct CanvasScene {
 }
 
 impl CanvasScene {
+    /// Both pasted images and explicitly restored companions share one
+    /// Excalidraw file entry per verified original and encoding.
+    pub(super) fn image_record(
+        &mut self,
+        digest: CanvasAssetDigest,
+        mime: CanvasImageMime,
+        bounds: CanvasRect,
+    ) -> Result<SceneFields> {
+        let file_id = self
+            .files
+            .iter()
+            .find(|(_, f)| f.digest() == Some(&digest) && f.mime_type() == Some(mime))
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+        if !self.files.contains_key(&file_id) {
+            self.files
+                .insert(file_id.clone(), CanvasAsset::new(&file_id, digest, mime)?);
+        }
+        let mut fields = new_record(CanvasElementKind::Image, bounds)?;
+        set(&mut fields, "fileId", &file_id)?;
+        set(&mut fields, "status", &"saved")?;
+        set(&mut fields, "scale", &[1, 1])?;
+        Ok(fields)
+    }
+
     pub fn blank() -> Result<Self> {
         let mut header = SceneFields::new();
         set(&mut header, "type", &"excalidraw")?;

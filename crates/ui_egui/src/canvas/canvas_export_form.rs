@@ -196,7 +196,7 @@ impl CanvasExportForm {
                 ui.label("Editable scene with original images and hidden records. CT revision history stays in this profile.");
             }
             CanvasFormat::JsonCanvas => {
-                ui.label("Imported nodes and edges keep their original records. New image files are copied to an adjacent assets folder. Existing file references keep their paths.");
+                ui.label("Keep the drawing and its .assets folder together. Import with images restores CT originals. Other file references keep their paths.");
                 ui.checkbox(
                     &mut self.allow_lossy,
                     "Allow approximate shapes, rounded coordinates and rerouted edges",

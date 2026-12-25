@@ -6,6 +6,7 @@ use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
 use crate::format_timestamp::format_timestamp;
 use crate::portal_tab_open::PortalTabOpen;
+use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasScene;
 use eframe::egui::Align;
@@ -82,7 +83,13 @@ impl CanvasLibrary {
                     .clicked()
                     || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                 {
-                    self.import(worker, from_field(&self.import_path));
+                    self.import(worker, from_field(&self.import_path), false);
+                }
+                let path = from_field(&self.import_path);
+                if CanvasFormat::for_path(&path) == Some(CanvasFormat::JsonCanvas)
+                    && import_images_button(ui, self.job.is_none())
+                {
+                    self.import(worker, path, true);
                 }
             } else {
                 ui.add_enabled(false, Button::new("Import"));
@@ -271,9 +278,15 @@ impl CanvasLibrary {
         );
     }
 
-    pub(super) fn import(&mut self, worker: &CanvasWorker, path: PathBuf) {
+    pub(super) fn import(&mut self, worker: &CanvasWorker, path: PathBuf, with_assets: bool) {
+        let scope = worker.scope.clone();
         self.submit(worker, "Importing canvas", move |store| {
-            Ok(CanvasResult::Opened(Box::new(store.import(&path)?)))
+            let snapshot = if with_assets {
+                store.import_with_assets(&path, &scope)?
+            } else {
+                store.import(&path)?
+            };
+            Ok(CanvasResult::Opened(Box::new(snapshot)))
         });
     }
 
@@ -396,12 +409,19 @@ impl CanvasLibrary {
             |ui, range| {
                 for item in &data.files[range] {
                     ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(self.job.is_none(), Button::new("Import copy"))
-                            .clicked()
-                        {
-                            import = Some(item.path.clone());
-                        }
+                        ui.vertical(|ui| {
+                            if ui
+                                .add_enabled(self.job.is_none(), Button::new("Import copy"))
+                                .clicked()
+                            {
+                                import = Some((item.path.clone(), false));
+                            }
+                            if item.format == CanvasFormat::JsonCanvas
+                                && import_images_button(ui, self.job.is_none())
+                            {
+                                import = Some((item.path.clone(), true));
+                            }
+                        });
                         ui.vertical(|ui| {
                             ui.add(
                                 Label::new(RichText::new(item.path.display().to_string()).strong())
@@ -417,10 +437,16 @@ impl CanvasLibrary {
                 }
             },
         );
-        if let Some(path) = import {
-            self.import(worker, path);
+        if let Some((path, with_assets)) = import {
+            self.import(worker, path, with_assets);
         }
     }
+}
+
+fn import_images_button(ui: &mut Ui, available: bool) -> bool {
+    ui.add_enabled(available, Button::new("Import with images"))
+        .on_hover_text("Restore verified CT image files from the matching .canvas.assets folder. Other files and URLs stay as references.")
+        .clicked()
 }
 
 fn from_field(value: &str) -> PathBuf {

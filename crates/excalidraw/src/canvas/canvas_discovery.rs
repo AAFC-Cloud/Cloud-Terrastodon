@@ -205,7 +205,7 @@ fn same_root(stored: &Path, requested: &Path, target: Option<&Path>) -> bool {
             .eq_ignore_ascii_case(requested.as_os_str())
 }
 
-fn online_only(_metadata: &fs::Metadata) -> bool {
+pub(super) fn online_only(_metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

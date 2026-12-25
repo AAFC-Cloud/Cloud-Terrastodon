@@ -1,5 +1,4 @@
 use super::CanvasAction;
-use super::CanvasAsset;
 use super::CanvasAssetDigest;
 use super::CanvasAssets;
 use super::CanvasClipboard;
@@ -104,21 +103,7 @@ impl CanvasDocument {
         validate_box(bounds)?;
         let mut next = self.clone();
         let scene = Arc::make_mut(&mut next.scene);
-        let file_id = scene
-            .files
-            .iter()
-            .find(|(_, f)| f.digest() == Some(&digest) && f.mime_type() == Some(mime))
-            .map(|(id, _)| id.clone())
-            .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
-        if !scene.files.contains_key(&file_id) {
-            scene
-                .files
-                .insert(file_id.clone(), CanvasAsset::new(&file_id, digest, mime)?);
-        }
-        let mut fields = new_record(CanvasElementKind::Image, bounds)?;
-        set(&mut fields, "fileId", &file_id)?;
-        set(&mut fields, "status", &"saved")?;
-        set(&mut fields, "scale", &[1, 1])?;
+        let fields = scene.image_record(digest, mime, bounds)?;
         let item = CanvasElement::read(&fields)?;
         next.push(fields)?;
         Arc::make_mut(&mut next.drawing).elements.push(item);

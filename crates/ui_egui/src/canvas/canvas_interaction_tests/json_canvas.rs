@@ -3,6 +3,130 @@ use crate::canvas::canvas_dialog::CanvasDialog;
 use cloud_terrastodon_excalidraw::JsonCanvas;
 use std::path::Path;
 
+#[tokio::test]
+async fn companion_import_is_a_distinct_opt_in_from_overview_and_discovery() -> Result<()> {
+    use crate::canvas::canvas_library::CanvasLibrary;
+    use cloud_terrastodon_excalidraw::CanvasImage;
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+    use eframe::egui::Shape;
+    use std::fs;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path().join("out");
+            fs::create_dir(&root)?;
+            let store = CanvasStore::new(dir.path().join("source"));
+            let doc = store.create("Photo".into(), None, CanvasScene::blank()?)?;
+            let pixels = CanvasRaster::from_rgba(8, 4, [0, 60, 160, 255].repeat(32))?;
+            let source = CanvasImage::paste(&store.assets(), &pixels)?;
+            let image = source.insert(&store, &doc, Some(10.), Some(0.), Some(80.))?;
+            let path = root.join("photo.canvas");
+            store.export(&image, &path, true)?;
+            let target = CanvasStore::new(dir.path().join("destination"));
+            let mut library = CanvasLibrary::new(target.clone());
+            library.folders = target.configure_folder(&root, true)?;
+            library.discovery = Some(target.discover(&scope)?);
+            assert_eq!(library.discovery.as_ref().unwrap().files.len(), 1);
+            assert!(!target.assets().directory.exists());
+            for (folder, with_images, width) in [
+                (false, false, 460.),
+                (false, true, 920.),
+                (true, true, 460.),
+            ] {
+                let worker = CanvasWorker {
+                    ctx: Context::default(),
+                    store: target.clone(),
+                    tracker: AppWorkTracker::new(),
+                    scope: scope.clone(),
+                };
+                library.import_path = path.display().to_string();
+                let mut draw = |events| {
+                    let mut output = worker.ctx.run_ui(
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 630.))),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if folder {
+                                library.folders_ui(ui, &worker);
+                            } else {
+                                library.overview(ui, &worker);
+                            }
+                        },
+                    );
+                    output.textures_delta.clear();
+                    let mut button = None;
+                    for paint in output.shapes {
+                        if let Shape::Text(text) = paint.shape {
+                            let label = text.galley.text();
+                            let want = if with_images {
+                                "Import with images"
+                            } else {
+                                "Import"
+                            };
+                            assert!(!label.contains("use of widget ID"), "{label}");
+                            if label == want {
+                                let pos = text.pos + text.galley.size() / 2.;
+                                assert!(
+                                    pos.x < width && paint.clip_rect.contains(pos),
+                                    "{folder} {pos:?}"
+                                );
+                                button = Some(pos);
+                            }
+                        }
+                    }
+                    button
+                };
+                draw(vec![]);
+                let pos = draw(vec![]).unwrap();
+                for pressed in [true, false] {
+                    draw(vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]);
+                }
+                assert!(
+                    library.job.is_some(),
+                    "No import request for {folder} {with_images}"
+                );
+                let opened = timeout(Duration::from_secs(8), async {
+                    loop {
+                        if let Some(id) = library.receive(&worker) {
+                            break id;
+                        }
+                        assert!(library.error.is_none(), "{:?}", library.error);
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                let fresh = target.open(opened)?;
+                let item = &fresh.document.drawing().elements[0];
+                if with_images {
+                    assert_eq!(item.kind, CanvasElementKind::Image);
+                    let asset = fresh
+                        .document
+                        .scene()
+                        .asset(item.file_id.as_ref().unwrap())
+                        .unwrap();
+                    assert_eq!(asset.digest(), Some(source.digest()));
+                } else {
+                    assert!(item.reference.is_some());
+                    assert!(!target.assets().directory.exists());
+                }
+                worker.tracker.finish(&scope).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
 fn world(canvas: &Drawing, point: [f64; 2]) -> Pos2 {
     let [x, y] = canvas.editor.doc.viewport.screen(point);
     canvas.area.min + vec2(x as f32, y as f32)

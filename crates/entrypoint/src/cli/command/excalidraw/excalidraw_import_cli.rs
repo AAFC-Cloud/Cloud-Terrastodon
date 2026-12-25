@@ -12,11 +12,19 @@ pub struct ExcalidrawImportArgs {
     /// Input drawing. The original is never overwritten.
     #[facet(figue::positional)]
     pub path: PathBuf,
+    /// Restore verified images from the matching .canvas.assets folder. Other references stay inert.
+    #[facet(figue::named, default)]
+    pub with_assets: bool,
 }
 
 impl ExcalidrawImportArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
-        Ok(store.import(&self.path)?.summary)
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
+        let snapshot = if self.with_assets {
+            store.import_with_assets(&self.path, scope)?
+        } else {
+            store.import(&self.path)?
+        };
+        Ok(snapshot.summary)
     }
 }
 

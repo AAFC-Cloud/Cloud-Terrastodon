@@ -6,6 +6,7 @@ use super::JsonCanvasEdge;
 use super::JsonCanvasNode;
 use super::JsonCanvasSide;
 use super::canvas_document::path_geometry;
+use super::json_canvas_companions::JsonCanvasCompanions;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
@@ -33,6 +34,13 @@ pub struct JsonCanvas {
 
 impl JsonCanvas {
     pub fn import(json: &str) -> Result<CanvasScene> {
+        Self::read(json, None)
+    }
+
+    pub(super) fn read(
+        json: &str,
+        mut companions: Option<&mut JsonCanvasCompanions<'_>>,
+    ) -> Result<CanvasScene> {
         let json = json.trim_start_matches('\u{feff}');
         let model: Self = facet_json::from_str(json).wrap_err("Reading JSON Canvas 1.0")?;
         let mut header: SceneFields = facet_json::from_str(json)?;
@@ -45,7 +53,11 @@ impl JsonCanvas {
         for (node, raw) in model.nodes.iter().zip(nodes) {
             ensure!(seen.insert(&node.id), "Duplicate node ID {}", node.id.0);
             bounds.insert(node.id.clone(), node.bounds());
-            scene.elements.push(node.record(&raw)?);
+            let image = match &mut companions {
+                Some(assets) => assets.image(node, &mut scene)?,
+                None => None,
+            };
+            scene.elements.push(node.record(&raw, image)?);
         }
         for (edge, raw) in model.edges.iter().zip(edges) {
             ensure!(
@@ -195,17 +207,26 @@ impl JsonCanvas {
             if node.is_empty() {
                 match item.kind {
                     CanvasElementKind::Text => set(&mut node, "type", &"text")?,
-                    CanvasElementKind::Image => {
-                        let path = item
-                            .file_id
-                            .as_ref()
-                            .and_then(|id| images.get(id))
-                            .ok_or_else(|| eyre!("Missing portable image for {}", item.id.0))?;
-                        set(&mut node, "type", &"file")?;
-                        set(&mut node, "file", path)?;
-                    }
+                    CanvasElementKind::Image => set(&mut node, "type", &"file")?,
                     _ => set(&mut node, "type", &"group")?,
                 }
+            }
+            if item.kind == CanvasElementKind::Image {
+                ensure!(
+                    string(&node, "type").as_deref() == Some("file"),
+                    "Image {} has inconsistent JSON Canvas metadata",
+                    item.id.0
+                );
+                ensure!(
+                    allow_lossy || item.uv == [[0., 0.], [1., 1.]],
+                    "JSON Canvas cannot represent image cropping or flips. Allow lossy export or use .excalidraw."
+                );
+                let path = item
+                    .file_id
+                    .as_ref()
+                    .and_then(|id| images.get(id))
+                    .ok_or_else(|| eyre!("Missing portable image for {}", item.id.0))?;
+                set(&mut node, "file", path)?;
             }
             set(&mut node, "id", &item.id)?;
             if let Some(label) = labels.get(&item.id) {

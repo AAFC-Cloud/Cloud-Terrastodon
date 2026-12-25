@@ -160,9 +160,21 @@ PNG and SVG draw the complete scene by default. Use `--current-view` for the sav
 `folders` starts empty. Use `add-folder PATH`, `discover` and `remove-folder PATH`. Discovery recurses only inside those folders. CT records the resolved path, including any links or junctions in it. A saved location that later points elsewhere needs to be selected again. Scans skip nested links and junctions. Windows files or directories marked for recall are counted and skipped to avoid downloading them. Other local files are inspected for a scene. Unrelated JSON objects are ignored, and unreadable or malformed drawing objects are reported. Removing a folder only changes the list. Use `import PATH` to import a file directly.
 
 - **Excalidraw** (`.excalidraw`, `.json`) preserves unmodeled properties, unsupported element records, original image bytes and tombstones. Review the full file before sharing. Hidden records and their assets may still be present. The separate CT revision history is omitted. On import, ASCII whitespace and missing padding in a base64 image are accepted. A malformed base64 payload stops the import and names the image. Unsupported URL forms are retained without opening them. A read-only or unavailable preview cache can slow display, but the original image remains available for export.
-- **JSON Canvas** (`.canvas`) preserves the node and edge records from imported [JSON Canvas 1.0 files](https://jsoncanvas.org/spec/1.0/). File paths, backgrounds and URLs remain references. Their targets are never loaded automatically. Converting a drawing with other shapes, free endpoints or fractional coordinates requires `--allow-lossy`. Nodes use integer geometry, paths are rerouted, and unsupported styles may be lost. Keep the exported `.canvas.assets` directory alongside its drawing.
+- **JSON Canvas** (`.canvas`) preserves the node and edge records from imported [JSON Canvas 1.0 files](https://jsoncanvas.org/spec/1.0/). File paths, backgrounds and URLs remain references. Their targets are never loaded automatically. See [reopening with images](#reopen-a-json-canvas-drawing-with-images) for the explicit companion import. Converting a drawing with other shapes, free endpoints or fractional coordinates requires `--allow-lossy`. Nodes use integer geometry, paths are rerouted, and unsupported styles may be lost. Keep the exported `.canvas.assets` directory alongside its drawing.
   - Select a group heading or connector and press **Enter** to change the caption. Clear it to remove it. Connectors follow node sides and carry their captions at the midpoint of the rendered path.
   - Select a text card and press **Enter** for the full source. The preview wraps lines and shows simple Markdown list links by name. Overflow is clipped to the card. A clipped preview or shortened link leaves the stored text intact. General Markdown formatting and group background images are not rendered.
 - **Embedded images** use the scene stored inside an Excalidraw PNG or SVG. The flattened image itself is never used as a substitute for missing metadata.
+
+## Reopen a JSON Canvas drawing with images
+
+Keep the original filename and its matching folder together when moving a CT export. For `map.canvas`, the folder is `map.canvas.assets`. On **Overview**, enter the path and choose **Import with images**. **Folders** offers the same action beside a discovered JSON Canvas file.
+
+```powershell
+ct excalidraw import ./map.canvas --with-assets
+```
+
+CT reads only matching file nodes whose names contain the complete content hash and a supported image extension. Each original is verified and copied into the active profile once, including icons and repeated images. A missing or changed companion stops this import before a drawing is added. Use a local folder and ordinary files. Links, junctions and cloud placeholders cannot supply companion images.
+
+**Import**, dropping a drawing on **Overview**, and `ct excalidraw import ./map.canvas` keep all files as references. Use these choices for a drawing with no companion folder. Neither mode searches for other files or opens URLs. After restoring images, exporting to a new `.canvas` filename also creates a matching folder with the originals.
 
 See [the implementation ledger](plans/native-canvas.md) for evidence and limitations.

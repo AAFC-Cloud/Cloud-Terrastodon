@@ -207,14 +207,45 @@ try {
             throw 'GIF bytes were not retained in the editable export'
         }
     }
+    # Exchanging a drawing across directories keeps the actual PNG, SVG and
+    # GIF originals. Neither discovery nor normal import opens any file node.
+    $package = Join-Path $root 'transfer.canvas'
+    $published = Invoke-CanvasFixture export $id $package --allow-lossy
+    if (!$published.assets -or !(Test-Path -LiteralPath $published.assets -PathType Container)) {throw 'Missing companion folder'}
+    $plain = Invoke-CanvasFixture import $package
+    if (@(Invoke-CanvasFixture images $plain.id).Count) {throw 'A normal import should leave file nodes inert'}
+    $withAssets = Invoke-CanvasFixture import $package --with-assets
+    $expected = @(Invoke-CanvasFixture images $id)
+    $restored = @(Invoke-CanvasFixture images $withAssets.id)
+    if ($restored.Count -ne $expected.Count -or $restored.Count -lt 2) {throw 'Missing imported companion'}
+    for ($i = 0; $i -lt $expected.Count; $i++) {
+        if (!$expected[$i].digest -or $expected[$i].digest -cne $restored[$i].digest -or
+            ($expected[$i].elements -join ',') -cne ($restored[$i].elements -join ',')) {
+            throw 'Reopened image bytes or element IDs changed'
+        }
+    }
+    $moved = Join-Path $root 'moved.canvas'
+    $null = Invoke-CanvasFixture export $withAssets.id $moved
+    $newPaths = Get-Content -LiteralPath $moved -Raw
+    if (!$newPaths.Contains('moved.canvas.assets/') -or $newPaths.Contains('transfer.canvas.assets/')) {throw 'Companions did not move with the new export'}
+    if ($IsWindows) {
+        $redirected = Join-Path $root 'alias.canvas'
+        $null = New-Item -ItemType Junction -Path "${redirected}.assets" -Target $published.assets
+        $packageText = Get-Content -LiteralPath $package -Raw
+        Set-Content -LiteralPath $redirected -Value $packageText.Replace('transfer.canvas.assets/', 'alias.canvas.assets/') -Encoding utf8NoBOM
+        $rejection = & $Executable --output-format json excalidraw import $redirected --with-assets 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $rejection -notmatch 'local companion folder|direct local directory|reparse point') {
+            throw "Companion junction was not safely rejected. $rejection"
+        }
+    }
     $library = Invoke-CanvasFixture list
-    if ($library.errors.Count -or $library.documents.Count -ne 7) {throw 'Unexpected drawing inventory'}
+    if ($library.errors.Count -or $library.documents.Count -ne 9) {throw 'Unexpected drawing inventory'}
     $damagedId = [guid]::NewGuid()
     $damaged = Join-Path $env:CLOUD_TERRASTODON_PROFILE "config/canvases/documents/$damagedId"
     $null = New-Item -ItemType Directory -Path $damaged
     Set-Content -LiteralPath (Join-Path $damaged 'head.json') -Value '{'
     $partial = Invoke-CanvasFixture list
-    if ($partial.documents.Count -ne 7 -or $partial.errors.Count -ne 1 -or !$partial.errors[0].Contains("$damagedId")) {
+    if ($partial.documents.Count -ne 9 -or $partial.errors.Count -ne 1 -or !$partial.errors[0].Contains("$damagedId")) {
         throw 'A broken head should be reported separately from readable drawings'
     }
     $null = Invoke-CanvasFixture show $id

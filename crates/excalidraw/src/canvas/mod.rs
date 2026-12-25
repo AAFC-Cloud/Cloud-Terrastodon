@@ -57,6 +57,9 @@ mod canvas_write_failure;
 mod embedded_scene;
 pub use canvas_write_failure::*;
 mod json_canvas;
+#[cfg(test)]
+mod json_canvas_companion_tests;
+mod json_canvas_companions;
 mod json_canvas_edge;
 mod json_canvas_end;
 mod json_canvas_node;

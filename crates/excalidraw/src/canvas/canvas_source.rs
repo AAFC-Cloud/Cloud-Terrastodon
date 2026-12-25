@@ -5,6 +5,7 @@ use super::CanvasSnapshot;
 use super::CanvasStore;
 use super::EmbeddedScene;
 use super::JsonCanvas;
+use super::json_canvas_companions::JsonCanvasCompanions;
 use crate::ExcalidrawInteractiveDocument;
 use crate::interactive_scene_fields::deleted;
 use eyre::Context;
@@ -15,6 +16,7 @@ use std::fs;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
+use teamy_cancellation::CancellationScope;
 
 pub(super) enum CanvasSource {
     Drawing(ExcalidrawInteractiveDocument),
@@ -90,6 +92,30 @@ impl CanvasStore {
             }
             CanvasSource::JsonCanvas(scene) => scene,
         };
+        self.create_import(path, scene)
+    }
+
+    /// Explicitly restore the exact originals in an exported .canvas.assets
+    /// directory. Discovery and ordinary imports never enter this path.
+    pub fn import_with_assets(
+        &self,
+        path: &Path,
+        scope: &CancellationScope,
+    ) -> Result<CanvasSnapshot> {
+        ensure!(
+            CanvasFormat::for_path(path) == Some(CanvasFormat::JsonCanvas),
+            "Companion images require a .canvas drawing"
+        );
+        scope.bail_if_cancelled()?;
+        let json = JsonCanvasCompanions::read_drawing(path)?;
+        let mut companions = JsonCanvasCompanions::open(path, self.assets(), scope)?;
+        let scene = JsonCanvas::read(&json, Some(&mut companions))
+            .wrap_err_with(|| format!("Restoring companion images for {}", path.display()))?;
+        companions.finish()?;
+        self.create_import(path, scene)
+    }
+
+    fn create_import(&self, path: &Path, scene: CanvasScene) -> Result<CanvasSnapshot> {
         let title = path
             .file_stem()
             .and_then(|v| v.to_str())

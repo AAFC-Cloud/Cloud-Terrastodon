@@ -86,7 +86,7 @@ impl CanvasLibrary {
                 self.error =
                     Some("Wait for the current file to finish, then drop the drawing again.".into())
             }
-            [path] => self.import(worker, path.clone()),
+            [path] => self.import(worker, path.clone(), false),
             _ => {
                 self.error =
                     Some("Drop one drawing at a time. Use Folders to discover a collection.".into())
