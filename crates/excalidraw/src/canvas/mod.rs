@@ -48,6 +48,7 @@ mod canvas_label_tests;
 mod canvas_paint;
 mod canvas_png_layer;
 mod canvas_png_rows;
+mod canvas_publish;
 mod canvas_pyramid;
 mod canvas_raster;
 mod canvas_rect;

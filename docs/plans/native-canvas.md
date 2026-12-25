@@ -420,6 +420,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Keep premultiplied, cropped and downsampled pixels for the fallback compositor. Retain verified vector bytes while reparsing the tree per strip, since the tree's memory cost is unknown. All three paths share the existing 64 MiB retention allowance, separate from the working strip and transient decoding. Oversized layers can still be read again to bound retention.
 - All 145 regular core tests and scoped Clippy passed. Run `cargo test --offline --locked -p cloud_terrastodon_excalidraw --lib -- measure_transformed_4k_export --ignored --nocapture --test-threads=1`. A 4K image at 83% opacity and 0.061 radians in a 4,096 × 2,560 view uses the 128-row strip height of a 32,768-pixel-wide export. Three debug runs measured 20 reads and 10.68, 11.25, 10.88 seconds without retention versus one read and 6.63, 6.71, 6.57 seconds with it. Every pair matched byte for byte. Timings cover compositing and encoding into a digest, excluding destination I/O.
 
+### Separate publication from image caching
+
+- Moved shared create-only staging, publication and cancellation deferral out of the image cache and document store into `canvas_publish`. Audited both atomic callers. Revision and head writes explicitly flush file contents before publication. Rebuildable previews only require atomic visibility. Exports still sync and publish without replacing an existing file.
+- Scoped Clippy and all 145 regular core tests passed, including interrupted publication, collisions, image recovery and revision history.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

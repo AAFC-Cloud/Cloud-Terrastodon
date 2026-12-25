@@ -6,7 +6,7 @@ use super::CanvasSnapshot;
 use super::CanvasStore;
 use super::EmbeddedScene;
 use super::JsonCanvas;
-use super::canvas_store::publish_when_ready;
+use super::canvas_publish::publish_when_ready;
 use super::json_canvas_companions::JsonCanvasCompanions;
 use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::deleted;

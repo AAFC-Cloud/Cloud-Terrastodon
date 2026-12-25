@@ -3,7 +3,7 @@ use super::CanvasAssets;
 use super::CanvasImageMime;
 use super::canvas_asset_payload::CanvasAssetPayload;
 use super::canvas_asset_record::CanvasAssetRecord;
-use super::canvas_store::publish_when_ready;
+use super::canvas_publish::publish_when_ready;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::retain_fields;

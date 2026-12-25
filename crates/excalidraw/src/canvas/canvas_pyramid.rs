@@ -1,6 +1,6 @@
 use super::CanvasImageLevel;
 use super::CanvasRaster;
-use super::canvas_assets::publish_atomic;
+use super::canvas_publish::publish_atomic;
 use eyre::Result;
 use eyre::ensure;
 use image::ImageFormat;

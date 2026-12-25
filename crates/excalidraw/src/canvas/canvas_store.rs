@@ -9,7 +9,7 @@ use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasSummary;
 use super::CanvasWriteFailure;
-use super::canvas_assets::publish_atomic;
+use super::canvas_publish::publish_atomic;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_pathing::AppDir;
 use eyre::Context;
@@ -27,7 +27,6 @@ use std::fs::TryLockError;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use teamy_cancellation::CancellationScope;
 
 /// Native, profile-local library. Only the atomic head selects a committed
 /// revision. A failed write can leave unreferenced bytes, never a head that
@@ -391,20 +390,6 @@ impl CanvasStore {
         };
         save(&self.revision_path(summary.id, number), &summary.revision)?;
         self.commit_head(summary, document)
-    }
-}
-
-/// Keep preparation interruptible. Standalone library callers can complete
-/// synchronously. A tracked job must still be active before the first write.
-/// The callback owns just the synchronous write, with no nested requests.
-pub(super) fn publish_when_ready<T>(
-    scope: Option<&CancellationScope>,
-    reason: &'static str,
-    write: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    match scope {
-        Some(scope) => scope.with_deferral(reason, |_| write()),
-        None => write(),
     }
 }
 
