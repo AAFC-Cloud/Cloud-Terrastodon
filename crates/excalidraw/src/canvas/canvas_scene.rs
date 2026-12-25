@@ -9,6 +9,7 @@ use crate::ExcalidrawAppState;
 use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::file_map;
 use crate::interactive_scene_fields::retain_fields;
 use crate::interactive_scene_fields::set;
 use eyre::Context;
@@ -101,12 +102,11 @@ impl CanvasScene {
         // Keep an explicit null distinct from an absent field until an edit
         // actually attaches an image. Neither requires a revision migration.
         let mut had_files = false;
-        if let Some(raw) = header.get("files").filter(|v| v.as_str() != "null") {
+        if let Some(raw) = file_map(&header) {
             // Read both map levels together. Capturing raw file records and
             // then parsing each one again scans every image an extra time.
-            let records: HashMap<String, SceneFieldViews<'_>> =
-                facet_json::from_str_borrowed(raw.as_str())
-                    .wrap_err("Reading Excalidraw image map and metadata")?;
+            let records: HashMap<String, SceneFieldViews<'_>> = facet_json::from_str_borrowed(raw)
+                .wrap_err("Reading Excalidraw image map and metadata")?;
             for (id, metadata) in records {
                 if let Some(scope) = scope {
                     scope.bail_if_cancelled()?;

@@ -54,8 +54,17 @@ pub(crate) fn custom_data(fields: &SceneFields) -> Result<Option<SceneFields>> {
 /// Optional Excalidraw fields can be absent or explicitly null. Interpret
 /// both the same way while preserving the original field through edits.
 pub(crate) fn non_null<'a>(fields: &'a SceneFields, name: &str) -> Option<&'a str> {
-    let value = fields.get(name)?.as_str();
-    (value != "null").then_some(value)
+    non_null_value(fields.get(name)?.as_str())
+}
+
+/// A borrowed file map can contain every original image in a scene.
+/// Check for a null token without taking ownership or rewriting its bytes.
+pub(crate) fn file_map<'a>(header: &'a SceneFieldViews<'_>) -> Option<&'a str> {
+    non_null_value(header.get("files")?.as_str())
+}
+
+fn non_null_value(value: &str) -> Option<&str> {
+    (value.trim() != "null").then_some(value)
 }
 
 pub(crate) fn string(fields: &SceneFields, name: &str) -> Option<String> {

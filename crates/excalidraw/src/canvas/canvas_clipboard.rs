@@ -18,6 +18,7 @@ use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::envelope_type;
+use crate::interactive_scene_fields::file_map;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
@@ -133,10 +134,8 @@ impl CanvasClipboard {
             !clip.scene.elements.is_empty(),
             "No visible elements on the clipboard"
         );
-        let mut records: SceneFieldViews<'_> = header
-            .get("files")
-            .filter(|raw| raw.as_str() != "null")
-            .map(|raw| facet_json::from_str_borrowed(raw.as_str()))
+        let mut records: SceneFieldViews<'_> = file_map(&header)
+            .map(facet_json::from_str_borrowed)
             .transpose()?
             .unwrap_or_default();
         for fields in &clip.scene.elements {
@@ -213,8 +212,8 @@ impl CanvasClipboard {
             set(&mut fields, "version", &1)?;
             set(&mut fields, "versionNonce", &nonce())?;
             fields.remove("index");
-            if let Some(raw) = fields.get("groupIds").filter(|v| v.as_str() != "null") {
-                let mut row: Vec<String> = facet_json::from_str(raw.as_str())?;
+            if let Some(raw) = non_null(&fields, "groupIds") {
+                let mut row: Vec<String> = facet_json::from_str(raw)?;
                 for old in &mut row {
                     *old = groups.entry(old.clone()).or_insert_with(fresh).clone();
                 }
@@ -254,8 +253,8 @@ fn remap_links(
         }
     }
     for key in BINDING_KEYS {
-        if let Some(raw) = fields.get(key).filter(|v| v.as_str() != "null") {
-            let mut record: SceneFields = facet_json::from_str(raw.as_str())?;
+        if let Some(raw) = non_null(fields, key) {
+            let mut record: SceneFields = facet_json::from_str(raw)?;
             if let Some(target) = string(&record, "elementId").and_then(|s| ids.get(&s)) {
                 set(&mut record, "elementId", target)?;
                 set(fields, key, &record)?;
@@ -264,9 +263,9 @@ fn remap_links(
             }
         }
     }
-    if let Some(raw) = fields.get("boundElements").filter(|v| v.as_str() != "null") {
+    if let Some(raw) = non_null(fields, "boundElements") {
         let mut records = Vec::new();
-        for mut entry in facet_json::from_str::<Vec<SceneFields>>(raw.as_str())? {
+        for mut entry in facet_json::from_str::<Vec<SceneFields>>(raw)? {
             if let Some(member) = string(&entry, "id").and_then(|s| ids.get(&s)) {
                 set(&mut entry, "id", member)?;
                 records.push(entry);

@@ -9,7 +9,7 @@ use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::edit;
-use crate::interactive_scene_fields::number;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
@@ -47,10 +47,8 @@ impl CanvasLabel {
             container_id: ExcalidrawElementId(id),
             original,
             alignment: [horizontal, vertical],
-            position: fields
-                .get("labelPosition")
-                .filter(|p| p.as_str() != "null")
-                .and_then(|_| number(fields, "labelPosition"))
+            position: non_null(fields, "labelPosition")
+                .and_then(|raw| facet_json::from_str::<f64>(raw).ok())
                 .filter(|p| p.is_finite()),
             on_arrow: false,
         })

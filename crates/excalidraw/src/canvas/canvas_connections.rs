@@ -10,6 +10,7 @@ use super::canvas_document::path_geometry;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::edit;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
@@ -109,10 +110,8 @@ pub(super) fn reconcile(
         let Some(mut updates) = changes.remove(id.as_str()) else {
             continue;
         };
-        let mut refs: Vec<SceneFields> = fields
-            .get("boundElements")
-            .filter(|v| v.as_str() != "null")
-            .map(|v| facet_json::from_str(v.as_str()))
+        let mut refs: Vec<SceneFields> = non_null(fields, "boundElements")
+            .map(facet_json::from_str)
             .transpose()?
             .unwrap_or_default();
         refs.retain(|entry| {

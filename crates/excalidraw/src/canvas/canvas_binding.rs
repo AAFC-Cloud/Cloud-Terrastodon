@@ -5,6 +5,7 @@ use super::CanvasElementKind;
 use super::CanvasRect;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
@@ -27,10 +28,7 @@ pub(super) const BINDING_KEYS: [&str; 2] = ["startBinding", "endBinding"];
 
 impl CanvasBinding {
     pub(super) fn read(fields: &SceneFields, name: &str) -> Option<Self> {
-        let raw = fields.get(name)?.as_str();
-        if raw == "null" {
-            return None;
-        }
+        let raw = non_null(fields, name)?;
         facet_json::from_str(raw).ok().or_else(|| {
             let data: SceneFields = facet_json::from_str(raw).ok()?;
             Some(Self {
@@ -43,10 +41,10 @@ impl CanvasBinding {
 
     /// Keep unrelated extension data on a reattached or duplicated endpoint.
     pub(super) fn write(&self, fields: &mut SceneFields, key: &str) -> Result<()> {
-        let Some(old) = fields.get(key).filter(|v| v.as_str() != "null") else {
+        let Some(old) = non_null(fields, key) else {
             return set(fields, key, self);
         };
-        let mut data: SceneFields = facet_json::from_str(old.as_str())?;
+        let mut data: SceneFields = facet_json::from_str(old)?;
         set(&mut data, "elementId", &self.element_id)?;
         if let Some(p) = self.fixed_point {
             set(&mut data, "fixedPoint", &p)?;

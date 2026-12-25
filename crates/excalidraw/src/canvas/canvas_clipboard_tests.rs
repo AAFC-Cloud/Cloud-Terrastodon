@@ -357,6 +357,48 @@ fn nonfinite_paste_positions_fail_before_extracting_clipboard_assets() -> Result
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "This transport test needs a retained JSON null with whitespace that normal serialization removes."
+)]
+fn padded_null_relations_stay_absent_during_duplication_and_copy() -> Result<()> {
+    use facet_json::RawJson;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let empty = CanvasDocument::open(CanvasScene::blank()?)?;
+    let arrow = empty.apply(&[CanvasAction::Path {
+        kind: CanvasElementKind::Arrow,
+        points: vec![[5., 60.], [70., 60.]],
+        curved: false,
+        bind: false,
+    }])?;
+    let mut scene = arrow.scene().clone();
+    let keys = ["startBinding", "endBinding", "boundElements", "groupIds"];
+    for name in keys {
+        scene.elements[0].insert(name.into(), RawJson::from_owned(" \r\nnull\t".into()));
+    }
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
+    assert!(doc.drawing().warnings.is_empty());
+    let copy = doc.apply(&[CanvasAction::Duplicate { delta: [10., 30.] }])?;
+    assert_eq!(copy.drawing().elements.len(), 2);
+    for fields in &copy.scene().elements {
+        for name in keys {
+            assert_eq!(fields[name].as_str().trim(), "null");
+        }
+    }
+    let text = CanvasClipboard::copy(&doc)?.to_text(&assets)?;
+    let recovered = CanvasClipboard::read(&text, &assets)?
+        .unwrap()
+        .paste(&empty, [50., 80.])?;
+    assert!(recovered.drawing().warnings.is_empty());
+    for name in keys {
+        assert_eq!(recovered.scene().elements[0][name].as_str().trim(), "null");
+    }
+    Ok(())
+}
+
+#[test]
 fn null_extensions_survive_copy_paste_without_creating_a_json_canvas_graph() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

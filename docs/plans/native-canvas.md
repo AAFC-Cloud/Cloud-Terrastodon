@@ -393,6 +393,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A zero-size or extremely narrow vector could fail the entire PNG export. Skip images with no drawable area in both static renderers. Editable PNG and SVG metadata still round-trip to the same document. Dedicated tests also checked that rectangle and arrow labels use their own bounds. Both SVG anchors and rendered glyph pixels were already centered.
 - Core Clippy and all 140 regular document tests passed. Rebuilt the real debug CLI and compared full-resolution exports on the same 1, 16 and 64 screenshot fixtures. All six SHA-256 receipts matched earlier results. The 31,428 × 17,988 PNG took 55.17 s with a 135.38 MiB peak working set.
 
+### Interpret retained JSON nulls consistently
+
+- Reproduced a false unrecognized-binding warning by constructing an arrow whose retained JSON values include whitespace around `null`. Normal parsing can already remove this surrounding whitespace. The regression exercises the raw transport boundary directly.
+- Share the token check between owned fields and borrowed image maps. Cover optional bindings, groups, labels, background, crop and mirror settings without normalizing the original data. The duplicate and clipboard test verifies all four explicit null relationship fields survive without warnings. Scoped Clippy and all 141 regular core tests passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

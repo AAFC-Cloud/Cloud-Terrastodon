@@ -2,6 +2,7 @@ use super::CanvasElement;
 use super::CanvasElementKind;
 use super::CanvasRect;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::number;
 use eyre::Result;
 use eyre::ensure;
@@ -40,8 +41,8 @@ impl CanvasElement {
         if kind != CanvasElementKind::Image {
             return Ok(uv);
         }
-        if let Some(raw) = fields.get("crop").filter(|r| r.as_str() != "null") {
-            let data: SceneFields = facet_json::from_str(raw.as_str())?;
+        if let Some(raw) = non_null(fields, "crop") {
+            let data: SceneFields = facet_json::from_str(raw)?;
             let field = |key| number(&data, key).ok_or_else(|| eyre!("Missing image crop {key}"));
             let (w, h) = (field("naturalWidth")?, field("naturalHeight")?);
             ensure!(w > 0. && h > 0., "Invalid image crop dimensions");
@@ -59,8 +60,8 @@ impl CanvasElement {
                 "Image crop is outside its source"
             );
         }
-        if let Some(raw) = fields.get("scale").filter(|r| r.as_str() != "null") {
-            let scale: [f64; 2] = facet_json::from_str(raw.as_str())?;
+        if let Some(raw) = non_null(fields, "scale") {
+            let scale: [f64; 2] = facet_json::from_str(raw)?;
             for (axis, n) in scale.iter().enumerate() {
                 if *n < 0. {
                     let [a, b] = &mut uv;

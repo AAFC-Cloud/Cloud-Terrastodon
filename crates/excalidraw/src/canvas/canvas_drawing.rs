@@ -7,6 +7,7 @@ use super::canvas_rgba;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
 use eyre::ensure;
@@ -53,7 +54,7 @@ impl CanvasDrawing {
             }
             if item.kind == CanvasElementKind::Arrow {
                 for (key, binding) in BINDING_KEYS.into_iter().zip(&item.bindings) {
-                    if binding.is_none() && fields.get(key).is_some_and(|v| v.as_str() != "null") {
+                    if binding.is_none() && non_null(fields, key).is_some() {
                         warnings.push(format!(
                             "Arrow {id} has an unrecognized {key}. CT left that end free and retained the original field."
                         ));
@@ -62,17 +63,13 @@ impl CanvasDrawing {
             }
             elements.push(item);
         }
-        let background = scene.header.get("appState")
-            .filter(|value| value.as_str() != "null")
+        let background = non_null(&scene.header, "appState")
             .and_then(|value| {
-                let Ok(state) = facet_json::from_str::<SceneFields>(value.as_str()) else {
+                let Ok(state) = facet_json::from_str::<SceneFields>(value) else {
                     warnings.push("Unrecognized appState. CT kept the original value and used a white background.".into());
                     return None;
                 };
-                let raw = state.get("viewBackgroundColor")?;
-                if raw.as_str() == "null" {
-                    return None;
-                }
+                non_null(&state, "viewBackgroundColor")?;
                 let color = string(&state, "viewBackgroundColor")
                     .filter(|value| canvas_rgba(value).is_some());
                 if color.is_none() {
