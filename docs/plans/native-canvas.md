@@ -293,6 +293,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Verified the review’s proposed extra bound-label branch is unreachable. The card editor owns captions, `can_label` excludes JSON edges and groups, and selection and label resolution use that gate. Reference cards reject text edits. Translation validates both coordinates before committing a paste. The export settings own output geometry shared by the preview and renderers.
 - Scoped Clippy and 122 document tests passed, including the upstream embedded PNG under four filenames and changed strokes on the public JSON Canvas sample. Further review items cover companion file handling, revision records and cancellation.
 
+### Validate stored image records before exposing a revision
+
+- Split the persisted image record from its domain value. A validating Facet proxy preserves the existing field names and digest representation. A live asset now has one base64 source, one opaque URL, or metadata only. Only decoded image bytes are eligible for a texture. Clipboard ID collision handling changes the ID without granting mutable access to the payload.
+- A temporary library test writes an image, removes the newer opaque field, reopens the old revision, exports and imports it, and compares the source scene. It also preserves an inline legacy opaque URL. Missing prefixes, conflicting sources, invalid prefixes and ambiguous inline/external URLs fail while opening the scene. Scoped Clippy and 123 document tests passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

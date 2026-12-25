@@ -29,6 +29,78 @@ fn demo_drawing_history_and_roots_stay_in_the_selected_library() -> Result<()> {
 }
 
 #[test]
+fn old_image_revisions_open_and_conflicting_payloads_fail_before_export() -> Result<()> {
+    use crate::CanvasImageMime;
+    use crate::interactive_scene_fields::SceneFields;
+    use crate::interactive_scene_fields::set;
+    use crate::interactive_scene_fields::string;
+
+    let root = tempfile::tempdir()?;
+    let store = CanvasStore::new(root.path().join("library"));
+    let png = include_bytes!("../../tests/fixtures/excalidraw/smiley.png");
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.insert_image(
+        &store.assets(),
+        png,
+        CanvasImageMime::Png,
+        CanvasRect::between([0., 0.], [64., 64.]),
+    )?;
+    let base = store.save_copy("Image".into(), &doc)?;
+    let id = base.summary.id;
+    let path = store.scene_path(id, 0);
+    let mut scene: SceneFields = read(&path)?;
+    let mut records: SceneFields = facet_json::from_str(scene["files"].as_str())?;
+    let key = doc.selected().unwrap().file_id.as_ref().unwrap();
+    let mut file: SceneFields = facet_json::from_str(records[key].as_str())?;
+    let mut replace = |record: &SceneFields| -> Result<()> {
+        set(&mut records, key, record)?;
+        set(&mut scene, "files", &records)?;
+        save(&path, &scene)
+    };
+    file.remove("opaque_data_url");
+    replace(&file)?;
+    let old = store.open(id)?;
+    assert_eq!(old.document.scene(), doc.scene());
+    let out = root.path().join("legacy.excalidraw");
+    store.export(&old, &out, false)?;
+    let restored = store.import(&out)?;
+    assert_eq!(restored.document.scene(), doc.scene());
+
+    let digest = file["digest"].clone();
+    let mut invalid = file.clone();
+    invalid.remove("prefix");
+    replace(&invalid)?;
+    assert!(store.open(id).is_err());
+    let mut invalid = file.clone();
+    invalid.insert("opaque_data_url".into(), digest);
+    replace(&invalid)?;
+    assert!(store.open(id).is_err());
+    let mut invalid = file.clone();
+    set(&mut invalid, "prefix", &"data:text/plain;base64")?;
+    replace(&invalid)?;
+    assert!(store.open(id).is_err());
+
+    // An older unrecognized URL lives entirely in metadata. A second,
+    // external copy would make it ambiguous which one to export.
+    let url = "data:image/svg+xml,%3Csvg%2F%3E";
+    let mut metadata: SceneFields = facet_json::from_str(file["metadata"].as_str())?;
+    set(&mut metadata, "dataURL", &url)?;
+    set(&mut file, "metadata", &metadata)?;
+    replace(&file)?;
+    assert!(store.open(id).is_err());
+    file.remove("digest");
+    file.remove("prefix");
+    replace(&file)?;
+    let preserved = store.open(id)?;
+    let asset = preserved.document.scene().asset(key).unwrap();
+    assert!(asset.digest().is_none());
+    assert_eq!(
+        string(&asset.portable(&store.assets())?, "dataURL").as_deref(),
+        Some(url)
+    );
+    Ok(())
+}
+
+#[test]
 fn one_damaged_head_leaves_other_drawings_available_and_reports_the_problem() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = CanvasStore::new(root.path().to_owned());

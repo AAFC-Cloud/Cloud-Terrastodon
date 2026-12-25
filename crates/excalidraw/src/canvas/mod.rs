@@ -1,6 +1,8 @@
 mod canvas_action;
 mod canvas_asset;
 mod canvas_asset_digest;
+mod canvas_asset_payload;
+mod canvas_asset_record;
 mod canvas_assets;
 mod canvas_binding;
 mod canvas_binding_mode;

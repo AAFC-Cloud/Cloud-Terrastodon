@@ -179,7 +179,7 @@ impl CanvasClipboard {
                 }
                 // The sender can reuse local IDs for unrelated content.
                 let next = fresh();
-                set(&mut asset.metadata, "id", &next)?;
+                asset.remap_id(&next)?;
                 target.files.insert(next.clone(), asset);
                 images.insert(id, next);
             } else {

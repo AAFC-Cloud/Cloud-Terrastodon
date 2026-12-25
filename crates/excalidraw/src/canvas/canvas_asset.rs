@@ -1,6 +1,8 @@
 use super::CanvasAssetDigest;
 use super::CanvasAssets;
 use super::CanvasImageMime;
+use super::canvas_asset_payload::CanvasAssetPayload;
+use super::canvas_asset_record::CanvasAssetRecord;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::retain_fields;
@@ -13,7 +15,9 @@ use base64::engine::GeneralPurpose;
 use base64::engine::GeneralPurposeConfig;
 use base64::engine::general_purpose::STANDARD;
 use eyre::Context;
+use eyre::Report;
 use eyre::Result;
+use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
@@ -22,33 +26,45 @@ use std::borrow::Cow;
 /// Original encoded bytes live outside revisions. The asset metadata retains
 /// file IDs, creation time and unknown fields, including unsupported data URLs.
 #[derive(Clone, Debug, Facet, PartialEq)]
+#[facet(proxy = CanvasAssetRecord)]
 pub struct CanvasAsset {
-    pub(super) metadata: SceneFields,
-    pub(super) prefix: Option<String>,
-    pub(super) digest: Option<CanvasAssetDigest>,
-    #[facet(default)]
-    opaque_data_url: Option<CanvasAssetDigest>,
+    // A dataURL may be inline in older metadata or external, never both.
+    // Restrict updates to ID remapping and construction at the wire boundary.
+    metadata: SceneFields,
+    payload: Option<CanvasAssetPayload>,
 }
 
 impl CanvasAsset {
     pub fn digest(&self) -> Option<&CanvasAssetDigest> {
-        self.digest.as_ref()
+        match &self.payload {
+            Some(CanvasAssetPayload::Base64 { digest, .. }) => Some(digest),
+            _ => None,
+        }
+    }
+
+    fn encoded_mime(&self) -> Option<&str> {
+        match &self.payload {
+            Some(CanvasAssetPayload::Base64 { prefix, .. }) => Self::image_prefix(prefix),
+            _ => None,
+        }
     }
 
     pub fn is_svg(&self) -> bool {
-        self.prefix
-            .as_deref()
-            .and_then(Self::image_prefix)
+        self.encoded_mime()
             .is_some_and(|mime| mime.eq_ignore_ascii_case(CanvasImageMime::Svg.as_str()))
     }
 
     pub fn mime_type(&self) -> Option<CanvasImageMime> {
-        if let Some(mime) = self.prefix.as_deref().and_then(Self::image_prefix) {
+        if let Some(mime) = self.encoded_mime() {
             return CanvasImageMime::supported(mime);
         }
         string(&self.metadata, "mimeType")
             .as_deref()
             .and_then(CanvasImageMime::supported)
+    }
+
+    pub(super) fn remap_id(&mut self, id: &str) -> Result<()> {
+        set(&mut self.metadata, "id", &id)
     }
 
     pub(super) fn extract(
@@ -65,36 +81,43 @@ impl CanvasAsset {
         } else {
             None
         };
-        let mut file = Self {
-            metadata: retain_fields(metadata),
-            prefix: None,
-            digest: None,
-            opaque_data_url: None,
-        };
+        let metadata = retain_fields(metadata);
         let Some(raw) = raw else {
-            return Ok(file);
+            return Ok(Self {
+                metadata,
+                payload: None,
+            });
         };
         let url: Cow<'_, str> =
             facet_json::from_str_borrowed(raw.as_str()).wrap_err("Reading image dataURL")?;
         let (prefix, payload) = url
             .split_once(',')
             .map_or((url.as_ref(), None), |(p, data)| (p, Some(data)));
-        if Self::image_prefix(prefix).is_some()
+        let payload = if Self::is_base64_image(prefix) {
+            let payload = payload.ok_or_else(|| eyre::eyre!("Missing base64 image payload"))?;
+            let bytes = decode_image(payload)?;
+            CanvasAssetPayload::Base64 {
+                prefix: prefix.to_owned(),
+                digest: assets.store(&bytes)?,
+            }
+        } else {
+            // For example, percent-encoded SVG. Never fetch or execute a
+            // URI. Even an unsupported value can be a multi-megabyte string.
+            CanvasAssetPayload::OpaqueDataUrl(assets.store(url.as_bytes())?)
+        };
+        Ok(Self {
+            metadata,
+            payload: Some(payload),
+        })
+    }
+
+    fn is_base64_image(prefix: &str) -> bool {
+        Self::image_prefix(prefix).is_some()
+            && !prefix.contains(',')
             && prefix
                 .rsplit(';')
                 .next()
                 .is_some_and(|tag| tag.eq_ignore_ascii_case("base64"))
-        {
-            let payload = payload.ok_or_else(|| eyre::eyre!("Missing base64 image payload"))?;
-            let bytes = decode_image(payload)?;
-            file.digest = Some(assets.store(&bytes)?);
-            file.prefix = Some(prefix.to_owned());
-        } else {
-            // For example, percent-encoded SVG. Never fetch or execute a
-            // URI. Even an unsupported value can be a multi-megabyte string.
-            file.opaque_data_url = Some(assets.store(url.as_bytes())?);
-        }
-        Ok(file)
     }
 
     fn image_prefix(prefix: &str) -> Option<&str> {
@@ -112,29 +135,72 @@ impl CanvasAsset {
         set(&mut metadata, "mimeType", &mime)?;
         Ok(Self {
             metadata,
-            prefix: Some(format!("data:{mime};base64")),
-            digest: Some(digest),
-            opaque_data_url: None,
+            payload: Some(CanvasAssetPayload::Base64 {
+                prefix: format!("data:{mime};base64"),
+                digest,
+            }),
         })
     }
 
     pub(super) fn portable(&self, assets: &CanvasAssets) -> Result<SceneFields> {
         let mut fields = self.metadata.clone();
-        ensure!(
-            self.prefix.is_some() == self.digest.is_some()
-                && !(self.digest.is_some() && self.opaque_data_url.is_some()),
-            "Incomplete asset metadata"
-        );
-        if let (Some(prefix), Some(digest)) = (&self.prefix, &self.digest) {
-            let bytes = assets.read(digest)?;
-            let mut url = format!("{prefix},");
-            STANDARD.encode_string(bytes, &mut url);
-            set(&mut fields, "dataURL", &url)?;
-        } else if let Some(digest) = &self.opaque_data_url {
-            let url = String::from_utf8(assets.read(digest)?)?;
-            set(&mut fields, "dataURL", &url)?;
+        match &self.payload {
+            Some(CanvasAssetPayload::Base64 { prefix, digest }) => {
+                let bytes = assets.read(digest)?;
+                let mut url = format!("{prefix},");
+                STANDARD.encode_string(bytes, &mut url);
+                set(&mut fields, "dataURL", &url)?;
+            }
+            Some(CanvasAssetPayload::OpaqueDataUrl(digest)) => {
+                let url = String::from_utf8(assets.read(digest)?)?;
+                set(&mut fields, "dataURL", &url)?;
+            }
+            None => {}
         }
         Ok(fields)
+    }
+}
+
+impl TryFrom<CanvasAssetRecord> for CanvasAsset {
+    type Error = Report;
+
+    fn try_from(record: CanvasAssetRecord) -> Result<Self> {
+        let payload = match (record.prefix, record.digest, record.opaque_data_url) {
+            (None, None, None) => None,
+            (None, None, Some(digest)) => Some(CanvasAssetPayload::OpaqueDataUrl(digest)),
+            (Some(prefix), Some(digest), None) if Self::is_base64_image(&prefix) => {
+                Some(CanvasAssetPayload::Base64 { prefix, digest })
+            }
+            _ => {
+                bail!("Incomplete or conflicting canvas image data");
+            }
+        };
+        ensure!(
+            payload.is_none() || !record.metadata.contains_key("dataURL"),
+            "Conflicting inline and external canvas image data"
+        );
+        Ok(Self {
+            metadata: record.metadata,
+            payload,
+        })
+    }
+}
+
+impl From<&CanvasAsset> for CanvasAssetRecord {
+    fn from(asset: &CanvasAsset) -> Self {
+        let (prefix, digest, opaque_data_url) = match &asset.payload {
+            Some(CanvasAssetPayload::Base64 { prefix, digest }) => {
+                (Some(prefix.clone()), Some(*digest), None)
+            }
+            Some(CanvasAssetPayload::OpaqueDataUrl(digest)) => (None, None, Some(*digest)),
+            None => (None, None, None),
+        };
+        Self {
+            metadata: asset.metadata.clone(),
+            prefix,
+            digest,
+            opaque_data_url,
+        }
     }
 }
 

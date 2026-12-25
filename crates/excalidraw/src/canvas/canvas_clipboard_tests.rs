@@ -151,7 +151,7 @@ fn portable_images_keep_source_bytes_across_stores_and_colliding_file_ids() -> R
     let id = item.file_id.as_ref().unwrap();
     assert_ne!(id, original);
     let asset = pasted.scene().asset(id).unwrap();
-    assert_eq!(string(&asset.metadata, "id").as_ref(), Some(id));
+    assert_eq!(string(&asset.portable(&right)?, "id").as_ref(), Some(id));
     assert_eq!(right.read(asset.digest().unwrap())?, png);
     assert_eq!(
         right.read(pasted.scene().asset(original).unwrap().digest().unwrap())?,
@@ -159,9 +159,9 @@ fn portable_images_keep_source_bytes_across_stores_and_colliding_file_ids() -> R
     );
     // Native revisions keep the format prefix and digest. Only the exchange
     // representation may carry the original image bytes inline.
-    assert_eq!(asset.prefix.as_deref(), Some("data:image/png;base64"));
-    assert!(!asset.metadata.contains_key("dataURL"));
     let native = facet_json::to_string(pasted.scene())?;
+    assert!(native.contains("data:image/png;base64"));
+    assert!(!native.contains("dataURL"));
     assert!(!native.contains("data:image/png;base64,"));
     assert!(
         pasted
