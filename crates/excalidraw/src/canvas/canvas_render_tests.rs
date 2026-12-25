@@ -276,6 +276,161 @@ fn a_rotated_mirrored_vector_clips_to_an_asymmetric_crop() -> Result<()> {
 }
 
 #[test]
+fn fractional_coordinates_do_not_reopen_an_aligned_png_at_the_next_band() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut scene = CanvasScene::blank()?;
+    let rgba = [94, 80, 140, 255];
+    let pixels = CanvasRaster::from_rgba(11, 11, rgba.repeat(11 * 11))?;
+    let image = CanvasImage::paste(&assets, &pixels)?;
+    // In world coordinates the bottom is 1.2000000000000002. The PNG
+    // contains exactly eleven rows starting at pixel one.
+    let record = scene.image_record(
+        *image.digest(),
+        CanvasImageMime::Png,
+        CanvasRect {
+            x: 0.1,
+            y: 0.1,
+            width: 1.1,
+            height: 1.1,
+        },
+    )?;
+    scene.elements.push(record);
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            size: [20., 20.],
+            center: [1., 1.],
+            zoom: 10.,
+        },
+    }])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        &assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+        None,
+    )?;
+    for height in [1, 2, 3, 6, 12] {
+        renderer.source_reads.set(0);
+        let mut out = Vec::new();
+        renderer.write_png(&mut out, height, 1024 * 1024)?;
+        assert_eq!(renderer.source_reads.get(), 1, "Band height {height}");
+        let drawing = CanvasRaster::decode(&out)?.0;
+        assert_eq!(pixel(&drawing, 1, 1), rgba);
+        assert_eq!(pixel(&drawing, 11, 11), rgba);
+        assert_eq!(pixel(&drawing, 11, 12), [255; 4]);
+    }
+    Ok(())
+}
+
+#[test]
+fn collapsed_imported_images_draw_no_pixels_and_survive_editable_export() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    for [width, height] in [[0., 12.], [8., 0.], [0., 0.], [1e-80, 12.]] {
+        let scene = striped_vector(
+            &assets,
+            CanvasRect {
+                x: 0.,
+                y: 0.,
+                width,
+                height,
+            },
+        )?;
+        let doc = CanvasDocument::open(scene)?;
+        let renderer = CanvasRender::new(
+            &doc,
+            &assets,
+            CanvasExportOptions {
+                embed_scene: true,
+                ..Default::default()
+            },
+            None,
+        )?;
+        let mut png = Vec::new();
+        renderer.png(&mut png)?;
+        let image = CanvasRaster::decode(&png)?.0;
+        assert!(image.bytes().iter().all(|&v| v == 255));
+        let mut svg = Vec::new();
+        renderer.svg(&mut svg)?;
+        assert!(!std::str::from_utf8(&svg)?.contains("<image "));
+        assert_eq!(renderer.source_reads.get(), 0);
+        for payload in [
+            EmbeddedScene::from_png(Cursor::new(&png))?,
+            EmbeddedScene::from_svg(std::str::from_utf8(&svg)?)?,
+        ] {
+            let restored = CanvasScene::import_excalidraw(&payload.unwrap(), &assets)?;
+            assert!(CanvasDocument::open(restored)?.same_content(&doc));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bound_shape_and_arrow_labels_keep_their_centers_in_both_renderers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([20., 20.], [200., 90.]),
+        },
+        CanvasAction::Label { text: "CT".into() },
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[20., 150.], [200., 150.]],
+            curved: false,
+            bind: false,
+        },
+        CanvasAction::Label { text: "CT".into() },
+        CanvasAction::View {
+            viewport: CanvasViewport {
+                size: [220., 200.],
+                center: [110., 100.],
+                zoom: 1.,
+            },
+        },
+    ])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        &assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let mut svg = Vec::new();
+    renderer.svg(&mut svg)?;
+    let svg = std::str::from_utf8(&svg)?;
+    let labels = svg
+        .lines()
+        .filter(|line| line.contains(">CT</text>"))
+        .collect::<Vec<_>>();
+    assert_eq!(labels.len(), 2);
+    for label in labels {
+        assert!(
+            label.contains(r#"text-anchor="middle""#) && label.contains(r#" x="110""#),
+            "{label}"
+        );
+    }
+    let mut png = Vec::new();
+    renderer.png(&mut png)?;
+    let image = CanvasRaster::decode(&png)?.0;
+    for y in [55usize, 150] {
+        // Stay away from the horizontal line itself.
+        for half in [94..110, 110..126] {
+            assert!(
+                (y - 10..y - 2).any(|row| half.clone().any(|x| pixel(&image, x, row)[0] < 128))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn native_png_rows_match_the_compositor_across_bands_and_clipped_edges() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().join("library")).assets();

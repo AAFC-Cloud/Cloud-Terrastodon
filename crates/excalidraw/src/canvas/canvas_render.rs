@@ -106,7 +106,9 @@ impl<'a> CanvasRender<'a> {
                 continue;
             }
             if item.kind == CanvasElementKind::Image {
-                self.svg_image(item, &mut out)?;
+                if self.image_pixels(item).is_some() {
+                    self.svg_image(item, &mut out)?;
+                }
             } else {
                 out.write_all(vector(item, false, &background)?.as_bytes())?;
             }
@@ -114,6 +116,23 @@ impl<'a> CanvasRender<'a> {
         writeln!(out, "</svg>")?;
         out.flush()?;
         Ok(())
+    }
+
+    /// Project once into the same coordinates used by the native PNG
+    /// reader. A zero-area imported image remains in editable metadata.
+    fn image_pixels(&self, item: &CanvasElement) -> Option<CanvasRect> {
+        let b = item.bounds;
+        let width = b.width * self.scale;
+        let height = b.height * self.scale;
+        if width as f32 == 0. || height as f32 == 0. {
+            return None;
+        }
+        Some(CanvasRect {
+            x: (b.x - self.bounds.x) * self.scale,
+            y: (b.y - self.bounds.y) * self.scale,
+            width,
+            height,
+        })
     }
 
     fn source(&self, item: &CanvasElement) -> Result<(Vec<u8>, bool)> {
@@ -236,14 +255,17 @@ impl<'a> CanvasRender<'a> {
                     continue;
                 }
                 if item.kind == CanvasElementKind::Image {
-                    // Image pixels have no outline. Do not reopen a completed
-                    // stream just because its selection margin meets this band.
-                    let b = item.bounds;
+                    let Some(pixels) = self.image_pixels(item) else {
+                        continue;
+                    };
+                    // A half-open pixel interval avoids reopening a finished
+                    // source when a world-space edge rounds into the next strip.
+                    let [right, bottom] = pixels.end();
                     if item.angle == 0.
-                        && (b.y + b.height <= view.y
-                            || b.y >= view.y + view.height
-                            || b.x + b.width <= view.x
-                            || b.x >= view.x + view.width)
+                        && (bottom <= f64::from(top)
+                            || pixels.y >= f64::from(top + rows)
+                            || right <= 0.
+                            || pixels.x >= f64::from(w))
                     {
                         continue;
                     }
@@ -255,13 +277,8 @@ impl<'a> CanvasRender<'a> {
                                 self.png_vector(&mut band, item, view, &bytes)?;
                                 continue;
                             }
-                            let Some(source) = CanvasPngRows::open(
-                                &bytes,
-                                item,
-                                self.bounds,
-                                self.scale,
-                                available,
-                            )?
+                            let Some(source) =
+                                CanvasPngRows::open(&bytes, item, pixels, available)?
                             else {
                                 self.png_raster(&mut band, item, view, &bytes)?;
                                 continue;

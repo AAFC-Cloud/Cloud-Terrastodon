@@ -34,8 +34,7 @@ impl CanvasPngRows {
     pub fn open(
         bytes: &[u8],
         item: &CanvasElement,
-        frame: CanvasRect,
-        scale: f64,
+        pixels: CanvasRect,
         available: usize,
     ) -> Result<Option<Self>> {
         if item.angle != 0.
@@ -45,11 +44,12 @@ impl CanvasPngRows {
         {
             return Ok(None);
         }
-        let b = item.bounds;
-        let x = (b.x - frame.x) * scale;
-        let y = (b.y - frame.y) * scale;
-        let w = b.width * scale;
-        let h = b.height * scale;
+        let CanvasRect {
+            x,
+            y,
+            width: w,
+            height: h,
+        } = pixels;
         if [x, y, w, h].iter().any(|n| n.fract() != 0.) {
             return Ok(None);
         }

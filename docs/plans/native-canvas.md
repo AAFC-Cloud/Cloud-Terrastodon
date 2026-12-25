@@ -387,6 +387,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The real debug `-ImageBenchmark -Sizes 1640x900,980x650` run used 64 distinct 4K screenshots. A prepared fit at 4.23% was ready in 55 ms at 1× (9 MiB) and 127 ms at 2× (36 MiB). Warm CPU frame p95 was 0.343 and 0.359 ms. The 116-frame zoom sweep reached p95 0.455 ms and max 0.581 ms with zero missing frames, reads or uploads. Timings include tessellation and exclude GPU presentation. The same portable drawing without generated previews took 5.34 s to display all 64 originals on first open. Reopening took 53 ms and decoded no originals.
 - Reviewed the offscreen CT captures. The upper-left four screenshots now match adjacent tiles after zooming back out at 980 × 650. The saved Overview shows the two chosen detail crops next to a fitted drawing. The script also checked persisted centers, sizes and zoom at both window sizes.
 
+### Keep native PNG rows aligned at fractional coordinates
+
+- Confirmed the additional source read flagged by Neon. At zoom 10, a PNG starting at 0.1 with height 1.1 fills exactly rows 1 through 11. In world units the lower edge can round past 1.2. Project the bounds once per strip and use the reader's own half-open pixel interval. Five strip heights now read the source exactly once.
+- A zero-size or extremely narrow vector could fail the entire PNG export. Skip images with no drawable area in both static renderers. Editable PNG and SVG metadata still round-trip to the same document. Dedicated tests also checked that rectangle and arrow labels use their own bounds. Both SVG anchors and rendered glyph pixels were already centered.
+- Core Clippy and all 140 regular document tests passed. Rebuilt the real debug CLI and compared full-resolution exports on the same 1, 16 and 64 screenshot fixtures. All six SHA-256 receipts matched earlier results. The 31,428 × 17,988 PNG took 55.17 s with a 135.38 MiB peak working set.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
