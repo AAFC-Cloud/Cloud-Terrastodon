@@ -21,7 +21,7 @@ dunce = "1.0.5"
 epaint_default_fonts = "0.36.2"
 png = "0.18.1"
 skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 resvg = { version = "0.45.1", default-features = false }
 cloud_terrastodon_iconography = { workspace = true, features = ["registry"] }
 cloud_terrastodon_iconography_azure = { workspace = true, features = ["all", "registry"] }

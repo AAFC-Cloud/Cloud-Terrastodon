@@ -15,6 +15,7 @@ use base64::write::EncoderWriter;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use image::codecs::png::PngDecoder;
 use resvg::tiny_skia::Color;
 use resvg::tiny_skia::FilterQuality;
 use resvg::tiny_skia::Pixmap;
@@ -22,6 +23,7 @@ use resvg::tiny_skia::PixmapPaint;
 use resvg::tiny_skia::PixmapRef;
 use resvg::tiny_skia::Transform;
 use resvg::usvg::WriteOptions;
+use std::io::Cursor;
 use std::io::Write;
 
 /// Static views always use the source assets. Each PNG band has a bounded
@@ -110,12 +112,17 @@ impl<'a> CanvasRender<'a> {
                     .to_string(&WriteOptions::default())
                     .into_bytes(),
             )
-        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            && !PngDecoder::new(Cursor::new(&bytes))?.is_apng()?
+        {
             (CanvasImageMime::Png, bytes)
         } else if bytes.starts_with(b"\xff\xd8\xff") {
             (CanvasImageMime::Jpeg, bytes)
         } else {
-            return Err(eyre!("Unsupported image type on {}", item.id.0));
+            // Use static, widely supported pixels even for animation and
+            // icon containers. Only editable exports keep the original bytes.
+            let (pixels, _) = CanvasRaster::decode(&bytes)?;
+            (CanvasImageMime::Png, pixels.png()?)
         };
         let b = item.bounds;
         let [cx, cy] = b.center();

@@ -5,7 +5,6 @@ use eyre::ensure;
 use eyre::eyre;
 use image::ExtendedColorType;
 use image::ImageEncoder;
-use image::ImageFormat;
 use image::ImageReader;
 use image::RgbaImage;
 use image::codecs::png::CompressionType;
@@ -65,20 +64,19 @@ impl CanvasRaster {
 
     pub fn decode(bytes: &[u8]) -> Result<(Self, CanvasImageMime)> {
         let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-        let mime = match reader.format() {
-            Some(ImageFormat::Png) => CanvasImageMime::Png,
-            Some(ImageFormat::Jpeg) => CanvasImageMime::Jpeg,
-            Some(format) => {
-                return Err(eyre!(
-                    "Unsupported canvas image format {format:?}. This build decodes PNG and JPEG rasters."
-                ));
-            }
-            None => {
-                return Err(eyre!(
-                    "Unrecognized canvas image. Expected PNG or JPEG data."
-                ));
-            }
-        };
+        let format = reader.format().ok_or_else(|| {
+            eyre!(
+                "Unrecognized canvas image. Expected {} data.",
+                CanvasImageMime::RASTERS
+            )
+        })?;
+        let mime = CanvasImageMime::raster(format).ok_or_else(|| {
+            eyre!(
+                "Unsupported canvas image {}. Expected {}.",
+                format.to_mime_type(),
+                CanvasImageMime::RASTERS
+            )
+        })?;
         let pixels = reader
             .decode()
             .wrap_err("Decoding canvas image")?

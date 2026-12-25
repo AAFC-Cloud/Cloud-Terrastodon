@@ -37,7 +37,7 @@ impl CanvasImage {
         })
     }
 
-    /// Retain original PNG/JPEG bytes and their metadata, even on lossy JPEG.
+    /// Retain the exact source bytes, including color metadata and animation frames.
     pub fn read(assets: &CanvasAssets, path: &Path) -> Result<Self> {
         CanvasImageInput::read(path)?.save(assets)
     }

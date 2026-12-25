@@ -113,11 +113,16 @@ impl CanvasEditor {
 
     /// Fit a batch in a grid near the drop point. Each image retains its
     /// native aspect and is independently undoable, in the original order.
-    pub fn image_files(&mut self, worker: &CanvasWorker, at: [f64; 2], paths: Vec<PathBuf>) {
+    pub fn image_files(
+        &mut self,
+        worker: &CanvasWorker,
+        view: CanvasViewport,
+        at: [f64; 2],
+        paths: Vec<PathBuf>,
+    ) {
         if paths.is_empty() {
             return;
         }
-        let view = self.doc.viewport;
         let cols = (paths.len() as f64).sqrt().ceil() as usize;
         let rows = paths.len().div_ceil(cols);
         let mut cell = view;

@@ -112,6 +112,7 @@ async fn a_batch_reports_every_failed_input_and_still_saves_the_valid_file() -> 
             std::fs::write(&image, pixels.png()?)?;
             drawing.editor.image_files(
                 &drawing.worker,
+                drawing.editor.doc.viewport,
                 [0., 0.],
                 vec![
                     dir.path().join("first-missing.png"),

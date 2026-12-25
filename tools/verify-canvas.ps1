@@ -88,6 +88,9 @@ try {
     $image = Invoke-CanvasFixture image $id $source --x 400 --y 0 --width 64
     if ($image.elements -ne 7) {throw "Image or vector insertion failed"}
     $null = Invoke-CanvasFixture edit $id --actions '[{"op":"select","ids":[]},{"op":"fit"}]'
+    $check = @(Invoke-CanvasFixture images $id --current-view)
+    if ($check.Count -ne 2 -or $check[0].status.kind -ne 'vector' -or $check[1].status.mime -ne 'image/png') { throw 'Original image check failed' }
+    if (@(Invoke-CanvasFixture images $id --revision 1).Count) { throw 'A previous revision must not report newer images' }
     $out = Join-Path $root 'request.excalidraw'
     $null = Invoke-CanvasFixture export $id $out
     if ((Invoke-CanvasFixture import $out).elements -ne 7) {throw "Drawing round trip failed"}
@@ -160,6 +163,32 @@ try {
         }
         $null = Invoke-CanvasFixture remove-folder $local
         if (@(Invoke-CanvasFixture folders).Count) {throw 'Case-variant root removal failed'}
+    }
+    if ($IsWindows) {
+        Add-Type -AssemblyName System.Drawing
+        $gif = Join-Path $root 'palette.gif'
+        $sampleImage = [System.Drawing.Bitmap]::new(12, 8)
+        try {
+            $sampleImage.SetPixel(2, 3, [System.Drawing.Color]::CornflowerBlue)
+            $sampleImage.Save($gif, [System.Drawing.Imaging.ImageFormat]::Gif)
+        }
+        finally {
+            $sampleImage.Dispose()
+        }
+        $null = Invoke-CanvasFixture image $id $gif --x 14000
+        $null = Invoke-CanvasFixture image $id $gif --x 14500
+        $allSources = @(Invoke-CanvasFixture images $id)
+        $gifCheck = $allSources[2]
+        if ($allSources.Count -ne 3 -or $gifCheck.elements.Count -ne 2 -or $gifCheck.status.mime -ne 'image/gif' -or ($gifCheck.status.size -join 'x') -ne '12x8') {
+            throw 'Two GIFs should share one verified original'
+        }
+        if (@(Invoke-CanvasFixture images $id --current-view).Count -ne 2) { throw 'The saved viewport should exclude the offscreen GIF' }
+        $gifExport = Join-Path $root 'palette.excalidraw'
+        $null = Invoke-CanvasFixture export $id $gifExport
+        $gif64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($gif))
+        if (!(Get-Content -LiteralPath $gifExport -Raw).Contains("data:image/gif;base64,$gif64")) {
+            throw 'GIF bytes were not retained in the editable export'
+        }
     }
     $library = Invoke-CanvasFixture list
     if ($library.errors.Count -or $library.documents.Count -ne 7) {throw 'Unexpected drawing inventory'}

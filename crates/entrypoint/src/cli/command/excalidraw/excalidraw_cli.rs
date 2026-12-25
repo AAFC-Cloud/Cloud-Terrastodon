@@ -9,6 +9,7 @@ use super::excalidraw_history_cli::ExcalidrawHistoryArgs;
 use super::excalidraw_icon_cli::ExcalidrawIconArgs;
 use super::excalidraw_icons_cli::ExcalidrawIconsArgs;
 use super::excalidraw_image_cli::ExcalidrawImageArgs;
+use super::excalidraw_images_cli::ExcalidrawImagesArgs;
 use super::excalidraw_import_cli::ExcalidrawImportArgs;
 use super::excalidraw_interactive_cli::ExcalidrawInteractiveArgs;
 use super::excalidraw_list_cli::ExcalidrawListArgs;
@@ -40,8 +41,10 @@ pub enum ExcalidrawCommand {
     Icons(ExcalidrawIconsArgs),
     /// Insert a CT registry icon as a portable vector image.
     Icon(ExcalidrawIconArgs),
-    /// Insert an original PNG or JPEG into the managed drawing.
+    /// Insert an original PNG, JPEG, GIF, WebP, BMP or ICO into the managed drawing.
     Image(ExcalidrawImageArgs),
+    /// Inspect the original images and report any that cannot be displayed.
+    Images(ExcalidrawImagesArgs),
     /// List recently edited managed drawings and their saved viewports.
     List(ExcalidrawListArgs),
     /// Create a blank drawing in the local canvas library.
@@ -119,6 +122,7 @@ impl ExcalidrawArgs {
             ExcalidrawCommand::Icons(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Icon(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Image(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::Images(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::List(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::New(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Copy(args) => Box::pin(args.invoke(executor)).await,

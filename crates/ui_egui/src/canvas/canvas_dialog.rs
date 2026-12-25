@@ -5,6 +5,7 @@ use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasIcon;
+use cloud_terrastodon_excalidraw::CanvasImageMime;
 use eframe::egui::Button;
 use eframe::egui::Image;
 use eframe::egui::Key;
@@ -181,7 +182,7 @@ impl CanvasEditor {
                         r
                     }
                     CanvasDialog::Image { path, .. } => {
-                        ui.weak("Drop PNG or JPEG files on the drawing, or paste a screenshot with Ctrl+V.");
+                        ui.weak(format!("Drop {} files, or paste a screenshot with Ctrl+V. Animations show a still frame.", CanvasImageMime::RASTERS));
                         let r = ui.add(
                             TextEdit::singleline(path)
                                 .desired_width(f32::INFINITY)
@@ -288,6 +289,7 @@ impl CanvasEditor {
             }),
             CanvasDialog::Image { at, path } => self.image_files(
                 worker,
+                self.doc.viewport,
                 at,
                 vec![PathBuf::from(path.trim().trim_matches('"'))],
             ),

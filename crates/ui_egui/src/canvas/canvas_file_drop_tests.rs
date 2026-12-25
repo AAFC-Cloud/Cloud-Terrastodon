@@ -21,6 +21,8 @@ use eframe::egui::vec2;
 use eyre::Result;
 use image::Rgb;
 use image::RgbImage;
+use image::Rgba;
+use image::RgbaImage;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -205,6 +207,76 @@ async fn dropping_a_folder_only_fills_the_field_and_overview_requires_a_real_sce
             assert_eq!(store.list()?.documents.len(), 1);
             worker.tracker.finish(&scope).await?;
             Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mixed_formats_land_inside_the_receiving_pane_without_replacing_the_active_camera()
+-> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let store = CanvasStore::new(dir.path().join("library"));
+            let worker = CanvasWorker {
+                ctx: Context::default(),
+                store: store.clone(),
+                tracker: AppWorkTracker::new(),
+                scope: scope.clone(),
+            };
+            let mut files = Vec::new();
+            for ext in ["GIF", "webp", "bmp", "ico"] {
+                let path = dir.path().join(format!("sample.{ext}"));
+                // A PNG-based ICO must contain a 32-bit RGBA image.
+                RgbaImage::from_pixel(64, 64, Rgba([35, 62, 192, 255])).save(&path)?;
+                files.push(path);
+            }
+            let mut editor =
+                CanvasEditor::new(store.create("Split".into(), None, CanvasScene::blank()?)?);
+            let mut active = editor.doc.viewport;
+            active.size = [2060., 1240.];
+            active.center = [55., 66.];
+            editor.view(active);
+            let mut textures = CanvasTextures::default();
+            let input = drop_at(
+                pos2(815., 330.),
+                &files.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
+            );
+            let mut receiver = active;
+            let mut output = worker.ctx.run_ui(input, |ui| {
+                let area = editor.draw(ui, &worker, &mut textures, false);
+                receiver.size = [f64::from(area.width()), f64::from(area.height())];
+                textures.finish_pass(ui.ctx(), &worker.store.assets());
+            });
+            output.textures_delta.clear();
+            assert_eq!(editor.doc.viewport, active);
+            editor.finish(&worker);
+            timeout(Duration::from_secs(8), async {
+                while editor.saving {
+                    editor.poll(&worker.ctx, &mut textures);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(editor.error.is_none(), "{:?}", editor.error);
+            assert_eq!(editor.doc.viewport, active);
+            let current = store.open(editor.summary.id)?;
+            let items = &current.document.drawing().elements;
+            assert_eq!(items.len(), files.len());
+            for (item, path) in items.iter().zip(&files) {
+                let asset = current
+                    .document
+                    .scene()
+                    .asset(item.file_id.as_ref().unwrap())
+                    .unwrap();
+                assert_eq!(
+                    store.assets().read(asset.digest().unwrap())?,
+                    fs::read(path)?
+                );
+                assert!(receiver.bounds().contains([item.bounds.x, item.bounds.y]));
+                assert!(receiver.bounds().contains(item.bounds.end()));
+            }
+            worker.tracker.finish(&scope).await
         })
         .await
 }

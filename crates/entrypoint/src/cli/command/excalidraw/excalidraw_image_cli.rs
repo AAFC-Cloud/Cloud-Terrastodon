@@ -8,12 +8,12 @@ use eyre::Result;
 use facet::Facet;
 use std::path::PathBuf;
 
-/// Insert an original PNG or JPEG into the managed drawing.
+/// Insert an original PNG, JPEG, GIF, WebP, BMP or ICO into the managed drawing.
 #[derive(Clone, Debug, Facet)]
 pub struct ExcalidrawImageArgs {
     #[facet(figue::positional)]
     pub id: CanvasId,
-    /// The local PNG or JPEG to embed.
+    /// Local file to embed. Animated images display as a still.
     #[facet(figue::positional)]
     pub path: PathBuf,
     /// Center X in world coordinates. Defaults to the viewport center.

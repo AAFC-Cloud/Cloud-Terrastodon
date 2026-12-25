@@ -5,6 +5,7 @@ use super::canvas_painter::ACCENT;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_worker::CanvasWorker;
 use crate::file_drag_and_drop::file_drop_position;
+use cloud_terrastodon_excalidraw::CanvasImageMime;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
 use eframe::egui::LayerId;
@@ -15,7 +16,6 @@ use eframe::egui::Stroke;
 use eframe::egui::StrokeKind;
 use eframe::egui::TextStyle;
 use eframe::egui::Ui;
-use std::path::Path;
 use std::path::PathBuf;
 
 /// Claim a native file drop only inside this pane. Unsupported files must
@@ -110,26 +110,16 @@ impl CanvasLibrary {
     }
 }
 
-fn image_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| {
-            ["png", "jpg", "jpeg"]
-                .iter()
-                .any(|s| ext.eq_ignore_ascii_case(s))
-        })
-}
-
 impl CanvasEditor {
     pub(super) fn drop_images(&mut self, ui: &Ui, worker: &CanvasWorker, surface: &CanvasPainter) {
-        let Some(files) = CanvasFileDrop::take(ui, surface.area, "Drop PNG or JPEG images here")
-        else {
+        let Some(files) = CanvasFileDrop::take(ui, surface.area, "Drop images here") else {
             return;
         };
-        if !files.paths.iter().all(|p| image_path(p)) {
-            self.error = Some(
-                "Drop PNG or JPEG files together. Import editable drawings from Overview.".into(),
-            );
+        if !files.paths.iter().all(|p| CanvasImageMime::raster_path(p)) {
+            self.error = Some(format!(
+                "Drop {} files together. Import editable drawings from Overview.",
+                CanvasImageMime::RASTERS
+            ));
             return;
         }
         if self.conflict.is_none()
@@ -149,7 +139,7 @@ impl CanvasEditor {
             return;
         }
         let at = surface.world(files.position);
-        self.image_files(worker, at, files.paths);
+        self.image_files(worker, surface.view, at, files.paths);
         self.focus = true;
     }
 }

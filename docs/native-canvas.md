@@ -6,7 +6,7 @@ Use `ct excalidraw` for local drawings. The CLI and desktop editor share a manag
 
 Select **Excalidraw** in the main navigation. **Overview** lists recently edited drawings. Each preview includes the last open viewport and any empty space in that view. An item outside that view stays out of the preview. Use **Folders** to configure discovery roots, then **Scan folders**. New drawings and imported copies open in **Editor**. If you navigate away before the operation finishes, CT opens the result in a background tab. When two panes show the same drawing, the selected pane sets the saved viewport. Both panes share the center and zoom. **Export** creates a separate file. **History** previews any saved revision without replacing the drawing. Choose **Saved viewport** to compare the same location across revisions. **Restore** adds another undoable edit.
 
-Where you drop a file determines its use. Drop one drawing on **Overview** to import an editable copy. PNG or SVG imports require a valid embedded scene. Drop a folder on **Folders** to fill the path, then choose **Add folder** and **Scan folders** separately. Drop PNG or JPEG files on **Editor** to place them as images, including when a PNG happens to contain a drawing. Multiple images form a grid with a separate undo step per file. When CT cannot read one of those files, it reports each failure and continues with the remaining images. Each insertion uses the same placement and original-byte storage as `ct excalidraw image`.
+Where you drop a file determines its use. Drop one drawing on **Overview** to import an editable copy. PNG or SVG imports require a valid embedded scene. Drop a folder on **Folders** to fill the path, then choose **Add folder** and **Scan folders** separately. Drop PNG, JPEG, GIF, WebP, BMP or ICO files on **Editor** to place them as images, including when a PNG happens to contain a drawing. Multiple images form a grid with a separate undo step per file. When CT cannot read one of those files, it reports each failure and continues with the remaining images. Each insertion uses the same placement and original-byte storage as `ct excalidraw image`.
 
 The **CLI** address follows your view. Choose a past revision to copy its inspection command. Enter a matching destination on **Export** to copy a command with that exact revision and the selected options. The viewport is always the latest one saved for the drawing. Copying a command leaves it up to you when to run it.
 
@@ -24,7 +24,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Draw freehand or erase | P, X or 7 for freehand and E or 0 to erase |
 | Write or edit text | T or 8, or double-click a blank spot. Enter saves, Shift+Enter inserts a line break and Esc cancels |
 | Label a shape or arrow | Select it and press Enter, double-click it or click it with the Text tool. Alt+click with Text adds separate text. **More** offers **Unbind label** and **Remove label** |
-| Insert imagery | Drop PNG or JPEG files, paste with Ctrl+V, or use 9 for a path |
+| Insert imagery | Drop raster images, paste with Ctrl+V, or use 9 for a path |
 | Insert a registry icon | Alt+Q, type a few letters, use the arrow keys and Enter |
 | Insert a CT reference | Drag a tab onto the drawing or use Link. The address is text. The original tab stays open |
 | Keep drawing with the chosen tool | Q |
@@ -131,13 +131,19 @@ Use `copy-elements --cut` to remove the selection after the destination accepts 
 ct excalidraw icons 'strg acct'
 ct excalidraw icon $id AzureStorageAccountIcon --x 390 --y 40 --width 76
 ct excalidraw image $id ./screenshot.png --width 800
+ct excalidraw images $id --current-view
+ct excalidraw images $id --revision 1
 ct excalidraw export $id ./viewport.png --current-view --scale 2
 ct excalidraw export $id ./diagram.svg --embed-scene
 ```
 
 Paste a screenshot with `Ctrl+V` over the editor or choose **More → Paste image**. The image appears as a preview while CT saves its pixels. You can pan, zoom or queue more images while it works. Finish saving before changing a shape. Undo follows the order in which you pasted. If your clipboard contains both text and an image, choose **More → Paste image** for the picture. CT can encode three images and capture one more at the same time. If Windows reports that the clipboard changed during capture, copy the intended image and paste it again. When the Windows change counter is unavailable, keep the clipboard unchanged until the preview appears.
 
-`image` accepts PNG or JPEG. Both image and icon insertion use the center of the current viewport unless you pass a center position. Width is in world units. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
+`image` accepts PNG, JPEG (including JFIF), GIF, WebP, BMP and ICO. CT checks the file contents before inserting the image. Animated images display and flatten to a still. The editable Excalidraw export, embedded scene and JSON Canvas asset folder retain the original bytes, including animation. AVIF and arbitrary SVG file insertion are unsupported. You can still use SVG icons and import SVG drawings with embedded scenes.
+
+`images` checks the original sources for a drawing. It returns the element IDs that use each source, its format and size or the reason it could not be read. Add `--current-view` to check the saved viewport, `--revision N` to check an earlier version, or both. This can take longer than loading a thumbnail. The check reads each distinct original once and leaves the preview cache unchanged.
+
+Both image and icon insertion use the center of the current viewport unless you pass a center position. Width is in world units. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
 
 If an image fails to load, open the **image issues** menu at the bottom of Editor. **Preview only** means CT could show a reduced image while the original failed to load. The menu identifies each affected element and explains the problem. After correcting the source, choose **Retry visible images**. A preview cannot replace a missing original during export.
 

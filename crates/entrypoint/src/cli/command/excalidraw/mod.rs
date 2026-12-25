@@ -12,6 +12,7 @@ mod excalidraw_history_cli;
 mod excalidraw_icon_cli;
 mod excalidraw_icons_cli;
 mod excalidraw_image_cli;
+mod excalidraw_images_cli;
 mod excalidraw_import_cli;
 mod excalidraw_interactive_cli;
 mod excalidraw_interactive_session;

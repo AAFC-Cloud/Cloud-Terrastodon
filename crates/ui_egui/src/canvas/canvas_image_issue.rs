@@ -1,5 +1,6 @@
 use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
+use cloud_terrastodon_excalidraw::CanvasImageStatus;
 use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use eframe::egui::Label;
 use eframe::egui::RichText;
@@ -30,9 +31,7 @@ impl CanvasImageIssue {
         self.digest
             .as_ref()
             .and_then(|key| textures.error(key))
-            .unwrap_or(
-                "No supported embedded image data. CT does not load external image addresses.",
-            )
+            .unwrap_or(CanvasImageStatus::NO_SOURCE)
     }
 
     pub fn menu(ui: &mut Ui, issues: &[Self], textures: &mut CanvasTextures) -> bool {
