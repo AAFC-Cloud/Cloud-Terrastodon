@@ -40,6 +40,17 @@ pub(crate) fn retain_fields(fields: SceneFieldViews<'_>) -> SceneFields {
         .collect()
 }
 
+/// Only object-valued extensions have fields that CT can edit. Preserve
+/// scalar or null custom data verbatim. An unreadable object is an error.
+pub(crate) fn custom_data(fields: &SceneFields) -> Result<Option<SceneFields>> {
+    fields
+        .get("customData")
+        .filter(|raw| raw.as_str().trim_start().starts_with('{'))
+        .map(|raw| facet_json::from_str(raw.as_str()))
+        .transpose()
+        .wrap_err("Reading Excalidraw customData")
+}
+
 pub(crate) fn string(fields: &SceneFields, name: &str) -> Option<String> {
     read_string(fields.get(name)?.as_str())
 }

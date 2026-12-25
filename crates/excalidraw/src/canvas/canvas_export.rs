@@ -119,7 +119,7 @@ impl CanvasStore {
                 receipt.warnings.push("Static rendering approximates hand-drawn strokes, complex SVGs, fonts and bindings. Unsupported elements appear as outlines.".into());
                 receipt.warnings.push(if options.embed_scene {
                     "This image includes the full editable drawing, original assets, deleted records and offscreen elements. Review before sharing."
-                } else if format==CanvasFormat::Svg {
+                } else if format == CanvasFormat::Svg {
                     "No editable scene. SVG clipping and cropping can leave the whole underlying image in the output. Use a flat PNG to share visible pixels only."
                 } else {
                     "Flattened PNG contains visible pixels only. Keep the source drawing to edit it later."

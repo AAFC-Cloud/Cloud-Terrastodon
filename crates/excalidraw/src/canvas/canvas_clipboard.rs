@@ -12,6 +12,7 @@ use super::canvas_document::translate;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::envelope_type;
 use crate::interactive_scene_fields::set;
@@ -193,7 +194,7 @@ impl CanvasClipboard {
             let id = ids
                 .get(&source)
                 .ok_or_else(|| eyre!("Missing target element ID"))?;
-            remap_links(&mut fields, &ids)?;
+            let json_edge = remap_links(&mut fields, &ids)?;
             set(&mut fields, "id", id)?;
             set(&mut fields, "created", &now)?;
             set(&mut fields, "updated", &now)?;
@@ -210,9 +211,7 @@ impl CanvasClipboard {
             if let Some(file) = string(&fields, "fileId").and_then(|key| images.get(&key)) {
                 set(&mut fields, "fileId", file)?;
             }
-            if !target.header.contains_key("ctJsonCanvas")
-                && json_data(&fields).is_some_and(|v| v.contains_key("ctJsonEdge"))
-            {
+            if json_edge && !target.header.contains_key("ctJsonCanvas") {
                 set(&mut target.header, "ctJsonCanvas", &SceneFields::new())?;
             }
             translate(&mut fields, delta)?;
@@ -226,14 +225,14 @@ fn fresh() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-fn json_data(fields: &SceneFields) -> Option<SceneFields> {
-    facet_json::from_str(fields.get("customData")?.as_str()).ok()
-}
-
 /// Rewrite both directions of a relation. Opaque data on the links and the
 /// elements stays intact. Never attach to a coincidentally identical ID in
 /// the destination. A JSON Canvas edge needs both of its endpoint nodes.
-fn remap_links(fields: &mut SceneFields, ids: &HashMap<String, ExcalidrawElementId>) -> Result<()> {
+/// Return whether this record carries a JSON Canvas edge.
+fn remap_links(
+    fields: &mut SceneFields,
+    ids: &HashMap<String, ExcalidrawElementId>,
+) -> Result<bool> {
     let id = string(fields, "id")
         .and_then(|s| ids.get(&s))
         .ok_or_else(|| eyre!("Missing element ID"))?;
@@ -263,7 +262,7 @@ fn remap_links(fields: &mut SceneFields, ids: &HashMap<String, ExcalidrawElement
         }
         set(fields, "boundElements", &records)?;
     }
-    if let Some(mut custom) = json_data(fields) {
+    if let Some(mut custom) = custom_data(fields)? {
         for key in ["ctJsonNode", "ctJsonEdge"] {
             if let Some(raw) = custom.get(key) {
                 let mut record: SceneFields = facet_json::from_str(raw.as_str())?;
@@ -282,8 +281,9 @@ fn remap_links(fields: &mut SceneFields, ids: &HashMap<String, ExcalidrawElement
                 set(fields, "customData", &custom)?;
             }
         }
+        return Ok(custom.contains_key("ctJsonEdge"));
     }
-    Ok(())
+    Ok(false)
 }
 
 impl CanvasStore {

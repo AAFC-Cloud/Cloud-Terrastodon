@@ -11,6 +11,7 @@ use super::JsonCanvasSide;
 use super::canvas_binding::BINDING_KEYS;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::string;
 use eyre::Context;
@@ -93,11 +94,7 @@ impl CanvasElement {
         };
         bounds.validate()?;
         let has = |key: &str| fields.get(key).is_some_and(|v| v.as_str() != "null");
-        let custom = fields
-            .get("customData")
-            .filter(|value| value.as_str().trim_start().starts_with('{'))
-            .map(|value| facet_json::from_str::<SceneFields>(value.as_str()))
-            .transpose()
+        let custom = custom_data(fields)
             .wrap_err_with(|| format!("Reading extension fields on element {id}"))?;
         let metric = |key: &str, default: f64| -> Result<f64> {
             if !has(key) {

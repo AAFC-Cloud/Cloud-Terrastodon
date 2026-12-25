@@ -114,14 +114,50 @@ impl CanvasStore {
     }
 
     fn create_import(&self, path: &Path, scene: CanvasScene) -> Result<CanvasSnapshot> {
-        let title = path
+        let stem = path
             .file_stem()
             .and_then(|v| v.to_str())
-            .unwrap_or("Imported canvas");
+            .unwrap_or_default();
+        let title = stem
+            .rsplit_once('.')
+            .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("excalidraw"))
+            .map_or(stem, |(title, _)| title)
+            .trim();
         self.create(
-            title.trim_end_matches(".excalidraw").to_owned(),
+            if title.is_empty() {
+                "Imported canvas"
+            } else {
+                title
+            }
+            .to_owned(),
             Some(std::path::absolute(path)?),
             scene,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_import_trims_only_one_suffix_and_supplies_a_missing_title() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = CanvasStore::new(dir.path().join("library"));
+        let fixture = include_bytes!("../../tests/fixtures/excalidraw/smiley_embedded_v2.png");
+        for (file, title) in [
+            (".excalidraw.png", "Imported canvas"),
+            (" .png", "Imported canvas"),
+            ("plan.EXCALIDRAW.PNG", "plan"),
+            ("plan.excalidraw.excalidraw.png", "plan.excalidraw"),
+        ] {
+            let path = dir.path().join(file);
+            fs::write(&path, fixture)?;
+            let imported = store.import(&path)?;
+            assert_eq!(imported.summary.title, title);
+            assert_eq!(imported.summary.source.as_ref(), Some(&path));
+            assert_eq!(fs::read(&path)?, fixture);
+        }
+        Ok(())
     }
 }

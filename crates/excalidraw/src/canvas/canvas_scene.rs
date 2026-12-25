@@ -88,9 +88,11 @@ impl CanvasScene {
             elements,
         } = ExcalidrawSceneView::read(json)?;
         let mut files = BTreeMap::new();
-        let raw = header.remove("files");
-        let had_files = raw.is_some();
-        if let Some(raw) = raw {
+        // Upstream accepts a null file map as empty (data/blob.ts).
+        // Keep an explicit null distinct from an absent field until an edit
+        // actually attaches an image. Neither requires a revision migration.
+        let mut had_files = false;
+        if let Some(raw) = header.get("files").filter(|v| v.as_str() != "null") {
             // Read both map levels together. Capturing raw file records and
             // then parsing each one again scans every image an extra time.
             let records: HashMap<String, SceneFieldViews<'_>> =
@@ -101,6 +103,8 @@ impl CanvasScene {
                     .wrap_err_with(|| format!("Importing image {id}"))?;
                 files.insert(id, file);
             }
+            header.remove("files");
+            had_files = true;
         }
         Ok(Self {
             header: retain_fields(header),
@@ -122,13 +126,17 @@ impl CanvasScene {
         let mut writer = BufWriter::new(writer);
         writer.write_all(b"{\"elements\":")?;
         facet_json::to_writer_std(&mut writer, &self.elements)?;
+        let write_files = self.had_files || !self.files.is_empty();
         for (key, value) in &self.header {
+            if write_files && key == "files" {
+                continue;
+            }
             writer.write_all(b",")?;
             facet_json::to_writer_std(&mut writer, key)?;
             writer.write_all(b":")?;
             writer.write_all(value.as_str().as_bytes())?;
         }
-        if self.had_files || !self.files.is_empty() {
+        if write_files {
             writer.write_all(b",\"files\":{")?;
             for (i, (id, file)) in self.files.iter().enumerate() {
                 if i > 0 {
@@ -158,6 +166,53 @@ mod tests {
     use super::*;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
+
+    #[test]
+    fn absent_null_and_empty_files_survive_until_the_first_image_is_attached() -> Result<()> {
+        use crate::CanvasAction;
+        use crate::CanvasClipboard;
+        use crate::CanvasDocument;
+        use crate::CanvasStore;
+
+        let dir = tempfile::tempdir()?;
+        let assets = CanvasStore::new(dir.path().to_owned()).assets();
+        let drawing =
+            CanvasDocument::open(CanvasScene::blank()?)?.apply(&[CanvasAction::Text {
+                at: [0., 0.],
+                text: "Portable".into(),
+            }])?;
+        let png = include_bytes!("../../tests/fixtures/excalidraw/smiley.png");
+        let bounds = CanvasRect::between([8., 8.], [108., 108.]);
+        for state in [None, Some(None), Some(Some(SceneFields::new()))] {
+            let mut scene = drawing.scene().clone();
+            scene.had_files = false;
+            if let Some(files) = state {
+                set(&mut scene.header, "files", &files)?;
+            }
+            let initial = scene.excalidraw_json(&assets)?;
+            let loaded = CanvasScene::import_excalidraw(&initial, &assets)?;
+            assert!(loaded.files.is_empty());
+            let stored = facet_json::to_string(&loaded)?;
+            let reopened: CanvasScene = facet_json::from_str(&stored)?;
+            let untouched = reopened.excalidraw_json(&assets)?;
+            assert_eq!(
+                facet_json::from_str::<SceneFields>(&untouched)?,
+                facet_json::from_str::<SceneFields>(&initial)?
+            );
+            let doc = CanvasDocument::open(reopened)?;
+            let clip = CanvasClipboard::read(&initial, &assets)?.unwrap();
+            assert_eq!(clip.paste(&doc, [200., 200.])?.drawing().elements.len(), 2);
+            let edited = doc.insert_image(&assets, png, CanvasImageMime::Png, bounds)?;
+            let wire = edited.scene().excalidraw_json(&assets)?;
+            assert_eq!(wire.matches("\"files\":").count(), 1);
+            let exported = CanvasScene::import_excalidraw(&wire, &assets)?;
+            assert_eq!(exported.files.len(), 1);
+            assert_eq!(exported.elements.len(), 2);
+            let digest = exported.files.values().next().unwrap().digest().unwrap();
+            assert_eq!(assets.read(digest)?, png);
+        }
+        Ok(())
+    }
 
     #[test]
     fn revisions_externalize_originals_without_losing_unknown_data() -> Result<()> {
