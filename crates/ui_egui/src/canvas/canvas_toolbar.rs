@@ -253,11 +253,9 @@ impl CanvasEditor {
                 } else if self.doc.selected().is_some_and(|e| e.can_label()) {
                     format!("Enter to label  ·  r{}", self.summary.revision.number)
                 } else if self.doc.selection.is_empty() {
-                    format!(
-                        "{} elements  ·  r{}",
-                        self.doc.drawing().elements.len(),
-                        self.summary.revision.number
-                    )
+                    let count = self.doc.drawing().elements.len();
+                    let unit = if count == 1 { "element" } else { "elements" };
+                    format!("{count} {unit}  ·  r{}", self.summary.revision.number)
                 } else {
                     format!(
                         "{} selected  ·  r{}",

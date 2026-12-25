@@ -5,8 +5,9 @@ use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
 use crate::app::MyApp;
 use crate::background_load;
-use crate::portal_page::PortalPage;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_excalidraw::CanvasDiscovery;
 use cloud_terrastodon_excalidraw::CanvasDocument;
@@ -37,6 +38,7 @@ pub(crate) struct CanvasLibrary {
     pub(super) discovery: Option<CanvasDiscovery>,
     pub(super) scanning: Task<CanvasDiscovery>,
     pub(super) job: Task<CanvasResult>,
+    origin: Option<(PortalTabId, u64)>,
     pub(super) inventory: Task<Inventory>,
     loading: HashMap<CanvasId, Task<CanvasSnapshot>>,
     pub(super) load_error: HashMap<CanvasId, String>,
@@ -69,6 +71,7 @@ impl CanvasLibrary {
             discovery: None,
             scanning: None,
             job: None,
+            origin: None,
             inventory: None,
             loading: HashMap::new(),
             load_error: HashMap::new(),
@@ -216,6 +219,14 @@ impl CanvasLibrary {
         }
     }
 
+    pub(super) fn record_origin(&mut self, tabs: &PortalTabs) {
+        self.origin = Some((tabs.active_id(), tabs.active_meta().generation));
+    }
+
+    pub(super) fn at_origin(&self, tabs: &PortalTabs) -> bool {
+        self.origin == Some((tabs.active_id(), tabs.active_meta().generation))
+    }
+
     pub(super) fn receive(&mut self, worker: &CanvasWorker) -> Option<CanvasId> {
         if let Some(result) = background_load::receive(&mut self.inventory) {
             match result {
@@ -281,6 +292,7 @@ impl CanvasLibrary {
             self.inventory = None;
         }
         if let Some(result) = background_load::receive(&mut self.job) {
+            self.origin = None;
             self.inventory = None;
             self.next_refresh = None;
             match result {
@@ -294,9 +306,12 @@ impl CanvasLibrary {
                 Ok(CanvasResult::Recovered(original, snapshot)) => {
                     // Release the conflicted editor only after the new head
                     // has been published. The external edit stays untouched.
-                    self.editors.remove(&original);
                     let id = snapshot.summary.id;
-                    self.editors.insert(id, CanvasEditor::new(*snapshot));
+                    let mut editor = CanvasEditor::new(*snapshot);
+                    if let Some(previous) = self.editors.remove(&original) {
+                        editor.resume_input(previous);
+                    }
+                    self.editors.insert(id, editor);
                     return Some(id);
                 }
                 Ok(CanvasResult::Folders(folders)) => {
@@ -332,9 +347,12 @@ pub(crate) fn poll(app: &mut MyApp, ctx: &Context) {
         return;
     }
     let worker = CanvasWorker::new(app, ctx);
+    // The user may have changed drawings, closed the tab or visited the
+    // same address again before an import or recovery finishes.
+    let at_origin = app.canvases.at_origin(&app.tabs);
     if let Some(id) = app.canvases.receive(&worker) {
         let target = CanvasView::Editor.target(id);
-        if app.tabs.active().page() == PortalPage::Excalidraw {
+        if at_origin {
             app.navigate_current_tab(target);
         } else {
             app.open_background_tab(target);

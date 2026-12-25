@@ -15,19 +15,29 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 
 impl CanvasEditor {
-    pub fn pointer(&mut self, ui: &Ui, response: &Response, surface: &CanvasPainter) {
-        if self.dialog.is_some() {
+    pub fn pointer(&mut self, ui: &Ui, response: &Response, surface: &mut CanvasPainter) {
+        if self.dialog.is_some() || self.conflict.is_some() {
+            return;
+        }
+        if !ui.input(|i| i.focused) {
+            self.gesture = None;
             return;
         }
         let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else {
+            self.gesture = None;
             return;
         };
+        if let Some(gesture) = self.gesture.as_ref() {
+            let button = gesture.button();
+            if ui.input(|i| !i.pointer.button_down(button) && !i.pointer.button_released(button)) {
+                self.gesture = None;
+            }
+        }
         let over = response.contains_pointer() && surface.area.contains(pos);
-        let (primary, middle, release, double, space, m, scroll, zoom) = ui.input(|i| {
+        let (primary, middle, double, space, m, scroll, zoom) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
                 i.pointer.button_pressed(PointerButton::Middle),
-                i.pointer.primary_released() || i.pointer.button_released(PointerButton::Middle),
                 i.pointer.button_double_clicked(PointerButton::Primary),
                 i.key_down(Key::Space),
                 i.modifiers,
@@ -59,11 +69,19 @@ impl CanvasEditor {
                 }
             }
         }
-        if over && (primary || middle) {
+        // Wheel input and a press can arrive in the same frame. Hit-test
+        // against the view we are about to paint, including keyboard zoom.
+        surface.view = self.doc.viewport;
+        if over && self.gesture.is_none() && (primary || middle) {
             response.request_focus();
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
             if middle || space || self.tool == CanvasTool::Hand {
                 self.gesture = Some(CanvasGesture::Pan {
+                    button: if middle {
+                        PointerButton::Middle
+                    } else {
+                        PointerButton::Primary
+                    },
                     origin,
                     view: self.doc.viewport,
                 });
@@ -74,7 +92,7 @@ impl CanvasEditor {
         let at = surface.world(pos);
         if let Some(gesture) = self.gesture.as_mut() {
             match gesture {
-                CanvasGesture::Pan { origin, view } => {
+                CanvasGesture::Pan { origin, view, .. } => {
                     let d = pos - *origin;
                     let mut next = *view;
                     next.center[0] -= f64::from(d.x) / view.zoom;
@@ -113,9 +131,11 @@ impl CanvasEditor {
                 CanvasGesture::Resize { fixed, corner } => {
                     *corner = at;
                     if let Some(item) = self.doc.selected()
+                        && item.bounds.width > 0.
+                        && item.bounds.height > 0.
                         && (m.shift != (item.kind == CanvasElementKind::Image))
                     {
-                        let ratio = item.bounds.height / item.bounds.width.max(0.00001);
+                        let ratio = item.bounds.height / item.bounds.width;
                         let dx = at[0] - fixed[0];
                         let dy = at[1] - fixed[1];
                         if dy.abs() > dx.abs() * ratio {
@@ -134,7 +154,12 @@ impl CanvasEditor {
                 }
             }
         }
-        if release && let Some(gesture) = self.gesture.take() {
+        if self
+            .gesture
+            .as_ref()
+            .is_some_and(|gesture| ui.input(|i| i.pointer.button_released(gesture.button())))
+            && let Some(gesture) = self.gesture.take()
+        {
             self.release(surface, gesture, at, double, m);
         }
     }
@@ -349,6 +374,9 @@ impl CanvasEditor {
     }
 
     pub fn end_path(&mut self, bind: bool) {
+        if self.busy || self.conflict.is_some() {
+            return;
+        }
         let points = std::mem::take(&mut self.path);
         if let CanvasTool::Draw(kind) = self.tool
             && points.len() >= 2

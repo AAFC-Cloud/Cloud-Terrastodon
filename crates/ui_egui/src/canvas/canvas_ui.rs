@@ -9,6 +9,7 @@ use crate::app::MyApp;
 use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabs;
 use crate::scope_navigation::navigation_tile;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
@@ -17,6 +18,7 @@ use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
+use eframe::egui::PointerButton;
 use eframe::egui::Rect;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
@@ -24,6 +26,22 @@ use eframe::egui::Stroke;
 use eframe::egui::StrokeKind;
 use eframe::egui::Ui;
 use eframe::egui::vec2;
+
+/// The shell temporarily installs each visible tab while painting it. Only
+/// the selected pane owns input and records the shared document's viewport.
+/// An unfocused offscreen window can still size its own unique drawing.
+pub(super) fn owns_editor(tabs: &PortalTabs, focused: bool) -> bool {
+    let current = tabs.active_id();
+    tabs.window(tabs.active_window())
+        .is_some_and(|window| window.active == current)
+        && (focused
+            || !tabs.windows().iter().any(|window| {
+                window.active != current
+                    && tabs
+                        .tab(window.active)
+                        .is_some_and(|tab| tab.target() == tabs.active())
+            }))
+}
 
 pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
     let pane = app.tabs.active_pane();
@@ -84,6 +102,23 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
             ..
         }
     );
+    // The shell reserves middle-click for links. On the drawing surface it
+    // starts a pan, so activate this pane before interpreting the press.
+    if let PortalTabTarget::Canvas {
+        id,
+        view: CanvasView::Editor,
+    } = target
+        && ui.input(|i| i.pointer.button_pressed(PointerButton::Middle))
+        && ui.rect_contains_pointer(ui.available_rect_before_wrap())
+        && library
+            .editors
+            .get(id)
+            .is_some_and(|editor| editor.gesture.is_none())
+    {
+        app.tabs.select(app.tabs.active_index());
+    }
+    let owns = is_editor && owns_editor(&app.tabs, ui.input(|i| i.focused));
+    let pending = library.job.is_some();
     let margin = if is_editor {
         Margin::symmetric(5, 3)
     } else {
@@ -100,7 +135,7 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
                 }
                 PortalTabTarget::CanvasFolders => library.folders_ui(ui, &worker),
                 PortalTabTarget::Canvas { id, view } => {
-                    let area = library.document(ui, &worker, id, view);
+                    let area = library.document(ui, &worker, id, view, owns);
                     if let Some(area) = area {
                         super::canvas_tab_drop::mark_surface(ui, pane, id, area);
                     }
@@ -108,6 +143,9 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
                 _ => {}
             }
         });
+    if !pending && library.job.is_some() {
+        library.record_origin(&app.tabs);
+    }
     if let Some(open) = open {
         open.apply(app);
     }
@@ -145,6 +183,7 @@ impl CanvasLibrary {
         worker: &CanvasWorker,
         id: CanvasId,
         view: CanvasView,
+        owns: bool,
     ) -> Option<Rect> {
         self.ensure(ui.ctx(), id);
         let Some(editor) = self.editors.get_mut(&id) else {
@@ -163,6 +202,11 @@ impl CanvasLibrary {
                 ui.visuals().error_fg_color,
                 format!("Changes could not be saved. {e}"),
             );
+            if editor.dialog.is_some() || !editor.path.is_empty() {
+                ui.label(
+                    "A new drawing will reopen the unfinished edit. Discarding will also clear it.",
+                );
+            }
             let save_copy = ui
                 .add_enabled(
                     self.job.is_none(),
@@ -200,7 +244,7 @@ impl CanvasLibrary {
             );
         }
         match view {
-            CanvasView::Editor => Some(editor.draw(ui, worker, &mut self.textures)),
+            CanvasView::Editor => Some(editor.draw(ui, worker, &mut self.textures, owns)),
             CanvasView::Export | CanvasView::History => {
                 let ready = self.job.is_none() && editor.clean();
                 let head = CanvasSnapshot {
@@ -287,8 +331,10 @@ impl CanvasEditor {
         ui: &mut Ui,
         worker: &CanvasWorker,
         textures: &mut CanvasTextures,
+        owns: bool,
     ) -> Rect {
-        self.toolbar(ui, worker);
+        let editable = self.conflict.is_none();
+        ui.add_enabled_ui(editable, |ui| self.toolbar(ui, worker));
         let available = ui.available_size();
         let (_, area) = ui.allocate_space(vec2(available.x.max(1.), (available.y - 32.).max(1.)));
         let response = ui.interact(
@@ -298,30 +344,42 @@ impl CanvasEditor {
         );
         let mut viewport = self.doc.viewport;
         viewport.size = [f64::from(area.width()), f64::from(area.height())];
-        self.view(viewport);
-        let mut surface = CanvasPainter::new(response.id, ui.painter(), area, self.doc.viewport);
-        if self.focus && self.dialog.is_none() {
-            response.request_focus();
-            self.focus = false;
-        }
+        let mut surface = CanvasPainter::new(response.id, ui.painter(), area, viewport);
         self.drop_images(ui, worker, &surface);
-        self.keys(ui, &response, &surface, worker);
-        self.pointer(ui, &response, &surface);
-        surface.view = self.doc.viewport;
+        let interactive = owns && editable;
+        if interactive {
+            self.view(viewport);
+            if self.focus && self.dialog.is_none() {
+                response.request_focus();
+                self.focus = false;
+            }
+            if self.gesture_surface != Some(response.id) {
+                self.gesture = None;
+            }
+            self.keys(ui, &response, &surface, worker);
+            self.pointer(ui, &response, &mut surface);
+            self.gesture_surface = self.gesture.as_ref().map(|_| response.id);
+            surface.view = self.doc.viewport;
+        }
         surface.scene(&self.doc, textures, self.gesture.as_ref());
         for paste in &mut self.pastes {
             paste.paint(&surface, textures);
         }
-        self.overlay(&surface, ui.input(|i| i.pointer.hover_pos()));
+        let pointer = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|p| interactive && area.contains(*p));
+        self.overlay(&surface, pointer);
         ui.painter().rect_stroke(
             area,
             2,
             Stroke::new(1., Color32::from_black_alpha(32)),
             StrokeKind::Inside,
         );
-        self.footer(ui);
-        self.dialog_ui(ui, worker);
-        self.finish(worker);
+        ui.add_enabled_ui(editable, |ui| self.footer(ui));
+        if interactive {
+            self.dialog_ui(ui, worker);
+            self.finish(worker);
+        }
         area
     }
 }

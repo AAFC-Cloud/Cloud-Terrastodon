@@ -62,7 +62,9 @@ impl CanvasTabDrop {
             return Ok(None);
         };
         let dest = pointer - area.min;
-        let center = editor.doc.viewport.world([dest.x as f64, dest.y as f64]);
+        let mut view = editor.doc.viewport;
+        view.size = [f64::from(area.width()), f64::from(area.height())];
+        let center = view.world([f64::from(dest.x), f64::from(dest.y)]);
         let released = ui.input(|i| i.pointer.button_released(PointerButton::Primary));
         let paint = ui.painter().with_clip_rect(area);
         paint.rect_stroke(area, 4, Stroke::new(2., ACCENT), StrokeKind::Inside);
@@ -107,7 +109,12 @@ pub(crate) fn tab_drop(app: &mut MyApp, ui: &Ui, pane: PortalPaneId, pointer: Po
     }
     let worker = CanvasWorker::new(app, ui.ctx());
     if let Some(editor) = app.canvases.editors.get_mut(&drop.id) {
-        if editor.busy || editor.conflict.is_some() {
+        if editor.busy
+            || editor.conflict.is_some()
+            || editor.dialog.is_some()
+            || editor.gesture.is_some()
+            || !editor.path.is_empty()
+        {
             editor.error = Some("Finish the previous edit before dropping a tab.".into());
         } else {
             editor.actions(&drop.actions);
@@ -144,7 +151,8 @@ mod tests {
         let mut editor = CanvasEditor::new(snapshot);
         editor.doc.viewport.zoom = 2.;
         editor.doc.viewport.center = [8., 12.];
-        editor.doc.viewport.size = [800., 600.];
+        // A second pane may be a different size than the saved viewport.
+        editor.doc.viewport.size = [1240., 720.];
         library.editors.insert(id, editor);
         let mut tabs = PortalTabs::default();
         let target = CanvasView::Editor.target(id);

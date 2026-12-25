@@ -31,6 +31,7 @@ mod images;
 mod library;
 mod lifecycle;
 mod recovery;
+mod split;
 
 struct Drawing {
     editor: CanvasEditor,
@@ -80,7 +81,7 @@ impl Drawing {
         AgentChatAttachment::note_paste_shortcut(ctx, &raw);
         self.editor.poll(ctx, &mut self.textures);
         let mut output = ctx.run_ui(raw, |ui| {
-            self.area = self.editor.draw(ui, &self.worker, &mut self.textures);
+            self.area = self.editor.draw(ui, &self.worker, &mut self.textures, true);
             self.textures.finish_pass(ctx, &self.worker.store.assets());
         });
         output.textures_delta.clear();
@@ -190,7 +191,9 @@ async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
             },
             |ui| {
                 canvas.editor.poll(&canvas.worker.ctx, &mut canvas.textures);
-                canvas.editor.draw(ui, &canvas.worker, &mut canvas.textures);
+                canvas
+                    .editor
+                    .draw(ui, &canvas.worker, &mut canvas.textures, true);
                 canvas
                     .textures
                     .finish_pass(ui.ctx(), &canvas.worker.store.assets());

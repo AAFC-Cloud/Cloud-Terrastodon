@@ -132,7 +132,8 @@ impl CanvasEditor {
             );
             return;
         }
-        if let Some(CanvasDialog::Image { path, .. }) = &mut self.dialog
+        if self.conflict.is_none()
+            && let Some(CanvasDialog::Image { path, .. }) = &mut self.dialog
             && let [file] = files.paths.as_slice()
             && let Some(value) = file.to_str()
         {

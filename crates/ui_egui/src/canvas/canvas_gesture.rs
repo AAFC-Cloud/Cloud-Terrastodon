@@ -4,10 +4,12 @@ use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use cloud_terrastodon_excalidraw::ExcalidrawElementId;
+use eframe::egui::PointerButton;
 use eframe::egui::Pos2;
 
 pub(super) enum CanvasGesture {
     Pan {
+        button: PointerButton,
         origin: Pos2,
         view: CanvasViewport,
     },
@@ -44,6 +46,13 @@ pub(super) enum CanvasGesture {
 }
 
 impl CanvasGesture {
+    pub fn button(&self) -> PointerButton {
+        match self {
+            Self::Pan { button, .. } => *button,
+            _ => PointerButton::Primary,
+        }
+    }
+
     /// Project a drag directly into the painter. Only its release rewrites
     /// the editable record and creates a durable revision.
     pub fn preview(&self, doc: &CanvasDocument, item: &CanvasElement) -> Option<CanvasElement> {

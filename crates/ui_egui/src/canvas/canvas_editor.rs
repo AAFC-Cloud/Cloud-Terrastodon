@@ -16,6 +16,7 @@ use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasSummary;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use eframe::egui::Context;
+use eframe::egui::Id;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -36,6 +37,7 @@ pub(super) struct CanvasEditor {
     pub curved: bool,
     pub path: Vec<[f64; 2]>,
     pub gesture: Option<CanvasGesture>,
+    pub gesture_surface: Option<Id>,
     pub dialog: Option<CanvasDialog>,
     pub focus: bool,
     pub busy: bool,
@@ -65,6 +67,7 @@ impl CanvasEditor {
             curved: false,
             path: Vec::new(),
             gesture: None,
+            gesture_surface: None,
             dialog: None,
             focus: true,
             busy: false,
@@ -77,6 +80,24 @@ impl CanvasEditor {
             export: CanvasExportForm::default(),
             pastes: VecDeque::new(),
         }
+    }
+
+    /// A recovery copy has the same element IDs but no saved selection.
+    /// Resume unfinished input only in the live editor. It becomes its own
+    /// undoable edit if the user decides to finish it.
+    pub fn resume_input(&mut self, prior: Self) {
+        if prior.dialog.is_none() && prior.path.is_empty() {
+            return;
+        }
+        self.tool = prior.tool;
+        self.locked = prior.locked;
+        self.curved = prior.curved;
+        self.path = prior.path;
+        self.dialog = prior.dialog;
+        self.act(CanvasAction::Select {
+            ids: prior.doc.selection,
+        });
+        self.focus = true;
     }
 
     pub fn pending_save(&self) -> bool {

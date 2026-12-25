@@ -177,3 +177,117 @@ async fn copying_leaves_focus_alone_and_a_completed_insert_respects_a_new_dialog
         })
         .await
 }
+
+#[tokio::test]
+async fn conflict_reopens_unsubmitted_input_on_the_copy_as_an_independent_edit() -> Result<()> {
+    use crate::canvas::CanvasLibrary;
+    use crate::canvas::canvas_close::CanvasClose;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            for case in ["label", "text", "path"] {
+                let mut drawing = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+                let store = drawing.worker.store.clone();
+                let id = drawing.editor.summary.id;
+                if case == "text" {
+                    drawing.editor.act(CanvasAction::Text {
+                        at: [0., 0.],
+                        text: "Before".into(),
+                    });
+                    drawing.editor.finish(&drawing.worker);
+                } else {
+                    drawing.key(Key::R, Modifiers::NONE);
+                    drawing.drag(pos2(120., 144.), pos2(300., 240.), PointerButton::Primary);
+                }
+                drawing.drain().await?;
+                let saved = store.open(id)?;
+                let external = store.apply(&saved, &[CanvasAction::Move { delta: [38., -20.] }])?;
+                // A normal edit can be in flight while another input begins.
+                drawing.editor.act(CanvasAction::Move { delta: [4., 2.] });
+                let ids = drawing.editor.doc.selection.clone();
+                let points = vec![[10., 42.], [46., 35.], [90., 51.]];
+                if case == "path" {
+                    drawing
+                        .editor
+                        .choose(CanvasTool::Draw(CanvasElementKind::Arrow));
+                    drawing.editor.curved = true;
+                    drawing.editor.path.clone_from(&points);
+                } else {
+                    assert!(drawing.editor.edit_text([0., 0.]));
+                    match drawing.editor.dialog.as_mut().unwrap() {
+                        CanvasDialog::Label { value, .. } | CanvasDialog::Text { value, .. } => {
+                            *value = "Still typing".into();
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                finish_writes(&mut drawing).await?;
+                assert!(drawing.editor.conflict.is_some());
+                drawing.key(Key::Escape, Modifiers::NONE);
+                drawing.editor.end_path(true);
+                assert!(drawing.editor.dialog.is_some() || drawing.editor.path == points);
+
+                let mut library = CanvasLibrary::new(store.clone());
+                let doc = drawing.editor.doc.clone();
+                library.editors.insert(id, drawing.editor);
+                library.save_copy(&drawing.worker, "Recovered".into(), doc.clone(), Some(id));
+                let copied = timeout(Duration::from_secs(5), async {
+                    loop {
+                        if let Some(copy) = library.receive(&drawing.worker) {
+                            break copy;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                // The restored selection is a view save. Closing must
+                // first flush that write, then stop for the pending draft.
+                assert_eq!(library.prepare_close(&drawing.worker), CanvasClose::Saving);
+                let result = timeout(Duration::from_secs(5), async {
+                    loop {
+                        let state = library.prepare_close(&drawing.worker);
+                        if state != CanvasClose::Saving {
+                            break state;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                assert_eq!(result, CanvasClose::Review(copied));
+                drawing.editor = library.editors.remove(&copied).unwrap();
+                assert_eq!(drawing.editor.doc.selection, ids);
+                assert_eq!(drawing.editor.summary.revision.number, 0);
+                assert!(store.open(copied)?.document.same_content(&doc));
+                if case == "path" {
+                    assert_eq!(drawing.editor.path, points);
+                    assert!(drawing.editor.curved);
+                }
+                drawing.frame(Vec::new());
+                drawing.key(Key::Enter, Modifiers::NONE);
+                drawing.drain().await?;
+                assert_eq!(drawing.editor.summary.revision.number, 1, "{case}");
+                if case == "path" {
+                    let arrow = drawing.editor.doc.selected().unwrap();
+                    assert!(arrow.rounded);
+                    assert_eq!(arrow.points, points);
+                } else {
+                    assert!(
+                        drawing
+                            .editor
+                            .doc
+                            .drawing()
+                            .elements
+                            .iter()
+                            .any(|e| e.text.as_deref() == Some("Still typing"))
+                    );
+                }
+                drawing.key(Key::Z, Modifiers::COMMAND);
+                drawing.drain().await?;
+                assert!(drawing.editor.doc.same_content(&doc));
+                assert_eq!(store.summary(id)?, external.summary);
+                drawing.worker.tracker.finish(&scope).await?;
+            }
+            Ok(())
+        })
+        .await
+}
