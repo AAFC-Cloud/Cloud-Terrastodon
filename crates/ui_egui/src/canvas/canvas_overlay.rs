@@ -3,11 +3,13 @@ use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_painter::INK;
+use super::canvas_painter::paint_arrowhead;
 use super::canvas_tool::CanvasTool;
+use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasBinding;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
-use cloud_terrastodon_excalidraw::canvas_arrowheads;
+use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
 use cloud_terrastodon_excalidraw::interpolated_path;
 use eframe::egui::Color32;
 use eframe::egui::Pos2;
@@ -52,9 +54,15 @@ impl CanvasEditor {
                 interpolated.iter().map(|&p| surface.pos(p)).collect(),
                 draw,
             ));
-            if arrow && let Some(bounds) = CanvasRect::enclosing(points) {
-                for head in canvas_arrowheads(&interpolated, 2., bounds, false, true) {
-                    painter.add(Shape::line(head.map(|p| surface.pos(p)).into(), draw));
+            if arrow {
+                for head in CanvasArrowheadShape::along(
+                    points,
+                    &interpolated,
+                    2.,
+                    rounded,
+                    [None, Some(ExcalidrawArrowhead::Arrow)],
+                ) {
+                    paint_arrowhead(painter, &head, |p| surface.pos(p), draw, Color32::WHITE);
                 }
             }
         };

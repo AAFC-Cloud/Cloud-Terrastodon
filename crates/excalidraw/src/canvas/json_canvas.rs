@@ -2,14 +2,17 @@ use super::CanvasBinding;
 use super::CanvasDocument;
 use super::CanvasElement;
 use super::CanvasElementKind;
+use super::CanvasPathEnd;
 use super::CanvasScene;
 use super::JsonCanvasEdge;
+use super::JsonCanvasEnd;
 use super::JsonCanvasNode;
 use super::JsonCanvasSide;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::path_geometry;
 use super::canvas_rgba;
 use super::json_canvas_companions::JsonCanvasCompanions;
+use crate::ExcalidrawArrowhead;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
@@ -296,6 +299,35 @@ impl JsonCanvas {
                     allow_lossy || item.points == original.points(&shape_bounds)?,
                     "JSON Canvas will reroute edited paths. Allow lossy export to continue."
                 );
+                for (at, key, previous, head) in [
+                    (
+                        CanvasPathEnd::Start,
+                        "fromEnd",
+                        original.from_end.unwrap_or(JsonCanvasEnd::None),
+                        item.start_arrowhead,
+                    ),
+                    (
+                        CanvasPathEnd::End,
+                        "toEnd",
+                        original.to_end.unwrap_or(JsonCanvasEnd::Arrow),
+                        item.end_arrowhead,
+                    ),
+                ] {
+                    let visible = head.is_some() || non_null(fields, at.key()).is_some();
+                    ensure!(
+                        allow_lossy || !visible || head == Some(ExcalidrawArrowhead::Arrow),
+                        "JSON Canvas can only store a plain arrow or no marker. Allow lossy export or use .excalidraw."
+                    );
+                    let current = if visible {
+                        JsonCanvasEnd::Arrow
+                    } else {
+                        JsonCanvasEnd::None
+                    };
+                    // Keep omitted defaults and opaque fields from the imported edge.
+                    if previous != current {
+                        set(&mut edge, key, &current)?;
+                    }
+                }
                 update_color(&mut edge, item, allow_lossy)?;
                 set(&mut edge, "id", &item.id)?;
                 edges.push(edge);
@@ -356,12 +388,20 @@ impl JsonCanvas {
             set(
                 &mut edge,
                 "fromEnd",
-                &if item.start_arrow { "arrow" } else { "none" },
+                &if item.start_arrowhead.is_some() {
+                    JsonCanvasEnd::Arrow
+                } else {
+                    JsonCanvasEnd::None
+                },
             )?;
             set(
                 &mut edge,
                 "toEnd",
-                &if item.end_arrow { "arrow" } else { "none" },
+                &if item.end_arrowhead.is_some() {
+                    JsonCanvasEnd::Arrow
+                } else {
+                    JsonCanvasEnd::None
+                },
             )?;
             update_color(&mut edge, item, allow_lossy)?;
             edges.push(edge);
@@ -429,6 +469,50 @@ mod tests {
     use crate::CanvasStore;
 
     const SAMPLE: &str = include_str!("../../tests/fixtures/jsoncanvas/sample.canvas");
+
+    #[test]
+    fn edited_markers_round_trip_and_special_shapes_need_loss_consent() -> Result<()> {
+        let source: JsonCanvas = facet_json::from_str(SAMPLE)?;
+        let doc = CanvasDocument::open(JsonCanvas::import(SAMPLE)?)?;
+        let edited = doc.apply(&[
+            CanvasAction::Select {
+                ids: vec![source.edges[0].id.clone()],
+            },
+            CanvasAction::Arrowhead {
+                at: CanvasPathEnd::Start,
+                shape: Some(ExcalidrawArrowhead::Arrow),
+            },
+            CanvasAction::Arrowhead {
+                at: CanvasPathEnd::End,
+                shape: None,
+            },
+        ])?;
+        let output = JsonCanvas::export(&edited, &HashMap::new(), false)?;
+        let reopened = CanvasDocument::open(JsonCanvas::import(&output)?)?;
+        let edge = reopened.drawing().element(&source.edges[0].id).unwrap();
+        assert_eq!(edge.start_arrowhead, Some(ExcalidrawArrowhead::Arrow));
+        assert!(edge.end_arrowhead.is_none());
+        let specialized = edited.apply(&[CanvasAction::Arrowhead {
+            at: CanvasPathEnd::End,
+            shape: Some(ExcalidrawArrowhead::CardinalityZeroOrMany),
+        }])?;
+        assert!(JsonCanvas::export(&specialized, &HashMap::new(), false).is_err());
+        let rounded = JsonCanvas::export(&specialized, &HashMap::new(), true)?;
+        let restored = CanvasDocument::open(JsonCanvas::import(&rounded)?)?;
+        assert_eq!(
+            restored
+                .drawing()
+                .element(&source.edges[0].id)
+                .unwrap()
+                .end_arrowhead,
+            Some(ExcalidrawArrowhead::Arrow)
+        );
+        assert_eq!(
+            specialized.selected().unwrap().end_arrowhead,
+            Some(ExcalidrawArrowhead::CardinalityZeroOrMany)
+        );
+        Ok(())
+    }
 
     #[test]
     fn official_sample_survives_native_and_excalidraw_round_trips() -> Result<()> {

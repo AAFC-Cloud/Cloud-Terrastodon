@@ -6,6 +6,7 @@ use super::canvas_document::new_record;
 use super::canvas_document::path_geometry;
 use super::json_canvas::canvas_color;
 use crate::ExcalidrawArrowBinding;
+use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::set;
@@ -73,8 +74,9 @@ impl JsonCanvasEdge {
             set(&mut custom, "ctCaption", label)?;
         }
         set(&mut fields, "customData", &custom)?;
-        let start = (self.from_end == Some(JsonCanvasEnd::Arrow)).then_some("arrow");
-        let end = (self.to_end != Some(JsonCanvasEnd::None)).then_some("arrow");
+        let start =
+            (self.from_end == Some(JsonCanvasEnd::Arrow)).then_some(ExcalidrawArrowhead::Arrow);
+        let end = (self.to_end != Some(JsonCanvasEnd::None)).then_some(ExcalidrawArrowhead::Arrow);
         set(&mut fields, "startArrowhead", &start)?;
         set(&mut fields, "endArrowhead", &end)?;
         for (name, id) in [

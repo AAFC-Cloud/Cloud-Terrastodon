@@ -552,6 +552,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Retry on a regular worker for a short prefix only if the file has more data. Surface palette errors immediately. Both decoders now use the same image allocation limits. Read the first pixel fallibly, omit a redundant transparency chunk for opaque images and write only up to the last nonopaque alpha. The two regressions failed before the change and now pass, including checks on decoded pixels and the PNG header.
 - Verification across this change and the elbow fix passed with 172 active core tests, 88 active editor and navigation tests and scoped Clippy over four packages. The same two pre-existing Cargo metadata warnings remain for the UI dependencies on HCL and zombies.
 
+### Edit individual arrowheads and relationship markers
+
+- Checked upstream Excalidraw `82d5847e5` in `packages/element/src/{types,arrowheads,bounds,shape}.ts`. The editor, marker samples, hit testing, selection bounds, PNG and SVG use the same terminal geometry. Curved tips follow the drawn tangent. Sizes and outlines approximate the native symbols without reproducing the hand-drawn renderer.
+- The Style menu and `ct excalidraw edit` set one end for the selected arrows. The `show` projection now exposes optional `start_arrowhead` and `end_arrowhead` values in place of the development booleans `start_arrow` and `end_arrow`. Fourteen named shapes and plain ends are available. Older dot and crowfoot spellings survive unrelated edits. Unknown names remain in the editable file with a display warning. JSON Canvas keeps the two ordinary states and requires loss consent to reduce other markers to arrows.
+- Verified 175 core tests, 89 editor and navigation tests, and scoped Clippy across four packages. The menu test found a focus bug after picking a style. It now chooses **Open circle** in a 580 × 460 editor, checks both ends in the saved drawing, and uses Ctrl+Z to restore the original marker. The real CLI verification checks the endpoint data. `./tools/review-canvas.ps1 -Arrowheads` produces the account and order example and all marker samples at three window sizes, plus editable, PNG and SVG exports.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

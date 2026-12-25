@@ -3,14 +3,18 @@ use super::canvas_editor::CanvasEditor;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::ink;
+use super::canvas_painter::paint_arrowhead;
 use super::canvas_painter::zoom_label;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+use cloud_terrastodon_excalidraw::CanvasPathEnd;
+use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
 use eframe::egui::Align2;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -26,6 +30,8 @@ use eframe::egui::Stroke;
 use eframe::egui::StrokeKind;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
+use eframe::egui::WidgetInfo;
+use eframe::egui::WidgetType;
 use eframe::egui::vec2;
 
 impl CanvasEditor {
@@ -118,6 +124,9 @@ impl CanvasEditor {
                             ui.close();
                         }
                         if !self.doc.selection.is_empty() {
+                            if !self.busy {
+                                ui.menu_button("Style", |ui| self.style_menu(ui));
+                            }
                             for (label, zoom_in) in [
                                 ("Fit selection    Shift+2", false),
                                 ("Zoom to selection    Shift+3", true),
@@ -314,7 +323,16 @@ impl CanvasEditor {
     }
 
     fn style_menu(&mut self, ui: &mut Ui) {
+        let mut edit = None;
+        let arrow = self
+            .doc
+            .selected()
+            .filter(|item| item.kind == CanvasElementKind::Arrow)
+            .map(|item| (item.start_arrowhead, item.end_arrowhead));
         for (fill, label) in [(false, "Stroke"), (true, "Fill")] {
+            if fill && arrow.is_some() {
+                continue;
+            }
             ui.strong(label);
             ui.horizontal(|ui| {
                 let colors = if fill {
@@ -344,7 +362,7 @@ impl CanvasEditor {
                         .on_hover_text(color)
                         .clicked()
                     {
-                        self.act(CanvasAction::Style {
+                        edit = Some(CanvasAction::Style {
                             stroke: (!fill).then(|| color.into()),
                             fill: fill.then(|| color.into()),
                             weight: None,
@@ -357,7 +375,7 @@ impl CanvasEditor {
         ui.horizontal(|ui| {
             for width in [1., 2., 4.] {
                 if ui.button(format!("{width} px")).clicked() {
-                    self.act(CanvasAction::Style {
+                    edit = Some(CanvasAction::Style {
                         weight: Some(width),
                         stroke: None,
                         fill: None,
@@ -366,10 +384,20 @@ impl CanvasEditor {
                 }
             }
         });
+        if let Some((start, end)) = arrow {
+            ui.separator();
+            ui.strong("Arrowheads");
+            for (at, current) in [(CanvasPathEnd::Start, start), (CanvasPathEnd::End, end)] {
+                if let Some(action) = arrowhead_picker(ui, at, current) {
+                    edit = Some(action);
+                }
+            }
+            ui.separator();
+        }
         ui.horizontal(|ui| {
             for (label, rounded) in [("Sharp", false), ("Round", true)] {
                 if ui.button(label).clicked() {
-                    self.act(CanvasAction::Style {
+                    edit = Some(CanvasAction::Style {
                         weight: None,
                         stroke: None,
                         fill: None,
@@ -378,7 +406,100 @@ impl CanvasEditor {
                 }
             }
         });
+        if let Some(action) = edit {
+            self.act(action);
+            ui.close();
+            self.focus = true;
+        }
     }
+}
+
+fn arrowhead_picker(
+    ui: &mut Ui,
+    at: CanvasPathEnd,
+    current: Option<ExcalidrawArrowhead>,
+) -> Option<CanvasAction> {
+    use ExcalidrawArrowhead::*;
+    let choices = [
+        (None, "None"),
+        (Some(Arrow), "Arrow"),
+        (Some(Bar), "Bar"),
+        (Some(Circle), "Circle"),
+        (Some(Triangle), "Triangle"),
+        (Some(Diamond), "Diamond"),
+        (Some(CircleOutline), "Open circle"),
+        (Some(TriangleOutline), "Open triangle"),
+        (Some(DiamondOutline), "Open diamond"),
+        (Some(CardinalityOne), "One"),
+        (Some(CardinalityMany), "Many"),
+        (Some(CardinalityOneOrMany), "One or many"),
+        (Some(CardinalityExactlyOne), "Exactly one"),
+        (Some(CardinalityZeroOrOne), "Zero or one"),
+        (Some(CardinalityZeroOrMany), "Zero or many"),
+    ];
+    let side = if at == CanvasPathEnd::Start {
+        "Start"
+    } else {
+        "End"
+    };
+    let name = choices
+        .iter()
+        .find(|(shape, _)| *shape == current)
+        .map_or("Other", |(_, name)| *name);
+    let mut edit = None;
+    ui.menu_button(format!("{side}  ·  {name}"), |ui| {
+        ui.spacing_mut().item_spacing = vec2(4., 3.);
+        let mut hovered = None;
+        let mut focused = None;
+        for row in choices.chunks(3) {
+            ui.horizontal(|ui| {
+                for &(shape, label) in row {
+                    let selected = current == shape;
+                    let (rect, response) = ui.allocate_exact_size(vec2(56., 30.), Sense::click());
+                    response.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::Button,
+                            response.enabled(),
+                            selected,
+                            format!("{side} · {label}"),
+                        )
+                    });
+                    let visuals = ui.style().interact_selectable(&response, selected);
+                    let paper = if selected || response.hovered() || response.has_focus() {
+                        visuals.bg_fill
+                    } else {
+                        ui.visuals().extreme_bg_color
+                    };
+                    let stroke = Stroke::new(1.6, visuals.fg_stroke.color);
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, 4, paper);
+                    let path = [[-27., 0.], [27., 0.]];
+                    let pos = |[x, y]: [f64; 2]| rect.center() + vec2(x as f32, y as f32) * 0.72;
+                    painter.line_segment(path.map(pos), stroke);
+                    let ends = if at == CanvasPathEnd::Start {
+                        [shape, None]
+                    } else {
+                        [None, shape]
+                    };
+                    for head in CanvasArrowheadShape::along(&path, &path, 2., false, ends) {
+                        paint_arrowhead(painter, &head, pos, stroke, paper);
+                    }
+                    if response.hovered() {
+                        hovered = Some(label);
+                    }
+                    if response.has_focus() {
+                        focused = Some(label);
+                    }
+                    if response.clicked() {
+                        edit = Some(CanvasAction::Arrowhead { at, shape });
+                        ui.close();
+                    }
+                }
+            });
+        }
+        ui.weak(hovered.or(focused).unwrap_or(name));
+    });
+    edit
 }
 
 fn tool_button(

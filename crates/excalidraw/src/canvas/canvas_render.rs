@@ -1,3 +1,4 @@
+use super::CanvasArrowheadShape;
 use super::CanvasAssets;
 use super::CanvasCard;
 use super::CanvasDocument;
@@ -432,12 +433,15 @@ fn rgba([r, g, b, a]: [u8; 4]) -> String {
     }
 }
 
-fn polyline(points: &[[f64; 2]]) -> String {
+fn path_svg(points: &[[f64; 2]], fill: Option<&str>) -> String {
     let mut data = String::new();
     for [x, y] in points {
         data.push_str(&format!("{x},{y} "));
     }
-    format!(r#"<polyline points="{data}" fill="none"/>"#)
+    match fill {
+        None => format!(r#"<polyline points="{data}" fill="none"/>"#),
+        Some(color) => format!(r#"<polygon points="{data}" fill="{color}"/>"#),
+    }
 }
 
 /// Render positioned text identically for normal labels and JSON Canvas
@@ -548,9 +552,15 @@ fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<Strin
             r#"<polygon points="{x},{cy} {cx},{y} {x2},{cy} {cx},{y2}"/>"#
         )),
         CanvasElementKind::Line | CanvasElementKind::Arrow | CanvasElementKind::Freedraw => {
-            xml.push_str(&polyline(&item.path()));
-            for head in item.arrowheads() {
-                xml.push_str(&polyline(&head));
+            let path = item.path();
+            xml.push_str(&path_svg(&path, None));
+            for head in item.arrowheads(&path) {
+                let fill = match &head {
+                    CanvasArrowheadShape::Stroke(_) => None,
+                    CanvasArrowheadShape::Solid(_) => Some(stroke.as_str()),
+                    CanvasArrowheadShape::Hollow(_) => Some(background),
+                };
+                xml.push_str(&path_svg(head.points(), fill));
             }
         }
         CanvasElementKind::Unknown => xml.push_str(&format!(

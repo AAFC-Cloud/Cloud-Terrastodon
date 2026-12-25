@@ -1,6 +1,7 @@
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_textures::CanvasTextures;
+use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
@@ -234,8 +235,14 @@ impl CanvasPainter {
             if item.kind.is_path() {
                 let path = item.path();
                 self.line(item, &path, stroke);
-                for head in item.arrowheads() {
-                    self.line(item, &head, stroke);
+                for head in item.arrowheads(&path) {
+                    paint_arrowhead(
+                        &self.paint,
+                        &head,
+                        |p| self.pos(item.rotate(p, false)),
+                        stroke,
+                        ink(&drawing.background, item.opacity, Color32::WHITE),
+                    );
                 }
             } else if item.kind != CanvasElementKind::Text {
                 self.shape(
@@ -445,6 +452,21 @@ impl CanvasPainter {
         };
         self.paint.add(Shape::convex_polygon(points, fill, stroke));
     }
+}
+
+pub(super) fn paint_arrowhead(
+    painter: &Painter,
+    head: &CanvasArrowheadShape,
+    screen: impl Fn([f64; 2]) -> Pos2,
+    stroke: Stroke,
+    paper: Color32,
+) {
+    let points = head.points().iter().copied().map(screen).collect();
+    painter.add(match head {
+        CanvasArrowheadShape::Stroke(_) => Shape::line(points, stroke),
+        CanvasArrowheadShape::Solid(_) => Shape::convex_polygon(points, stroke.color, stroke),
+        CanvasArrowheadShape::Hollow(_) => Shape::convex_polygon(points, paper, stroke),
+    });
 }
 
 pub(super) fn zoom_label(scale: f64) -> String {

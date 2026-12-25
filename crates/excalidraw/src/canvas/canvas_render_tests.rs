@@ -13,6 +13,108 @@ use std::io::Cursor;
 use teamy_cancellation::CancellationToken;
 
 #[test]
+fn arrowhead_paint_hit_test_and_terminal_length_agree() -> Result<()> {
+    use crate::CanvasPathEnd;
+    use crate::ExcalidrawArrowhead;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[-60., 0.], [60., 0.]],
+            curved: false,
+            bind: false,
+        },
+        CanvasAction::Arrowhead {
+            at: CanvasPathEnd::Start,
+            shape: Some(ExcalidrawArrowhead::CircleOutline),
+        },
+        CanvasAction::Arrowhead {
+            at: CanvasPathEnd::End,
+            shape: Some(ExcalidrawArrowhead::Triangle),
+        },
+    ])?;
+    let arrow = doc.selected().unwrap();
+    assert!(arrow.hit([-66., 0.], 0.));
+    assert!(arrow.hit([49., 3.], 0.));
+    for image in static_views(&assets, doc.scene().clone(), [180., 60.])? {
+        assert_eq!(pixel(&image, 33, 30), [255; 4]); // paper masks shaft
+        assert!(pixel(&image, 42, 30)[0] < 90);
+        assert!(pixel(&image, 139, 33)[0] < 90); // solid triangle
+    }
+    let bar = doc.apply(&[CanvasAction::Arrowhead {
+        at: CanvasPathEnd::End,
+        shape: Some(ExcalidrawArrowhead::Bar),
+    }])?;
+    let item = bar.selected().unwrap();
+    assert!(item.visible_bounds().contains([60., 15.]));
+    assert!(item.hit([60., 14.], 0.));
+    let short = bar.apply(&[CanvasAction::InsertPoint {
+        index: 1,
+        at: [60., 5.],
+    }])?;
+    let item = short.selected().unwrap();
+    let heads = item.arrowheads(&item.path());
+    assert!(
+        heads[1]
+            .points()
+            .iter()
+            .all(|p| p[1].abs() < 1e-9 && (p[0] - 60.).abs() < 6.)
+    );
+    Ok(())
+}
+
+#[test]
+fn older_and_unknown_markers_survive_unrelated_edits() -> Result<()> {
+    use crate::CanvasPathEnd;
+    use crate::ExcalidrawArrowhead;
+
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[CanvasAction::Path {
+        kind: CanvasElementKind::Arrow,
+        points: vec![[0., 0.], [100., 0.]],
+        curved: false,
+        bind: false,
+    }])?;
+    let mut scene = doc.scene().clone();
+    set(&mut scene.elements[0], "startArrowhead", &"dot")?;
+    set(
+        &mut scene.elements[0],
+        "endArrowhead",
+        &"crowfoot_one_or_many",
+    )?;
+    let legacy = CanvasDocument::open(scene.clone())?;
+    let arrow = &legacy.drawing().elements[0];
+    assert!(legacy.drawing().warnings.is_empty());
+    assert_eq!(arrow.arrowheads(&arrow.path()).len(), 3);
+    assert_eq!(arrow.start_arrowhead, Some(ExcalidrawArrowhead::Circle));
+
+    set(&mut scene.elements[0], "endArrowhead", &"future_marker")?;
+    let changed = CanvasDocument::open(scene.clone())?.apply(&[
+        CanvasAction::SelectAll,
+        CanvasAction::Move { delta: [10., 5.] },
+        CanvasAction::Arrowhead {
+            at: CanvasPathEnd::Start,
+            shape: None,
+        },
+    ])?;
+    assert!(
+        changed
+            .drawing()
+            .warnings
+            .iter()
+            .any(|w| w.contains("endArrowhead"))
+    );
+    let arrow = changed.selected().unwrap();
+    assert!(arrow.arrowheads(&arrow.path()).is_empty());
+    assert_eq!(
+        changed.scene().elements[0]["endArrowhead"],
+        scene.elements[0]["endArrowhead"]
+    );
+    Ok(())
+}
+
+#[test]
 fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().join("library"));

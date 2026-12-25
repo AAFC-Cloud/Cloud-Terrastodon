@@ -1,0 +1,250 @@
+use super::canvas_element::distance_to_segment;
+use crate::ExcalidrawArrowhead;
+use std::f64::consts::TAU;
+
+/// World-space terminal shapes shared by the editor, picker and static
+/// exports. A hollow terminal masks the line beneath it with the paper color.
+#[derive(Debug)]
+pub enum CanvasArrowheadShape {
+    Stroke(Vec<[f64; 2]>),
+    Solid(Vec<[f64; 2]>),
+    Hollow(Vec<[f64; 2]>),
+}
+
+impl CanvasArrowheadShape {
+    pub fn points(&self) -> &[[f64; 2]] {
+        match self {
+            Self::Stroke(p) | Self::Solid(p) | Self::Hollow(p) => p,
+        }
+    }
+
+    /// Pick the outline and the body of closed markers, including the
+    /// paper-colored center of an outline symbol.
+    pub(super) fn hit(&self, [x, y]: [f64; 2], tolerance: f64) -> bool {
+        let points = self.points();
+        let closed = !matches!(self, Self::Stroke(_));
+        let count = if closed {
+            points.len()
+        } else {
+            points.len().saturating_sub(1)
+        };
+        let mut inside = false;
+        for i in 0..count {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            if distance_to_segment([x, y], a, b) <= tolerance {
+                return true;
+            }
+            if closed
+                && (a[1] > y) != (b[1] > y)
+                && x < a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1]))
+            {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    /// Use the same terminal size for a saved path and its live preview.
+    /// The logical segment determines the space available, while the
+    /// tessellated stroke determines its direction at a curved tip.
+    pub fn along(
+        points: &[[f64; 2]],
+        path: &[[f64; 2]],
+        weight: f64,
+        curved: bool,
+        ends: [Option<ExcalidrawArrowhead>; 2],
+    ) -> Vec<Self> {
+        let mut shapes = Vec::new();
+        for (i, head) in ends.into_iter().enumerate() {
+            let Some(head) = head else { continue };
+            let mut vertices = points.iter().copied();
+            let mut next = || {
+                if i == 0 {
+                    vertices.next()
+                } else {
+                    vertices.next_back()
+                }
+            };
+            let (Some(tip), Some(corner)) = (next(), next()) else {
+                continue;
+            };
+            let neighbor = if i == 0 {
+                path.iter().find(|&&p| p != tip)
+            } else {
+                path.iter().rev().find(|&&p| p != tip)
+            };
+            let Some(&[x, y]) = neighbor else { continue };
+            let (dx, dy) = (x - tip[0], y - tip[1]);
+            let distance = dx.hypot(dy);
+            if distance <= f64::EPSILON || !distance.is_finite() {
+                continue;
+            }
+            let inside = [dx / distance, dy / distance];
+            let vertex = |along: f64, across: f64| {
+                [
+                    tip[0] + inside[0] * along - inside[1] * across,
+                    tip[1] + inside[1] * along + inside[0] * across,
+                ]
+            };
+            let leg = [corner[0] - tip[0], corner[1] - tip[1]];
+            let length = leg[0].hypot(leg[1]);
+            if length <= f64::EPSILON || !length.is_finite() {
+                continue;
+            }
+            let turn = next().and_then(|p| {
+                let (x, y) = (p[0] - corner[0], p[1] - corner[1]);
+                let previous = x.hypot(y);
+                if previous == 0. {
+                    return None;
+                }
+                let cosine =
+                    (leg[0] / length) * (x / previous) + (leg[1] / length) * (y / previous);
+                Some((previous, cosine.clamp(-1., 1.).acos()))
+            });
+            let size = |part| terminal_size(part, length, weight, turn, curved);
+            let circle = |offset: f64, diameter: f64| {
+                let radius = diameter.max(0.) / 2.;
+                (0..40)
+                    .map(|j| {
+                        let angle = f64::from(j) * TAU / 40.;
+                        vertex(offset + radius * angle.cos(), radius * angle.sin())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            use ExcalidrawArrowhead::*;
+            match head {
+                Circle | CircleOutline => {
+                    let p = circle(0., size(head) + weight - 2.);
+                    shapes.push(if head == Circle {
+                        Self::Solid(p)
+                    } else {
+                        Self::Hollow(p)
+                    });
+                }
+                Bar => {
+                    let width = size(head);
+                    shapes.push(Self::Stroke(vec![vertex(0., -width), vertex(0., width)]));
+                }
+                Arrow | Triangle | TriangleOutline | Diamond | DiamondOutline => {
+                    let span = size(head);
+                    let angle: f64 = if head == Arrow {
+                        arrow_angle(span)
+                    } else {
+                        25.
+                    };
+                    let (s, c) = angle.to_radians().sin_cos();
+                    let (left, right) = (vertex(c * span, s * span), vertex(c * span, -s * span));
+                    if head == Arrow {
+                        shapes.push(Self::Stroke(vec![left, tip, right]));
+                        continue;
+                    }
+                    let mut p = vec![left, tip, right];
+                    if matches!(head, Diamond | DiamondOutline) {
+                        p.push(vertex(2. * span, 0.));
+                    }
+                    shapes.push(if matches!(head, Diamond | Triangle) {
+                        Self::Solid(p)
+                    } else {
+                        Self::Hollow(p)
+                    });
+                }
+                CardinalityOne
+                | CardinalityMany
+                | CardinalityOneOrMany
+                | CardinalityExactlyOne
+                | CardinalityZeroOrOne
+                | CardinalityZeroOrMany => {
+                    // Keep composite markers legible as a unit on short legs.
+                    let many = matches!(
+                        head,
+                        CardinalityMany | CardinalityOneOrMany | CardinalityZeroOrMany
+                    );
+                    let zero = matches!(head, CardinalityZeroOrOne | CardinalityZeroOrMany);
+                    let scale = (length / if zero { 32. } else { 20. }).min(1.);
+                    let (s, c) = 25_f64.to_radians().sin_cos();
+                    let bar = |offset: f64| {
+                        let x = (c + offset) * 20. * scale;
+                        let y = s * 20. * scale;
+                        Self::Stroke(vec![vertex(x, -y), vertex(x, y)])
+                    };
+                    if many {
+                        let span = 15. * scale;
+                        let (x, y) = (span * (1. - c), span * s);
+                        shapes.push(Self::Stroke(vec![
+                            vertex(x, -y),
+                            vertex(span, 0.),
+                            vertex(x, y),
+                        ]));
+                    }
+                    if matches!(head, CardinalityOne | CardinalityExactlyOne) {
+                        shapes.push(bar(0.));
+                    }
+                    if matches!(head, CardinalityExactlyOne | CardinalityZeroOrOne) {
+                        shapes.push(bar(-0.5));
+                    }
+                    if head == CardinalityOneOrMany {
+                        shapes.push(bar(-0.25));
+                    }
+                    if zero {
+                        shapes.push(Self::Hollow(circle(
+                            22.5 * scale,
+                            (15. * scale + weight - 2.) * 0.8,
+                        )));
+                    }
+                }
+            }
+        }
+        shapes
+    }
+}
+
+fn arrow_angle(span: f64) -> f64 {
+    20. + 10. * ((25. - span) / 15.).clamp(0., 1.)
+}
+
+/// Excalidraw 82d5847e5, packages/element/src/bounds.ts. A terminal normally
+/// has half the final leg. On a straight path it may borrow some room from
+/// the preceding leg when the two strokes still clear each other.
+fn terminal_size(
+    head: ExcalidrawArrowhead,
+    length: f64,
+    weight: f64,
+    corner: Option<(f64, f64)>,
+    curved: bool,
+) -> f64 {
+    use ExcalidrawArrowhead::*;
+    let (cap, fraction): (f64, f64) = match head {
+        Arrow => (25., 0.5),
+        Diamond | DiamondOutline => (12., 0.25),
+        _ => (15., 0.5),
+    };
+    let base = cap.min(length * fraction);
+    let Some((previous, turn)) = corner else {
+        return base;
+    };
+    if base == cap {
+        return cap;
+    }
+    let half = (previous + length) * 0.5;
+    let clearance = |degrees: f64, gap: f64| {
+        let angle = degrees.to_radians();
+        if turn <= angle {
+            half
+        } else {
+            (length * turn.sin() - gap) / (turn - angle).sin()
+        }
+    };
+    let extended = match head {
+        Circle | CircleOutline => half,
+        _ if curved => base,
+        Bar => length / (turn * 0.5).tan(),
+        Diamond | DiamondOutline => length * 0.5,
+        Triangle | TriangleOutline => clearance(25., 0.),
+        Arrow => (cap * 0.5)
+            .min(clearance(arrow_angle(cap * 0.5), weight))
+            .min(clearance(arrow_angle(0.), weight)),
+        _ => base,
+    };
+    base.max(extended.min(half).min(cap))
+}

@@ -21,6 +21,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Shift for equal sides |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
+| Change an arrowhead | Select an arrow, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
 | Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
 | Add a bend | Select a line or arrow and drag a pale midpoint handle. Return to the starting point or press Esc during the drag to cancel. Zoom in for handles on short segments. A handle behind a label appears when you hover |
@@ -109,6 +110,16 @@ Use **Export → Copy in CT** or `ct excalidraw copy ID TITLE` to make an indepe
 
 The **Revision** selector in **Export** follows the version selected in **History**. Choose **Use current** to return to the latest version. Earlier versions share the last saved viewport of this drawing. The undo timeline records changes to content, so there is no separate historical camera position. Exporting an earlier revision leaves the current drawing and redo chain intact.
 
+For an account with zero or more orders, draw an arrow from Account to Order. Select it and set its two ends in a single edit.
+
+```powershell
+ct excalidraw edit $id --actions '[{"op":"arrowhead","at":"start","shape":"cardinality_exactly_one"},{"op":"arrowhead","at":"end","shape":"cardinality_zero_or_many"}]'
+```
+
+Use `arrow`, `bar`, `circle`, `triangle`, `diamond`, `circle_outline`, `triangle_outline` or `diamond_outline`. For relationship diagrams use `cardinality_one`, `cardinality_many`, `cardinality_one_or_many`, `cardinality_exactly_one`, `cardinality_zero_or_one` or `cardinality_zero_or_many`. Clear the start with `{"op":"arrowhead","at":"start","shape":null}`. The editable Excalidraw file retains older `dot` and `crowfoot_*` spellings until that end is edited. CT warns about unknown markers and hides them in previews. JSON Canvas supports only plain arrows and undecorated ends. Other markers become arrows with `--allow-lossy`.
+
+To review a generated example in the real app and compare the PNG and SVG exports, run `./tools/review-canvas.ps1 -Arrowheads -Sizes 1420x860,980x650` after building the debug executable.
+
 ## Semantic actions
 
 Each action is a JSON object. World coordinates are independent of zoom. New shape bounds use positive width and height. See [the CLI smoke test](../tools/verify-canvas.ps1).
@@ -131,6 +142,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `remove_point` | `index` | Remove one interior vertex. Existing endpoints and attachments stay in place |
 | `set_text` | `text` | Change selected independent text, JSON Canvas text, group heading or edge caption. An empty caption removes it |
 | `style` | Optional `stroke`, `fill`, `weight`, `rounded` | Set hex colors, stroke width or rounding |
+| `arrowhead` | `at` (`start` or `end`), `shape` | Change just one end of the selected arrows. Use JSON `null` for a plain endpoint |
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |
 | `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |

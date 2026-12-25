@@ -14,6 +14,7 @@ use super::CanvasViewport;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_connections::reconcile;
 use super::canvas_text_layout::CanvasTextLayout;
+use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementBase;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
@@ -230,7 +231,7 @@ impl CanvasDocument {
                     path_geometry(&mut record, points)?;
                 }
                 if *kind == CanvasElementKind::Arrow {
-                    set(&mut record, "endArrowhead", &"arrow")?;
+                    set(&mut record, "endArrowhead", &ExcalidrawArrowhead::Arrow)?;
                     set(&mut record, "elbowed", &false)?;
                 }
                 if *kind == CanvasElementKind::Freedraw {
@@ -271,6 +272,7 @@ impl CanvasDocument {
             }
             CanvasAction::Move { .. }
             | CanvasAction::Delete
+            | CanvasAction::Arrowhead { .. }
             | CanvasAction::Style { .. }
             | CanvasAction::SetPoint { .. }
             | CanvasAction::InsertPoint { .. }
@@ -566,6 +568,13 @@ impl CanvasDocument {
                     } else {
                         text_geometry(fields, text)
                     }
+                }
+                CanvasAction::Arrowhead { at, shape } => {
+                    ensure!(
+                        item.kind == CanvasElementKind::Arrow,
+                        "Select only arrows to change arrowheads"
+                    );
+                    set(fields, at.key(), shape)
                 }
                 CanvasAction::Style {
                     stroke,

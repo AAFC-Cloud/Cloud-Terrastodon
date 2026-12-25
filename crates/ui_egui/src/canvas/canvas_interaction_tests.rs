@@ -387,6 +387,104 @@ async fn connections_follow_live_drags_and_ctrl_releases_an_endpoint() -> Result
 }
 
 #[tokio::test]
+async fn marker_picker_updates_one_endpoint_and_undo_restores_the_original() -> Result<()> {
+    use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
+    use eframe::egui::Shape;
+
+    fn button(canvas: &mut Drawing, prefix: &str) -> Pos2 {
+        canvas.frame(Vec::new());
+        let output = canvas.frame(Vec::new());
+        output
+            .shapes
+            .iter()
+            .find_map(|part| {
+                if let Shape::Text(t) = &part.shape
+                    && t.galley.text().starts_with(prefix)
+                {
+                    let pos = t.pos + t.galley.size() / 2.;
+                    return part.clip_rect.contains(pos).then_some(pos);
+                }
+                None
+            })
+            .unwrap_or_else(|| panic!("Missing menu button {prefix}"))
+    }
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.size = vec2(580., 460.);
+            canvas.frame(Vec::new());
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.drag(pos2(100., 195.), pos2(364., 195.), PointerButton::Primary);
+            canvas.drain().await?;
+            let style = button(&mut canvas, "Style");
+            canvas.click(style);
+            let start = button(&mut canvas, "Start");
+            for _ in 0..6 {
+                canvas.frame(vec![Event::PointerMoved(start)]);
+            }
+            let output = canvas.frame(Vec::new());
+            // Relationship markers also contain circles. Use the visible
+            // caption to choose the standalone open circle.
+            let circles = output
+                .shapes
+                .iter()
+                .filter_map(|part| {
+                    if let Shape::Path(path) = &part.shape
+                        && path.closed
+                        && path.points.len() > 20
+                    {
+                        let rect = Rect::from_points(&path.points);
+                        if part.clip_rect.contains_rect(rect)
+                            && rect.width() > 8.
+                            && rect.width() < 14.
+                        {
+                            return Some(rect.center());
+                        }
+                    }
+                    None
+                })
+                .collect::<Vec<_>>();
+            let mut labels = Vec::new();
+            let marker = circles
+                .into_iter()
+                .find(|&pos| {
+                    canvas.frame(vec![Event::PointerMoved(pos)]);
+                    let frame = canvas.frame(Vec::new());
+                    for part in frame.shapes {
+                        if let Shape::Text(t) = part.shape {
+                            if t.galley.text() == "Open circle" {
+                                return true;
+                            }
+                            labels.push(t.galley.text().to_owned());
+                        }
+                    }
+                    false
+                })
+                .unwrap_or_else(|| panic!("No open circle in marker menu: {labels:?}"));
+            canvas.click(marker);
+            canvas.drain().await?;
+            let saved = canvas.worker.store.open(canvas.editor.summary.id)?;
+            assert_eq!(saved.summary.revision.number, 2);
+            let arrow = &saved.document.drawing().elements[0];
+            assert_eq!(
+                arrow.start_arrowhead,
+                Some(ExcalidrawArrowhead::CircleOutline)
+            );
+            assert_eq!(arrow.end_arrowhead, Some(ExcalidrawArrowhead::Arrow));
+            canvas.key(Key::Escape, Modifiers::NONE);
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            let original = &canvas.editor.doc.drawing().elements[0];
+            assert!(original.start_arrowhead.is_none());
+            assert_eq!(original.end_arrowhead, Some(ExcalidrawArrowhead::Arrow));
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn icon_shortcut_scrolls_the_virtual_list_and_inserts_the_fuzzy_result() -> Result<()> {
     use super::canvas_dialog::CanvasDialog;
     use cloud_terrastodon_excalidraw::CanvasIcon;

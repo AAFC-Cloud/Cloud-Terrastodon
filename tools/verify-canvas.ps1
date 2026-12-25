@@ -30,6 +30,8 @@ try {
   {"op":"style","fill":"#d3f9d8","stroke":"#2b8a3e"},
   {"op":"label","text":"Review"},
   {"op":"path","kind":"arrow","points":[[-150,0],[-72,-50],[-5,0]],"curved":true,"bind":true},
+  {"op":"arrowhead","at":"start","shape":"circle_outline"},
+  {"op":"arrowhead","at":"end","shape":"triangle"},
   {"op":"select","ids":[]},
   {"op":"fit"}
 ]
@@ -38,6 +40,7 @@ try {
     if ($edited.elements -ne 5 -or $edited.revision.number -ne 1) {throw "Unexpected batch result"}
     $inspection = Invoke-CanvasFixture show $id
     $arrow = $inspection.drawing.elements[4]
+    if ($arrow.start_arrowhead -ne 'circle_outline' -or $arrow.end_arrowhead -ne 'triangle') {throw 'Missing endpoint markers'}
     if ($arrow.points.Count -ne 3 -or $arrow.bindings[0].mode -ne 'orbit' -or $arrow.bindings[1].elementId -ne $inspection.drawing.elements[2].id) {
         throw "Missing connected curve"
     }
@@ -88,6 +91,9 @@ try {
     $receipt = Invoke-CanvasFixture export $id $copy --revision 1
     if ($receipt.revision -ne 1 -or (Invoke-CanvasFixture import $copy).elements -ne 5) {throw "Historical export failed"}
     $portable = Get-Content -LiteralPath $copy -Raw | ConvertFrom-Json
+    if ($portable.elements[4].startArrowhead -ne 'circle_outline' -or $portable.elements[4].endArrowhead -ne 'triangle') {
+        throw 'Historical export changed arrowheads'
+    }
     if ($portable.elements[0].boundElements.id -notcontains $arrow.id -or $portable.elements[1].containerId -ne $portable.elements[0].id -or $portable.elements[4].endBinding.fixedPoint[0] -ne 0) {
         throw "Portable arrow binding failed"
     }

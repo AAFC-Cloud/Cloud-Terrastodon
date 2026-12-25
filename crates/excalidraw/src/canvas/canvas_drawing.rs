@@ -1,5 +1,6 @@
 use super::CanvasElement;
 use super::CanvasElementKind;
+use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasScene;
 use super::canvas_binding::BINDING_KEYS;
@@ -53,6 +54,17 @@ impl CanvasDrawing {
                 ));
             }
             if item.kind == CanvasElementKind::Arrow {
+                for (end, head) in [
+                    (CanvasPathEnd::Start, item.start_arrowhead),
+                    (CanvasPathEnd::End, item.end_arrowhead),
+                ] {
+                    let key = end.key();
+                    if head.is_none() && non_null(fields, key).is_some() {
+                        warnings.push(format!(
+                            "Arrow {id} has an unrecognized {key}. CT hid the marker and kept its original data."
+                        ));
+                    }
+                }
                 for (key, binding) in BINDING_KEYS.into_iter().zip(&item.bindings) {
                     if binding.is_none() && non_null(fields, key).is_some() {
                         warnings.push(format!(

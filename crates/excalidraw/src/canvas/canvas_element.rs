@@ -4,6 +4,7 @@ use super::CanvasCardKind;
 use super::CanvasEdgeCaption;
 use super::CanvasElementKind;
 use super::CanvasLabel;
+use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasReference;
 use super::JsonCanvasEdge;
@@ -11,6 +12,7 @@ use super::JsonCanvasNode;
 use super::JsonCanvasNodeKind;
 use super::JsonCanvasSide;
 use super::canvas_binding::BINDING_KEYS;
+use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
@@ -55,8 +57,8 @@ pub struct CanvasElement {
     /// individual point would invalidate the imported route.
     #[facet(default)]
     pub fixed_route: bool,
-    pub start_arrow: bool,
-    pub end_arrow: bool,
+    pub start_arrowhead: Option<ExcalidrawArrowhead>,
+    pub end_arrowhead: Option<ExcalidrawArrowhead>,
     pub bindings: [Option<CanvasBinding>; 2],
     /// Interchange identity is independent of card layout and rotation.
     #[facet(default, skip_serializing_if = Option::is_none)]
@@ -171,9 +173,8 @@ impl CanvasElement {
             fixed_route: kind.is_path()
                 && (!matches!(token(fields, "elbowed"), None | Some("false" | "null"))
                     || has_fixed_segments(fields)),
-            start_arrow: has("startArrowhead"),
-            end_arrow: has("endArrowhead")
-                || (kind == CanvasElementKind::Arrow && !fields.contains_key("endArrowhead")),
+            start_arrowhead: CanvasPathEnd::Start.read(fields, kind),
+            end_arrowhead: CanvasPathEnd::End.read(fields, kind),
             locked: token(fields, "locked") == Some("true") || kind == CanvasElementKind::Unknown,
         };
         if let Some(raw) = non_null(&custom, "ctJsonEdge") {
@@ -271,7 +272,17 @@ impl CanvasElement {
             b.height += header;
         }
         let margin = self.weight.max(1.)
-            + if self.kind.is_path() {
+            + if (self.start_arrowhead.is_some() || self.end_arrowhead.is_some())
+                && (self.rounded || self.json_edge || self.elbowed)
+            {
+                // Include the longest composite (a zero marker can reach
+                // 28.5 units back from the tip of a curved path).
+                29. + self.weight
+            } else if self.start_arrowhead == Some(ExcalidrawArrowhead::Bar)
+                || self.end_arrowhead == Some(ExcalidrawArrowhead::Bar)
+            {
+                15.
+            } else if self.kind.is_path() {
                 10. + self.weight
             } else {
                 0.
@@ -315,10 +326,14 @@ impl CanvasElement {
             return true;
         }
         if self.kind.is_path() {
-            return self
-                .path()
+            let path = self.path();
+            return path
                 .windows(2)
-                .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= tolerance);
+                .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= tolerance)
+                || self
+                    .arrowheads(&path)
+                    .iter()
+                    .any(|head| head.hit(point, tolerance));
         }
         let mut b = self.bounds.expand(tolerance);
         if let Some(card) = &self.card {
@@ -350,7 +365,7 @@ fn has_fixed_segments(fields: &SceneFields) -> bool {
     }
 }
 
-fn distance_to_segment([x, y]: [f64; 2], [ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> f64 {
+pub(super) fn distance_to_segment([x, y]: [f64; 2], [ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> f64 {
     let (dx, dy) = (bx - ax, by - ay);
     let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(f64::EPSILON)).clamp(0., 1.);
     (x - ax - t * dx).hypot(y - ay - t * dy)

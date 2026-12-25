@@ -1,7 +1,9 @@
 use super::CanvasElementKind;
+use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
 use super::CanvasViewport;
+use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementId;
 use facet::Facet;
 
@@ -66,6 +68,11 @@ pub enum CanvasAction {
         #[facet(default)]
         bind: bool,
     },
+    /// Set one end on the selected arrows. A null shape clears it.
+    Arrowhead {
+        at: CanvasPathEnd,
+        shape: Option<ExcalidrawArrowhead>,
+    },
     SetText {
         text: String,
     },
@@ -112,6 +119,7 @@ impl CanvasAction {
             [CanvasAction::SetPoint { .. }] => "Edit path",
             [CanvasAction::InsertPoint { .. }] => "Add bend",
             [CanvasAction::RemovePoint { .. }] => "Remove bend",
+            [CanvasAction::Arrowhead { .. }] => "Change arrowhead",
             [CanvasAction::SetText { .. }] => "Edit text",
             [CanvasAction::Duplicate { .. }] => "Duplicate",
             _ => "Edit canvas",

@@ -9,14 +9,15 @@ param(
     [switch] $Include256,
     [switch] $JsonCanvas,
     [switch] $References,
-    [switch] $Bends
+    [switch] $Bends,
+    [switch] $Arrowheads
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
 if ($Include256 -and !$ImageBenchmark) {throw 'Use -Include256 together with -ImageBenchmark.'}
-if (@($ImageBenchmark, $JsonCanvas, $References, $Bends | Where-Object { $_ }).Count -gt 1) {
+if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
@@ -62,7 +63,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
-            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
                 # Use the viewport the editor just recorded. Put the first
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
@@ -114,6 +115,54 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
 }
 
 try {
+    if ($Arrowheads) {
+        $board = (Invoke-ReviewCanvasCommand new 'Arrowheads').id
+        $samples = @(
+            @('Arrow', 'arrow'), @('Plain', $null),
+            @('Bar', 'bar'), @('One', 'cardinality_one'),
+            @('Circle', 'circle'), @('Many', 'cardinality_many'),
+            @('Open circle', 'circle_outline'), @('One or many', 'cardinality_one_or_many'),
+            @('Triangle', 'triangle'), @('Exactly one', 'cardinality_exactly_one'),
+            @('Open triangle', 'triangle_outline'), @('Zero or one', 'cardinality_zero_or_one'),
+            @('Diamond', 'diamond'), @('Zero or many', 'cardinality_zero_or_many'),
+            @('Open diamond', 'diamond_outline'), @('Both ends', 'arrow')
+        )
+        $actions = @(
+            @{op='shape'; kind='rectangle'; bounds=@{x=-382; y=-267; width=200; height=74}}
+            @{op='style'; stroke='#364fc7'; fill='#edf2ff'; rounded=$true}
+            @{op='label'; text='Account'}
+            @{op='shape'; kind='rectangle'; bounds=@{x=182; y=-267; width=200; height=74}}
+            @{op='style'; stroke='#087f5b'; fill='#d3f9d8'; rounded=$true}
+            @{op='label'; text='Order'}
+            @{op='path'; kind='arrow'; bind=$true; points=@(@(-176,-230),@(176,-230))}
+            @{op='style'; stroke='#495057'}
+            @{op='arrowhead'; at='start'; shape='cardinality_exactly_one'}
+            @{op='arrowhead'; at='end'; shape='cardinality_zero_or_many'}
+            @{op='label'; text='places'}
+            for ($i = 0; $i -lt $samples.Count; $i++) {
+                $x = if ($i % 2) {38} else {-376}
+                $y = [int][Math]::Floor($i / 2) * 48 - 135
+                $ink = if ($i % 2) {'#087f5b'} else {'#364fc7'}
+                @{op='text'; at=@($x,($y - 12)); text=$samples[$i][0]}
+                @{op='style'; stroke='#343a40'}
+                @{op='path'; kind='arrow'; points=@(@(($x+184),$y),@(($x+330),$y))}
+                @{op='style'; stroke=$ink; weight=2.5}
+                @{op='arrowhead'; at='end'; shape=$samples[$i][1]}
+                if ($i -eq $samples.Count - 1) { @{op='arrowhead'; at='start'; shape='diamond_outline'} }
+            }
+            @{op='select'; ids=@()}
+            @{op='fit'}
+        )
+        $batch = ConvertTo-Json -InputObject $actions -Depth 7 -Compress
+        $null = Invoke-ReviewCanvasCommand edit $board --actions $batch
+        foreach ($extension in 'png','svg','excalidraw') {
+            $null = Invoke-ReviewCanvasCommand export $board (Join-Path $root "CT-Arrowheads.$extension")
+        }
+        $pages = [ordered]@{Arrowheads="excalidraw/$board"}
+        foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
+        [pscustomobject]@{Root=$root; Canvas=$board}
+        return
+    }
     if ($Bends) {
         $board = (Invoke-ReviewCanvasCommand new 'Review cycle').id
         $actions = @'
