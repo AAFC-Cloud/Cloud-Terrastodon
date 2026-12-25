@@ -2098,7 +2098,7 @@ impl PortalShell {
             false
         };
 
-        if tabs_collapsed || main.collapsed_vertically {
+        if tabs_collapsed || main.collapsed_vertically || resource_collapsed {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.add_space(6.0);
@@ -2120,6 +2120,16 @@ impl PortalShell {
                         false,
                     );
                     Self::set_main_nav_state(host, pane, main);
+                }
+                if resource_collapsed {
+                    let mut sidebar = host.tabs().pane_resource_navigation(pane);
+                    sidebar_vertical_expand_button(
+                        ui,
+                        &mut sidebar.collapsed_vertically,
+                        "section navigation",
+                        false,
+                    );
+                    host.tabs_mut().set_pane_resource_navigation(pane, sidebar);
                 }
                 ui.vertical(|ui| {
                     navigated = show_breadcrumbs(host, ui);
@@ -2159,35 +2169,12 @@ impl PortalShell {
         );
         workspace.shrink_clip_rect(workspace_bounds);
 
-        if has_resource_nav {
-            if resource_collapsed {
-                let canvas_fill = ShellThemeResource::active(&workspace)
-                    .palette
-                    .canvas_color();
-                Panel::left(workspace.make_persistent_id("resource-nav-expand-strip"))
-                    .exact_size(28.0)
-                    .resizable(false)
-                    .frame(
-                        Frame::new()
-                            .fill(canvas_fill)
-                            .inner_margin(Margin::symmetric(2, 6)),
-                    )
-                    .show(&mut workspace, |ui| {
-                        let mut sidebar = host.tabs().pane_resource_navigation(pane);
-                        sidebar_vertical_expand_button(
-                            ui,
-                            &mut sidebar.collapsed_vertically,
-                            "section navigation",
-                            false,
-                        );
-                        host.tabs_mut().set_pane_resource_navigation(pane, sidebar);
-                    });
-            } else if let Some(open) =
-                host.show_resource_nav(&mut workspace, window_id, pane, route)
-                && host.apply_tab_open(&mut workspace, open)
-            {
-                return;
-            }
+        if has_resource_nav
+            && !resource_collapsed
+            && let Some(open) = host.show_resource_nav(&mut workspace, window_id, pane, route)
+            && host.apply_tab_open(&mut workspace, open)
+        {
+            return;
         }
 
         if host.tabs().active_id() != tab {
@@ -2824,6 +2811,70 @@ mod tests {
         assert_eq!(
             app.tabs.pane_resource_navigation(pane),
             SidebarState::expanded()
+        );
+    }
+
+    #[test]
+    fn vertically_collapsed_resource_nav_leaves_no_left_side_strip() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 640.0));
+        let mut app = MockApp::default();
+        app.tabs.open(MockRoute::Detail {
+            id: 9,
+            section: "Files",
+        });
+        let pane = app.tabs.active_pane();
+        app.tabs
+            .set_pane_tabs_rail(pane, SidebarState::expanded().collapsed_vertically());
+        PortalShell::set_main_nav_state(
+            &mut app,
+            pane,
+            SidebarState::expanded().collapsed_vertically(),
+        );
+        app.tabs
+            .set_pane_resource_navigation(pane, SidebarState::expanded().collapsed_vertically());
+
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                PortalShell::draw(&mut app, ui);
+            },
+        );
+        output.textures_delta.clear();
+
+        // All three vertical-expand controls sit together in the top-left breadcrumb row.
+        let tree = output.platform_output.accesskit_update.unwrap();
+        for expected in [
+            "Show browser tabs",
+            "Show main navigation",
+            "Show section navigation",
+        ] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(expected)),
+                "Missing top-row vertical expand control {expected:?}"
+            );
+        }
+
+        // The view heading must align cleanly at the view margin (no leftover 28px side strip).
+        let view_left = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "View: Review 9 · Files" => {
+                    Some(text.visual_bounding_rect().left())
+                }
+                _ => None,
+            })
+            .expect("View heading should render");
+        assert!(
+            view_left < 24.0,
+            "Collapsed resource nav must not reserve a 28px side strip; view started at x={view_left}"
         );
     }
 }
