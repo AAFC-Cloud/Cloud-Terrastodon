@@ -126,7 +126,7 @@ impl App {
             Ok(config) => config,
             Err(error) => return figue::DriverOutcome::err(figue::DriverError::Builder { error }),
         };
-        figue::Driver::new(config).run().map(|cli| cli.cli)
+        figue::Driver::new(config).run_with(C::decode_config_value)
     }
 
     /// Parse application arguments with the command families linked into this binary.
@@ -148,18 +148,13 @@ impl App {
             .args()
             .subcommand_field_name()
             .map(str::to_owned);
-        Ok(figue::Driver::new(config)
-            .run_with(|value| {
-                RegisteredCliFamily::decode_root::<AppCli<C>>(
-                    value,
-                    command_field.as_deref(),
-                    families,
-                )
-            })
-            .map(|parsed| ParsedCli {
-                host: parsed.host.cli,
-                family: parsed.family,
-            }))
+        Ok(figue::Driver::new(config).run_with(|value| {
+            RegisteredCliFamily::decode_application_root::<C>(
+                value,
+                command_field.as_deref(),
+                families,
+            )
+        }))
     }
 
     fn parse_config<C: ApplicationCli>(

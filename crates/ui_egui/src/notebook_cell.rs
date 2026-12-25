@@ -3263,14 +3263,13 @@ mod tests {
                     .first()
                     .map(|(_, rect, _)| rect.center())
                     .expect("expected enabled Play icon while awaiting approval");
-                let highlighted_source = shapes.iter().any(|shape| match &shape.shape {
-                    Shape::Text(text)
-                        if text.galley.text().contains("agent prompt set")
-                            && text.galley.job.sections.len() > 1 =>
-                    {
-                        true
-                    }
-                    _ => false,
+                let highlighted_source = shapes.iter().any(|shape| {
+                    matches!(
+                        &shape.shape,
+                        Shape::Text(text)
+                            if text.galley.text().contains("agent prompt set")
+                                && text.galley.job.sections.len() > 1
+                    )
                 });
                 assert!(
                     highlighted_source,

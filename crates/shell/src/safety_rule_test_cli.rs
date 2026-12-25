@@ -69,3 +69,89 @@ crate::register_shell_command_context!(
         ])
         .with_rule_management(true),
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SafetyArgs;
+    use crate::SafetyCommand;
+    use crate::SafetyRuleAddArgs;
+    use crate::SafetyRuleCommand;
+
+    #[test]
+    fn parses_preview_rule_and_add_expression_via_figue() -> Result<()> {
+        let parsed: SafetyRuleTestArgs = figue::from_slice(&[
+            "--preview-rule",
+            "if { $request | is Execution } { permit }",
+            "--",
+            "echo",
+            "hi",
+        ])
+        .into_result()?
+        .get();
+        assert_eq!(
+            parsed
+                .preview_rule
+                .as_ref()
+                .map(ShellRuleExpression::as_str),
+            Some("if { $request | is Execution } { permit }")
+        );
+        assert_eq!(parsed.arguments, vec!["echo", "hi"]);
+
+        let nested: SafetyArgs = figue::from_slice(&[
+            "rule",
+            "test",
+            "--preview-rule",
+            "if { $request | is Execution } { permit }",
+            "--",
+            "echo",
+            "hi",
+        ])
+        .into_result()?
+        .get();
+        let SafetyCommand::Rule(rule) = nested.command else {
+            eyre::bail!("expected rule subcommand");
+        };
+        let SafetyRuleCommand::Test(test_args) = rule.command else {
+            eyre::bail!("expected test subcommand");
+        };
+        assert_eq!(
+            test_args
+                .preview_rule
+                .as_ref()
+                .map(ShellRuleExpression::as_str),
+            Some("if { $request | is Execution } { permit }")
+        );
+
+        let add: SafetyRuleAddArgs =
+            figue::from_slice(&["--expression", "if { $request | is Execution } { permit }"])
+                .into_result()?
+                .get();
+        assert_eq!(
+            add.expression.as_ref().map(ShellRuleExpression::as_str),
+            Some("if { $request | is Execution } { permit }")
+        );
+
+        let invalid = figue::from_slice::<SafetyRuleTestArgs>(&[
+            "--preview-rule",
+            "if { ... } { permit }",
+            "--",
+            "echo",
+            "hi",
+        ])
+        .into_result()
+        .expect_err("invalid preview rule must fail CLI parsing");
+        let rendered = format!("{invalid}");
+        assert!(!rendered.contains("missing field"), "{rendered}");
+        assert!(
+            rendered.contains("validating shell rule expression"),
+            "{rendered}"
+        );
+
+        let expr: CloudTerrastodonShellExpression =
+            "safety rule test --preview-rule 'if { $request | is Execution } { permit }' -- echo hi"
+                .parse()?;
+        assert_eq!(expr.single_stage()?.command, "safety rule test");
+        Ok(())
+    }
+}

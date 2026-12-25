@@ -17,6 +17,7 @@ use crate::notebook_write_grants::NotebookWriteGrants;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabsCloudExt;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::response_tooltip::ResponseTooltip;
@@ -24,6 +25,8 @@ use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookRevision;
+use cloud_terrastodon_shell::PortalTabUiState;
+use cloud_terrastodon_shell::ScrollState;
 use cloud_terrastodon_shell::ShellNotebookCell;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
 use eframe::egui::Align;
@@ -775,85 +778,82 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         }
     };
 
-    // A wide result in one cell must not push the next cell outside the pane.
-    ScrollArea::vertical()
-        .id_salt(("notebook-cells", id))
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, viewport| {
-            const VIEWPORT_OVERSCAN: f32 = 240.0;
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let content_origin_y = ui.min_rect().top();
-            let available_width = viewport.width().min(ui.available_width());
-            let visible_top = viewport.min.y - VIEWPORT_OVERSCAN;
-            let visible_bottom = viewport.max.y + VIEWPORT_OVERSCAN;
-            let Some(workspace) = app.notebooks.open.get_mut(&id) else {
-                return;
-            };
-            let total = workspace.cells.len();
-            let mut rects = Vec::with_capacity(total);
-            let batch_running = workspace.run_all.running();
-            for (index, cell) in workspace.cells.iter_mut().enumerate() {
-                cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
-                if let Some(markdown) = ui
-                    .push_id(("insert-above", cell.id), |ui| {
-                        show_cell_insertion(ui, false, selection.is_dragging())
-                    })
-                    .inner
-                {
-                    insertion = Some((index, markdown));
-                }
-                let row = ui.push_id(cell.id, |ui| {
-                    ui.set_max_width(available_width);
-                    cell.poll_logs(&app.log_capture, app.log_toast_cursor);
-                    let cell_top = ui.next_widget_position().y - content_origin_y;
-                    let editor_id = ui.make_persistent_id("shell-cell-editor");
-                    let has_focus =
-                        focus == Some(cell.id) || ui.memory(|memory| memory.has_focus(editor_id));
-                    if let Some(height) =
-                        cell.culled_height(available_width, app.egui_config.demo_mode, has_focus)
-                        && (cell_top + height < visible_top || cell_top > visible_bottom)
-                    {
-                        ui.allocate_space(vec2(available_width, height));
-                    } else if let Some(cell_action) = cell.show(
-                        ui,
-                        &mut workspace.variables,
-                        &app.executor,
-                        &app.work_cache,
-                        &app.work_tracker,
-                        &notebook_id_str,
-                        &human_profile,
-                        &decision_log,
-                        focus == Some(cell.id),
-                        selection.ids.contains(&cell.cell_uuid),
-                        index,
-                        batch_running,
-                        app.egui_config.demo_mode,
-                        |ui, selection| {
-                            app.account_picker.show_account_summary(
-                                ui,
-                                selection,
-                                &app.account_profiles,
-                                app.egui_config.demo_mode,
-                            )
-                        },
-                    ) {
-                        actions.push((index, cell_action));
-                    }
-                });
-                rects.push(row.response.rect);
-            }
+    let tab_ui = app.tabs.active_ui_mut();
+    show_notebook_cells_scroll_area(ui, id, tab_ui, |ui, viewport| {
+        const VIEWPORT_OVERSCAN: f32 = 240.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let content_origin_y = ui.min_rect().top();
+        let available_width = viewport.width().min(ui.available_width());
+        let visible_top = viewport.min.y - VIEWPORT_OVERSCAN;
+        let visible_bottom = viewport.max.y + VIEWPORT_OVERSCAN;
+        let Some(workspace) = app.notebooks.open.get_mut(&id) else {
+            return;
+        };
+        let total = workspace.cells.len();
+        let mut rects = Vec::with_capacity(total);
+        let batch_running = workspace.run_all.running();
+        for (index, cell) in workspace.cells.iter_mut().enumerate() {
+            cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
             if let Some(markdown) = ui
-                .push_id("insert-at-end", |ui| {
-                    show_cell_insertion(ui, total == 0, selection.is_dragging())
+                .push_id(("insert-above", cell.id), |ui| {
+                    show_cell_insertion(ui, false, selection.is_dragging())
                 })
                 .inner
             {
-                insertion = Some((total, markdown));
+                insertion = Some((index, markdown));
             }
-            dropped_at = selection.drop_target(ui, &rects);
-            // Leave enough room to scroll the last editor up even while its output is cleared.
-            ui.add_space((viewport.height() - 64.0).max(0.0));
-        });
+            let row = ui.push_id(cell.id, |ui| {
+                ui.set_max_width(available_width);
+                cell.poll_logs(&app.log_capture, app.log_toast_cursor);
+                let cell_top = ui.next_widget_position().y - content_origin_y;
+                let editor_id = ui.make_persistent_id("shell-cell-editor");
+                let has_focus =
+                    focus == Some(cell.id) || ui.memory(|memory| memory.has_focus(editor_id));
+                if let Some(height) =
+                    cell.culled_height(available_width, app.egui_config.demo_mode, has_focus)
+                    && (cell_top + height < visible_top || cell_top > visible_bottom)
+                {
+                    ui.allocate_space(vec2(available_width, height));
+                } else if let Some(cell_action) = cell.show(
+                    ui,
+                    &mut workspace.variables,
+                    &app.executor,
+                    &app.work_cache,
+                    &app.work_tracker,
+                    &notebook_id_str,
+                    &human_profile,
+                    &decision_log,
+                    focus == Some(cell.id),
+                    selection.ids.contains(&cell.cell_uuid),
+                    index,
+                    batch_running,
+                    app.egui_config.demo_mode,
+                    |ui, selection| {
+                        app.account_picker.show_account_summary(
+                            ui,
+                            selection,
+                            &app.account_profiles,
+                            app.egui_config.demo_mode,
+                        )
+                    },
+                ) {
+                    actions.push((index, cell_action));
+                }
+            });
+            rects.push(row.response.rect);
+        }
+        if let Some(markdown) = ui
+            .push_id("insert-at-end", |ui| {
+                show_cell_insertion(ui, total == 0, selection.is_dragging())
+            })
+            .inner
+        {
+            insertion = Some((total, markdown));
+        }
+        dropped_at = selection.drop_target(ui, &rects);
+        // Leave enough room to scroll the last editor up even while its output is cleared.
+        ui.add_space((viewport.height() - 64.0).max(0.0));
+    });
 
     // Changing selection can also commit the editor that lost focus. Apply
     // both actions, working backwards so removals preserve earlier indices.
@@ -962,6 +962,35 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     }
 }
 
+/// Render the notebook editor's scrollable cell list and synchronize its scroll
+/// metrics with the owning tab's automation UI state.
+fn show_notebook_cells_scroll_area<R>(
+    ui: &mut Ui,
+    id: NotebookId,
+    tab_ui: &mut PortalTabUiState,
+    add_contents: impl FnOnce(&mut Ui, Rect) -> R,
+) -> R {
+    // A wide result in one cell must not push the next cell outside the pane.
+    let output = ScrollArea::vertical()
+        .id_salt(("notebook-cells", id))
+        .auto_shrink([false, false])
+        .vertical_scroll_offset(tab_ui.scroll.offset_y)
+        .show_viewport(ui, add_contents);
+    let scroll = ScrollState {
+        offset_x: output.state.offset.x,
+        offset_y: output.state.offset.y,
+        content_width: output.content_size.x,
+        content_height: output.content_size.y,
+        viewport_width: output.inner_rect.width(),
+        viewport_height: output.inner_rect.height(),
+    };
+    if tab_ui.scroll != scroll {
+        tab_ui.scroll = scroll;
+        tab_ui.revision += 1;
+    }
+    output.inner
+}
+
 /// Keep each gap the same size when its insertion controls appear.
 fn show_cell_insertion(ui: &mut Ui, empty: bool, dragging: bool) -> Option<bool> {
     const GAP_HEIGHT: f32 = 30.0;
@@ -1064,4 +1093,75 @@ fn dragging_cells_hides_insertion_actions_without_moving_neighbors() {
     assert!(visible);
     assert_eq!(render(true), (height, false));
     assert_eq!(render(false), (height, true));
+}
+
+#[test]
+fn notebook_editor_scroll_area_syncs_tab_scroll_state_and_applies_fraction_patch()
+-> eyre::Result<()> {
+    use crate::portal_tabs::PortalTabs;
+    use cloud_terrastodon_shell::PortalTabUiPatch;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+
+    let ctx = Context::default();
+    let notebook_id = NotebookId::new();
+    let mut tabs = PortalTabs::default();
+    tabs.navigate_current(NotebookView::Editor.target(notebook_id));
+
+    let render = |tabs: &mut PortalTabs| {
+        let mut observed_viewport = Rect::NOTHING;
+        let mut frame = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_notebook_cells_scroll_area(ui, notebook_id, tabs.active_ui_mut(), |ui, vp| {
+                    observed_viewport = vp;
+                    for index in 0..20 {
+                        ui.allocate_space(vec2(ui.available_width(), 90.0));
+                        ui.label(format!("Notebook cell {index}"));
+                    }
+                });
+            },
+        );
+        frame.textures_delta.clear();
+        observed_viewport
+    };
+
+    let initial_viewport = render(&mut tabs);
+    let initial_scroll = tabs.active_ui_mut().scroll.clone();
+    assert!(
+        initial_scroll.viewport_height > 0.0,
+        "expected nonzero viewport_height: {initial_scroll:?}"
+    );
+    assert!(
+        initial_scroll.content_height > initial_scroll.viewport_height + 200.0,
+        "expected content_height > viewport_height: {initial_scroll:?}"
+    );
+    assert!(initial_viewport.min.y.abs() < 1.0, "{initial_viewport:?}");
+
+    tabs.active_ui_mut().apply(PortalTabUiPatch {
+        scroll_fraction_y: Some(0.72),
+        ..Default::default()
+    })?;
+    let expected_offset =
+        0.72 * (initial_scroll.content_height - initial_scroll.viewport_height).max(0.0);
+    assert!(
+        (tabs.active_ui_mut().scroll.offset_y - expected_offset).abs() < 1.0,
+        "expected patch offset {expected_offset}, got {:?}",
+        tabs.active_ui_mut().scroll
+    );
+
+    let scrolled_viewport = render(&mut tabs);
+    let after_scroll = tabs.active_ui_mut().scroll.clone();
+    assert!(
+        (after_scroll.offset_y - expected_offset).abs() < 2.0,
+        "expected scroll offset to stick after render: expected {expected_offset}, got {after_scroll:?}"
+    );
+    assert!(
+        (scrolled_viewport.min.y - expected_offset).abs() < 2.0,
+        "expected viewport min.y to move to {expected_offset}, got {scrolled_viewport:?}"
+    );
+    Ok(())
 }

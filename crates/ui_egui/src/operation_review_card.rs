@@ -28,16 +28,18 @@ pub(crate) fn show_operation_review_card<R>(
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal_top(|ui| {
                         if let Some(badge) = badge {
                             ui.label(RichText::new(badge).small().strong());
                             ui.weak("·");
                         }
-                        ui.add(
-                            Label::new(rule_highlight(ui, command))
-                                .wrap()
-                                .selectable(true),
-                        );
+                        ui.vertical(|ui| {
+                            ui.add(
+                                Label::new(rule_highlight(ui, command))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                        });
                     });
                 });
             ui.add_space(4.0);
@@ -111,5 +113,74 @@ mod tests {
             (first_body.left() - second_body.left()).abs() < 2.0,
             "sibling card bodies should share indentation: {first_body:?} vs {second_body:?}"
         );
+    }
+
+    #[test]
+    fn wrapped_long_command_stays_inside_indented_header_box() {
+        let ctx = Context::default();
+        let command = r#"open --mode write "C:\Users\example\workspace\recordings\cttranscript-2026-12-25-session-notes.txt""#;
+        let mut card_rect = Rect::NOTHING;
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.indent("notebook-cell-review", |ui| {
+                    card_rect = ui
+                        .scope(|ui| {
+                            show_operation_review_card(ui, command, Some("1 of 2"), |ui| {
+                                ui.label("Approval controls");
+                            });
+                        })
+                        .response
+                        .rect;
+                });
+            },
+        );
+        output.textures_delta.clear();
+
+        let badge = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text().contains("1 of 2") => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("expected badge text");
+
+        let command_text = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text().contains("cttranscript-2026-12-25") => {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .expect("expected rendered command text");
+
+        assert!(
+            command_text.galley.rows.len() >= 2,
+            "expected long command to wrap onto multiple lines"
+        );
+        let cmd_rect = command_text.visual_bounding_rect();
+        assert!(
+            cmd_rect.left() >= card_rect.left() + 12.0,
+            "wrapped command must never clip left past the card border: cmd={cmd_rect:?}, card={card_rect:?}"
+        );
+        assert!(
+            cmd_rect.left() > badge.right(),
+            "wrapped command lines should remain aligned in the column right of the badge: cmd={cmd_rect:?}, badge={badge:?}"
+        );
+        for (idx, row) in command_text.galley.rows.iter().enumerate() {
+            let row_left = command_text.pos.x + row.rect().left();
+            assert!(
+                row_left >= card_rect.left() + 12.0,
+                "wrapped row {idx} clipped left past card border: row_left={row_left}, card={card_rect:?}"
+            );
+        }
     }
 }

@@ -71,6 +71,27 @@ impl cloud_terrastodon_app::ApplicationCli for Cli {
     fn global_args(&self) -> &GlobalArgs {
         &self.global_args
     }
+
+    fn decode_config_value(
+        value: &figue::ConfigValue,
+    ) -> Result<Self, figue::ConfigValueDeserializeError> {
+        let figue::ConfigValue::Object(root) = value else {
+            return figue::from_config_value(value);
+        };
+        let mut globals = root.clone();
+        let command = globals
+            .value
+            .shift_remove("command")
+            .filter(|entry| !matches!(entry, figue::ConfigValue::Null(_)))
+            .map(|entry| figue::from_config_value::<CloudTerrastodonCommand>(&entry))
+            .transpose()?;
+        let global_args =
+            figue::from_config_value::<GlobalArgs>(&figue::ConfigValue::Object(globals))?;
+        Ok(Self {
+            global_args,
+            command,
+        })
+    }
 }
 
 impl<'a> Arbitrary<'a> for Cli {
@@ -142,6 +163,124 @@ mod tests {
             panic!("expected the rule test command");
         };
         assert_eq!(args.arguments, command);
+        Ok(())
+    }
+
+    #[test]
+    fn rule_test_accepts_preview_rule_through_registered_cli() -> eyre::Result<()> {
+        let app = cloud_terrastodon_app::App::new("cloud_terrastodon", "test");
+        for argv in [
+            vec![
+                "safety",
+                "rule",
+                "test",
+                "--preview-rule",
+                "if { $request | is Execution } { permit }",
+                "--",
+                "echo",
+                "hi",
+            ],
+            vec![
+                "safety",
+                "rule",
+                "test",
+                "--preview-rule",
+                "if { $request | is Execution } { permit }",
+                "echo hi",
+            ],
+        ] {
+            let parsed = app
+                .parse_registered_from::<Cli>(argv)?
+                .into_result()
+                .map_err(|error| eyre::eyre!("parse_registered_from failed: {error:?}"))?
+                .get();
+            let Some(CloudTerrastodonCommand::Safety(safety)) = parsed.host.command else {
+                eyre::bail!("expected the safety command");
+            };
+            let SafetyCommand::Rule(rule) = safety.command else {
+                eyre::bail!("expected the rule command");
+            };
+            let SafetyRuleCommand::Test(args) = rule.command else {
+                eyre::bail!("expected the rule test command");
+            };
+            assert_eq!(
+                args.preview_rule
+                    .as_ref()
+                    .map(cloud_terrastodon_shell::ShellRuleExpression::as_str),
+                Some("if { $request | is Execution } { permit }")
+            );
+        }
+
+        // Invalid proxy values under host subcommands must surface their real
+        // validation error instead of `missing field 0` or silently defaulting.
+        for (argv, forbidden, expected_fragment) in [
+            (
+                vec![
+                    "safety",
+                    "rule",
+                    "test",
+                    "--preview-rule",
+                    "if { ... } { permit }",
+                    "--",
+                    "echo",
+                    "hi",
+                ],
+                "missing field",
+                "validating shell rule expression",
+            ),
+            (
+                vec![
+                    "safety",
+                    "rule",
+                    "add",
+                    "--expression",
+                    "if { ... } { permit }",
+                ],
+                "missing field",
+                "validating shell rule expression",
+            ),
+            (
+                vec![
+                    "safety",
+                    "rule",
+                    "add",
+                    "--id",
+                    "INVALID!",
+                    "--expression",
+                    "if { value true } { permit }",
+                ],
+                "missing field",
+                "rule IDs must start with a lowercase letter or digit",
+            ),
+            (
+                vec![
+                    "safety",
+                    "rule",
+                    "test",
+                    "--profile",
+                    "bad!",
+                    "--",
+                    "echo",
+                    "hi",
+                ],
+                "missing field",
+                "command profile ID",
+            ),
+        ] {
+            let error = app
+                .parse_registered_from::<Cli>(argv.clone())?
+                .into_result()
+                .expect_err(&format!("expected invalid arguments to fail: {argv:?}"));
+            let rendered = format!("{error}");
+            assert!(
+                !rendered.contains(forbidden),
+                "unexpected deferred-proxy error for {argv:?}: {rendered}"
+            );
+            assert!(
+                rendered.contains(expected_fragment),
+                "expected {expected_fragment:?} in error for {argv:?}: {rendered}"
+            );
+        }
         Ok(())
     }
 

@@ -1,3 +1,4 @@
+use crate::ApplicationCli;
 use crate::CliFamily;
 use crate::CliFamilyFuture;
 use crate::ParsedCli;
@@ -103,6 +104,23 @@ impl RegisteredCliFamily {
         command_field: Option<&str>,
         families: &[(&Thing, &'static Self)],
     ) -> Result<ParsedCli<T>, ConfigValueDeserializeError> {
+        Self::decode_root_with(value, command_field, families, figue::from_config_value)
+    }
+
+    pub(crate) fn decode_application_root<C: ApplicationCli>(
+        value: &ConfigValue,
+        command_field: Option<&str>,
+        families: &[(&Thing, &'static Self)],
+    ) -> Result<ParsedCli<C>, ConfigValueDeserializeError> {
+        Self::decode_root_with(value, command_field, families, C::decode_config_value)
+    }
+
+    fn decode_root_with<T>(
+        value: &ConfigValue,
+        command_field: Option<&str>,
+        families: &[(&Thing, &'static Self)],
+        decode_host: impl FnOnce(&ConfigValue) -> Result<T, ConfigValueDeserializeError>,
+    ) -> Result<ParsedCli<T>, ConfigValueDeserializeError> {
         if let ConfigValue::Object(root) = value
             && let Some(field) = command_field
             && let Some(ConfigValue::Enum(selected)) = root.value.get(field)
@@ -112,7 +130,7 @@ impl RegisteredCliFamily {
         {
             let mut host = root.clone();
             host.value.shift_remove(field);
-            let host = figue::from_config_value(&ConfigValue::Object(host))?;
+            let host = decode_host(&ConfigValue::Object(host))?;
             let mut args = root.clone();
             args.value = selected.value.fields.clone();
             args.span = selected.span;
@@ -124,7 +142,7 @@ impl RegisteredCliFamily {
             });
         }
         Ok(ParsedCli {
-            host: figue::from_config_value(value)?,
+            host: decode_host(value)?,
             family: None,
         })
     }
