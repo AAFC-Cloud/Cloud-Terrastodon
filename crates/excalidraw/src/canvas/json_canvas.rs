@@ -211,7 +211,12 @@ impl JsonCanvas {
             let mut node = original.unwrap_or_default();
             if node.is_empty() {
                 match item.kind {
-                    CanvasElementKind::Text => set(&mut node, "type", &"text")?,
+                    CanvasElementKind::Text => {
+                        set(&mut node, "type", &"text")?;
+                        if item.is_resource_reference {
+                            set(&mut node, JsonCanvasNode::RESOURCE_MARKER, &true)?;
+                        }
+                    }
                     CanvasElementKind::Image => set(&mut node, "type", &"file")?,
                     _ => set(&mut node, "type", &"group")?,
                 }
@@ -238,7 +243,16 @@ impl JsonCanvas {
                 set(&mut node, "label", label)?;
             }
             if string(&node, "type").as_deref() == Some("text") {
-                set(&mut node, "text", &item.text.as_deref().unwrap_or_default())?;
+                ensure!(
+                    allow_lossy || item.reference.is_none() || item.is_resource_reference,
+                    "Conflicting reference text on {}. Keep the Excalidraw source or allow lossy export of the visible text.",
+                    item.id.0
+                );
+                let text = item
+                    .resource_address()
+                    .or(item.text.as_deref())
+                    .unwrap_or_default();
+                set(&mut node, "text", &text)?;
             }
             let b = item.bounds;
             for (name, n) in [

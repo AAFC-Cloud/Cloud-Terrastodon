@@ -125,6 +125,8 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 
 CT never runs an address in a drawing. It saves the full text in an ordinary Excalidraw text element with `customData.ctReference`. The editor and static exports shorten long addresses to fit their cards. Narrow, short or rotated elements may display as text. If another editor changes the wording independently of the stored address, CT disables reference editing to preserve both.
 
+A JSON Canvas export of a CT reference uses a standard text node with its complete address and the optional boolean field `ctResourceReference`. The first conversion from Excalidraw needs `--allow-lossy`. A tool that removes the field leaves readable text. CT never infers a reference from the text alone.
+
 ## Move a selection between drawings
 
 Select elements, then press **Ctrl+C** to copy or **Ctrl+X** to cut. In the destination drawing, move the pointer to the desired center and press **Ctrl+V**. CT uses the Excalidraw clipboard JSON format. Ordinary text pastes as text. Pasted IDs are new. Labels, images and connections within the selection travel with it. External arrow endpoints detach. Include both endpoint nodes when copying a JSON Canvas edge.

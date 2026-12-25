@@ -6,13 +6,16 @@ param(
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-review-" + [guid]::NewGuid())),
     [string[]] $Sizes = @('1280x800','900x610'),
     [switch] $ImageBenchmark,
-    [switch] $JsonCanvas
+    [switch] $JsonCanvas,
+    [switch] $References
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
-if ($ImageBenchmark -and $JsonCanvas) {throw 'Choose one review fixture.'}
+if (($ImageBenchmark -and $JsonCanvas) -or ($References -and ($ImageBenchmark -or $JsonCanvas))) {
+    throw 'Choose one review fixture.'
+}
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
 if (!$Sizes -or ($Sizes | Where-Object {$_ -notmatch '^[0-9]+x[0-9]+$'})) {throw 'Use WIDTHxHEIGHT sizes.'}
 $root = (New-Item -ItemType Directory -Path $FixtureRoot).FullName
@@ -56,7 +59,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
-            if (($ImageBenchmark -or $JsonCanvas) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+            if (($ImageBenchmark -or $JsonCanvas -or $References) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
                 # Use the viewport the editor just recorded. Put the first
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
@@ -108,6 +111,35 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
 }
 
 try {
+    if ($References) {
+        $board = (Invoke-ReviewCanvasCommand new 'Architecture references').id
+        $cards = @(
+            @{Title='Storage'; Icon='AzureStorageAccountIcon'; Query='storage account'; Color='#1971c2'},
+            @{Title='Secrets'; Icon='AzureKeyVaultIcon'; Query='key vault'; Color='#087f5b'},
+            @{Title='Cluster'; Icon='AzureKubernetesServiceIcon'; Query='kubernetes service'; Color='#6741d9'}
+        )
+        for ($i = 0; $i -lt $cards.Count; $i++) {
+            $card = $cards[$i]
+            $y = $i * 154 - 154
+            $null = Invoke-ReviewCanvasCommand icon $board $card.Icon --x -238 --y $y --width 64
+            $actions = ConvertTo-Json -Depth 6 -Compress -InputObject @(
+                @{op='path'; kind='arrow'; points=@(@(-180,$y),@(-116,$y))},
+                @{op='style'; stroke=$card.Color},
+                @{op='text'; at=@(-91,($y - 75)); text=$card.Title},
+                @{op='style'; stroke=$card.Color},
+                @{op='reference'; at=@(-91,($y - 43)); address='ct excalidraw list'},
+                @{op='set_reference'; address=('ct excalidraw icons "' + $card.Query + '"')},
+                @{op='style'; stroke=$card.Color},
+                @{op='select'; ids=@()},
+                @{op='fit'}
+            )
+            $null = Invoke-ReviewCanvasCommand edit $board --actions $actions
+        }
+        $pages = [ordered]@{References="excalidraw/$board"; 'References-Overview'='excalidraw'}
+        foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
+        [pscustomobject]@{Root=$root; Canvas=$board}
+        return
+    }
     if ($ImageBenchmark) {
         $previousBenchmarkProfile = $env:CT_CANVAS_BENCHMARK_PROFILE
         Push-Location (Join-Path $PSScriptRoot '..')

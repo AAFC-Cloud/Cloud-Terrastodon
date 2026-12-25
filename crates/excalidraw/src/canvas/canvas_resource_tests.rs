@@ -12,6 +12,7 @@ use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
+use std::collections::HashMap;
 use teamy_cancellation::CancellationToken;
 
 const ADDRESS: &str = "ct excalidraw list";
@@ -91,6 +92,14 @@ fn changing_a_card_preserves_opaque_data_and_unchanged_edits_are_free() -> Resul
     assert_eq!(card.kind, CanvasCardKind::Resource);
     assert!(card.abbreviated);
     assert_eq!(card.lines[0].text, "CT");
+    assert_eq!(card.lines.len(), 3);
+    let first = &card.lines[1];
+    let last = &card.lines[2];
+    assert_eq!(first.size, selected.font_size);
+    assert_eq!(
+        first.position[1] + last.position[1] + last.size * 1.25,
+        selected.bounds.height
+    );
     assert_eq!(selected.resource_address(), Some(long.as_str()));
     assert!(selected.can_edit_reference() && !selected.can_edit_text());
     let fields = &changed.scene().elements[0];
@@ -159,6 +168,74 @@ fn foreign_text_links_files_and_conflicting_metadata_stay_untouched() -> Result<
         };
         assert!(imported.apply(&[select, change("other")?]).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn marked_json_text_preserves_the_whole_address_through_edits() -> Result<()> {
+    let long = format!("ct excalidraw icons {}", "labels".repeat(42));
+    let native =
+        CanvasDocument::open(CanvasScene::blank()?)?.apply(&[insert()?, change(&long)?])?;
+    assert!(JsonCanvas::export(&native, &HashMap::new(), false).is_err());
+    let json = JsonCanvas::export(&native, &HashMap::new(), true)?;
+    let exported: JsonCanvas = facet_json::from_str(&json)?;
+    assert_eq!(exported.nodes[0].text.as_ref(), Some(&long));
+    assert!(json.contains(r#""ctResourceReference":true"#));
+    let with_extra = json.replace(
+        r#""ctResourceReference":true"#,
+        r#""ctResourceReference":true,"other":18446744073709551615"#,
+    );
+    let imported = CanvasDocument::open(JsonCanvas::import(&with_extra)?)?;
+    let item = &imported.drawing().elements[0];
+    assert_eq!(item.resource_address(), Some(long.as_str()));
+    assert!(!item.can_edit_text());
+    assert!(item.can_edit_reference());
+    let next = format!("ct excalidraw icons {}", "next".repeat(61));
+    let edited = imported.apply(&[CanvasAction::SelectAll, change(&next)?])?;
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let portable = edited.scene().excalidraw_json(&store.assets())?;
+    assert!(!portable.contains(&long));
+    let copy = CanvasDocument::open(CanvasScene::import_excalidraw(&portable, &store.assets())?)?;
+    assert_eq!(copy.drawing(), edited.drawing());
+    let saved = JsonCanvas::export(&copy, &HashMap::new(), false)?;
+    assert!(saved.contains(&u64::MAX.to_string()));
+    let reloaded = CanvasDocument::open(JsonCanvas::import(&saved)?)?;
+    assert_eq!(
+        reloaded.drawing().elements[0].resource_address(),
+        Some(next.as_str())
+    );
+    assert!(!saved.contains(&long));
+    let mut conflict = edited.scene().clone();
+    set(
+        &mut conflict.elements[0],
+        "text",
+        &"changed in another editor",
+    )?;
+    let inconsistent = CanvasDocument::open(conflict)?;
+    assert!(!inconsistent.drawing().elements[0].can_edit_reference());
+    assert!(JsonCanvas::export(&inconsistent, &HashMap::new(), false).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_marker_is_ignored_on_nontext_nodes_and_never_guessed_from_strings() -> Result<()> {
+    let json = r#"{"nodes":[
+        {"type":"file","id":"a","x":1,"y":2,"width":300,"height":100,"file":"a.md","ctResourceReference":true},
+        {"type":"link","id":"b","x":1,"y":2,"width":300,"height":100,"url":"https://example.invalid","ctResourceReference":true},
+        {"type":"text","id":"c","x":1,"y":2,"width":300,"height":100,"text":"ct excalidraw list","ctResourceReference":"true"},
+        {"type":"text","id":"d","x":1,"y":2,"width":300,"height":100,"text":"two\nlines","ctResourceReference":true}
+    ],"edges":[]}"#;
+    let doc = CanvasDocument::open(JsonCanvas::import(json)?)?;
+    assert!(
+        doc.drawing()
+            .elements
+            .iter()
+            .all(|item| item.resource_address().is_none())
+    );
+    let saved = JsonCanvas::export(&doc, &HashMap::new(), false)?;
+    assert!(saved.contains(r#""ctResourceReference":"true""#));
+    assert_eq!(saved.matches(r#""ctResourceReference":true"#).count(), 3);
     Ok(())
 }
 

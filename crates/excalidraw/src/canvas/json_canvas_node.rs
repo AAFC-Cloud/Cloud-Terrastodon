@@ -1,11 +1,13 @@
 use super::CanvasElementKind;
 use super::CanvasRect;
+use super::CanvasResourceAddress;
 use super::JsonCanvasBackgroundStyle;
 use super::JsonCanvasNodeKind;
 use super::canvas_document::new_record;
 use super::json_canvas::canvas_color;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use eyre::Result;
 use eyre::ensure;
@@ -35,6 +37,22 @@ pub struct JsonCanvasNode {
 }
 
 impl JsonCanvasNode {
+    pub(super) const RESOURCE_MARKER: &str = "ctResourceReference";
+
+    /// An optional extension of a standard text node. Never infer an address
+    /// from a URL, a file path, or the wording of an unmarked text node.
+    pub(super) fn resource_address<'a>(&'a self, original: &SceneFields) -> Option<&'a str> {
+        if self.kind != JsonCanvasNodeKind::Text
+            || non_null(original, Self::RESOURCE_MARKER).map(str::trim) != Some("true")
+            || non_null(original, "text").is_none_or(|raw| !raw.trim_start().starts_with('"'))
+        {
+            return None;
+        }
+        self.text
+            .as_deref()
+            .filter(|address| CanvasResourceAddress::valid(address))
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             !self.id.0.is_empty() && self.width > 0 && self.height > 0,
@@ -71,6 +89,9 @@ impl JsonCanvasNode {
     ) -> Result<SceneFields> {
         let mut custom = SceneFields::new();
         set(&mut custom, "ctJsonNode", original)?;
+        if let Some(address) = self.resource_address(original) {
+            set(&mut custom, "ctReference", &address)?;
+        }
         let mut fields = match image {
             Some(fields) => fields,
             None => self.card(&mut custom)?,

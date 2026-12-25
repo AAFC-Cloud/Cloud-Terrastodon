@@ -191,6 +191,7 @@ impl CanvasElement {
                 }
             }
         }
+        let mut resource_allowed = true;
         if let Some(raw) = non_null(&custom, "ctJsonNode") {
             let node: JsonCanvasNode = facet_json::from_str(raw)
                 .wrap_err_with(|| format!("Reading CT JSON Canvas node on {}", item.id.0))?;
@@ -211,10 +212,18 @@ impl CanvasElement {
                 item.id.0
             );
             item.json_node = Some(node.kind);
+            resource_allowed = if let Some(address) = &item.reference
+                && node.kind == JsonCanvasNodeKind::Text
+            {
+                let original: SceneFields = facet_json::from_str(raw)?;
+                node.resource_address(&original) == Some(address.as_str())
+            } else {
+                false
+            };
         }
         if item.kind == CanvasElementKind::Text
             && item.label.is_none()
-            && item.json_node.is_none()
+            && resource_allowed
             && let (Some(address), Some(display)) = (&item.reference, &item.text)
         {
             item.is_resource_reference =

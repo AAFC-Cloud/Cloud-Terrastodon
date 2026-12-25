@@ -446,6 +446,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - An address must be one nonempty line. Reject JSON numbers even though the pinned Facet String proxy accepted them. Keep text and metadata from other editors intact if their wording has diverged. On Enter without a submittable value the active field now keeps keyboard focus.
 - Verified all 151 active document tests, 79 headless editor tests and Clippy across the four touched packages. Included the prior focus failure, cancel, undo, duplicate, soft wrapping, conflicting text, foreign fields, tab ownership and editable Excalidraw, SVG and PNG round trips.
 
+### Exchange inert resource cards
+
+- Carry an address as the full text of a standard JSON Canvas text node. The optional `ctResourceReference` boolean distinguishes a card from ordinary writing. It is recognized only on a text node with a valid single-line value. Preserve unfamiliar extensions and leave malformed markers and file or URL nodes alone. Updating the address synchronizes its two format records. A stale address blocks an unqualified JSON Canvas export.
+- The real CLI fixture now checks number and line-break rejection, revision count, undo, redo, node ID, metadata, and reimport. The script passed with eleven readable drawings and one deliberately damaged head. All 153 active core tests and scoped Clippy passed.
+- `./tools/review-canvas.ps1 -References -Sizes 1420x860,980x650,760x550` captured the new reference and icon fixture with its corresponding Overview at 100%, 91% and 56%. The first captures showed two-line text sitting above the badge center. Center the whole text block and use the insertion font size for a horizontal reference card. A regression checks both measurements.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

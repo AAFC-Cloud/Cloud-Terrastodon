@@ -268,14 +268,46 @@ try {
             throw "Companion junction was not safely rejected. $rejection"
         }
     }
+    $links = (Invoke-CanvasFixture new 'Resource references').id
+    $null = Invoke-CanvasFixture edit $links --actions '[{"op":"reference","at":[0,0],"address":"ct excalidraw list"}]'
+    $reference = (Invoke-CanvasFixture show $links).drawing.elements[0]
+    if ($reference.card.kind -ne 'resource' -or $reference.reference -cne 'ct excalidraw list') {
+        throw 'Missing CT reference card'
+    }
+    foreach ($bad in @('[{"op":"set_reference","address":123}]', '[{"op":"set_reference","address":"two\nlines"}]')) {
+        $failure = & $Executable --output-format json excalidraw edit $links --actions $bad 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Expected an array of canvas actions')) {
+            throw "Malformed address escaped argument validation. $failure"
+        }
+    }
+    $address = "ct excalidraw show $id --revision 1"
+    $action = ConvertTo-Json -Depth 4 -Compress -InputObject @(@{op='set_reference'; address=$address})
+    $revision = Invoke-CanvasFixture edit $links --actions $action
+    if ($revision.revision.number -ne 2) {throw 'Rejected inputs created a revision'}
+    $null = Invoke-CanvasFixture undo $links
+    if ((Invoke-CanvasFixture show $links).drawing.elements[0].reference -cne 'ct excalidraw list') {
+        throw 'Undo lost the old address'
+    }
+    $null = Invoke-CanvasFixture redo $links
+    $card = Join-Path $root 'reference.canvas'
+    $null = Invoke-CanvasFixture export $links $card --allow-lossy
+    $node = (Get-Content -LiteralPath $card -Raw | ConvertFrom-Json).nodes[0]
+    if ($node.type -ne 'text' -or $node.text -cne $address -or !$node.ctResourceReference) {
+        throw 'The standard text node did not retain its address'
+    }
+    $roundTrip = (Invoke-CanvasFixture import $card).id
+    $fromCard = (Invoke-CanvasFixture show $roundTrip).drawing.elements[0]
+    if ($fromCard.card.kind -ne 'resource' -or $fromCard.reference -cne $address -or $fromCard.id -ne $reference.id) {
+        throw 'The portable card lost its identity or address'
+    }
     $library = Invoke-CanvasFixture list
-    if ($library.errors.Count -or $library.documents.Count -ne 9) {throw 'Unexpected drawing inventory'}
+    if ($library.errors.Count -or $library.documents.Count -ne 11) {throw 'Unexpected drawing inventory'}
     $damagedId = [guid]::NewGuid()
     $damaged = Join-Path $env:CLOUD_TERRASTODON_PROFILE "config/canvases/documents/$damagedId"
     $null = New-Item -ItemType Directory -Path $damaged
     Set-Content -LiteralPath (Join-Path $damaged 'head.json') -Value '{'
     $partial = Invoke-CanvasFixture list
-    if ($partial.documents.Count -ne 9 -or $partial.errors.Count -ne 1 -or !$partial.errors[0].Contains("$damagedId")) {
+    if ($partial.documents.Count -ne 11 -or $partial.errors.Count -ne 1 -or !$partial.errors[0].Contains("$damagedId")) {
         throw 'A broken head should be reported separately from readable drawings'
     }
     $null = Invoke-CanvasFixture show $id

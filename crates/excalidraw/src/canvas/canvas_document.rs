@@ -536,6 +536,9 @@ impl CanvasDocument {
                     if item.resource_address() == Some(address.as_str()) {
                         return Ok(());
                     }
+                    if item.json_node.is_some() {
+                        super::JsonCanvas::set_content(fields, item, address.as_str())?;
+                    }
                     set_reference(fields, address)
                 }
                 CanvasAction::SetText { text } => {

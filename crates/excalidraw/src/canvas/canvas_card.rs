@@ -139,7 +139,11 @@ impl CanvasCard {
                             ..body
                         },
                         false,
-                        17.,
+                        if kind == CanvasCardKind::Resource {
+                            16.
+                        } else {
+                            17.
+                        },
                     )
                 } else {
                     (None, body, false, 16.)
@@ -158,9 +162,13 @@ impl CanvasCard {
                 card.wrap(source, content, font, 1.25, centered, ink)?;
                 if !centered
                     && badge.is_some()
-                    && let [_, title] = &mut card.lines[..]
+                    && let [_, titles @ ..] = &mut card.lines[..]
+                    && let (Some(first), Some(last)) = (titles.first(), titles.last())
                 {
-                    title.position[1] = (h - font * 1.25) * 0.5;
+                    let center = (first.position[1] + last.position[1] + font * 1.25) * 0.5;
+                    for line in titles {
+                        line.position[1] += h * 0.5 - center;
+                    }
                 }
             }
         }
