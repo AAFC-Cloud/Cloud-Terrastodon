@@ -430,6 +430,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Consolidated `CanvasStore` export into one operation taking the caller's scope. CLI, egui and test callers now use that same path. Static rendering and each streaming row require a scope. Protected publication begins only after successful staging.
 - A streaming sink requested cancellation after 64 KiB of actual PNG data. The encoder returned a cancellation and never opened the following layer. Existing tests still verify cancellation before publication leaves each of the four destination types available for retry. All 146 regular core tests, 78 regular headless editor tests and scoped Clippy passed.
 
+### Use the same pixel interval for PNG strip entry and release
+
+- The review's example assumed that rectangles touching an edge do not intersect. CT includes that edge. Reproduced the reverse case, where a rotated vector was reopened on a strip that merely touched its lower bound. Unrotated pixels and rotated coverage now each use a single half-open interval for both entry and release. Charge the capacity of retained bitmap and vector buffers.
+- A 90° vector ending exactly at the boundary now reads once at strip heights 1, 2, 4, 8 and 16. Previously the one-row fixture read twice. All 147 regular core tests and scoped Clippy passed. The transformed 4K pair still matched, at 11.21 seconds without reuse and 6.73 with it.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

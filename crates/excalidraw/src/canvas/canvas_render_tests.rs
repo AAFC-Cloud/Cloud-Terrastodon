@@ -280,6 +280,42 @@ fn a_rotated_mirrored_vector_clips_to_an_asymmetric_crop() -> Result<()> {
 }
 
 #[test]
+fn a_rotated_layer_ending_on_a_strip_boundary_is_not_read_again() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut scene = striped_vector(&assets, CanvasRect::between([-8., -4.], [8., 4.]))?;
+    set(&mut scene.elements[0], "angle", &FRAC_PI_2)?;
+    let doc = CanvasDocument::open(scene)?;
+    let end = doc.drawing().elements[0].visible_bounds().end()[1];
+    let doc = doc.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            center: [0., end],
+            size: [32., 32.],
+            ..Default::default()
+        },
+    }])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        &assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+    )?;
+    for height in [1, 2, 4, 8, 16] {
+        let mut out = Vec::new();
+        renderer.source_reads.set(0);
+        CancellationToken::new()
+            .with_scope(|scope| renderer.write_png(&mut out, height, 4096, &scope))?;
+        let image = CanvasRaster::decode(&out)?.0;
+        assert_eq!(pixel(&image, 16, 26), [255; 4]);
+        assert_ne!(pixel(&image, 16, 6), [255; 4]);
+        assert_eq!(renderer.source_reads.get(), 1, "Band height {height}");
+    }
+    Ok(())
+}
+
+#[test]
 fn fractional_coordinates_do_not_reopen_an_aligned_png_at_the_next_band() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

@@ -12,7 +12,7 @@ use resvg::tiny_skia::Pixmap;
 /// variant shares the strip reader budget, including transformed images.
 pub(super) enum CanvasPngLayer {
     Rows(Box<CanvasPngRows>),
-    Bitmap(Pixmap),
+    Bitmap { image: Pixmap, cost: usize },
     // The parsed tree has no predictable memory footprint. Keep the
     // verified source while rasterizing each portion at export resolution.
     Vector(Vec<u8>),
@@ -39,16 +39,18 @@ impl CanvasPngLayer {
         let [w, h] = cropped.size();
         let mut data = cropped.into_bytes();
         premultiply(&mut data);
+        // Count the allocation, including any unused space in the decoder buffer.
+        let cost = data.capacity();
         let image = IntSize::from_wh(w, h)
             .and_then(|size| Pixmap::from_vec(data, size))
             .ok_or_else(|| eyre!("Invalid source image"))?;
-        Ok(Self::Bitmap(image))
+        Ok(Self::Bitmap { image, cost })
     }
 
     pub fn cost(&self) -> usize {
         match self {
             Self::Rows(reader) => reader.cost,
-            Self::Bitmap(image) => image.data().len(),
+            Self::Bitmap { cost, .. } => *cost,
             Self::Vector(bytes) => bytes.capacity(),
         }
     }

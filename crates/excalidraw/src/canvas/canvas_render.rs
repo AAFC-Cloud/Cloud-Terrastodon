@@ -112,19 +112,18 @@ impl<'a> CanvasRender<'a> {
 
     /// Project once into the same coordinates used by the native PNG
     /// reader. A zero-area imported image remains in editable metadata.
-    fn image_pixels(&self, item: &CanvasElement) -> Option<CanvasRect> {
-        let b = item.bounds;
-        let width = b.width * self.scale;
-        let height = b.height * self.scale;
-        if width as f32 == 0. || height as f32 == 0. {
-            return None;
+    fn pixels(&self, bounds: CanvasRect) -> CanvasRect {
+        CanvasRect {
+            x: (bounds.x - self.bounds.x) * self.scale,
+            y: (bounds.y - self.bounds.y) * self.scale,
+            width: bounds.width * self.scale,
+            height: bounds.height * self.scale,
         }
-        Some(CanvasRect {
-            x: (b.x - self.bounds.x) * self.scale,
-            y: (b.y - self.bounds.y) * self.scale,
-            width,
-            height,
-        })
+    }
+
+    fn image_pixels(&self, item: &CanvasElement) -> Option<CanvasRect> {
+        let pixels = self.pixels(item.bounds);
+        (pixels.width as f32 > 0. && pixels.height as f32 > 0.).then_some(pixels)
     }
 
     fn source(&self, item: &CanvasElement) -> Result<(Vec<u8>, bool)> {
@@ -245,21 +244,23 @@ impl<'a> CanvasRender<'a> {
             };
             for (index, item) in self.doc.drawing().elements.iter().enumerate() {
                 scope.bail_if_cancelled()?;
-                if !item.visible_bounds().intersects(view) {
-                    continue;
-                }
                 if item.kind == CanvasElementKind::Image {
                     let Some(pixels) = self.image_pixels(item) else {
                         continue;
                     };
-                    // A half-open pixel interval avoids reopening a finished
-                    // source when a world-space edge rounds into the next strip.
-                    let [right, bottom] = pixels.end();
-                    if item.angle == 0.
-                        && (bottom <= f64::from(top)
-                            || pixels.y >= f64::from(top + rows)
-                            || right <= 0.
-                            || pixels.x >= f64::from(w))
+                    // Use one half-open pixel interval for admission and
+                    // retention. A world-space intersection can round to the
+                    // other side of a strip edge or include a touching edge.
+                    let coverage = if item.angle == 0. {
+                        pixels
+                    } else {
+                        self.pixels(item.visible_bounds())
+                    };
+                    let [right, bottom] = coverage.end();
+                    if bottom <= f64::from(top)
+                        || coverage.y >= f64::from(top + rows)
+                        || right <= 0.
+                        || coverage.x >= f64::from(w)
                     {
                         continue;
                     }
@@ -274,32 +275,25 @@ impl<'a> CanvasRender<'a> {
                         }
                     };
                     let last = top + rows == h;
-                    let continues = || {
-                        let end = if item.angle == 0. {
-                            bottom
-                        } else {
-                            (item.visible_bounds().end()[1] - self.bounds.y) * self.scale
-                        };
-                        !last && end > f64::from(top + rows)
-                    };
+                    let continues = !last && bottom > f64::from(top + rows);
                     let retain = match &mut layer {
                         CanvasPngLayer::Rows(reader) => {
                             reader.paint(&mut band, top, last, scope)?
                         }
                         CanvasPngLayer::Vector(bytes) => {
                             self.png_vector(&mut band, item, view, bytes)?;
-                            continues()
+                            continues
                         }
-                        CanvasPngLayer::Bitmap(image) => {
+                        CanvasPngLayer::Bitmap { image, .. } => {
                             self.png_raster(&mut band, item, view, image);
-                            continues()
+                            continues
                         }
                     };
                     if retain && layer.cost() <= available {
                         available -= layer.cost();
                         layers.insert(index, layer);
                     }
-                } else {
+                } else if item.visible_bounds().intersects(view) {
                     let xml = format!(
                         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{rows}" viewBox="{} {} {} {}" preserveAspectRatio="none">{}</svg>"#,
                         view.x,
