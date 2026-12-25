@@ -96,7 +96,7 @@ impl CanvasPngRows {
         band: &mut Pixmap,
         top: u32,
         last: bool,
-        scope: Option<&CancellationScope>,
+        scope: &CancellationScope,
     ) -> Result<bool> {
         let first = i64::from(top);
         let bottom = first + i64::from(band.height());
@@ -111,9 +111,7 @@ impl CanvasPngRows {
             if y >= bottom && !last {
                 return Ok(true);
             }
-            if let Some(scope) = scope {
-                scope.bail_if_cancelled()?;
-            }
+            scope.bail_if_cancelled()?;
             ensure!(
                 self.reader.read_row(&mut self.row)?.is_some(),
                 "Truncated canvas PNG"

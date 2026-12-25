@@ -19,6 +19,7 @@ use image::codecs::gif::GifEncoder;
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
+use teamy_cancellation::CancellationToken;
 
 const FIRST: [u8; 4] = [210, 52, 94, 255];
 const SECOND: [u8; 4] = [55, 122, 218, 255];
@@ -91,7 +92,17 @@ fn portable_exports_keep_the_original_stream_and_flattened_exports_show_the_stil
         assert_eq!(other.assets().read(image.digest())?, bytes);
         assert!(CanvasDocument::open(portable)?.same_content(doc));
         let out = temp.path().join("export.canvas");
-        store.export(&saved, &out, true)?;
+        CancellationToken::new().with_scope(|scope| {
+            store.export(
+                &saved,
+                &out,
+                CanvasExportOptions {
+                    allow_lossy: true,
+                    ..Default::default()
+                },
+                &scope,
+            )
+        })?;
         let model: JsonCanvas = facet_json::from_str(&fs::read_to_string(&out)?)?;
         let file = temp.path().join(model.nodes[0].file.as_ref().unwrap());
         assert_eq!(file.extension().unwrap(), mime.extension());
@@ -99,14 +110,17 @@ fn portable_exports_keep_the_original_stream_and_flattened_exports_show_the_stil
 
         for extension in ["png", "svg"] {
             let out = out.with_extension(extension);
-            store.export_with(
-                &saved,
-                &out,
-                CanvasExportOptions {
-                    embed_scene: true,
-                    ..Default::default()
-                },
-            )?;
+            CancellationToken::new().with_scope(|scope| {
+                store.export(
+                    &saved,
+                    &out,
+                    CanvasExportOptions {
+                        embed_scene: true,
+                        ..Default::default()
+                    },
+                    &scope,
+                )
+            })?;
             let flattened = if extension == "png" {
                 fs::read(&out)?
             } else {

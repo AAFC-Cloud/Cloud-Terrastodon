@@ -2,6 +2,7 @@ use super::canvas_painter::CanvasPainter;
 use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasDocument;
+use cloud_terrastodon_excalidraw::CanvasExportOptions;
 use cloud_terrastodon_excalidraw::CanvasImage;
 use cloud_terrastodon_excalidraw::CanvasImageInput;
 use cloud_terrastodon_excalidraw::CanvasRaster;
@@ -20,6 +21,7 @@ use std::collections::HashSet;
 use std::hint::black_box;
 use std::time::Duration;
 use std::time::Instant;
+use teamy_cancellation::CancellationToken;
 
 mod pressure;
 mod uploads;
@@ -572,7 +574,9 @@ async fn distinct_4k_screenshots() -> Result<()> {
         let transfer = dir.path().join(format!("transfer-{count}"));
         std::fs::create_dir(&transfer)?;
         let portable = transfer.join("source.excalidraw");
-        store.export(&fixture, &portable, false)?;
+        CancellationToken::new().with_scope(|scope| {
+            store.export(&fixture, &portable, CanvasExportOptions::default(), &scope)
+        })?;
         let other = CanvasStore::new(transfer.join("managed"));
         let imported = other.import(&portable)?;
         let destination = other.assets();

@@ -3,11 +3,13 @@ use super::CanvasDocument;
 use super::CanvasStore;
 use super::JsonCanvas;
 use super::JsonCanvasNodeKind;
+use crate::CanvasExportOptions;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::set;
 use eyre::Result;
 use std::collections::HashMap;
 use std::fs;
+use teamy_cancellation::CancellationToken;
 
 const SAMPLE: &str = include_str!("../../tests/fixtures/jsoncanvas/sample.canvas");
 
@@ -356,8 +358,10 @@ fn caption_edits_survive_history_and_keep_extensions_in_both_formats() -> Result
     );
     let svg = dir.path().join("cards.svg");
     let png = dir.path().join("cards.png");
-    store.export(&updated, &svg, false)?;
-    store.export(&updated, &png, false)?;
+    CancellationToken::new()
+        .with_scope(|scope| store.export(&updated, &svg, CanvasExportOptions::default(), &scope))?;
+    CancellationToken::new()
+        .with_scope(|scope| store.export(&updated, &png, CanvasExportOptions::default(), &scope))?;
     let xml = fs::read_to_string(&svg)?;
     for label in [
         "Owner &amp; &lt;review&gt;",

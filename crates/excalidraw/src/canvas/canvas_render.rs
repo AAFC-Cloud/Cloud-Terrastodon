@@ -47,7 +47,6 @@ pub(super) struct CanvasRender<'a> {
     size: [u32; 2],
     scale: f64,
     embed_scene: bool,
-    scope: Option<&'a CancellationScope>,
 }
 
 impl<'a> CanvasRender<'a> {
@@ -55,7 +54,6 @@ impl<'a> CanvasRender<'a> {
         doc: &'a CanvasDocument,
         assets: &'a CanvasAssets,
         options: CanvasExportOptions,
-        scope: Option<&'a CancellationScope>,
     ) -> Result<Self> {
         let frame = options.output_view(doc)?;
         Ok(Self {
@@ -67,11 +65,10 @@ impl<'a> CanvasRender<'a> {
             size: frame.size.map(|d| d.ceil() as u32),
             scale: frame.zoom,
             embed_scene: options.embed_scene,
-            scope,
         })
     }
 
-    pub fn svg(&self, out: impl Write) -> Result<()> {
+    pub fn svg(&self, out: impl Write, scope: &CancellationScope) -> Result<()> {
         let mut out = BufWriter::new(out);
         let [w, h] = self.size;
         let b = self.bounds;
@@ -86,7 +83,7 @@ impl<'a> CanvasRender<'a> {
                 out,
                 "{}",
                 EmbeddedScene::svg_metadata(
-                    &self.doc.scene().portable_json(self.assets, self.scope)?
+                    &self.doc.scene().portable_json(self.assets, Some(scope))?
                 )?
             )?;
         }
@@ -96,9 +93,7 @@ impl<'a> CanvasRender<'a> {
             b.x, b.y, b.width, b.height
         )?;
         for item in &self.doc.drawing().elements {
-            if let Some(scope) = self.scope {
-                scope.bail_if_cancelled()?;
-            }
+            scope.bail_if_cancelled()?;
             if !item.visible_bounds().intersects(b) {
                 continue;
             }
@@ -198,7 +193,7 @@ impl<'a> CanvasRender<'a> {
         Ok(())
     }
 
-    pub fn png(&self, out: impl Write) -> Result<()> {
+    pub fn png(&self, out: impl Write, scope: &CancellationScope) -> Result<()> {
         let w = self.size[0];
         // Downstream PNG filters and the compositor need complete scanlines.
         const BAND_BYTES: u32 = 64 * 1024 * 1024;
@@ -206,10 +201,16 @@ impl<'a> CanvasRender<'a> {
             w <= BAND_BYTES / 4,
             "Output scanline exceeds 64 MiB. Reduce the export scale or use SVG."
         );
-        self.write_png(out, BAND_BYTES / (w * 4), BAND_BYTES as usize)
+        self.write_png(out, BAND_BYTES / (w * 4), BAND_BYTES as usize, scope)
     }
 
-    fn write_png(&self, out: impl Write, height: u32, mut available: usize) -> Result<()> {
+    fn write_png(
+        &self,
+        out: impl Write,
+        height: u32,
+        mut available: usize,
+        scope: &CancellationScope,
+    ) -> Result<()> {
         let [w, h] = self.size;
         let mut encoder = png::Encoder::new(out, w, h);
         encoder.set_color(png::ColorType::Rgba);
@@ -218,7 +219,7 @@ impl<'a> CanvasRender<'a> {
         encoder.set_filter(png::Filter::Sub);
         if self.embed_scene {
             let (keyword, text) = EmbeddedScene::png_metadata(
-                &self.doc.scene().portable_json(self.assets, self.scope)?,
+                &self.doc.scene().portable_json(self.assets, Some(scope))?,
             )?;
             encoder.add_text_chunk(keyword, text)?;
         }
@@ -231,9 +232,7 @@ impl<'a> CanvasRender<'a> {
         let [r, g, b, a] = pixels;
         let background = rgba(pixels);
         for top in (0..h).step_by(height as usize) {
-            if let Some(scope) = self.scope {
-                scope.bail_if_cancelled()?;
-            }
+            scope.bail_if_cancelled()?;
             let rows = height.min(h - top);
             let mut band =
                 Pixmap::new(w, rows).ok_or_else(|| eyre!("Could not allocate output band"))?;
@@ -245,9 +244,7 @@ impl<'a> CanvasRender<'a> {
                 height: f64::from(rows) / self.scale,
             };
             for (index, item) in self.doc.drawing().elements.iter().enumerate() {
-                if let Some(scope) = self.scope {
-                    scope.bail_if_cancelled()?;
-                }
+                scope.bail_if_cancelled()?;
                 if !item.visible_bounds().intersects(view) {
                     continue;
                 }
@@ -287,7 +284,7 @@ impl<'a> CanvasRender<'a> {
                     };
                     let retain = match &mut layer {
                         CanvasPngLayer::Rows(reader) => {
-                            reader.paint(&mut band, top, last, self.scope)?
+                            reader.paint(&mut band, top, last, scope)?
                         }
                         CanvasPngLayer::Vector(bytes) => {
                             self.png_vector(&mut band, item, view, bytes)?;

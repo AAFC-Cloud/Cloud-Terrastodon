@@ -425,6 +425,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Moved shared create-only staging, publication and cancellation deferral out of the image cache and document store into `canvas_publish`. Audited both atomic callers. Revision and head writes explicitly flush file contents before publication. Rebuildable previews only require atomic visibility. Exports still sync and publish without replacing an existing file.
 - Scoped Clippy and all 145 regular core tests passed, including interrupted publication, collisions, image recovery and revision history.
 
+### Require cancellation throughout canvas export
+
+- Consolidated `CanvasStore` export into one operation taking the caller's scope. CLI, egui and test callers now use that same path. Static rendering and each streaming row require a scope. Protected publication begins only after successful staging.
+- A streaming sink requested cancellation after 64 KiB of actual PNG data. The encoder returned a cancellation and never opened the following layer. Existing tests still verify cancellation before publication leaves each of the four destination types available for retry. All 146 regular core tests, 78 regular headless editor tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

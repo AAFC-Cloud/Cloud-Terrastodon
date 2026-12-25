@@ -42,7 +42,7 @@ impl ExcalidrawExportArgs {
             current_view: self.current_view,
             scale: self.scale,
         };
-        store.export_scoped(&snapshot, &self.path, options, scope)
+        store.export(&snapshot, &self.path, options, scope)
     }
 }
 

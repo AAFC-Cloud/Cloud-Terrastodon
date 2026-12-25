@@ -5,7 +5,6 @@ use super::CanvasSnapshot;
 use super::CanvasStore;
 use super::JsonCanvas;
 use super::canvas_publish::publish_output;
-use super::canvas_publish::publish_when_ready;
 use super::canvas_publish::stage_output;
 use super::canvas_render::CanvasRender;
 use crate::interactive_scene_fields::non_null;
@@ -36,47 +35,13 @@ pub struct CanvasExport {
 }
 
 impl CanvasStore {
+    /// Prepare outside the protected write, then publish only complete files.
     pub fn export(
-        &self,
-        snapshot: &CanvasSnapshot,
-        path: &Path,
-        allow_lossy: bool,
-    ) -> Result<CanvasExport> {
-        self.export_with(
-            snapshot,
-            path,
-            CanvasExportOptions {
-                allow_lossy,
-                ..Default::default()
-            },
-        )
-    }
-
-    pub fn export_with(
-        &self,
-        snapshot: &CanvasSnapshot,
-        path: &Path,
-        options: CanvasExportOptions,
-    ) -> Result<CanvasExport> {
-        self.write_export(snapshot, path, options, None)
-    }
-
-    pub fn export_scoped(
         &self,
         snapshot: &CanvasSnapshot,
         path: &Path,
         options: CanvasExportOptions,
         scope: &CancellationScope,
-    ) -> Result<CanvasExport> {
-        self.write_export(snapshot, path, options, Some(scope))
-    }
-
-    fn write_export(
-        &self,
-        snapshot: &CanvasSnapshot,
-        path: &Path,
-        options: CanvasExportOptions,
-        scope: Option<&CancellationScope>,
     ) -> Result<CanvasExport> {
         let allow_lossy = options.allow_lossy;
         let format = CanvasFormat::for_path(path).ok_or_else(|| {
@@ -109,9 +74,9 @@ impl CanvasStore {
                     snapshot
                         .document
                         .scene()
-                        .write_portable(file, &self.assets(), scope)
+                        .write_portable(file, &self.assets(), Some(scope))
                 })?;
-                publish_when_ready(scope, "Publishing Excalidraw file", || {
+                scope.with_deferral("Publishing Excalidraw file", |_| {
                     publish_output(output, path)
                 })?;
                 if non_null(&snapshot.document.scene().header, "ctJsonCanvas").is_some()
@@ -137,15 +102,15 @@ impl CanvasStore {
             }
             CanvasFormat::Png | CanvasFormat::Svg => {
                 let assets = self.assets();
-                let render = CanvasRender::new(&snapshot.document, &assets, options, scope)?;
+                let render = CanvasRender::new(&snapshot.document, &assets, options)?;
                 let output = stage_output(path, |file| {
                     if format == CanvasFormat::Png {
-                        render.png(file)
+                        render.png(file, scope)
                     } else {
-                        render.svg(file)
+                        render.svg(file, scope)
                     }
                 })?;
-                publish_when_ready(scope, "Publishing a canvas image", || {
+                scope.with_deferral("Publishing a canvas image", |_| {
                     publish_output(output, path)
                 })?;
                 receipt.warnings.push("Static rendering approximates hand-drawn strokes, complex SVGs, fonts and bindings. Unsupported elements appear as outlines.".into());
@@ -166,16 +131,14 @@ impl CanvasStore {
         snapshot: &CanvasSnapshot,
         path: &Path,
         allow_lossy: bool,
-        scope: Option<&CancellationScope>,
+        scope: &CancellationScope,
     ) -> Result<Option<PathBuf>> {
         let asset_dir = super::json_canvas_companions::directory_name(path)?;
         let directory = path.with_file_name(&asset_dir);
         let mut images = HashMap::new();
         let mut copies = BTreeMap::new();
         for item in &snapshot.document.drawing().elements {
-            if let Some(scope) = scope {
-                scope.bail_if_cancelled()?;
-            }
+            scope.bail_if_cancelled()?;
             let Some(id) = &item.file_id else {
                 continue;
             };
@@ -209,9 +172,7 @@ impl CanvasStore {
         let mut pending = Vec::with_capacity(copies.len());
         let assets = self.assets();
         for (name, digest) in copies {
-            if let Some(scope) = scope {
-                scope.bail_if_cancelled()?;
-            }
+            scope.bail_if_cancelled()?;
             let bytes = assets.read(digest)?;
             let file = stage_output(path, |file| {
                 file.write_all(&bytes)?;
@@ -219,7 +180,7 @@ impl CanvasStore {
             })?;
             pending.push((directory.join(name), file));
         }
-        publish_when_ready(scope, "Publishing JSON Canvas and its originals", || {
+        scope.with_deferral("Publishing JSON Canvas and its originals", |_| {
             if pending.is_empty() {
                 publish_output(manifest, path)?;
                 return Ok(None);
@@ -253,6 +214,7 @@ mod tests {
     use crate::CanvasImageMime;
     use crate::CanvasRect;
     use crate::CanvasScene;
+    use teamy_cancellation::CancellationToken;
 
     #[test]
     fn broken_second_original_leaves_no_partial_folder_and_the_same_name_can_be_retried()
@@ -282,18 +244,26 @@ mod tests {
         let output = dir.path().join("delivery");
         fs::create_dir(&output)?;
         let path = output.join("pair.canvas");
-        let error = store.export(&saved, &path, true).unwrap_err();
+        let attempt = || {
+            let options = CanvasExportOptions {
+                allow_lossy: true,
+                ..Default::default()
+            };
+            CancellationToken::new()
+                .with_scope(|scope| store.export(&saved, &path, options, &scope))
+        };
+        let error = attempt().unwrap_err();
         assert!(format!("{error:#}").contains("integrity"));
         assert_eq!(fs::read_dir(&output)?.count(), 0);
 
         fs::write(assets.path(second), &bytes)?;
-        let receipt = store.export(&saved, &path, true)?;
+        let receipt = attempt()?;
         let folder = receipt.assets.unwrap();
         assert_eq!(fs::read_dir(&folder)?.count(), 2);
         let copy = folder.join(format!("{second}.png"));
         assert_eq!(fs::read(&copy)?, bytes);
         let original = fs::read(&path)?;
-        assert!(store.export(&saved, &path, true).is_err());
+        assert!(attempt().is_err());
         assert_eq!(fs::read(&copy)?, bytes);
         assert_eq!(fs::read(&path)?, original);
         Ok(())
@@ -302,7 +272,6 @@ mod tests {
     #[test]
     fn cancelling_each_export_keeps_the_requested_file_available_for_retry() -> Result<()> {
         use teamy_cancellation::CancellationError;
-        use teamy_cancellation::CancellationToken;
 
         let dir = tempfile::tempdir()?;
         let store = CanvasStore::new(dir.path().join("library"));
@@ -312,7 +281,7 @@ mod tests {
             let options = CanvasExportOptions::default();
             let result = CancellationToken::new().with_scope(|scope| {
                 scope.request_cancel("Cancel before publication");
-                store.export_scoped(&drawing, &path, options, &scope)
+                store.export(&drawing, &path, options, &scope)
             });
             let error = result.unwrap_err();
             assert!(
@@ -321,7 +290,7 @@ mod tests {
             );
             assert!(!path.exists());
             CancellationToken::new()
-                .with_scope(|scope| store.export_scoped(&drawing, &path, options, &scope))?;
+                .with_scope(|scope| store.export(&drawing, &path, options, &scope))?;
             assert!(path.metadata()?.len() > 0);
         }
         Ok(())
@@ -341,9 +310,17 @@ mod tests {
         )?;
         let snapshot = store.commit(&base, document, "Image")?;
         let path = dir.path().join("example.excalidraw");
-        store.export(&snapshot, &path, false)?;
+        let export = |snapshot: &CanvasSnapshot, path: &Path, allow_lossy| {
+            let options = CanvasExportOptions {
+                allow_lossy,
+                ..Default::default()
+            };
+            CancellationToken::new()
+                .with_scope(|scope| store.export(snapshot, path, options, &scope))
+        };
+        export(&snapshot, &path, false)?;
         let first = fs::read(&path)?;
-        assert!(store.export(&base, &path, false).is_err());
+        assert!(export(&base, &path, false).is_err());
         assert_eq!(fs::read(&path)?, first);
         assert!(
             store
@@ -352,9 +329,9 @@ mod tests {
                 .same_content(&snapshot.document)
         );
         let path = path.with_extension("canvas");
-        assert!(store.export(&snapshot, &path, false).is_err());
+        assert!(export(&snapshot, &path, false).is_err());
         assert!(!path.exists());
-        let receipt = store.export(&snapshot, &path, true)?;
+        let receipt = export(&snapshot, &path, true)?;
         assert!(receipt.assets.unwrap().is_dir());
         let model: JsonCanvas = facet_json::from_str(&fs::read_to_string(&path)?)?;
         let image = model.nodes[0].file.as_ref().unwrap();

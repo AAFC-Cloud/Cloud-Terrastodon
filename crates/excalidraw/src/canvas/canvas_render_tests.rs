@@ -10,6 +10,7 @@ use resvg::usvg;
 use std::f64::consts::FRAC_PI_2;
 use std::fs;
 use std::io::Cursor;
+use teamy_cancellation::CancellationToken;
 
 #[test]
 fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
@@ -61,7 +62,8 @@ fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
                 scale: Some(1.5),
                 ..Default::default()
             };
-            store.export_with(&doc, &dest, options)?;
+            CancellationToken::new()
+                .with_scope(|scope| store.export(&doc, &dest, options, &scope))?;
             let bytes = fs::read(&dest)?;
             let payload = if ext == "png" {
                 let (image, _) = CanvasRaster::decode(&bytes)?;
@@ -135,15 +137,18 @@ fn cropped_mirrored_image_uses_original_pixels_and_preserves_the_source() -> Res
     }])?;
     let doc = store.commit(&base, doc, "Crop")?;
     let dest = dir.path().join("crop.png");
-    store.export_with(
-        &doc,
-        &dest,
-        CanvasExportOptions {
-            embed_scene: true,
-            current_view: true,
-            ..Default::default()
-        },
-    )?;
+    CancellationToken::new().with_scope(|scope| {
+        store.export(
+            &doc,
+            &dest,
+            CanvasExportOptions {
+                embed_scene: true,
+                current_view: true,
+                ..Default::default()
+            },
+            &scope,
+        )
+    })?;
     let (result, _) = CanvasRaster::decode(&fs::read(&dest)?)?;
     assert_eq!(result.size(), [20, 10]);
     assert_eq!(&result.bytes()[0..4], &[0, 32, 76, 255]);
@@ -175,10 +180,9 @@ fn static_views(
             current_view: true,
             ..Default::default()
         },
-        None,
     )?;
     let mut svg = Vec::new();
-    renderer.svg(&mut svg)?;
+    CancellationToken::new().with_scope(|scope| renderer.svg(&mut svg, &scope))?;
     let tree = usvg::Tree::from_str(
         std::str::from_utf8(&svg)?,
         &usvg::Options {
@@ -195,7 +199,7 @@ fn static_views(
     let mut rgba = pixels.take();
     CanvasRaster::unpremultiply(&mut rgba);
     let mut png = Vec::new();
-    renderer.png(&mut png)?;
+    CancellationToken::new().with_scope(|scope| renderer.png(&mut png, &scope))?;
     Ok([
         CanvasRaster::decode(&png)?.0,
         CanvasRaster::from_rgba(w, h, rgba)?,
@@ -310,12 +314,12 @@ fn fractional_coordinates_do_not_reopen_an_aligned_png_at_the_next_band() -> Res
             current_view: true,
             ..Default::default()
         },
-        None,
     )?;
     for height in [1, 2, 3, 6, 12] {
         renderer.source_reads.set(0);
         let mut out = Vec::new();
-        renderer.write_png(&mut out, height, 1024 * 1024)?;
+        CancellationToken::new()
+            .with_scope(|scope| renderer.write_png(&mut out, height, 1024 * 1024, &scope))?;
         assert_eq!(renderer.source_reads.get(), 1, "Band height {height}");
         let drawing = CanvasRaster::decode(&out)?.0;
         assert_eq!(pixel(&drawing, 1, 1), rgba);
@@ -347,14 +351,13 @@ fn collapsed_imported_images_draw_no_pixels_and_survive_editable_export() -> Res
                 embed_scene: true,
                 ..Default::default()
             },
-            None,
         )?;
         let mut png = Vec::new();
-        renderer.png(&mut png)?;
+        CancellationToken::new().with_scope(|scope| renderer.png(&mut png, &scope))?;
         let image = CanvasRaster::decode(&png)?.0;
         assert!(image.bytes().iter().all(|&v| v == 255));
         let mut svg = Vec::new();
-        renderer.svg(&mut svg)?;
+        CancellationToken::new().with_scope(|scope| renderer.svg(&mut svg, &scope))?;
         assert!(!std::str::from_utf8(&svg)?.contains("<image "));
         assert_eq!(renderer.source_reads.get(), 0);
         for payload in [
@@ -400,10 +403,9 @@ fn bound_shape_and_arrow_labels_keep_their_centers_in_both_renderers() -> Result
             current_view: true,
             ..Default::default()
         },
-        None,
     )?;
     let mut svg = Vec::new();
-    renderer.svg(&mut svg)?;
+    CancellationToken::new().with_scope(|scope| renderer.svg(&mut svg, &scope))?;
     let svg = std::str::from_utf8(&svg)?;
     let labels = svg
         .lines()
@@ -417,7 +419,7 @@ fn bound_shape_and_arrow_labels_keep_their_centers_in_both_renderers() -> Result
         );
     }
     let mut png = Vec::new();
-    renderer.png(&mut png)?;
+    CancellationToken::new().with_scope(|scope| renderer.png(&mut png, &scope))?;
     let image = CanvasRaster::decode(&png)?.0;
     for y in [55usize, 150] {
         // Stay away from the horizontal line itself.
@@ -464,12 +466,12 @@ fn native_png_rows_match_the_compositor_across_bands_and_clipped_edges() -> Resu
             current_view: true,
             ..Default::default()
         },
-        None,
     )?;
     let draw = |height, budget| -> Result<(CanvasRaster, usize)> {
         renderer.source_reads.set(0);
         let mut out = Vec::new();
-        renderer.write_png(&mut out, height, budget)?;
+        CancellationToken::new()
+            .with_scope(|scope| renderer.write_png(&mut out, height, budget, &scope))?;
         Ok((CanvasRaster::decode(&out)?.0, renderer.source_reads.get()))
     };
     let (reference, fallback) = draw(3, 0)?;
@@ -534,12 +536,12 @@ fn transformed_images_share_the_reader_budget_across_png_strips() -> Result<()> 
             current_view: true,
             ..Default::default()
         },
-        None,
     )?;
     let draw = |height, budget| -> Result<(Vec<u8>, usize)> {
         renderer.source_reads.set(0);
         let mut out = Vec::new();
-        renderer.write_png(&mut out, height, budget)?;
+        CancellationToken::new()
+            .with_scope(|scope| renderer.write_png(&mut out, height, budget, &scope))?;
         Ok((out, renderer.source_reads.get()))
     };
     for height in [1, 3, 8, 11] {
@@ -590,7 +592,6 @@ fn measure_transformed_4k_export() -> Result<()> {
             current_view: true,
             ..Default::default()
         },
-        None,
     )?;
     let draw = |bytes| -> Result<(blake3::Hash, usize)> {
         let mut output = blake3::Hasher::new();
@@ -598,7 +599,8 @@ fn measure_transformed_4k_export() -> Result<()> {
         let start = Instant::now();
         // The same strip height as a 32,768 px wide export, without
         // benchmarking 28,672 columns of empty space.
-        renderer.write_png(&mut output, 128, bytes)?;
+        CancellationToken::new()
+            .with_scope(|scope| renderer.write_png(&mut output, 128, bytes, &scope))?;
         let reads = renderer.source_reads.get();
         eprintln!(
             "Retained bytes {bytes}, source reads {reads}, elapsed {:?}",
@@ -640,9 +642,86 @@ fn streaming_a_clipped_png_still_detects_a_truncated_source() -> Result<()> {
             current_view: true,
             ..Default::default()
         },
-        None,
     )?;
-    assert!(renderer.write_png(Vec::new(), 2, 1024 * 1024).is_err());
+    assert!(
+        CancellationToken::new()
+            .with_scope(|scope| renderer.write_png(Vec::new(), 2, 1024 * 1024, &scope))
+            .is_err()
+    );
+    assert_eq!(renderer.source_reads.get(), 1);
+    Ok(())
+}
+
+#[test]
+fn cancellation_after_png_data_stops_before_the_next_image_is_opened() -> Result<()> {
+    use teamy_cancellation::CancellationError;
+
+    struct CancelOnData<'a> {
+        scope: &'a CancellationScope,
+        sent: usize,
+    }
+
+    impl Write for CancelOnData<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let old = self.sent;
+            self.sent += buf.len();
+            if old < 65536 && self.sent >= 65536 {
+                self.scope.request_cancel("Stop after streaming PNG data");
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    // Use a noisy first image so the encoder flushes a chunk well before
+    // the lower image is visible. The sink itself never returns an error.
+    let mut color = 0x6574_6361_u32;
+    let mut pixels = Vec::with_capacity(384 * 384 * 4);
+    for _ in 0..384 * 384 {
+        color = color.wrapping_mul(1664525).wrapping_add(1013904223);
+        let [_, r, g, b] = color.to_le_bytes();
+        pixels.extend_from_slice(&[r, g, b, 255]);
+    }
+    let first = CanvasRaster::from_rgba(384, 384, pixels)?;
+    let last = CanvasRaster::from_rgba(384, 384, [10, 20, 30, 255].repeat(384 * 384))?;
+    for (image, y) in [(&first, -192.), (&last, 192.)] {
+        doc = CanvasImage::paste(&assets, image)?.place(&doc, [0., y], Some(384.))?;
+    }
+    let doc = doc.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            size: [384., 768.],
+            ..Default::default()
+        },
+    }])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        &assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+    )?;
+    let error = CancellationToken::new()
+        .with_scope(|scope| {
+            let mut sink = CancelOnData {
+                scope: &scope,
+                sent: 0,
+            };
+            let result = renderer.write_png(&mut sink, 32, 1024 * 1024, &scope);
+            assert!(sink.sent >= 65536);
+            result
+        })
+        .unwrap_err();
+    assert!(
+        error.downcast_ref::<CancellationError>().is_some(),
+        "{error:#}"
+    );
     assert_eq!(renderer.source_reads.get(), 1);
     Ok(())
 }
@@ -652,9 +731,13 @@ fn buffered_svg_reports_a_short_destination() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().join("library")).assets();
     let doc = CanvasDocument::open(CanvasScene::blank()?)?;
-    let renderer = CanvasRender::new(&doc, &assets, CanvasExportOptions::default(), None)?;
+    let renderer = CanvasRender::new(&doc, &assets, CanvasExportOptions::default())?;
     let mut small = [0u8; 64];
-    assert!(renderer.svg(&mut small[..]).is_err());
+    assert!(
+        CancellationToken::new()
+            .with_scope(|scope| renderer.svg(&mut small[..], &scope))
+            .is_err()
+    );
     assert!(small.starts_with(b"<svg"));
     Ok(())
 }

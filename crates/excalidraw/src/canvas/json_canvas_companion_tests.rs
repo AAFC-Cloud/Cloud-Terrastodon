@@ -6,6 +6,7 @@ use super::CanvasImage;
 use super::CanvasRaster;
 use super::CanvasStore;
 use super::JsonCanvas;
+use crate::CanvasExportOptions;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::set;
 use eyre::Result;
@@ -31,7 +32,17 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
     let doc = icon.place(&doc, [760., 175.], Some(80.))?;
     let drawing = source.commit(&base, doc, "Images")?;
     let path = dir.path().join("Σ map.canvas");
-    let receipt = source.export(&drawing, &path, true)?;
+    let receipt = CancellationToken::new().with_scope(|scope| {
+        source.export(
+            &drawing,
+            &path,
+            CanvasExportOptions {
+                allow_lossy: true,
+                ..Default::default()
+            },
+            &scope,
+        )
+    })?;
     let folder = receipt.assets.unwrap();
     assert_eq!(fs::read_dir(&folder)?.count(), 2);
     let original = fs::read_to_string(&path)?;
@@ -79,10 +90,14 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
             exported.nodes[2].file
         );
         let portable = dir.path().join("transfer.excalidraw");
-        target.export(&restored, &portable, false)?;
+        CancellationToken::new().with_scope(|scope| {
+            target.export(&restored, &portable, CanvasExportOptions::default(), &scope)
+        })?;
         let transported = target.import(&portable)?;
         let out = dir.path().join("renamed.canvas");
-        let saved = target.export(&transported, &out, false)?;
+        let saved = CancellationToken::new().with_scope(|scope| {
+            target.export(&transported, &out, CanvasExportOptions::default(), &scope)
+        })?;
         let assets = saved.assets.unwrap();
         assert_eq!(fs::read_dir(assets)?.count(), 2);
         for node in &mut exported.nodes[5..] {
@@ -105,7 +120,9 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
         let copy = duplicate.document.selected().unwrap();
         assert_eq!(copy.kind, CanvasElementKind::Image);
         let next = dir.path().join("duplicate.canvas");
-        let receipt = target.export(&duplicate, &next, false)?;
+        let receipt = CancellationToken::new().with_scope(|scope| {
+            target.export(&duplicate, &next, CanvasExportOptions::default(), &scope)
+        })?;
         assert_eq!(fs::read_dir(receipt.assets.unwrap())?.count(), 2);
         let saved: JsonCanvas = facet_json::from_str(&fs::read_to_string(&next)?)?;
         assert_eq!(saved.nodes.len(), revised.nodes.len() + 1);
@@ -210,7 +227,9 @@ fn companion_import_limits_paths_and_checks_content_before_publishing() -> Resul
         let shot = store.import_with_assets(&path, &scope)?;
         assert_eq!(shot.document.scene().files.len(), 1);
         let output = dir.path().join("moved.canvas");
-        store.export(&shot, &output, false)?;
+        CancellationToken::new().with_scope(|scope| {
+            store.export(&shot, &output, CanvasExportOptions::default(), &scope)
+        })?;
         let rewritten = fs::read_to_string(&output)?;
         assert!(rewritten.contains(&u64::MAX.to_string()));
         let reread: JsonCanvas = facet_json::from_str(&rewritten)?;

@@ -1,5 +1,6 @@
 use super::*;
 use crate::canvas::canvas_dialog::CanvasDialog;
+use cloud_terrastodon_excalidraw::CanvasExportOptions;
 use cloud_terrastodon_excalidraw::JsonCanvas;
 use std::path::Path;
 
@@ -22,7 +23,15 @@ async fn companion_import_is_a_distinct_opt_in_from_overview_and_discovery() -> 
             let source = CanvasImage::paste(&store.assets(), &pixels)?;
             let image = source.insert(&store, &doc, Some(10.), Some(0.), Some(80.))?;
             let path = root.join("photo.canvas");
-            store.export(&image, &path, true)?;
+            store.export(
+                &image,
+                &path,
+                CanvasExportOptions {
+                    allow_lossy: true,
+                    ..Default::default()
+                },
+                &scope,
+            )?;
             let target = CanvasStore::new(dir.path().join("destination"));
             let mut library = CanvasLibrary::new(target.clone());
             library.folders = target.configure_folder(&root, true)?;
@@ -191,7 +200,12 @@ async fn fractional_zoom_moves_and_resizes_json_nodes_without_rounding_on_export
             canvas.drain().await?;
             let out = dir.path().join("edited.canvas");
             let store = &canvas.worker.store;
-            store.export(&store.open(id)?, &out, false)?;
+            store.export(
+                &store.open(id)?,
+                &out,
+                CanvasExportOptions::default(),
+                &scope,
+            )?;
             let updated: JsonCanvas = facet_json::from_str(&std::fs::read_to_string(out)?)?;
             assert_eq!(updated.edges, sample.edges);
             assert_eq!(updated.nodes[2].width, node.width + 12);
@@ -273,7 +287,12 @@ async fn selecting_a_group_heading_and_curved_edge_edits_only_their_captions() -
             canvas.drain().await?;
             let store = &canvas.worker.store;
             let out = dir.path().join("captions.canvas");
-            store.export(&store.open(id)?, &out, false)?;
+            store.export(
+                &store.open(id)?,
+                &out,
+                CanvasExportOptions::default(),
+                &scope,
+            )?;
             let project: JsonCanvas = facet_json::from_str(&std::fs::read_to_string(&out)?)?;
             assert_eq!(project.nodes[0].label.as_deref(), Some("Architecture"));
             assert_eq!(project.edges[0].label.as_deref(), Some("Read"));

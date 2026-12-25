@@ -1,7 +1,9 @@
 use super::*;
 use crate::CanvasElementKind;
+use crate::CanvasExportOptions;
 use crate::CanvasRect;
 use crate::CanvasViewport;
+use teamy_cancellation::CancellationToken;
 
 #[test]
 fn demo_drawing_history_and_roots_stay_in_the_selected_library() -> Result<()> {
@@ -61,7 +63,8 @@ fn old_image_revisions_open_and_conflicting_payloads_fail_before_export() -> Res
     let old = store.open(id)?;
     assert_eq!(old.document.scene(), doc.scene());
     let out = root.path().join("legacy.excalidraw");
-    store.export(&old, &out, false)?;
+    CancellationToken::new()
+        .with_scope(|scope| store.export(&old, &out, CanvasExportOptions::default(), &scope))?;
     let restored = store.import(&out)?;
     assert_eq!(restored.document.scene(), doc.scene());
 

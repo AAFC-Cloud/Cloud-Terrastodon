@@ -15,6 +15,7 @@ use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
 use std::fs;
+use teamy_cancellation::CancellationToken;
 
 fn caption(doc: &CanvasDocument) -> &CanvasElement {
     let owner = doc.selected().unwrap();
@@ -227,28 +228,46 @@ fn static_and_json_exports_keep_labels_with_their_meaning() -> Result<()> {
         ],
     )?;
     let svg = temp.path().join("diagram.svg");
-    store.export(&doc, &svg, false)?;
+    CancellationToken::new()
+        .with_scope(|scope| store.export(&doc, &svg, CanvasExportOptions::default(), &scope))?;
     let xml = fs::read_to_string(svg)?;
     assert!(xml.contains("Plan &amp; review"));
     assert!(xml.contains("Ship &lt;v1&gt;"));
     assert!(xml.contains("text-anchor=\"middle\""));
     let png = temp.path().join("diagram.png");
-    store.export_with(
-        &doc,
-        &png,
-        CanvasExportOptions {
-            embed_scene: true,
-            ..Default::default()
-        },
-    )?;
+    CancellationToken::new().with_scope(|scope| {
+        store.export(
+            &doc,
+            &png,
+            CanvasExportOptions {
+                embed_scene: true,
+                ..Default::default()
+            },
+            &scope,
+        )
+    })?;
     assert_eq!(
         store.import(&png)?.document.drawing(),
         doc.document.drawing()
     );
     let canvas = temp.path().join("diagram.canvas");
-    assert!(store.export(&doc, &canvas, false).is_err());
+    assert!(
+        CancellationToken::new()
+            .with_scope(|scope| store.export(&doc, &canvas, CanvasExportOptions::default(), &scope))
+            .is_err()
+    );
     assert!(!canvas.exists());
-    store.export(&doc, &canvas, true)?;
+    CancellationToken::new().with_scope(|scope| {
+        store.export(
+            &doc,
+            &canvas,
+            CanvasExportOptions {
+                allow_lossy: true,
+                ..Default::default()
+            },
+            &scope,
+        )
+    })?;
     let converted: JsonCanvas = facet_json::from_str(&fs::read_to_string(canvas)?)?;
     assert_eq!(converted.nodes.len(), 2); // Shape and the arrow's free end.
     assert_eq!(converted.nodes[0].label.as_deref(), Some("Plan & review"));
