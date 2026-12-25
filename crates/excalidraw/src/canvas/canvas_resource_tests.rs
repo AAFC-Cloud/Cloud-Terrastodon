@@ -32,6 +32,15 @@ fn change(value: &str) -> Result<CanvasAction> {
 
 #[test]
 fn address_actions_require_one_line_and_keep_the_wire_spelling() -> Result<()> {
+    assert_eq!(
+        CanvasResourceAddress::input("\u{a0}ct  list\u{2009}"),
+        "ct  list"
+    );
+    for raw in ["\nct", "\tct", "ct\u{2028}", "ct\u{2029}", "ct\r"] {
+        assert!(!CanvasResourceAddress::valid(CanvasResourceAddress::input(
+            raw
+        )));
+    }
     let numeric = change("123")?;
     let encoded = facet_json::to_string(&numeric)?;
     assert!(encoded.contains(r#""address":"123""#));

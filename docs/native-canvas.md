@@ -123,7 +123,9 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |
 | `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |
 
-CT never runs an address in a drawing. It saves the full text in an ordinary Excalidraw text element with `customData.ctReference`. The editor and static exports shorten long addresses to fit their cards. Narrow, short or rotated elements may display as text. If another editor changes the wording independently of the stored address, CT disables reference editing to preserve both.
+CT never runs an address in a drawing. The reference dialog trims surrounding horizontal spaces and preserves spaces inside the address. Pasting multiple lines keeps them visible for correction. The CLI requires the exact single-line address without surrounding whitespace.
+
+CT saves the full text in an ordinary Excalidraw text element with `customData.ctReference`. The editor and static exports shorten long addresses to fit their cards. Narrow, short or rotated elements may display as text. If another editor changes the wording independently of the stored address, CT disables reference editing to preserve both.
 
 A JSON Canvas export of a CT reference uses a standard text node with its complete address and the optional boolean field `ctResourceReference`. The first conversion from Excalidraw needs `--allow-lossy`. A tool that removes the field leaves readable text. CT never infers a reference from the text alone.
 

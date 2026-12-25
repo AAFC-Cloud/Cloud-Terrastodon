@@ -28,6 +28,16 @@ impl CanvasResourceAddress {
         &self.0
     }
 
+    pub const REQUIREMENTS: &str = "Supply a nonempty single-line CT address without surrounding whitespace or control characters";
+
+    /// A pasted address can have surrounding typographic spaces. Do not
+    /// strip line endings or controls, and preserve all interior spacing.
+    pub fn input(value: &str) -> &str {
+        value.trim_matches(|c: char| {
+            c.is_whitespace() && !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')
+        })
+    }
+
     pub fn valid(value: &str) -> bool {
         !value.is_empty()
             && value.trim() == value
@@ -85,10 +95,7 @@ impl TryFrom<String> for CanvasResourceAddress {
     type Error = Report;
 
     fn try_from(value: String) -> Result<Self> {
-        ensure!(
-            Self::valid(&value),
-            "Supply a nonempty single-line CT address without surrounding whitespace"
-        );
+        ensure!(Self::valid(&value), Self::REQUIREMENTS);
         Ok(Self(value))
     }
 }

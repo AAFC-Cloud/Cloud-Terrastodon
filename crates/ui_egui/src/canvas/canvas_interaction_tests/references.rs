@@ -58,6 +58,88 @@ fn portal_card_text_fits_its_world_layout_at_multiple_zooms() -> Result<()> {
 }
 
 #[tokio::test]
+async fn cancel_owns_enter_after_tabbing_away_from_a_disabled_reference_edit() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.act(CanvasAction::Reference {
+                at: [-192., -43.],
+                address: "ct excalidraw list".parse()?,
+            });
+            canvas.frame(vec![]);
+            canvas.drain().await?;
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(vec![]);
+            let field = canvas.worker.ctx.memory(|m| m.focused()).unwrap();
+            // The edit button is disabled for an unchanged address.
+            canvas.key(Key::Tab, Modifiers::NONE);
+            canvas.frame(vec![]);
+            let cancel = canvas.worker.ctx.memory(|m| m.focused()).unwrap();
+            assert_ne!(field, cancel);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(canvas.editor.dialog.is_none());
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().resource_address(),
+                Some("ct excalidraw list")
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn dialog_shortcuts_respect_focus_multiline_text_and_horizontal_paste_padding() -> Result<()>
+{
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.text([0., 0.], false);
+            canvas.frame(vec![]);
+            canvas.frame(vec![Event::Text("first".into())]);
+            canvas.key(Key::Enter, Modifiers::SHIFT);
+            canvas.frame(vec![Event::Text("second".into())]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(vec![]);
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().text.as_deref(),
+                Some("first\nsecond")
+            );
+            canvas.editor.dialog = Some(CanvasDialog::Reference {
+                at: [0., 200.],
+                address: String::new(),
+                original: None,
+            });
+            canvas.editor.focus = true;
+            canvas.frame(vec![]);
+            canvas.frame(vec![Event::Paste(
+                "\u{a0}ct   excalidraw icons \"two  words\"\u{2009}".into(),
+            )]);
+            let id = canvas.worker.ctx.memory(|m| m.focused()).unwrap();
+            canvas.worker.ctx.memory_mut(|m| m.surrender_focus(id));
+            canvas.frame(vec![]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(
+                canvas.editor.dialog.is_some(),
+                "an unfocused field cannot submit"
+            );
+            canvas.worker.ctx.memory_mut(|m| m.request_focus(id));
+            canvas.frame(vec![]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(vec![]);
+            assert!(canvas.editor.dialog.is_none());
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().resource_address(),
+                Some(r#"ct   excalidraw icons "two  words""#)
+            );
+            canvas.drain().await?;
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn reference_edits_are_drafts_until_confirmed_and_keep_one_undo_step() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {
@@ -81,6 +163,11 @@ async fn reference_edits_are_drafts_until_confirmed_and_keep_one_undo_step() -> 
             assert!(canvas.editor.has_draft());
             canvas.key(Key::Enter, Modifiers::NONE);
             assert!(canvas.editor.dialog.is_some());
+            canvas.frame(vec![Event::Paste("ct list\r\nct show".into())]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(matches!(&canvas.editor.dialog, Some(CanvasDialog::Reference { address, .. })
+                if address.contains('\n')));
+            canvas.key(Key::A, Modifiers::COMMAND);
             canvas.frame(vec![Event::Paste(next.clone())]);
             canvas.key(Key::Enter, Modifiers::NONE);
             canvas.frame(vec![]);

@@ -474,6 +474,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The executable showed only the generic action-array error for invalid addresses. Figue displays the outer message. Include the field diagnostic there while retaining its original cause. The smoke test now checks the specific string-type and single-line errors and the unchanged revision.
 - All 158 active core tests, 80 headless canvas tests and scoped Clippy passed. Rebuilt CT and ran `tools/verify-canvas.ps1` with a synthetic profile. Verified both address errors, 11 readable drawings and one separately reported broken head.
 
+### Respect dialog focus and preserve address input
+
+- Reproduced Tab then Enter failing to activate Cancel on an unchanged reference. Enter now submits only when the field owned focus at the start of the frame. The text dialog also checks Shift on the key event, preventing early submission when Shift was released in the same frame.
+- egui single-line paste rewrites CR and LF to spaces. Keep the original pasted text in a wrapping field, show why it is invalid and allow correction. Shared domain logic trims only horizontal space in the editor, preserves quoted internal spacing, and keeps the strict CLI contract.
+- Replayed the two failures plus unfocused Enter, invalid multiline paste, Unicode padding, long addresses, cancel, save and undo. All 82 headless canvas tests, 158 active core tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

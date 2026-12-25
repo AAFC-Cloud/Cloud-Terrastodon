@@ -8,6 +8,7 @@ use cloud_terrastodon_excalidraw::CanvasIcon;
 use cloud_terrastodon_excalidraw::CanvasImageMime;
 use cloud_terrastodon_excalidraw::CanvasResourceAddress;
 use eframe::egui::Button;
+use eframe::egui::Event;
 use eframe::egui::Image;
 use eframe::egui::Key;
 use eframe::egui::KeyboardShortcut;
@@ -181,7 +182,12 @@ impl CanvasEditor {
                 }
                 // A single-line TextEdit surrenders focus on Enter. Read the
                 // key before the widget and retain focus on an invalid draft.
-                let submitted = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+                // Use the modifiers at the key press. Shift may have
+                // been released by the end of the frame.
+                let enter = ui.input(|i| i.events.iter().any(|event| matches!(event,
+                    Event::Key { key: Key::Enter, pressed: true, repeat: false, modifiers, .. }
+                        if !modifiers.shift)));
+                let focused = ui.memory(|m| m.focused());
                 let ready;
                 let field = match &mut dialog {
                     CanvasDialog::Text { value, .. } | CanvasDialog::Label { value, .. } => {
@@ -201,15 +207,21 @@ impl CanvasEditor {
                     }
                     CanvasDialog::Reference { address, original, .. } => {
                         ui.weak("Paste a CT address. The reference is never executed.");
-                        let r = ui.add(
-                            TextEdit::singleline(address)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("ct excalidraw list"),
-                        );
-                        let value = address.trim_matches(' ');
+                        // TextEdit::singleline silently replaces pasted line endings
+                        // with spaces. Keep the source intact for validation.
+                        let r = ScrollArea::vertical()
+                            .max_height(ui.ctx().content_rect().height() * 0.3)
+                            .show(ui, |ui| ui.add(
+                                TextEdit::multiline(address)
+                                    .desired_rows(1)
+                                    .return_key(None)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("ct excalidraw list"),
+                            )).inner;
+                        let value = CanvasResourceAddress::input(address);
                         let valid = CanvasResourceAddress::valid(value);
                         if !valid && !value.is_empty() {
-                            ui.colored_label(ui.visuals().error_fg_color, "Use a single line without control characters.");
+                            ui.colored_label(ui.visuals().error_fg_color, CanvasResourceAddress::REQUIREMENTS);
                         }
                         ready = valid && original.as_deref() != Some(value);
                         r
@@ -298,6 +310,7 @@ impl CanvasEditor {
                         r
                     }
                 };
+                let submitted = enter && focused == Some(field.id);
                 if self.focus || (submitted && !(ready && can_submit)) {
                     field.request_focus();
                     self.focus = false;
@@ -336,7 +349,7 @@ impl CanvasEditor {
                 at,
                 address,
                 original,
-            } => match address.trim_matches(' ').parse() {
+            } => match CanvasResourceAddress::input(&address).parse() {
                 Ok(address) if original.is_some() => {
                     self.act(CanvasAction::SetReference { address })
                 }

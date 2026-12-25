@@ -7,6 +7,7 @@ use crate::app::MyApp;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_excalidraw::CanvasId;
+use cloud_terrastodon_excalidraw::CanvasResourceAddress;
 use eframe::egui::Context;
 use eframe::egui::Modal;
 use eframe::egui::Ui;
@@ -45,7 +46,9 @@ impl CanvasEditor {
                 }
                 Some(CanvasDialog::Reference {
                     address, original, ..
-                }) => address.trim_matches(' ') != original.as_deref().unwrap_or_default(),
+                }) => {
+                    CanvasResourceAddress::input(address) != original.as_deref().unwrap_or_default()
+                }
                 _ => false,
             }
     }
