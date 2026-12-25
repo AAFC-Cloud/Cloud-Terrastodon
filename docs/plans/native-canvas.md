@@ -311,6 +311,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Desktop imports use the tracked job's child, so canceling one task does not stop the window. Keep the result sender on the blocking worker through any already-admitted write. The headless test cancels one job via the actual app work tracker, confirms that no document was added and the source is unchanged, and reimports successfully in the same library. Existing close, recovery and image tests still pass.
 - Scoped Clippy, 125 document tests, 63 selected native desktop tests and three entrypoint tests passed. File export and delivery of a copied selection are still single protected operations here. Separate their expensive preparation from final publication next.
 
+### Stage exports before publishing any files
+
+- Verify each original and flush the temporary files beside the destination before creating the JSON Canvas companion folder. Close each handle after staging. Publish the drawing last and never overwrite a destination. A damaged second original used to leave the first file and folder behind. A regression now checks an empty destination on failure, a successful retry and no replacement of an existing export.
+- Allow cancellation between image files, layers and PNG bands. Protect the final create-only publication in both the desktop and CLI paths. For a file cut, prepare the selection outside the protected operation and commit the removal only after delivery succeeds. A failure racing the final multi-file renames can still leave some originals. Report their folder and keep those files.
+- Nightly formatting, scoped Clippy, 127 core tests and 63 selected desktop tests passed. The tests cancel before publication of each format and try the same filename again. They also verify that a canceled cut leaves the source revision and file destination untouched. These are in-process cancellation tests, not a power-loss simulation.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

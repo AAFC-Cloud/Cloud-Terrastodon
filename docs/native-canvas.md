@@ -181,4 +181,6 @@ CT reads only matching file nodes whose names contain the complete content hash 
 
 **Import**, dropping a drawing on **Overview**, and `ct excalidraw import ./map.canvas` keep all files as references. Use these choices for a drawing with no companion folder. Neither mode searches for other files or opens URLs. After restoring images, exporting to a new `.canvas` filename also creates a matching folder with the originals.
 
+CT checks and stages the originals before creating the folder, then publishes the drawing last. If an original is missing or damaged, fix the source and try the same export path again. If a disk error interrupts the final renames, CT identifies any partially published folder. Its files stay in place. Choose a new name for the next export.
+
 See [the implementation ledger](plans/native-canvas.md) for evidence and limitations.

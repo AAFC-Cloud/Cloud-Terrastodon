@@ -9,7 +9,7 @@ use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasSummary;
 use super::CanvasWriteFailure;
-use super::canvas_assets::publish;
+use super::canvas_assets::publish_atomic;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_pathing::AppDir;
 use eyre::Context;
@@ -440,8 +440,9 @@ pub(super) fn read<T: Facet<'static>>(path: &Path) -> Result<T> {
 }
 
 pub(super) fn save<'a, T: Facet<'a>>(path: &Path, value: &T) -> Result<()> {
-    publish(path, true, |file| {
+    publish_atomic(path, true, |file| {
         file.write_all(facet_json::to_string(value)?.as_bytes())?;
+        file.as_file().sync_all()?;
         Ok(())
     })
 }

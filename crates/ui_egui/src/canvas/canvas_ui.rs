@@ -314,9 +314,9 @@ impl CanvasLibrary {
                 if let Some((title, doc)) = copy {
                     self.save_copy(worker, title, doc, None);
                 } else if let Some((path, options, snapshot)) = export {
-                    self.submit(worker, "Exporting canvas", move |store| {
+                    self.submit_scoped(worker, "Exporting canvas", move |store, scope| {
                         store
-                            .export_with(&snapshot, &path, options)
+                            .export_scoped(&snapshot, &path, options, scope)
                             .map(CanvasResult::Exported)
                     });
                 }

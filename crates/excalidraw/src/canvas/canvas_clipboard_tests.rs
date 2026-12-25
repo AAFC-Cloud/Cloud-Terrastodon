@@ -190,9 +190,26 @@ fn failed_delivery_never_cuts_and_successful_transfer_is_undoable() -> Result<()
     assert!(malformed.chain().count() > 1);
     assert_eq!(store.open(src.summary.id)?.summary, src.summary);
     let path = dir.path().join("selection.json");
-    let copied = store.copy_elements_to(&src, &path, false)?;
+    let cancelled = CancellationToken::new().with_scope(|scope| {
+        scope.request_cancel("Abandon staged cut");
+        store.copy_elements_to(&src, &path, true, &scope)
+    });
+    assert!(
+        cancelled
+            .unwrap_err()
+            .downcast_ref::<teamy_cancellation::CancellationError>()
+            .is_some()
+    );
+    assert!(!path.exists());
+    assert_eq!(store.open(src.summary.id)?.summary, src.summary);
+    let copied = CancellationToken::new()
+        .with_scope(|scope| store.copy_elements_to(&src, &path, false, &scope))?;
     assert_eq!(src.summary, copied.summary);
-    assert!(store.copy_elements_to(&src, &path, true).is_err());
+    assert!(
+        CancellationToken::new()
+            .with_scope(|scope| store.copy_elements_to(&src, &path, true, &scope))
+            .is_err()
+    );
     assert_eq!(store.open(src.summary.id)?.summary, src.summary);
     let mut wire = String::new();
     let cut = store.copy_elements(&src, true, |clip, assets| {

@@ -5,10 +5,12 @@ use super::CanvasDocument;
 use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasStore;
-use super::canvas_assets::publish;
+use super::canvas_assets::publish_output;
+use super::canvas_assets::stage_output;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::nonce;
 use super::canvas_document::translate;
+use super::canvas_store::publish_when_ready;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
@@ -304,14 +306,7 @@ impl CanvasStore {
         deliver: impl FnOnce(&CanvasClipboard, &CanvasAssets) -> Result<()>,
     ) -> Result<CanvasSnapshot> {
         let clip = CanvasClipboard::copy(&base.document)?;
-        let removed = cut
-            .then(|| base.document.apply(&[CanvasAction::Delete]))
-            .transpose()?;
-        deliver(&clip, &self.assets())?;
-        match removed {
-            Some(next) => self.commit(base, next, "Cut elements"),
-            None => Ok(base.clone()),
-        }
+        self.deliver_selection(base, cut, None, || deliver(&clip, &self.assets()))
     }
 
     pub fn copy_elements_to(
@@ -319,9 +314,35 @@ impl CanvasStore {
         base: &CanvasSnapshot,
         path: &Path,
         cut: bool,
+        scope: &CancellationScope,
     ) -> Result<CanvasSnapshot> {
-        self.copy_elements(base, cut, |clip, assets| {
-            publish(path, false, |out| clip.write(out, assets))
+        ensure!(
+            !path.try_exists()?,
+            "Destination already exists. Choose a new file."
+        );
+        let clip = CanvasClipboard::copy(&base.document)?;
+        let output = stage_output(path, |out| {
+            clip.scene.write_portable(out, &self.assets(), Some(scope))
+        })?;
+        self.deliver_selection(base, cut, Some(scope), || publish_output(output, path))
+    }
+
+    fn deliver_selection(
+        &self,
+        base: &CanvasSnapshot,
+        cut: bool,
+        scope: Option<&CancellationScope>,
+        deliver: impl FnOnce() -> Result<()>,
+    ) -> Result<CanvasSnapshot> {
+        let removed = cut
+            .then(|| base.document.apply(&[CanvasAction::Delete]))
+            .transpose()?;
+        publish_when_ready(scope, "Publishing the canvas selection", || {
+            deliver()?;
+            match removed {
+                Some(next) => self.commit(base, next, "Cut elements"),
+                None => Ok(base.clone()),
+            }
         })
     }
 

@@ -133,6 +133,15 @@ impl CanvasScene {
     /// Stream the portable scene to its destination. Only one image is
     /// base64-encoded at a time, regardless of total canvas size.
     pub fn write_excalidraw(&self, writer: impl Write, assets: &CanvasAssets) -> Result<()> {
+        self.write_portable(writer, assets, None)
+    }
+
+    pub(super) fn write_portable(
+        &self,
+        writer: impl Write,
+        assets: &CanvasAssets,
+        scope: Option<&CancellationScope>,
+    ) -> Result<()> {
         // Facet streams object delimiters in small writes. Buffer them, and
         // let large embedded fields pass straight through to the destination.
         let mut writer = BufWriter::new(writer);
@@ -151,6 +160,9 @@ impl CanvasScene {
         if write_files {
             writer.write_all(b",\"files\":{")?;
             for (i, (id, file)) in self.files.iter().enumerate() {
+                if let Some(scope) = scope {
+                    scope.bail_if_cancelled()?;
+                }
                 if i > 0 {
                     writer.write_all(b",")?;
                 }
@@ -167,8 +179,16 @@ impl CanvasScene {
     }
 
     pub fn excalidraw_json(&self, assets: &CanvasAssets) -> Result<String> {
+        self.portable_json(assets, None)
+    }
+
+    pub(super) fn portable_json(
+        &self,
+        assets: &CanvasAssets,
+        scope: Option<&CancellationScope>,
+    ) -> Result<String> {
         let mut data = Vec::new();
-        self.write_excalidraw(&mut data, assets)?;
+        self.write_portable(&mut data, assets, scope)?;
         Ok(String::from_utf8(data)?)
     }
 }

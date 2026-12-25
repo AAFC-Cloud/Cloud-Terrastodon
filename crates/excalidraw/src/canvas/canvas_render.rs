@@ -26,6 +26,7 @@ use resvg::tiny_skia::Transform;
 use resvg::usvg::WriteOptions;
 use std::io::Cursor;
 use std::io::Write;
+use teamy_cancellation::CancellationScope;
 
 /// Static views always use the source assets. Each PNG band has a bounded
 /// output buffer and visits only layers intersecting that portion of the view.
@@ -36,6 +37,7 @@ pub(super) struct CanvasRender<'a> {
     size: [u32; 2],
     scale: f64,
     embed_scene: bool,
+    scope: Option<&'a CancellationScope>,
 }
 
 impl<'a> CanvasRender<'a> {
@@ -43,6 +45,7 @@ impl<'a> CanvasRender<'a> {
         doc: &'a CanvasDocument,
         assets: &'a CanvasAssets,
         options: CanvasExportOptions,
+        scope: Option<&'a CancellationScope>,
     ) -> Result<Self> {
         let frame = options.output_view(doc)?;
         Ok(Self {
@@ -52,6 +55,7 @@ impl<'a> CanvasRender<'a> {
             size: frame.size.map(|d| d.ceil() as u32),
             scale: frame.zoom,
             embed_scene: options.embed_scene,
+            scope,
         })
     }
 
@@ -68,7 +72,9 @@ impl<'a> CanvasRender<'a> {
             writeln!(
                 out,
                 "{}",
-                EmbeddedScene::svg_metadata(&self.doc.scene().excalidraw_json(self.assets)?)?
+                EmbeddedScene::svg_metadata(
+                    &self.doc.scene().portable_json(self.assets, self.scope)?
+                )?
             )?;
         }
         writeln!(
@@ -77,6 +83,9 @@ impl<'a> CanvasRender<'a> {
             b.x, b.y, b.width, b.height
         )?;
         for item in &self.doc.drawing().elements {
+            if let Some(scope) = self.scope {
+                scope.bail_if_cancelled()?;
+            }
             if !item.visible_bounds().intersects(b) {
                 continue;
             }
@@ -168,8 +177,9 @@ impl<'a> CanvasRender<'a> {
         encoder.set_compression(png::Compression::Fast);
         encoder.set_filter(png::Filter::Sub);
         if self.embed_scene {
-            let (keyword, text) =
-                EmbeddedScene::png_metadata(&self.doc.scene().excalidraw_json(self.assets)?)?;
+            let (keyword, text) = EmbeddedScene::png_metadata(
+                &self.doc.scene().portable_json(self.assets, self.scope)?,
+            )?;
             encoder.add_text_chunk(keyword, text)?;
         }
         let mut writer = encoder.write_header()?;
@@ -178,6 +188,9 @@ impl<'a> CanvasRender<'a> {
         let [r, g, b, a] = canvas_rgba(&self.doc.drawing().background).unwrap_or([255; 4]);
         let background = color(&self.doc.drawing().background);
         for top in (0..h).step_by(height as usize) {
+            if let Some(scope) = self.scope {
+                scope.bail_if_cancelled()?;
+            }
             let rows = height.min(h - top);
             let mut band =
                 Pixmap::new(w, rows).ok_or_else(|| eyre!("Could not allocate output band"))?;
@@ -189,6 +202,9 @@ impl<'a> CanvasRender<'a> {
                 height: f64::from(rows) / self.scale,
             };
             for item in &self.doc.drawing().elements {
+                if let Some(scope) = self.scope {
+                    scope.bail_if_cancelled()?;
+                }
                 if !item.visible_bounds().intersects(view) {
                     continue;
                 }
