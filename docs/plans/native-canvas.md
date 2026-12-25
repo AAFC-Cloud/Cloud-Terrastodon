@@ -566,6 +566,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A 620 × 500 headless test moves three overlapping shapes, enters the Layer menu and immediately undoes and redoes the action. That caught a selection reset. Undo and redo now retain the editable subset of the current selection, including on reopen. Historical inspection and explicit restore still start unselected.
 - Verified 179 active core tests, 90 active desktop tests, scoped Clippy over four packages, and the built CLI on a labeled, bound arrow moved to the back and restored. The two existing unused dependency warnings remain. macOS hardware was unavailable.
 
+### Follow-up to the independent review at `0a397aa0`
+
+- Supplied Neon with the four scoped changes since `91a9a5c7`, synthetic results and installed review rules via the existing read-only `agy` route. Reproduced the half-unit jog, mixed arrow selection and unknown marker fallback in focused tests before the changes. The revised menu test passes immediately after a marker click without sending Escape.
+- `shape.ts` and `heading.ts` at Excalidraw `82d5847e5` use the heading for tangents at a rounded elbow. Use that axis after suppressing a short jog and leave both raw endpoints in place. The test checks both directions. The Style menu reports **Mixed**, **Other** and **None** separately, suppresses Fill for an all-arrow selection and uses the marker type's choice list and exhaustive labels.
+- Confirmed the strict free-path export already required loss consent. The actual asymmetry was in the accepted lossy export. A free arrow with an unknown endpoint lost that decoration while an imported JSON edge became a plain arrow. Both use the same conversion now. The transfer script already declares PowerShell 7.3. SVG colors go through RGBA conversion. The drag preview handles attached labels before testing the owner selection.
+- Verified 180 core tests, 91 editor tests and scoped Clippy for all four packages. The two existing UI dependency warnings remain. Translucent marker composition is tracked separately.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

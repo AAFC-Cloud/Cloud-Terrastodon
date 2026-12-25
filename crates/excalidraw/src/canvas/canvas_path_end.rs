@@ -1,6 +1,8 @@
+use super::CanvasElement;
 use super::CanvasElementKind;
 use crate::ExcalidrawArrowhead;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::string;
 use facet::Facet;
 
@@ -20,6 +22,19 @@ impl CanvasPathEnd {
             Self::Start => "startArrowhead",
             Self::End => "endArrowhead",
         }
+    }
+
+    pub(super) fn marker(self, item: &CanvasElement) -> Option<ExcalidrawArrowhead> {
+        match self {
+            Self::Start => item.start_arrowhead,
+            Self::End => item.end_arrowhead,
+        }
+    }
+
+    pub(super) fn unrecognized(self, item: &CanvasElement, fields: &SceneFields) -> bool {
+        item.kind == CanvasElementKind::Arrow
+            && self.marker(item).is_none()
+            && non_null(fields, self.key()).is_some()
     }
 
     /// Match packages/element/src/arrowheads.ts. Keep the wire spelling

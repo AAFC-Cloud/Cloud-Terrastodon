@@ -1,4 +1,5 @@
 mod canvas_action;
+mod canvas_arrowhead_selection;
 mod canvas_arrowhead_shape;
 mod canvas_asset;
 mod canvas_asset_digest;
@@ -92,6 +93,7 @@ mod json_canvas_side;
 #[cfg(test)]
 mod json_canvas_view_tests;
 pub use canvas_action::*;
+pub use canvas_arrowhead_selection::*;
 pub use canvas_arrowhead_shape::*;
 pub use canvas_asset::*;
 pub use canvas_asset_digest::*;

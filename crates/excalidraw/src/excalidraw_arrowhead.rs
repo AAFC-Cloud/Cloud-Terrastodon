@@ -22,4 +22,44 @@ pub enum ExcalidrawArrowhead {
     CardinalityZeroOrMany,
 }
 
+impl ExcalidrawArrowhead {
+    /// All endpoint choices in picker order, including no decoration.
+    pub const CHOICES: [Option<Self>; 15] = [
+        None,
+        Some(Self::Arrow),
+        Some(Self::Bar),
+        Some(Self::Circle),
+        Some(Self::Triangle),
+        Some(Self::Diamond),
+        Some(Self::CircleOutline),
+        Some(Self::TriangleOutline),
+        Some(Self::DiamondOutline),
+        Some(Self::CardinalityOne),
+        Some(Self::CardinalityMany),
+        Some(Self::CardinalityOneOrMany),
+        Some(Self::CardinalityExactlyOne),
+        Some(Self::CardinalityZeroOrOne),
+        Some(Self::CardinalityZeroOrMany),
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Arrow => "Arrow",
+            Self::Bar => "Bar",
+            Self::Circle => "Circle",
+            Self::Triangle => "Triangle",
+            Self::Diamond => "Diamond",
+            Self::CircleOutline => "Open circle",
+            Self::TriangleOutline => "Open triangle",
+            Self::DiamondOutline => "Open diamond",
+            Self::CardinalityOne => "One",
+            Self::CardinalityMany => "Many",
+            Self::CardinalityOneOrMany => "One or many",
+            Self::CardinalityExactlyOne => "Exactly one",
+            Self::CardinalityZeroOrOne => "Zero or one",
+            Self::CardinalityZeroOrMany => "Zero or many",
+        }
+    }
+}
+
 cloud_terrastodon_registry::register_thing!(ExcalidrawArrowhead);

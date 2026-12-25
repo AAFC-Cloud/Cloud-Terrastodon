@@ -105,6 +105,14 @@ fn older_and_unknown_markers_survive_unrelated_edits() -> Result<()> {
             .iter()
             .any(|w| w.contains("endArrowhead"))
     );
+    use crate::CanvasArrowheadSelection;
+    assert_eq!(
+        changed.selected_arrowheads(),
+        Some([
+            CanvasArrowheadSelection::Uniform(None),
+            CanvasArrowheadSelection::Other
+        ])
+    );
     let arrow = changed.selected().unwrap();
     assert!(arrow.arrowheads(&arrow.path()).is_empty());
     assert_eq!(

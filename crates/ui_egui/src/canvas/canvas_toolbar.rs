@@ -10,6 +10,7 @@ use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasArrowheadSelection;
 use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
@@ -340,11 +341,7 @@ impl CanvasEditor {
 
     fn style_menu(&mut self, ui: &mut Ui) {
         let mut edit = None;
-        let arrow = self
-            .doc
-            .selected()
-            .filter(|item| item.kind == CanvasElementKind::Arrow)
-            .map(|item| (item.start_arrowhead, item.end_arrowhead));
+        let arrow = self.doc.selected_arrowheads();
         for (fill, label) in [(false, "Stroke"), (true, "Fill")] {
             if fill && arrow.is_some() {
                 continue;
@@ -400,7 +397,7 @@ impl CanvasEditor {
                 }
             }
         });
-        if let Some((start, end)) = arrow {
+        if let Some([start, end]) = arrow {
             ui.separator();
             ui.strong("Arrowheads");
             for (at, current) in [(CanvasPathEnd::Start, start), (CanvasPathEnd::End, end)] {
@@ -433,44 +430,30 @@ impl CanvasEditor {
 fn arrowhead_picker(
     ui: &mut Ui,
     at: CanvasPathEnd,
-    current: Option<ExcalidrawArrowhead>,
+    current: CanvasArrowheadSelection,
 ) -> Option<CanvasAction> {
-    use ExcalidrawArrowhead::*;
-    let choices = [
-        (None, "None"),
-        (Some(Arrow), "Arrow"),
-        (Some(Bar), "Bar"),
-        (Some(Circle), "Circle"),
-        (Some(Triangle), "Triangle"),
-        (Some(Diamond), "Diamond"),
-        (Some(CircleOutline), "Open circle"),
-        (Some(TriangleOutline), "Open triangle"),
-        (Some(DiamondOutline), "Open diamond"),
-        (Some(CardinalityOne), "One"),
-        (Some(CardinalityMany), "Many"),
-        (Some(CardinalityOneOrMany), "One or many"),
-        (Some(CardinalityExactlyOne), "Exactly one"),
-        (Some(CardinalityZeroOrOne), "Zero or one"),
-        (Some(CardinalityZeroOrMany), "Zero or many"),
-    ];
+    let label =
+        |shape: Option<ExcalidrawArrowhead>| shape.map_or("None", ExcalidrawArrowhead::label);
     let side = if at == CanvasPathEnd::Start {
         "Start"
     } else {
         "End"
     };
-    let name = choices
-        .iter()
-        .find(|(shape, _)| *shape == current)
-        .map_or("Other", |(_, name)| *name);
+    let name = match current {
+        CanvasArrowheadSelection::Uniform(shape) => label(shape),
+        CanvasArrowheadSelection::Other => "Other",
+        CanvasArrowheadSelection::Mixed => "Mixed",
+    };
     let mut edit = None;
     ui.menu_button(format!("{side}  ·  {name}"), |ui| {
         ui.spacing_mut().item_spacing = vec2(4., 3.);
         let mut hovered = None;
         let mut focused = None;
-        for row in choices.chunks(3) {
+        for row in ExcalidrawArrowhead::CHOICES.chunks(3) {
             ui.horizontal(|ui| {
-                for &(shape, label) in row {
-                    let selected = current == shape;
+                for &shape in row {
+                    let selected = current == CanvasArrowheadSelection::Uniform(shape);
+                    let label = label(shape);
                     let (rect, response) = ui.allocate_exact_size(vec2(56., 30.), Sense::click());
                     response.widget_info(|| {
                         WidgetInfo::selected(

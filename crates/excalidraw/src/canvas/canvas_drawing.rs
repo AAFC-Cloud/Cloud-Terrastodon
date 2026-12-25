@@ -54,12 +54,9 @@ impl CanvasDrawing {
                 ));
             }
             if item.kind == CanvasElementKind::Arrow {
-                for (end, head) in [
-                    (CanvasPathEnd::Start, item.start_arrowhead),
-                    (CanvasPathEnd::End, item.end_arrowhead),
-                ] {
-                    let key = end.key();
-                    if head.is_none() && non_null(fields, key).is_some() {
+                for end in [CanvasPathEnd::Start, CanvasPathEnd::End] {
+                    if end.unrecognized(&item, fields) {
+                        let key = end.key();
                         warnings.push(format!(
                             "Arrow {id} has an unrecognized {key}. CT hid the marker and kept its original data."
                         ));

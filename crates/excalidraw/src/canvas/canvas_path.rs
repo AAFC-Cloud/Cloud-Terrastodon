@@ -163,6 +163,21 @@ fn elbow_jogs_rounding_and_short_turns() {
             .iter()
             .any(|p| (p[0] - 191.).abs() < 1e-9 && (p[1] - 4.).abs() < 1e-9)
     );
+    // Suppressing a visible half-unit drift tilts the merged leg. The
+    // downstream corner still needs its sixteen-unit tangent on each axis.
+    let drift = [[0., 0.], [44., 0.], [44., 0.5], [195., 0.5], [195., 34.]];
+    for reversed in [false, true] {
+        let mut points = drift;
+        if reversed {
+            points.reverse();
+        }
+        let path = elbow_path(&points);
+        assert_eq!(path.first(), points.first());
+        assert_eq!(path.last(), points.last());
+        for p in [[179., 0.5], [191., 4.5], [195., 16.5]] {
+            assert!(path.contains(&p), "missing tangent or midpoint {p:?}");
+        }
+    }
     for end in [[100.5, 0.5], [0., 0.5]] {
         let path = elbow_path(&[[0., 0.], [100., 0.], [100., 0.5], end, [end[0], 50.]]);
         assert!(path.contains(&[99.75, 0.]));
@@ -212,18 +227,28 @@ fn elbow_path(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
         let before = a[0].hypot(a[1]);
         let after = b[0].hypot(b[1]);
         let radius = 16_f64.min(0.5 * before).min(0.5 * after);
-        // Use the cosine, so small coordinate drift on long and short
-        // legs doesn't turn a right angle into a sharp point.
-        let dot = |i: usize| (a[i] / before) * (b[i] / after);
-        if radius == 0. || !(-1e-6..=1e-6).contains(&(dot(0) + dot(1))) {
-            // Preserve degenerate or non-orthogonal imported vertices.
+        // Upstream heading.ts and shape.ts use axis-aligned tangents.
+        // Suppressing a short jog can tilt a long leg without changing
+        // the heading at the remaining corner.
+        let horizontal = |[x, y]: [f64; 2]| x.abs() > y.abs();
+        if radius == 0. || horizontal(a) == horizontal(b) {
+            // A straight run or a reversal is not a corner.
             path.push([x, y]);
             continue;
         }
+        let tangent = |p: [f64; 2]| {
+            if horizontal(p) {
+                [p[0].signum(), 0.]
+            } else {
+                [0., p[1].signum()]
+            }
+        };
+        let a = tangent(a);
+        let b = tangent(b);
         for step in 0..=STEPS {
             let t = f64::from(step) / f64::from(STEPS);
-            let left = (1. - t).powi(2) * radius / before;
-            let right = t * t * radius / after;
+            let left = (1. - t).powi(2) * radius;
+            let right = t * t * radius;
             path.push([
                 x + a[0] * left + b[0] * right,
                 y + a[1] * left + b[1] * right,

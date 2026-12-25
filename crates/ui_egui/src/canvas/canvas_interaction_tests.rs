@@ -479,6 +479,37 @@ async fn layer_keys_and_menu_preserve_selection_and_undo_the_paint_order() -> Re
 }
 
 #[tokio::test]
+async fn arrow_style_menu_distinguishes_uniform_and_mixed_ends() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasPathEnd;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.drag(pos2(148., 195.), pos2(460., 195.), PointerButton::Primary);
+            canvas.key(Key::D, Modifiers::COMMAND);
+            canvas.editor.act(CanvasAction::Arrowhead {
+                at: CanvasPathEnd::End,
+                shape: None,
+            });
+            canvas.key(Key::A, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.selection.len(), 2);
+            let style = canvas.menu_position("Style");
+            canvas.click(style);
+            canvas.menu_position("Start  ·  None");
+            canvas.menu_position("End  ·  Mixed");
+            let frame = canvas.frame(Vec::new());
+            assert!(!frame.shapes.iter().any(|part| matches!(
+                &part.shape, eframe::egui::Shape::Text(text) if text.galley.text() == "Fill"
+            )));
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn marker_picker_updates_one_endpoint_and_undo_restores_the_original() -> Result<()> {
     use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
     use eframe::egui::Shape;
@@ -547,7 +578,6 @@ async fn marker_picker_updates_one_endpoint_and_undo_restores_the_original() -> 
                 Some(ExcalidrawArrowhead::CircleOutline)
             );
             assert_eq!(arrow.end_arrowhead, Some(ExcalidrawArrowhead::Arrow));
-            canvas.key(Key::Escape, Modifiers::NONE);
             canvas.key(Key::Z, Modifiers::COMMAND);
             canvas.drain().await?;
             let original = &canvas.editor.doc.drawing().elements[0];
