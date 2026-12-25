@@ -1499,11 +1499,17 @@ dependencies = [
 name = "cloud_terrastodon_excalidraw"
 version = "0.38.0"
 dependencies = [
+ "base64 0.22.1",
+ "blake3",
  "cloud_terrastodon_cache",
  "cloud_terrastodon_execution",
+ "cloud_terrastodon_pathing",
  "cloud_terrastodon_registry",
  "cloud_terrastodon_registry_execution",
+ "crc32fast",
  "eyre",
+ "flate2",
+ "jiff",
  "linkme",
  "nucleo",
  "teamy-cancellation",
@@ -1511,6 +1517,7 @@ dependencies = [
  "teamy-facet-json",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

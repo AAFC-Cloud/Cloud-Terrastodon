@@ -1,0 +1,190 @@
+use super::CanvasElementKind;
+use super::CanvasRect;
+use crate::ExcalidrawElementId;
+use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::number;
+use crate::interactive_scene_fields::string;
+use eyre::Context;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use facet::Facet;
+
+/// Render and picking projection prepared once when a scene changes. All
+/// points are absolute in world space, even for reverse-direction arrows.
+#[derive(Clone, Debug, Facet, PartialEq)]
+pub struct CanvasElement {
+    pub id: ExcalidrawElementId,
+    pub kind: CanvasElementKind,
+    pub bounds: CanvasRect,
+    pub angle: f64,
+    pub stroke: String,
+    pub fill: String,
+    pub weight: f64,
+    pub opacity: f64,
+    pub text: Option<String>,
+    pub font_size: f64,
+    pub file_id: Option<String>,
+    pub points: Vec<[f64; 2]>,
+    pub rounded: bool,
+    pub start_arrow: bool,
+    pub end_arrow: bool,
+    pub locked: bool,
+    pub reference: Option<String>,
+}
+
+impl CanvasElement {
+    pub(super) fn read(fields: &SceneFields) -> Result<Self> {
+        let id = string(fields, "id")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| eyre!("Scene element has no ID"))?;
+        let name = string(fields, "type").ok_or_else(|| eyre!("Element {id} has no type"))?;
+        let kind = CanvasElementKind::from_wire(&name);
+        let scalar = |key: &str| -> Result<f64> {
+            let n = number(fields, key)
+                .or_else(|| (kind == CanvasElementKind::Unknown).then_some(0.))
+                .ok_or_else(|| eyre!("Element {id} missing {key}"))?;
+            ensure!(n.is_finite(), "Invalid {key} on {id}");
+            Ok(n)
+        };
+        let x = scalar("x")?;
+        let y = scalar("y")?;
+        let mut points = Vec::new();
+        let bounds = if kind.is_path() {
+            let raw = fields
+                .get("points")
+                .ok_or_else(|| eyre!("Path {id} missing points"))?;
+            points = facet_json::from_str::<Vec<[f64; 2]>>(raw.as_str())
+                .wrap_err_with(|| format!("Reading path {id}"))?;
+            for point in &mut points {
+                point[0] += x;
+                point[1] += y;
+                ensure!(
+                    point.iter().all(|n| n.is_finite()),
+                    "Non-finite coordinates in path {id}"
+                );
+            }
+            CanvasRect::enclosing(&points).ok_or_else(|| eyre!("Empty path {id}"))?
+        } else {
+            CanvasRect::between([x, y], [x + scalar("width")?, y + scalar("height")?])
+        };
+        bounds.validate()?;
+        let has = |key: &str| fields.get(key).is_some_and(|v| v.as_str() != "null");
+        let reference = fields
+            .get("customData")
+            .and_then(|value| facet_json::from_str::<SceneFields>(value.as_str()).ok())
+            .and_then(|data| string(&data, "ctReference"));
+        Ok(Self {
+            id: ExcalidrawElementId(id),
+            kind,
+            bounds,
+            points,
+            reference,
+            angle: number(fields, "angle").unwrap_or_default(),
+            stroke: string(fields, "strokeColor").unwrap_or_else(|| "#1e1e1e".into()),
+            fill: string(fields, "backgroundColor").unwrap_or_else(|| "transparent".into()),
+            weight: number(fields, "strokeWidth").unwrap_or(1.0),
+            opacity: number(fields, "opacity").unwrap_or(100.).clamp(0., 100.) / 100.,
+            text: string(fields, "text"),
+            font_size: number(fields, "fontSize").unwrap_or(20.),
+            file_id: string(fields, "fileId"),
+            rounded: has("roundness")
+                || fields
+                    .get("strokeSharpness")
+                    .is_some_and(|v| v.as_str() == "\"round\""),
+            start_arrow: has("startArrowhead"),
+            end_arrow: has("endArrowhead")
+                || (kind == CanvasElementKind::Arrow && !fields.contains_key("endArrowhead")),
+            locked: fields.get("locked").is_some_and(|v| v.as_str() == "true")
+                || kind == CanvasElementKind::Unknown,
+        })
+    }
+
+    pub fn visible_bounds(&self) -> CanvasRect {
+        let b = self.bounds;
+        let (s, c) = self.angle.sin_cos();
+        let w = b.width * c.abs() + b.height * s.abs();
+        let h = b.height * c.abs() + b.width * s.abs();
+        let [x, y] = b.center();
+        CanvasRect {
+            x: x - w / 2.,
+            y: y - h / 2.,
+            width: w,
+            height: h,
+        }
+        .expand(self.weight.max(1.) + if self.kind.is_path() { 10. } else { 0. })
+    }
+
+    pub fn rotate(&self, point: [f64; 2], inverse: bool) -> [f64; 2] {
+        if self.angle == 0. {
+            return point;
+        }
+        let [cx, cy] = self.bounds.center();
+        let (s, c) = (if inverse { -self.angle } else { self.angle }).sin_cos();
+        let [dx, dy] = [point[0] - cx, point[1] - cy];
+        [cx + dx * c - dy * s, cy + dx * s + dy * c]
+    }
+
+    pub fn hit(&self, point: [f64; 2], tolerance: f64) -> bool {
+        let point = self.rotate(point, true);
+        let tolerance = tolerance + self.weight / 2.;
+        if self.kind.is_path() {
+            return self
+                .path()
+                .windows(2)
+                .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= tolerance);
+        }
+        let b = self.bounds.expand(tolerance);
+        if !b.contains(point) {
+            return false;
+        }
+        let [cx, cy] = b.center();
+        let x = 2. * (point[0] - cx).abs() / b.width;
+        let y = 2. * (point[1] - cy).abs() / b.height;
+        match self.kind {
+            CanvasElementKind::Ellipse => x * x + y * y <= 1.,
+            CanvasElementKind::Diamond => x + y <= 1.,
+            _ => true,
+        }
+    }
+
+    /// A continuous interpolating spline for rounded multi-point lines.
+    /// The painter, hit test and static export share the same geometry.
+    pub fn path(&self) -> std::borrow::Cow<'_, [[f64; 2]]> {
+        interpolated_path(&self.points, self.rounded)
+    }
+}
+
+pub fn interpolated_path(points: &[[f64; 2]], rounded: bool) -> std::borrow::Cow<'_, [[f64; 2]]> {
+    if !rounded || points.len() < 3 {
+        return std::borrow::Cow::Borrowed(points);
+    }
+    let mut path = Vec::with_capacity((points.len() - 1) * 12 + 1);
+    path.push(points[0]);
+    for i in 0..points.len() - 1 {
+        let a = points[i.saturating_sub(1)];
+        let b = points[i];
+        let c = points[i + 1];
+        let d = points[(i + 2).min(points.len() - 1)];
+        for step in 1..=12 {
+            let t = f64::from(step) / 12.;
+            let coord = |j: usize| {
+                b[j] + t
+                    * 0.5
+                    * ((c[j] - a[j])
+                        + t * ((2. * a[j] - 5. * b[j] + 4. * c[j] - d[j])
+                            + t * (3. * (b[j] - c[j]) + d[j] - a[j])))
+            };
+            path.push([coord(0), coord(1)]);
+        }
+    }
+    std::borrow::Cow::Owned(path)
+}
+
+fn distance_to_segment([x, y]: [f64; 2], [ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> f64 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(f64::EPSILON)).clamp(0., 1.);
+    (x - ax - t * dx).hypot(y - ay - t * dy)
+}
+
+cloud_terrastodon_registry::register_thing!(CanvasElement);

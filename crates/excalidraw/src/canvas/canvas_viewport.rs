@@ -1,0 +1,114 @@
+use super::CanvasRect;
+use eyre::Result;
+use eyre::ensure;
+use facet::Facet;
+
+/// Last visible world rectangle, including the original window aspect ratio.
+/// Size is in logical points, independent of monitor scale and preview size.
+#[derive(Clone, Copy, Debug, Facet, PartialEq)]
+pub struct CanvasViewport {
+    pub center: [f64; 2],
+    pub zoom: f64,
+    pub size: [f64; 2],
+}
+
+impl Default for CanvasViewport {
+    fn default() -> Self {
+        Self {
+            center: [0., 0.],
+            zoom: 1.,
+            size: [1080., 720.],
+        }
+    }
+}
+
+impl CanvasViewport {
+    pub fn validate(self) -> Result<()> {
+        ensure!(
+            self.size.iter().all(|&v| v.is_finite() && v > 0.)
+                && self.zoom.is_finite()
+                && self.zoom > 0.,
+            "Canvas size and zoom must be positive and finite"
+        );
+        self.bounds().validate()
+    }
+
+    pub fn bounds(self) -> CanvasRect {
+        let width = self.size[0] / self.zoom;
+        let height = self.size[1] / self.zoom;
+        CanvasRect {
+            x: self.center[0] - width * 0.5,
+            y: self.center[1] - height * 0.5,
+            width,
+            height,
+        }
+    }
+
+    pub fn world(self, [x, y]: [f64; 2]) -> [f64; 2] {
+        [
+            self.center[0] + (x - self.size[0] * 0.5) / self.zoom,
+            self.center[1] + (y - self.size[1] * 0.5) / self.zoom,
+        ]
+    }
+
+    pub fn screen(self, [x, y]: [f64; 2]) -> [f64; 2] {
+        [
+            (x - self.center[0]) * self.zoom + self.size[0] * 0.5,
+            (y - self.center[1]) * self.zoom + self.size[1] * 0.5,
+        ]
+    }
+
+    /// Zoom around a point in the editor so the same world point stays under it.
+    pub fn zoom_at(&mut self, point: [f64; 2], factor: f64) {
+        let before = self.world(point);
+        self.zoom = (self.zoom * factor).clamp(0.0001, 64.);
+        let after = self.world(point);
+        self.center[0] += before[0] - after[0];
+        self.center[1] += before[1] - after[1];
+    }
+
+    pub fn fit(&mut self, bounds: CanvasRect, allow_zoom_in: bool) {
+        self.center = bounds.center();
+        self.zoom = ((self.size[0] * 0.88 / bounds.width.max(1.))
+            .min(self.size[1] * 0.88 / bounds.height.max(1.)))
+        .min(if allow_zoom_in { 64. } else { 1. });
+    }
+
+    /// Fit the saved view, including its empty space, inside a thumbnail.
+    pub fn preview(self, size: [f64; 2]) -> Self {
+        let scale = (size[0] / self.size[0]).min(size[1] / self.size[1]);
+        Self {
+            center: self.center,
+            zoom: self.zoom * scale,
+            size: [self.size[0] * scale, self.size[1] * scale],
+        }
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(CanvasViewport);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_keeps_cursor_fixed_and_preview_keeps_world_extent() {
+        let mut view = CanvasViewport {
+            center: [-80., 22.],
+            zoom: 0.32,
+            size: [1000., 800.],
+        };
+        let pointer = [812., 123.];
+        let world = view.world(pointer);
+        view.zoom_at(pointer, 2.);
+        assert_eq!(view.screen(world), pointer);
+        let preview = view.preview([180., 90.]);
+        assert_eq!(preview.size, [112.5, 90.]);
+        let expected = view.bounds();
+        let actual = preview.bounds();
+        assert_eq!(preview.center, view.center);
+        assert!((actual.width - expected.width).abs() < 1e-9);
+        assert!((actual.height - expected.height).abs() < 1e-9);
+        assert!(CanvasViewport { zoom: 0., ..view }.validate().is_err());
+    }
+}

@@ -11,6 +11,13 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+base64.workspace = true
+blake3.workspace = true
+cloud_terrastodon_pathing.workspace = true
+crc32fast = "1.5.0"
+flate2 = "1.0.35"
+jiff.workspace = true
+uuid.workspace = true
 cloud_terrastodon_execution.workspace = true
 cloud_terrastodon_registry_execution.workspace = true
 cloud_terrastodon_registry.workspace = true

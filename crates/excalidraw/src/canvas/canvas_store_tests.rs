@@ -1,0 +1,98 @@
+use super::*;
+use crate::CanvasElementKind;
+use crate::CanvasRect;
+use crate::CanvasViewport;
+
+fn box_action() -> CanvasAction {
+    CanvasAction::Shape {
+        kind: CanvasElementKind::Rectangle,
+        bounds: CanvasRect::between([0., 0.], [100., 80.]),
+    }
+}
+
+#[test]
+fn actions_are_atomic_and_restore_branches_across_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let blank = store.create("Sample".into(), None, CanvasScene::blank()?)?;
+    let id = blank.summary.id;
+    assert!(
+        store
+            .apply(
+                &blank,
+                &[
+                    box_action(),
+                    CanvasAction::SetText {
+                        text: "wrong type".into()
+                    }
+                ]
+            )
+            .is_err()
+    );
+    assert_eq!(store.open(id)?.summary, blank.summary);
+    let one = store.apply(&blank, &[box_action()])?;
+    assert!(store.apply(&blank, &[box_action()]).is_err());
+    let two = store.apply(&one, &[CanvasAction::Duplicate { delta: [300., 0.] }])?;
+    let view = CanvasViewport {
+        center: [333., 40.],
+        zoom: 2.,
+        size: [300., 200.],
+    };
+    let viewed = store.apply(&two, &[CanvasAction::View { viewport: view }])?;
+    assert_eq!(viewed.summary.revision, two.summary.revision);
+    assert_eq!(store.list()?[0].viewport, view);
+    let back = store.change_history(&store.open(id)?, CanvasHistoryAction::Undo)?;
+    assert_eq!(back.summary.elements, 1);
+    assert_eq!(back.document.viewport, view);
+    let start = store.change_history(&back, CanvasHistoryAction::Undo)?;
+    assert_eq!(start.summary.elements, 0);
+    store.change_history(&start, CanvasHistoryAction::Redo)?;
+    let forward = store.change_history(&store.open(id)?, CanvasHistoryAction::Redo)?;
+    assert!(forward.document.same_content(&two.document));
+    let back = store.change_history(&forward, CanvasHistoryAction::Undo)?;
+    let branch = store.apply(&back, &[CanvasAction::SelectAll, CanvasAction::Delete])?;
+    assert!(
+        store
+            .change_history(&branch, CanvasHistoryAction::Redo)
+            .is_err()
+    );
+    let restored = store.change_history(&branch, CanvasHistoryAction::Restore(2))?;
+    assert!(restored.document.same_content(&two.document));
+    assert_eq!(store.history(id)?.len(), 10);
+    Ok(())
+}
+
+#[test]
+fn reverse_curved_arrow_hit_test_and_edit_survive_export() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let original = CanvasDocument::open(CanvasScene::blank()?)?;
+    let points = vec![[200., 50.], [90., -50.], [30., 70.]];
+    let add = CanvasAction::Path {
+        kind: CanvasElementKind::Arrow,
+        points,
+        curved: true,
+    };
+    let wire = facet_json::to_string(&vec![add])?;
+    let inserted = original.apply(&facet_json::from_str::<Vec<CanvasAction>>(&wire)?)?;
+    let arrow = inserted.selected().unwrap();
+    assert_eq!(arrow.bounds.x, 30.);
+    assert!(arrow.hit([90., -50.], 2.));
+    assert!(!arrow.hit([200., -50.], 2.));
+    assert!(arrow.path().len() > 3);
+    let moved = inserted.apply(&[
+        CanvasAction::Move { delta: [-10., 10.] },
+        CanvasAction::SetPoint {
+            index: 2,
+            at: [4., 22.],
+        },
+    ])?;
+    let json = moved.scene().excalidraw_json(&assets)?;
+    let exported = CanvasDocument::open(CanvasScene::import_excalidraw(&json, &assets)?)?;
+    assert_eq!(
+        exported.drawing().elements[0].points,
+        [[190., 60.], [80., -40.], [4., 22.]]
+    );
+    assert!(exported.drawing().elements[0].rounded);
+    Ok(())
+}

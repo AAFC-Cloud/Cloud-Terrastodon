@@ -44,6 +44,11 @@ impl ExcalidrawInteractiveDocument {
         &mut self.elements
     }
 
+    /// Transfer the exact wire records into CT's native canvas asset store.
+    pub(crate) fn into_parts(self) -> (SceneFields, Vec<SceneFields>) {
+        (self.fields, self.elements)
+    }
+
     pub fn from_json(json: &str) -> Result<Self> {
         let mut fields: SceneFields = facet_json::from_str(json.trim_start_matches('\u{feff}'))
             .wrap_err("reading Excalidraw document object")?;

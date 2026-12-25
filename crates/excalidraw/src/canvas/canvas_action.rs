@@ -1,0 +1,74 @@
+use super::CanvasElementKind;
+use super::CanvasRect;
+use super::CanvasViewport;
+use crate::ExcalidrawElementId;
+use facet::Facet;
+
+/// Semantic editor input. Coordinates are in world units. Each insertion
+/// selects its new element, so a following command can modify it without
+/// knowing a generated ID. The same batch is one undo step in the UI and CLI.
+#[derive(Debug, Clone, Facet, PartialEq)]
+#[repr(u8)]
+#[facet(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CanvasAction {
+    Shape {
+        kind: CanvasElementKind,
+        bounds: CanvasRect,
+    },
+    Path {
+        kind: CanvasElementKind,
+        points: Vec<[f64; 2]>,
+        #[facet(default)]
+        curved: bool,
+    },
+    Text {
+        at: [f64; 2],
+        text: String,
+    },
+    Reference {
+        at: [f64; 2],
+        address: String,
+    },
+    Select {
+        ids: Vec<ExcalidrawElementId>,
+    },
+    SelectAll,
+    Move {
+        delta: [f64; 2],
+    },
+    Resize {
+        bounds: CanvasRect,
+    },
+    SetPoint {
+        index: usize,
+        at: [f64; 2],
+    },
+    SetText {
+        text: String,
+    },
+    Style {
+        #[facet(default)]
+        stroke: Option<String>,
+        #[facet(default)]
+        fill: Option<String>,
+        #[facet(default)]
+        weight: Option<f64>,
+        #[facet(default)]
+        rounded: Option<bool>,
+    },
+    Duplicate {
+        delta: [f64; 2],
+    },
+    Delete,
+    View {
+        viewport: CanvasViewport,
+    },
+    Fit {
+        #[facet(default)]
+        selection: bool,
+        #[facet(default)]
+        zoom_in: bool,
+    },
+}
+
+cloud_terrastodon_registry::register_thing!(CanvasAction);

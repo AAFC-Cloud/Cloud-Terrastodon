@@ -1,9 +1,11 @@
-//! Editable Excalidraw diagrams for registry discovery plans.
+//! Native canvas editing and editable Excalidraw diagrams for registry discovery plans.
 //!
 //! This crate writes the rectangle, text, and arrow subset of the
 //! [Excalidraw v2 scene format](https://docs.excalidraw.com/docs/codebase/json-schema).
 //! Interactive documents preserve opaque JSON fields while editing visible controls.
+//! The native editor shares typed actions and managed revisions between the CLI and egui.
 
+mod canvas;
 mod discovery_plan_diagram;
 mod discovery_plan_layout;
 mod discovery_plan_layout_edge;
@@ -48,6 +50,7 @@ mod interactive_logs;
 mod interactive_scene_fields;
 mod produce_excalidraw_dump_plan_request;
 
+pub use canvas::*;
 pub use excalidraw_app_state::*;
 pub use excalidraw_arrow_binding::*;
 pub use excalidraw_arrowhead::*;

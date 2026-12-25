@@ -1,0 +1,94 @@
+use super::CanvasElement;
+use super::CanvasElementKind;
+use super::CanvasRect;
+use super::CanvasScene;
+use crate::ExcalidrawElementId;
+use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::deleted;
+use crate::interactive_scene_fields::string;
+use eyre::Result;
+use eyre::ensure;
+use facet::Facet;
+use std::collections::HashSet;
+
+/// A scene's visible content in paint order, without encoded image bytes.
+/// Only changed scenes are projected. Panning, zooming and selecting use
+/// these prepared values directly.
+#[derive(Debug, Clone, Facet, PartialEq)]
+pub struct CanvasDrawing {
+    pub elements: Vec<CanvasElement>,
+    pub background: String,
+    pub warnings: Vec<String>,
+}
+
+impl CanvasDrawing {
+    pub fn read(scene: &CanvasScene) -> Result<Self> {
+        let mut warnings = Vec::new();
+        let mut elements = Vec::new();
+        let mut ids = HashSet::new();
+        for fields in scene.elements.iter().filter(|f| !deleted(f)) {
+            let item = CanvasElement::read(fields)?;
+            let id = &item.id.0;
+            ensure!(ids.insert(id.clone()), "Repeated visible element ID {id}");
+            if item.kind == CanvasElementKind::Unknown {
+                let name = string(fields, "type").unwrap_or_default();
+                warnings.push(format!(
+                    "{name} {id} is shown as a placeholder. Its original data is retained."
+                ));
+            }
+            if item.kind == CanvasElementKind::Image
+                && item
+                    .file_id
+                    .as_deref()
+                    .and_then(|f| scene.asset(f))
+                    .and_then(|a| a.digest())
+                    .is_none()
+            {
+                warnings.push(format!(
+                    "Image {id} has no supported local image data. The original record is retained."
+                ));
+            }
+            elements.push(item);
+        }
+        let background = scene
+            .header
+            .get("appState")
+            .and_then(|v| facet_json::from_str::<SceneFields>(v.as_str()).ok())
+            .and_then(|state| string(&state, "viewBackgroundColor"))
+            .unwrap_or_else(|| "#ffffff".into());
+        Ok(Self {
+            elements,
+            background,
+            warnings,
+        })
+    }
+
+    pub fn bounds(&self) -> Option<CanvasRect> {
+        self.elements
+            .iter()
+            .map(CanvasElement::visible_bounds)
+            .reduce(CanvasRect::union)
+    }
+
+    pub fn selected_bounds(&self, ids: &[ExcalidrawElementId]) -> Option<CanvasRect> {
+        self.elements
+            .iter()
+            .filter(|e| ids.contains(&e.id))
+            .map(|e| e.bounds)
+            .reduce(CanvasRect::union)
+    }
+
+    pub fn element(&self, id: &ExcalidrawElementId) -> Option<&CanvasElement> {
+        self.elements.iter().find(|e| e.id == *id)
+    }
+
+    pub fn hit(&self, point: [f64; 2], zoom: f64) -> Option<&CanvasElement> {
+        self.elements.iter().rev().find(|e| {
+            !e.locked
+                && e.visible_bounds().expand(5. / zoom).contains(point)
+                && e.hit(point, 5. / zoom)
+        })
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(CanvasDrawing);
