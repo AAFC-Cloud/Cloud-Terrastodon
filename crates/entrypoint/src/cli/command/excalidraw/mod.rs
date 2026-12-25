@@ -21,6 +21,7 @@ mod excalidraw_new_cli;
 mod excalidraw_paste_elements_cli;
 mod excalidraw_redo_cli;
 mod excalidraw_remove_folder_cli;
+mod excalidraw_rename_cli;
 mod excalidraw_restore_cli;
 mod excalidraw_show_cli;
 mod excalidraw_target_picker;

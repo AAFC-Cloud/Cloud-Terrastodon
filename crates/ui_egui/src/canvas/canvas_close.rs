@@ -30,6 +30,7 @@ impl CanvasEditor {
             || (self.unseen_failure && self.error.is_some())
             || self.path.len() >= 2
             || match &self.dialog {
+                Some(CanvasDialog::Rename { value }) => value.trim() != self.summary.title.as_str(),
                 Some(CanvasDialog::Label { value, original }) => {
                     value != original && (!original.is_empty() || !value.trim().is_empty())
                 }

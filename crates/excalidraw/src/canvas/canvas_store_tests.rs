@@ -154,7 +154,7 @@ fn explicit_edits_wait_out_an_overlapping_layout_save() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store = CanvasStore::new(root.path().to_owned());
     let doc = store.create("Wait for writer".into(), None, CanvasScene::blank()?)?;
-    let held = store.lock(&doc.summary)?;
+    let held = store.lock_head(&doc.summary)?;
     let (started, start) = mpsc::sync_channel(0);
     let (finished, finish) = mpsc::sync_channel(1);
     let id = doc.summary.id;
@@ -256,6 +256,44 @@ fn actions_are_atomic_and_restore_branches_across_reopen() -> Result<()> {
 }
 
 #[test]
+fn renaming_preserves_source_history_and_the_latest_pane_layout() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = CanvasStore::new(root.path().join("library"));
+    let path = root.path().join("source.excalidraw");
+    let json = CanvasScene::blank()?.excalidraw_json(&store.assets())?;
+    fs::write(&path, &json)?;
+    let base = store.import(&path)?;
+    let id = base.summary.id;
+    let edited = store.apply(&base, &[box_action()])?;
+    let history = store.history(id)?;
+    let mut resized = edited.document.clone();
+    resized.viewport.size = [940., 540.];
+    let latest = store.save_editor_view(&edited, resized)?;
+    assert!(store.rename(&base.summary, "stale".parse()?).is_err());
+    let updated = store.rename(&edited.summary, "  Delivery plan  ".parse()?)?;
+    let mut expected = latest.summary;
+    expected.title = "Delivery plan".parse()?;
+    assert_eq!(updated, expected);
+    assert_eq!(store.list()?.documents, [expected]);
+    assert_eq!(store.history(id)?, history);
+    assert!(store.apply(&edited, &[box_action()]).is_err());
+    assert!(store.rename(&edited.summary, "outdated".parse()?).is_err());
+    let renamed = store.open(id)?;
+    assert_eq!(renamed.summary, updated);
+    assert_eq!(renamed.document.scene(), edited.document.scene());
+    let undone = store.change_history(&renamed, CanvasHistoryAction::Undo)?;
+    assert_eq!(undone.document.scene(), base.document.scene());
+    assert_eq!(undone.summary.title, updated.title);
+    let again = store.rename(&undone.summary, "Dispatch".parse()?)?;
+    assert_eq!(again.revision, undone.summary.revision);
+    let redone = store.change_history(&store.open(id)?, CanvasHistoryAction::Redo)?;
+    assert_eq!(redone.summary.title, again.title);
+    assert_eq!(redone.document.scene(), edited.document.scene());
+    assert_eq!(fs::read_to_string(&path)?, json);
+    Ok(())
+}
+
+#[test]
 fn stale_layout_cannot_replace_a_view_selection_or_drawing() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().to_owned());
@@ -263,7 +301,7 @@ fn stale_layout_cannot_replace_a_view_selection_or_drawing() -> Result<()> {
     let id = blank.summary.id;
     let mut resized = blank.document.clone();
     resized.viewport.size = [920., 480.];
-    let held = store.lock(&blank.summary)?;
+    let held = store.lock_head(&blank.summary)?;
     store.save_editor_view(&blank, resized.clone())?;
     drop(held);
     assert_eq!(store.summary(id)?, blank.summary);

@@ -19,9 +19,14 @@ use eframe::egui::ScrollArea;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
+use eframe::egui::text::CCursor;
+use eframe::egui::text::CCursorRange;
 use std::path::PathBuf;
 
 pub(super) enum CanvasDialog {
+    Rename {
+        value: String,
+    },
     Text {
         at: [f64; 2],
         edit: bool,
@@ -162,6 +167,7 @@ impl CanvasEditor {
                 let existing_label = matches!(&dialog, CanvasDialog::Label { original, .. } if !original.is_empty());
                 let title = match &dialog {
                     CanvasDialog::Text { .. } if caption => "Edit caption",
+                    CanvasDialog::Rename { .. } => "Rename drawing",
                     CanvasDialog::Icons { .. } => "Insert icon",
                     CanvasDialog::Image { .. } => "Insert image",
                     CanvasDialog::Label { original, .. } if original.is_empty() => "Add label",
@@ -191,6 +197,22 @@ impl CanvasEditor {
                 let focused = ui.memory(|m| m.focused());
                 let ready;
                 let field = match &mut dialog {
+                    CanvasDialog::Rename { value } => {
+                        ui.weak("Only the name in your library changes. Your source file and drawing history stay the same.");
+                        let mut output = TextEdit::singleline(value)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Drawing name")
+                            .show(ui);
+                        if self.focus {
+                            output.state.cursor.set_char_range(Some(CCursorRange::two(
+                                CCursor::new(0),
+                                CCursor::new(value.chars().count()),
+                            )));
+                            output.state.store(ui.ctx(), output.response.id);
+                        }
+                        ready = !value.trim().is_empty() && value.trim() != self.summary.title.as_str();
+                        output.response.response
+                    }
                     CanvasDialog::Text { value, .. } | CanvasDialog::Label { value, .. } => {
                         ui.weak(if existing_label || caption {
                             "Enter saves · Clear to remove · Shift+Enter adds a line"
@@ -334,6 +356,14 @@ impl CanvasEditor {
             return;
         }
         match dialog {
+            CanvasDialog::Rename { value } => {
+                match value.parse() {
+                    Ok(title) => self.special(CanvasChange::Rename(title)),
+                    Err(error) => self.error = Some(format!("{error:#}")),
+                }
+                self.focus = true;
+                return;
+            }
             CanvasDialog::Label { value, .. } => self.act(CanvasAction::Label { text: value }),
             CanvasDialog::Text { at, edit, value } => self.act(if edit {
                 CanvasAction::SetText { text: value }

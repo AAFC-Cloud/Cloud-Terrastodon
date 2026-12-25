@@ -17,6 +17,7 @@ use super::excalidraw_new_cli::ExcalidrawNewArgs;
 use super::excalidraw_paste_elements_cli::ExcalidrawPasteElementsArgs;
 use super::excalidraw_redo_cli::ExcalidrawRedoArgs;
 use super::excalidraw_remove_folder_cli::ExcalidrawRemoveFolderArgs;
+use super::excalidraw_rename_cli::ExcalidrawRenameArgs;
 use super::excalidraw_restore_cli::ExcalidrawRestoreArgs;
 use super::excalidraw_show_cli::ExcalidrawShowArgs;
 use super::excalidraw_undo_cli::ExcalidrawUndoArgs;
@@ -49,6 +50,8 @@ pub enum ExcalidrawCommand {
     List(ExcalidrawListArgs),
     /// Create a blank drawing in the local canvas library.
     New(ExcalidrawNewArgs),
+    /// Change the library name and keep the drawing's history.
+    Rename(ExcalidrawRenameArgs),
     /// Copy the current or a previous revision into a new drawing.
     Copy(ExcalidrawCopyArgs),
     /// Save the selected elements and their images to a new clipboard JSON file.
@@ -125,6 +128,7 @@ impl ExcalidrawArgs {
             ExcalidrawCommand::Images(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::List(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::New(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::Rename(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Copy(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::CopyElements(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::PasteElements(args) => Box::pin(args.invoke(executor)).await,

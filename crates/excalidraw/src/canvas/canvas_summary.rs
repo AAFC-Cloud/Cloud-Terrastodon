@@ -1,5 +1,6 @@
 use super::CanvasId;
 use super::CanvasRevision;
+use super::CanvasTitle;
 use super::CanvasViewport;
 use crate::ExcalidrawElementId;
 use facet::Facet;
@@ -12,7 +13,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Facet, PartialEq)]
 pub struct CanvasSummary {
     pub id: CanvasId,
-    pub title: String,
+    pub title: CanvasTitle,
     pub source: Option<PathBuf>,
     pub revision: CanvasRevision,
     pub elements: usize,

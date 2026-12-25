@@ -44,8 +44,16 @@ try {
     if ($arrow.points.Count -ne 3 -or $arrow.bindings[0].mode -ne 'orbit' -or $arrow.bindings[1].elementId -ne $inspection.drawing.elements[2].id) {
         throw "Missing connected curve"
     }
+    $renamed = Invoke-CanvasFixture rename $id '  Revised flow  '
+    if ($renamed.id -ne $id -or $renamed.title -ne 'Revised flow' -or
+            $renamed.revision.number -ne $edited.revision.number -or
+            $renamed.viewport.zoom -ne $edited.viewport.zoom -or
+            ($renamed.selection -join ',') -ne ($edited.selection -join ',')) {
+        throw 'Rename changed the address, history or view'
+    }
     $null = Invoke-CanvasFixture undo $id
-    if ((Invoke-CanvasFixture show $id).summary.elements -ne 0) {throw "Undo failed"}
+    $undone = (Invoke-CanvasFixture show $id).summary
+    if ($undone.elements -ne 0 -or $undone.title -ne 'Revised flow') {throw 'Undo after rename failed'}
     $old = Invoke-CanvasFixture show $id --revision 1
     if ($old.summary.elements -ne 5 -or $old.summary.revision.number -ne 1) {throw "Historical inspection failed"}
     $fork = Invoke-CanvasFixture copy $id 'Independent copy' --revision 1

@@ -163,7 +163,11 @@ impl CanvasLibrary {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, row)| {
-                    row.title.to_lowercase().contains(&filter).then_some(index)
+                    row.title
+                        .as_str()
+                        .to_lowercase()
+                        .contains(&filter)
+                        .then_some(index)
                 })
                 .collect::<Vec<_>>()
         });
@@ -222,7 +226,7 @@ impl CanvasLibrary {
                         ui.vertical(|ui| {
                             ui.add_space(if wide { 24. } else { 7. });
                             ui.add(
-                                Label::new(RichText::new(&entry.title).strong().size(15.))
+                                Label::new(RichText::new(entry.title.as_str()).strong().size(15.))
                                     .truncate(),
                             );
                             let details = if wide {

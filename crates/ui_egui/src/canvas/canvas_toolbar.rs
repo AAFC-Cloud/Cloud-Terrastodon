@@ -109,6 +109,20 @@ impl CanvasEditor {
                         self.end_path(ui.input(|i| !i.modifiers.command && !i.modifiers.ctrl));
                     }
                     ui.menu_button("More", |ui| {
+                        if ui
+                            .add_enabled(
+                                !self.busy && self.drop_blocker().is_none(),
+                                Button::new("Rename drawing…"),
+                            )
+                            .on_hover_text("Change the library name and keep the original file")
+                            .clicked()
+                        {
+                            self.dialog = Some(CanvasDialog::Rename {
+                                value: self.summary.title.to_string(),
+                            });
+                            self.focus = true;
+                            ui.close();
+                        }
                         if ui.button("Paste image    Ctrl+V").clicked() {
                             self.paste(worker, self.doc.viewport.center);
                             ui.close();

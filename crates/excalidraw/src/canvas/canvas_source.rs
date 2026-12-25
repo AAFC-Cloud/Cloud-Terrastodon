@@ -215,7 +215,7 @@ mod tests {
             let path = dir.path().join(file);
             fs::write(&path, fixture)?;
             let imported = store.import(&path)?;
-            assert_eq!(imported.summary.title, title);
+            assert_eq!(imported.summary.title.as_str(), title);
             assert_eq!(imported.summary.source.as_ref(), Some(&path));
             assert_eq!(fs::read(&path)?, fixture);
         }

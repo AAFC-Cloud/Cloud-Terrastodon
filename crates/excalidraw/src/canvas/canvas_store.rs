@@ -8,6 +8,7 @@ use super::CanvasRevision;
 use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasSummary;
+use super::CanvasTitle;
 use super::CanvasWriteFailure;
 use super::canvas_publish::publish_atomic;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
@@ -95,8 +96,7 @@ impl CanvasStore {
         mut document: CanvasDocument,
         change: &str,
     ) -> Result<CanvasSnapshot> {
-        let title = title.trim().to_owned();
-        ensure!(!title.is_empty(), "Give the canvas a name");
+        let title = CanvasTitle::try_from(title)?;
         document.viewport.validate()?;
         document.selection.clear();
         let id = CanvasId::new();
@@ -217,13 +217,25 @@ impl CanvasStore {
             .collect()
     }
 
-    fn lock(&self, base: &CanvasSummary) -> Result<File> {
+    fn lock_head(&self, base: &CanvasSummary) -> Result<(File, CanvasSummary)> {
         let file = lock(&self.document_dir(base.id).join("writer.lock"))?;
+        let current = self.summary(base.id)?;
         ensure!(
-            self.summary(base.id)?.same_head(base),
+            current.same_head(base),
             "The canvas has changed in another editor. Refresh before editing again."
         );
-        Ok(file)
+        Ok((file, current))
+    }
+
+    /// Rename the managed library entry. Preserve the latest pane size and
+    /// the entire undo chain, even if a previous revision is currently shown.
+    pub fn rename(&self, base: &CanvasSummary, title: CanvasTitle) -> Result<CanvasSummary> {
+        let (_lock, mut current) = self.lock_head(base)?;
+        if current.title != title {
+            current.title = title;
+            save(&self.document_dir(current.id).join("head.json"), &current)?;
+        }
+        Ok(current)
     }
 
     /// Layout follows the active pane automatically. A stale preview must
@@ -280,8 +292,7 @@ impl CanvasStore {
         document: &CanvasDocument,
         label: &str,
     ) -> Result<CanvasSummary> {
-        let _lock = self.lock(&base.summary)?;
-        let mut summary = base.summary.clone();
+        let (_lock, mut summary) = self.lock_head(&base.summary)?;
         if !document.same_content(&base.document) {
             let number = next_step(&summary.revision)?;
             summary.revision = CanvasRevision {
@@ -349,8 +360,7 @@ impl CanvasStore {
         action: CanvasHistoryAction,
         target: u64,
     ) -> Result<CanvasSnapshot> {
-        let _lock = self.lock(&base.summary)?;
-        let mut summary = base.summary.clone();
+        let (_lock, mut summary) = self.lock_head(&base.summary)?;
         let current = &summary.revision;
         let prior = self.read_revision(&summary, target)?;
         let mut document = CanvasDocument::open(read(&self.scene_path(summary.id, prior.scene))?)?;

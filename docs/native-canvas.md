@@ -18,6 +18,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 
 | Task | Controls |
 | --- | --- |
+| Rename a drawing | **More → Rename drawing**, type a new name and press Enter. Escape cancels |
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Shift for equal sides |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
@@ -105,6 +106,7 @@ ct excalidraw history $id
 ct excalidraw undo $id
 ct excalidraw redo $id
 ct excalidraw show $id --revision 1
+ct excalidraw rename $id 'Release decisions'
 ct excalidraw copy $id 'Alternative layout' --revision 1
 ct excalidraw export $id ./first-pass.excalidraw --revision 1
 ct excalidraw export $id ./request-flow.excalidraw
@@ -121,6 +123,8 @@ For a faint background, select a screenshot and run `ct excalidraw edit $id --ac
 Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.
 
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
+
+Use **More → Rename drawing** or `ct excalidraw rename ID TITLE` to change the name in your library. The address, original source file, last-edit time, current view and drawing history stay the same. Undo still applies to the previous drawing edit.
 
 Use **Export → Copy in CT** or `ct excalidraw copy ID TITLE` to make an independent drawing inside the current library. A copy starts at revision zero with the same viewport and original image data. Its edits and history stay separate.
 

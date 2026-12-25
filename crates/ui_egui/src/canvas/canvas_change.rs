@@ -7,6 +7,7 @@ use cloud_terrastodon_excalidraw::CanvasImage;
 use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasStore;
+use cloud_terrastodon_excalidraw::CanvasTitle;
 use eyre::Context;
 use eyre::Result;
 use tokio::sync::oneshot;
@@ -17,6 +18,7 @@ pub(super) enum CanvasChange {
     Save(CanvasDocument, &'static str),
     View(CanvasDocument),
     History(CanvasHistoryAction),
+    Rename(CanvasTitle),
     CopySelection {
         cut: bool,
         deliver: Box<dyn FnOnce(String) -> Result<()> + Send>,
@@ -34,7 +36,11 @@ impl CanvasChange {
     }
 
     pub fn replaces_document(&self) -> bool {
-        self.queued_command() && !matches!(self, Self::CopySelection { cut: false, .. })
+        self.queued_command()
+            && !matches!(
+                self,
+                Self::CopySelection { cut: false, .. } | Self::Rename(_)
+            )
     }
 
     /// A pending image waits asynchronously for its turn. Never block one
@@ -48,6 +54,13 @@ impl CanvasChange {
         let apply: Box<dyn FnOnce() -> Result<CanvasSnapshot> + Send> = match self {
             Self::View(doc) => Box::new(move || store.save_editor_view(&base, doc)),
             Self::Save(doc, label) => Box::new(move || store.commit(&base, doc, label)),
+            Self::Rename(title) => Box::new(move || {
+                let summary = store.rename(&base.summary, title)?;
+                Ok(CanvasSnapshot {
+                    summary,
+                    document: base.document,
+                })
+            }),
             Self::CopySelection { cut, deliver } => Box::new(move || {
                 store.copy_elements(&base, cut, |clip, assets| deliver(clip.to_text(assets)?))
             }),

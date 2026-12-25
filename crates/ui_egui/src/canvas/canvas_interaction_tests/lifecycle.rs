@@ -46,6 +46,69 @@ fn normal_idle_and_minimized_windows_sleep_while_offscreen_command_windows_stay_
 }
 
 #[tokio::test]
+async fn rename_uses_the_real_menu_and_keeps_the_selection_tool_and_next_undo() -> Result<()> {
+    fn open_name(canvas: &mut Drawing) {
+        let more = canvas.menu_position("More");
+        canvas.click(more);
+        let rename = canvas.menu_position("Rename drawing");
+        canvas.click(rename);
+        canvas.frame(Vec::new());
+        assert!(matches!(
+            canvas.editor.dialog,
+            Some(CanvasDialog::Rename { .. })
+        ));
+        assert!(!canvas.editor.has_draft());
+    }
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            canvas.size = vec2(620., 500.);
+            canvas.frame(Vec::new());
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(148., 125.), pos2(298., 235.), PointerButton::Primary);
+            canvas.drain().await?;
+            let before = canvas.editor.summary.clone();
+            let selection = canvas.editor.doc.selection.clone();
+            assert_eq!(selection.len(), 1);
+            canvas.key(Key::D, Modifiers::NONE);
+            let tool = canvas.editor.tool;
+            assert_eq!(tool, CanvasTool::Draw(CanvasElementKind::Diamond));
+
+            open_name(&mut canvas);
+            canvas.frame(vec![Event::Text("Cancelled".into())]);
+            assert!(matches!(&canvas.editor.dialog, Some(CanvasDialog::Rename { value }) if value == "Cancelled"));
+            assert!(canvas.editor.has_draft());
+            canvas.key(Key::Escape, Modifiers::NONE);
+            assert!(canvas.editor.dialog.is_none());
+            assert!(!canvas.editor.has_draft());
+            assert_eq!(canvas.editor.summary.title, before.title);
+
+            open_name(&mut canvas);
+            canvas.frame(vec![Event::Text("   ".into())]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(canvas.editor.dialog.is_some());
+            canvas.frame(vec![Event::Text("  Dispatch ✓  ".into())]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(canvas.editor.dialog.is_none());
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.summary.title.as_str(), "Dispatch ✓");
+            assert_eq!(canvas.editor.summary.revision, before.revision);
+            assert_eq!(canvas.editor.doc.selection, selection);
+            assert_eq!(canvas.editor.tool, tool);
+            assert_eq!(canvas.worker.store.summary(before.id)?, canvas.editor.summary);
+            canvas.frame(Vec::new());
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.summary.elements, 0);
+            assert_eq!(canvas.editor.summary.title.as_str(), "Dispatch ✓");
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn history_never_drops_an_unfinished_path_or_starts_an_empty_undo() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {
@@ -558,7 +621,7 @@ async fn cancelling_one_import_before_publication_keeps_the_window_available_for
                 }
             })
             .await?;
-            assert_eq!(worker.store.open(opened)?.summary.title, "retry");
+            assert_eq!(worker.store.open(opened)?.summary.title.as_str(), "retry");
             assert_eq!(worker.store.list()?.documents.len(), 2);
             worker.tracker.finish(&scope).await
         })

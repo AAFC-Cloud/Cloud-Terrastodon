@@ -629,6 +629,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Long reads return to the cancellation scope between 64 KiB chunks, including quote-free input, opaque-field fallback, original URL extraction, JSON Canvas and SVG text, PNG metadata and zlib inflation. Decoding or parsing one complete value can still take time. Tests cancel at an exact read boundary, split an escape across it, truncate a test file between passes, preserve unfamiliar image maps and inflate multibyte PNG and SVG scenes over multiple reads.
 - Windows debug verification passed 197 core tests, core Clippy and `tools/verify-canvas.ps1`. Three fresh CLI processes per build scanned the same four synthetic files with 1, 16, 64 and 256 full-color 4K images. Median wall time changed from 2739 to 2415 ms, median CPU from 2734 to 2344 ms and maximum working set from 69.55 to 69.29 MiB. Importing the largest file into a fresh library took 9645 ms at 69.92 MiB peak. A 5386 ms export matched all 790,199,252 input bytes.
 
+### Rename a drawing in place
+
+- **More → Rename drawing** and `ct excalidraw rename ID TITLE` use the same validated library title and writer lock. The trimmed name retains the existing string wire representation. Only the current head changes. Revision, time, source path and data, selection, latest pane size, history and resource address are preserved. Naming sits outside scene undo. Rejected stale writes cannot overwrite another editor's change.
+- Windows checks passed 199 core, 96 editor and five registered CLI tests, four-package Clippy and `tools/verify-canvas.ps1` against the rebuilt binary. The 620 × 500 editor test chooses the real menu, replaces the selected text, cancels, retries after a blank name, and checks the tool, selection and next undo. A store test renames between undo and redo.
+- Verified two live CLI renames in synthetic hidden CT windows. `agent window capture` showed “Review gates” in the active tab, breadcrumbs and Overview at 980 × 650 with the saved 77% preview. At 1420 × 860 the second name “Release decisions” and 100% preview appeared without advancing revision 1. The narrow tab elides the longer name and the breadcrumb displays it in full.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
