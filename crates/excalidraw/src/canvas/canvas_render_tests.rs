@@ -109,7 +109,7 @@ fn cropped_mirrored_image_uses_original_pixels_and_preserves_the_source() -> Res
     let source = CanvasRaster::from_rgba(40, 10, pixels)?;
     let stored = CanvasImage::paste(&store.assets(), &source)?;
     let mut scene = stored
-        .place(&base.document, [0., 0.], Some(20.))?
+        .place(&base.document, [0., 0.], Some(20.0.try_into()?))?
         .scene()
         .clone();
     let fields = &mut scene.elements[0];
@@ -487,7 +487,7 @@ fn native_png_rows_match_the_compositor_across_bands_and_clipped_edges() -> Resu
         }
         let source = CanvasRaster::from_rgba(24, 16, raw)?;
         let image = CanvasImage::paste(&assets, &source)?;
-        doc = image.place(&doc, center, Some(24.))?;
+        doc = image.place(&doc, center, Some(24.0.try_into()?))?;
     }
     let doc = doc.apply(&[CanvasAction::View {
         viewport: CanvasViewport {
@@ -727,7 +727,7 @@ fn cancellation_after_png_data_stops_before_the_next_image_is_opened() -> Result
     let first = CanvasRaster::from_rgba(384, 384, pixels)?;
     let last = CanvasRaster::from_rgba(384, 384, [10, 20, 30, 255].repeat(384 * 384))?;
     for (image, y) in [(&first, -192.), (&last, 192.)] {
-        doc = CanvasImage::paste(&assets, image)?.place(&doc, [0., y], Some(384.))?;
+        doc = CanvasImage::paste(&assets, image)?.place(&doc, [0., y], Some(384.0.try_into()?))?;
     }
     let doc = doc.apply(&[CanvasAction::View {
         viewport: CanvasViewport {

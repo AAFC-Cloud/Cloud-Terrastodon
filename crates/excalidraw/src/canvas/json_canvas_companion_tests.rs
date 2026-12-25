@@ -27,9 +27,9 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
     let photo = CanvasImage::paste(&source.assets(), &raster)?;
     let key = CanvasIcon::search("strg acct")?[0].key;
     let icon = CanvasIcon::prepare(&source.assets(), key)?;
-    let doc = photo.place(&base.document, [360., 175.], Some(160.))?;
-    let doc = photo.place(&doc, [560., 175.], Some(160.))?;
-    let doc = icon.place(&doc, [760., 175.], Some(80.))?;
+    let doc = photo.place(&base.document, [360., 175.], Some(160.0.try_into()?))?;
+    let doc = photo.place(&doc, [560., 175.], Some(160.0.try_into()?))?;
+    let doc = icon.place(&doc, [760., 175.], Some(80.0.try_into()?))?;
     let drawing = source.commit(&base, doc, "Images")?;
     let path = dir.path().join("Σ map.canvas");
     let receipt = CancellationToken::new().with_scope(|scope| {

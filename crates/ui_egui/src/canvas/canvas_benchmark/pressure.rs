@@ -128,7 +128,7 @@ async fn overview_and_detail_paint_distinct_levels_without_reloading_the_source(
     let doc = image.place(
         &CanvasDocument::open(CanvasScene::blank()?)?,
         [0., 0.],
-        Some(1280.),
+        Some(1280.0.try_into()?),
     )?;
     let ctx = Context::default();
     let mut textures = CanvasTextures::default();
@@ -177,8 +177,8 @@ async fn relieved_pressure_withdraws_a_pending_shrink_before_it_can_replace_nati
     let raw = CanvasRaster::from_rgba(2560, 1440, [7, 16, 210, 255].repeat(2560 * 1440))?;
     let image = CanvasImage::paste(&assets, &raw)?;
     let empty = CanvasDocument::open(CanvasScene::blank()?)?;
-    let detail = image.place(&empty, [0., 0.], Some(2560.))?;
-    let mut overview = image.place(&empty, [0., 0.], Some(256.))?;
+    let detail = image.place(&empty, [0., 0.], Some(2560.0.try_into()?))?;
+    let mut overview = image.place(&empty, [0., 0.], Some(256.0.try_into()?))?;
     // These four square requests fit alongside the small version of the
     // screenshot, but not beside its 14 MiB native texture.
     for (i, width) in [4096., 2048., 2048., 2048.].into_iter().enumerate() {
@@ -223,7 +223,7 @@ async fn relieved_pressure_withdraws_a_pending_shrink_before_it_can_replace_nati
 
     // Repeat with an intermediate resident level. After pressure clears,
     // native detail must be the very next publication, with no blur first.
-    let medium = image.place(&empty, [0., 0.], Some(2048.))?;
+    let medium = image.place(&empty, [0., 0.], Some(2048.0.try_into()?))?;
     let ctx = Context::default();
     let mut textures = CanvasTextures::default();
     settle(&ctx, &mut textures, &assets, &[(&medium, 1.)]).await?;
@@ -267,7 +267,7 @@ async fn long_thin_screenshots_use_the_supported_texture_side_within_budget() ->
         let doc = image.place(
             &CanvasDocument::open(CanvasScene::blank()?)?,
             [0., 0.],
-            Some(f64::from(w)),
+            Some(f64::from(w).try_into()?),
         )?;
         let ctx = Context::default();
         let mut textures = CanvasTextures::default();
@@ -308,7 +308,7 @@ async fn a_stationary_thumbnail_cannot_start_or_keep_another_views_moving_detail
     let doc = image.place(
         &CanvasDocument::open(CanvasScene::blank()?)?,
         [0., 0.],
-        Some(2560.),
+        Some(2560.0.try_into()?),
     )?;
     let ctx = Context::default();
     let mut textures = CanvasTextures::default();
@@ -370,7 +370,7 @@ async fn two_visible_4k_screenshots_reach_native_resolution_together() -> Result
         doc = image.place(
             &doc,
             [(i as f64 - 0.5) * WIDTH as f64, 0.],
-            Some(WIDTH as f64),
+            Some((WIDTH as f64).try_into()?),
         )?;
         images.push(image);
     }
@@ -411,7 +411,7 @@ async fn rejoining_warm_4k_views_keeps_room_to_replace_a_preview() -> Result<()>
     // single 1024px replacement, even though the visible working set fits.
     for i in 0..4 {
         let image = CanvasImage::paste(&assets, &screenshot(i)?)?;
-        let single = image.place(&empty, [0., 0.], Some(WIDTH as f64))?;
+        let single = image.place(&empty, [0., 0.], Some((WIDTH as f64).try_into()?))?;
         settle(&ctx, &mut textures, &assets, &[(&single, 1.)]).await?;
         assert_eq!(
             textures.resident(image.digest()).unwrap().size,
@@ -425,7 +425,7 @@ async fn rejoining_warm_4k_views_keeps_room_to_replace_a_preview() -> Result<()>
                 x * (WIDTH as f64 / 2. + 48.),
                 y * (HEIGHT as f64 / 2. + 48.),
             ],
-            Some(WIDTH as f64),
+            Some((WIDTH as f64).try_into()?),
         )?;
         images.push(image);
     }
@@ -433,7 +433,7 @@ async fn rejoining_warm_4k_views_keeps_room_to_replace_a_preview() -> Result<()>
     assert!(prior <= CanvasTexturePlan::WORKING);
     let badge = CanvasRaster::from_rgba(128, 128, [16, 94, 233, 255].repeat(128 * 128))?;
     let image = CanvasImage::paste(&assets, &badge)?;
-    all = image.place(&all, [0., 0.], Some(128.))?;
+    all = image.place(&all, [0., 0.], Some(128.0.try_into()?))?;
     images.push(image);
     let views = [(&all, 1.)];
     let mut frames = 0;
@@ -505,16 +505,16 @@ async fn large_upgrades_keep_every_visible_neighbor() -> Result<()> {
         let raw = CanvasRaster::from_rgba(w, h, rgba)?;
         images.push(CanvasImage::paste(&assets, &raw)?);
     }
-    let focus = images[0].place(&blank, [0., 0.], Some(4096.))?;
+    let focus = images[0].place(&blank, [0., 0.], Some(4096.0.try_into()?))?;
     for (count, split) in [(4, false), (4, true), (6, true)] {
-        let mut warm = images[0].place(&blank, [0., 0.], Some(2048.))?;
+        let mut warm = images[0].place(&blank, [0., 0.], Some(2048.0.try_into()?))?;
         let mut neighbors = blank.clone();
         let mut full = focus.clone();
         if count == 6 {
             // This second, visible copy merits a 1 MiB filtered level while
             // warm. Upgrading the first copy will leave less than that free.
-            warm = images[0].place(&warm, [0., 0.], Some(512.))?;
-            neighbors = images[0].place(&neighbors, [0., 0.], Some(512.))?;
+            warm = images[0].place(&warm, [0., 0.], Some(512.0.try_into()?))?;
+            neighbors = images[0].place(&neighbors, [0., 0.], Some(512.0.try_into()?))?;
         }
         let mut expected = CanvasTextureBand::bytes([4096; 2]);
         for (i, image) in images.iter().enumerate().take(count).skip(1) {
@@ -523,7 +523,7 @@ async fn large_upgrades_keep_every_visible_neighbor() -> Result<()> {
             // Give each neighbor a different center in the shared viewport.
             let center = [i as f64 * 40. - 100., 40.];
             for target in [&mut warm, &mut neighbors, &mut full] {
-                *target = image.place(target, center, Some(size[0] as f64))?;
+                *target = image.place(target, center, Some((size[0] as f64).try_into()?))?;
             }
         }
         let ctx = Context::default();

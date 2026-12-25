@@ -480,6 +480,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - egui single-line paste rewrites CR and LF to spaces. Keep the original pasted text in a wrapping field, show why it is invalid and allow correction. Shared domain logic trims only horizontal space in the editor, preserves quoted internal spacing, and keeps the strict CLI contract.
 - Replayed the two failures plus unfocused Enter, invalid multiline paste, Unicode padding, long addresses, cancel, save and undo. All 82 headless canvas tests, 158 active core tests and scoped Clippy passed.
 
+### Finish typed image placement
+
+- The direct placement method now takes the same validated `CanvasImageWidth` as the UI and CLI placement helpers. Updated fixture, integration and benchmark callers. No placement call accepts a raw optional width.
+- All 158 core and 82 editor tests passed, along with scoped Clippy and both opt-in cache-pressure tests. Six distinct sources across split views peaked at 123.078 MiB in the texture cache with at most 8 MiB submitted per frame and no neighboring eviction. Returning to an existing view produced zero idle reads.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

@@ -58,7 +58,7 @@ async fn a_4k_detail_upload_keeps_the_preview_and_respects_the_budget_across_pas
     let doc = image.place(
         &CanvasDocument::open(CanvasScene::blank()?)?,
         [0., 0.],
-        Some(WIDTH as f64),
+        Some((WIDTH as f64).try_into()?),
     )?;
     let ctx = Context::default();
     let mut textures = CanvasTextures::default();
@@ -139,7 +139,7 @@ async fn zooming_past_native_resolution_never_decodes_the_same_pixels_twice() ->
         let doc = image.place(
             &CanvasDocument::open(CanvasScene::blank()?)?,
             [0., 0.],
-            Some(f64::from(width)),
+            Some(f64::from(width).try_into()?),
         )?;
         let ctx = Context::default();
         let mut textures = CanvasTextures::default();
@@ -188,7 +188,7 @@ async fn interrupt_detail(zoom_out: bool) -> Result<()> {
     let doc = image.place(
         &CanvasDocument::open(CanvasScene::blank()?)?,
         [0., 0.],
-        Some(2560.),
+        Some(2560.0.try_into()?),
     )?;
     let ctx = Context::default();
     let mut textures = CanvasTextures::default();

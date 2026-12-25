@@ -259,9 +259,9 @@ async fn visible_copies_share_one_upload_and_reuse_it_while_panning() -> Result<
         &CanvasRaster::from_rgba(4, 4, vec![255; 4 * 4 * 4])?,
     )?;
     let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
-    doc = image.place(&doc, [-110., 0.], Some(200.))?;
-    doc = image.place(&doc, [110., 0.], Some(200.))?;
-    doc = hidden.place(&doc, [3500., 0.], Some(200.))?;
+    doc = image.place(&doc, [-110., 0.], Some(200.0.try_into()?))?;
+    doc = image.place(&doc, [110., 0.], Some(200.0.try_into()?))?;
+    doc = hidden.place(&doc, [3500., 0.], Some(200.0.try_into()?))?;
     let (reads, decodes, bytes) =
         measure(&assets, &doc, CanvasViewport::default(), "copies", 1.).await?;
     assert_eq!((reads, decodes), (1, 0));
@@ -278,7 +278,7 @@ async fn switching_between_overview_and_detail_reuses_resident_source() -> Resul
     let doc = image.place(
         &CanvasDocument::open(CanvasScene::blank()?)?,
         [0., 0.],
-        Some(1280.),
+        Some(1280.0.try_into()?),
     )?;
     let ctx = Context::default();
     let mut textures = CanvasTextures::default();
@@ -314,7 +314,7 @@ async fn zoom_sharpens_after_a_pause_and_ignores_an_obsolete_background_read() -
     let doc = image.place(
         &CanvasDocument::open(CanvasScene::blank()?)?,
         [0., 0.],
-        Some(1280.),
+        Some(1280.0.try_into()?),
     )?;
     let ctx = Context::default();
     let mut textures = CanvasTextures::default();
@@ -512,7 +512,7 @@ async fn distinct_4k_screenshots() -> Result<()> {
         let columns = count.isqrt();
         for (i, image) in images.iter().enumerate() {
             let location = [(i % columns) as f64 * 3936., (i / columns) as f64 * 2256.];
-            doc = image.place(&doc, location, Some(WIDTH as f64))?;
+            doc = image.place(&doc, location, Some((WIDTH as f64).try_into()?))?;
         }
         doc.viewport = view;
         doc.viewport.fit(doc.drawing().bounds().unwrap(), false);

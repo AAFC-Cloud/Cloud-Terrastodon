@@ -236,7 +236,7 @@ async fn a_failed_original_keeps_its_preview_and_waits_for_an_explicit_retry() -
             let original = assets.read(key)?;
             let path = assets.directory.join(key.to_string());
             std::fs::write(&path, b"synthetic damage")?;
-            let doc = image.place(&drawing.editor.doc, [0., 0.], Some(1280.))?;
+            let doc = image.place(&drawing.editor.doc, [0., 0.], Some(1280.0.try_into()?))?;
             let snapshot = store.save_copy("Detail failure".into(), &doc)?;
             drawing.editor = CanvasEditor::new(snapshot);
             let labels = |drawing: &mut Drawing| {

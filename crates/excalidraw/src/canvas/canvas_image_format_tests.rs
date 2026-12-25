@@ -171,7 +171,7 @@ fn aliases_preserve_imported_metadata_and_extension_hints_cannot_override_the_de
     let doc = image.place(
         &CanvasDocument::open(CanvasScene::blank()?)?,
         [0.; 2],
-        Some(16.),
+        Some(16.0.try_into()?),
     )?;
     let json = doc
         .scene()

@@ -76,13 +76,9 @@ impl CanvasImage {
         &self,
         doc: &CanvasDocument,
         center: [f64; 2],
-        width: Option<f64>,
+        width: Option<CanvasImageWidth>,
     ) -> Result<CanvasDocument> {
-        let bounds = self.bounds(
-            doc.viewport,
-            center,
-            width.map(CanvasImageWidth::try_from).transpose()?,
-        )?;
+        let bounds = self.bounds(doc.viewport, center, width)?;
         doc.place_image(self.digest, self.mime, bounds)
     }
 
