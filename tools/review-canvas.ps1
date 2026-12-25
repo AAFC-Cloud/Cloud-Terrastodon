@@ -41,6 +41,14 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
         if (!$ready) {throw "Review process did not open. See $stderr"}
         foreach ($entry in $Pages.GetEnumerator()) {
             if ($process.HasExited) {throw 'Review window stopped.'}
+            if ($entry.Key -eq 'Labels') {
+                # Overview shows the saved decision detail. Zoom back out for the editor capture.
+                $zoom = if ([int]($Size.Split('x')[0]) -lt 1200) {0.53} else {1.0}
+                $action = ConvertTo-Json -Depth 4 -Compress -InputObject @(
+                    @{op='view'; viewport=@{center=@(11,0); zoom=$zoom; size=@(880,560)}}
+                )
+                $null = Invoke-ReviewCanvasCommand edit $routing --actions $action
+            }
             $null = & $Executable agent window navigate $entry.Value --pid $process.Id --current
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
@@ -101,19 +109,21 @@ try {
 [
   {"op":"shape","kind":"rectangle","bounds":{"x":-388,"y":-40,"width":168,"height":80}},
   {"op":"style","stroke":"#364fc7","fill":"#edf2ff"},
-  {"op":"text","at":[-357,-12],"text":"New alert"},
-  {"op":"path","kind":"arrow","points":[[-208,0],[-119,0]]},
+  {"op":"label","text":"New alert"},
   {"op":"shape","kind":"diamond","bounds":{"x":-107,"y":-86,"width":214,"height":172}},
   {"op":"style","stroke":"#e67700","fill":"#fff3bf"},
-  {"op":"text","at":[-34,-12],"text":"Critical?"},
-  {"op":"path","kind":"arrow","points":[[70,-43],[145,-102],[217,-102]],"curved":true},
-  {"op":"path","kind":"arrow","points":[[70,43],[145,102],[217,102]],"curved":true},
+  {"op":"label","text":"Critical?"},
   {"op":"shape","kind":"rectangle","bounds":{"x":230,"y":-142,"width":180,"height":80}},
   {"op":"style","stroke":"#c92a2a","fill":"#ffe3e3"},
-  {"op":"text","at":[256,-114],"text":"Page on-call"},
+  {"op":"label","text":"Page on-call"},
   {"op":"shape","kind":"rectangle","bounds":{"x":230,"y":62,"width":180,"height":80}},
   {"op":"style","stroke":"#2b8a3e","fill":"#d3f9d8"},
-  {"op":"text","at":[266,90],"text":"Queue task"},
+  {"op":"label","text":"Queue task"},
+  {"op":"path","kind":"arrow","points":[[-210,0],[-117,0]],"bind":true},
+  {"op":"path","kind":"arrow","points":[[67,-39],[145,-102],[220,-102]],"curved":true,"bind":true},
+  {"op":"label","text":"Yes"},
+  {"op":"path","kind":"arrow","points":[[67,39],[145,102],[220,102]],"curved":true,"bind":true},
+  {"op":"label","text":"No"},
   {"op":"select","ids":[]},
   {"op":"view","viewport":{"center":[158,0],"zoom":1.25,"size":[760,472]}}
 ]
@@ -143,8 +153,10 @@ try {
   {"op":"text","at":[-42,181],"text":"Key vault"},
   {"op":"path","kind":"arrow","bind":true,"points":[[285,-16],[285,77]]},
   {"op":"style","stroke":"#495057","weight":2.5},
+  {"op":"label","text":"Write"},
   {"op":"path","kind":"arrow","bind":true,"points":[[219,-16],[181,35],[61,44],[16,78]],"curved":true},
   {"op":"style","stroke":"#495057","weight":2.5},
+  {"op":"label","text":"Read"},
   {"op":"text","at":[-378,102],"text":"Runtime access"},
   {"op":"style","stroke":"#364fc7"},
   {"op":"text","at":[-378,143],"text":"Read secrets and\npersist build output."},
@@ -168,6 +180,7 @@ try {
     $pages = [ordered]@{
         'Overview' = 'excalidraw'
         'Editor' = "excalidraw/$diagram"
+        'Labels' = "excalidraw/$routing"
         'Export' = "excalidraw/$diagram/export"
         'History' = "excalidraw/$diagram/history"
         'Folders' = 'excalidraw/folders'

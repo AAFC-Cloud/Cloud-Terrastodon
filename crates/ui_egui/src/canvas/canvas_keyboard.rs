@@ -4,7 +4,6 @@ use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use crate::agent_chat::AgentChatAttachment;
 use cloud_terrastodon_excalidraw::CanvasAction;
-use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use eframe::egui::Event;
 use eframe::egui::Key;
@@ -130,13 +129,7 @@ impl CanvasEditor {
                 }
                 self.tool = CanvasTool::Select;
             }
-            Key::Enter
-                if self.doc.selected().is_some_and(|item| {
-                    item.kind == CanvasElementKind::Text && item.reference.is_none()
-                }) =>
-            {
-                self.text(at, true)
-            }
+            Key::Enter => return self.edit_text(at),
             Key::Delete | Key::Backspace if !self.path.is_empty() => {
                 self.path.pop();
             }

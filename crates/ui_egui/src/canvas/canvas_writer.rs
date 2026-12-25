@@ -46,13 +46,13 @@ impl CanvasWriter {
             writer.conflict.is_none(),
             "Resolve the save conflict before making further changes"
         );
-        if let CanvasChange::Save(_, label) = &change {
+        if !change.replaces_document() {
             ensure!(
                 writer.exclusive == 0 && !writer.replace,
                 "Finishing the previous canvas action"
             );
-            if *label == "View"
-                && matches!(writer.queue.back(), Some(CanvasChange::Save(_, "View")))
+            if matches!(change, CanvasChange::View(_))
+                && matches!(writer.queue.back(), Some(CanvasChange::View(_)))
             {
                 writer.queue.pop_back();
             }
@@ -80,7 +80,7 @@ impl CanvasWriter {
                     };
                     (state.head.clone(), change)
                 };
-                let replacing = !matches!(change, CanvasChange::Save(..));
+                let replacing = change.replaces_document();
                 let pasting = matches!(change, CanvasChange::Paste(..));
                 let result = change.commit(store.clone(), base).await;
                 let mut state = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;

@@ -17,9 +17,11 @@ use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
+use std::fs::TryLockError;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -171,7 +173,29 @@ impl CanvasStore {
         let mut document =
             CanvasDocument::open(read(&self.scene_path(id, summary.revision.scene))?)?;
         document.viewport = summary.viewport;
-        document.selection.clone_from(&summary.selection);
+        // An older CT head can contain a directly selected bound label.
+        // Normalize it for editing while retaining the exact stored summary
+        // as the concurrency token until the next successful commit.
+        if !summary.selection.is_empty()
+            && document
+                .drawing()
+                .elements
+                .iter()
+                .any(|item| item.label.is_some())
+        {
+            let mut seen = HashSet::new();
+            document.selection = summary
+                .selection
+                .iter()
+                .filter_map(|id| {
+                    let target = document.drawing().element(id)?.selection_id();
+                    let owner = document.drawing().element(target)?;
+                    (!owner.locked && seen.insert(target)).then(|| target.clone())
+                })
+                .collect();
+        } else {
+            document.selection.clone_from(&summary.selection);
+        }
         if previous.is_some() {
             summary.elements = document.drawing().elements.len();
             summary.warnings.clone_from(&document.drawing().warnings);
@@ -197,14 +221,53 @@ impl CanvasStore {
             .collect()
     }
 
-    fn lock(&self, base: &CanvasSummary) -> Result<File> {
+    fn lock_current(&self, base: &CanvasSummary) -> Result<Option<File>> {
         let file = lock(&self.document_dir(base.id).join("writer.lock"))?;
         let head = self.summary(base.id)?;
+        Ok(head.same_head(base).then_some(file))
+    }
+
+    fn lock(&self, base: &CanvasSummary) -> Result<File> {
+        self.lock_current(base)?.ok_or_else(|| {
+            eyre!("The canvas has changed in another editor. Refresh before editing again.")
+        })
+    }
+
+    /// Layout follows the active pane automatically. A stale preview must
+    /// never overwrite a newer view or claim that a user edit was lost.
+    /// Keep the writer's original base on a missed update. A later real edit
+    /// must still compare against the drawing the user actually saw.
+    pub fn save_editor_view(
+        &self,
+        base: &CanvasSnapshot,
+        doc: CanvasDocument,
+    ) -> Result<CanvasSnapshot> {
         ensure!(
-            head == *base,
-            "The canvas has changed in another editor. Refresh before editing again."
+            doc.same_content(&base.document),
+            "View update contains a drawing edit"
         );
-        Ok(file)
+        let old = base.document.viewport;
+        if doc.selection != base.document.selection
+            || doc.viewport.center != old.center
+            || doc.viewport.zoom != old.zoom
+        {
+            return self.commit(base, doc, "View");
+        }
+        doc.viewport.validate()?;
+        let _file = match self.lock_current(&base.summary) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(base.clone()),
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<TryLockError>(),
+                    Some(TryLockError::WouldBlock)
+                ) =>
+            {
+                return Ok(base.clone());
+            }
+            Err(e) => return Err(e),
+        };
+        self.commit_head(base.summary.clone(), doc)
     }
 
     /// Persist a single UI gesture or an atomic CLI action batch. The

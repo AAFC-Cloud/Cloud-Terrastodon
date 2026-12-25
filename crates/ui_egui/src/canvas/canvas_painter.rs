@@ -210,6 +210,13 @@ impl CanvasPainter {
                 && !text.is_empty()
             {
                 let size = (item.font_size * self.view.zoom) as f32;
+                if item.label.as_ref().is_some_and(|label| label.on_arrow) {
+                    self.paint.rect_filled(
+                        rect.expand(4. * self.view.zoom as f32),
+                        0,
+                        ink(&drawing.background, item.opacity, Color32::WHITE),
+                    );
+                }
                 // At small scales use the glyph run's silhouette, rather than
                 // saturating the UI font atlas with sub-pixel glyphs.
                 if size < 2. {
@@ -220,6 +227,30 @@ impl CanvasPainter {
                     continue;
                 }
                 let angle = item.angle as f32;
+                let font = FontId::proportional(size.clamp(2., 256.));
+                if let Some(label) = &item.label {
+                    let row = size * item.line_height as f32;
+                    let rotate = Rot2::from_angle(angle);
+                    for (index, line) in text.split('\n').enumerate() {
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let galley =
+                            self.paint
+                                .layout_no_wrap(line.to_owned(), font.clone(), stroke.color);
+                        let anchor = rect.min
+                            + vec2(
+                                (rect.width() - galley.size().x)
+                                    * label.alignment[0].fraction() as f32,
+                                row * index as f32 + (row - galley.size().y) * 0.5,
+                            );
+                        let pos = rect.center() + rotate * (anchor - rect.center());
+                        self.paint.add(Shape::Text(
+                            TextShape::new(pos, galley, stroke.color).with_angle(angle),
+                        ));
+                    }
+                    continue;
+                }
                 let anchor = if item.kind.is_path() {
                     rect.center() - vec2(0., size + 5.)
                 } else if item.kind == CanvasElementKind::Rectangle {
@@ -228,7 +259,6 @@ impl CanvasPainter {
                     rect.min
                 };
                 let pos = rect.center() + Rot2::from_angle(angle) * (anchor - rect.center());
-                let font = FontId::proportional(size.clamp(2., 256.));
                 let galley = self
                     .paint
                     .layout_no_wrap(text.to_owned(), font, stroke.color);

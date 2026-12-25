@@ -101,6 +101,51 @@ fn actions_are_atomic_and_restore_branches_across_reopen() -> Result<()> {
 }
 
 #[test]
+fn stale_layout_cannot_replace_a_view_selection_or_drawing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let blank = store.create("Concurrent views".into(), None, CanvasScene::blank()?)?;
+    let id = blank.summary.id;
+    let mut resized = blank.document.clone();
+    resized.viewport.size = [920., 480.];
+    let held = store.lock(&blank.summary)?;
+    store.save_editor_view(&blank, resized.clone())?;
+    drop(held);
+    assert_eq!(store.summary(id)?, blank.summary);
+
+    let layout = store.save_editor_view(&blank, resized.clone())?;
+    assert_eq!(store.summary(id)?.viewport.size, [920., 480.]);
+    assert!(layout.summary.same_head(&blank.summary));
+    let mut viewport = blank.document.viewport;
+    viewport.center = [97., 51.];
+    viewport.zoom = 1.35;
+    let panned = store.apply(&blank, &[CanvasAction::View { viewport }])?;
+    assert!(!layout.summary.same_head(&panned.summary));
+    let ignored = store.save_editor_view(&layout, resized.clone())?;
+    assert_eq!(ignored.summary, layout.summary);
+    assert_eq!(store.summary(id)?, panned.summary);
+    let mut real_pan = resized.clone();
+    real_pan.viewport.center = [9., 22.];
+    assert!(store.save_editor_view(&layout, real_pan).is_err());
+
+    let edited = store.apply(&panned, &[box_action()])?;
+    store.save_editor_view(&ignored, resized)?;
+    assert_eq!(store.summary(id)?, edited.summary);
+    assert!(store.apply(&ignored, &[box_action()]).is_err());
+    assert!(
+        store
+            .save_editor_view(&ignored, edited.document.clone())
+            .is_err()
+    );
+    let cleared = store.apply(&edited, &[CanvasAction::Select { ids: vec![] }])?;
+    let mut late = edited.document.clone();
+    late.viewport.size = [610., 310.];
+    store.save_editor_view(&edited, late)?;
+    assert_eq!(store.summary(id)?, cleared.summary);
+    Ok(())
+}
+
+#[test]
 fn reverse_curved_arrow_hit_test_and_edit_survive_export() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

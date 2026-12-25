@@ -16,6 +16,10 @@ pub(super) enum CanvasGesture {
         start: [f64; 2],
         end: [f64; 2],
     },
+    Text {
+        at: [f64; 2],
+        free: bool,
+    },
     Pencil(Vec<[f64; 2]>),
     Box {
         start: [f64; 2],
@@ -43,6 +47,25 @@ impl CanvasGesture {
     /// Project a drag directly into the painter. Only its release rewrites
     /// the editable record and creates a durable revision.
     pub fn preview(&self, doc: &CanvasDocument, item: &CanvasElement) -> Option<CanvasElement> {
+        if matches!(
+            self,
+            Self::Pan { .. }
+                | Self::Box { .. }
+                | Self::Draw { .. }
+                | Self::Pencil(_)
+                | Self::Text { .. }
+        ) {
+            return None;
+        }
+        if let Some(label) = &item.label {
+            let owner = doc.drawing().element(&label.container_id)?;
+            let preview = self.preview(doc, owner)?;
+            let mut text = item.follow_container(owner, &preview).ok()?;
+            if matches!(self, Self::Erase(_)) {
+                text.opacity = preview.opacity;
+            }
+            return Some(text);
+        }
         if let Self::Erase(ids) = self {
             return ids.contains(&item.id).then(|| CanvasElement {
                 opacity: 0.18,
@@ -61,7 +84,11 @@ impl CanvasGesture {
                     Self::Move {
                         delta, copy: false, ..
                     } => Some(bounds.translated(*delta)),
-                    Self::Resize { fixed, corner } => Some(CanvasRect::between(*fixed, *corner)),
+                    Self::Resize { fixed, corner } => {
+                        let owner = doc.drawing().element(target)?;
+                        let bounds = CanvasRect::between(*fixed, *corner);
+                        Some(doc.drawing().fit_label(owner, bounds).unwrap_or(bounds))
+                    }
                     _ => None,
                 }
             });
@@ -76,10 +103,13 @@ impl CanvasGesture {
                 }
                 Some(preview)
             }
-            Self::Resize { fixed, corner } => Some(CanvasElement {
-                bounds: CanvasRect::between(*fixed, *corner),
-                ..item.clone()
-            }),
+            Self::Resize { fixed, corner } => {
+                let bounds = CanvasRect::between(*fixed, *corner);
+                Some(CanvasElement {
+                    bounds: doc.drawing().fit_label(item, bounds).unwrap_or(bounds),
+                    ..item.clone()
+                })
+            }
             Self::Vertex { index, at, bind } => {
                 let mut preview = item.clone();
                 *preview.points.get_mut(*index)? = *at;

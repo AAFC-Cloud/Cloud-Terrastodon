@@ -5,6 +5,7 @@ use super::CanvasElementKind;
 use super::CanvasExportOptions;
 use super::CanvasRaster;
 use super::CanvasRect;
+use super::CanvasTextAlign;
 use super::EmbeddedScene;
 use super::canvas_glyphs::CanvasGlyphs;
 use super::canvas_rgba;
@@ -78,7 +79,7 @@ impl<'a> CanvasRender<'a> {
             if item.kind == CanvasElementKind::Image {
                 self.svg_image(item, &mut out)?;
             } else {
-                out.write_all(vector(item, false)?.as_bytes())?;
+                out.write_all(vector(item, false, &background)?.as_bytes())?;
             }
         }
         writeln!(out, "</svg>")?;
@@ -166,6 +167,7 @@ impl<'a> CanvasRender<'a> {
         let mut stream = writer.stream_writer_with_size(64 * 1024)?;
         let height = BAND_BYTES / (w * 4);
         let [r, g, b, a] = canvas_rgba(&self.doc.drawing().background).unwrap_or([255; 4]);
+        let background = color(&self.doc.drawing().background);
         for top in (0..h).step_by(height as usize) {
             let rows = height.min(h - top);
             let mut band =
@@ -190,7 +192,7 @@ impl<'a> CanvasRender<'a> {
                         view.y,
                         view.width,
                         view.height,
-                        vector(item, true)?
+                        vector(item, true, &background)?
                     );
                     let tree = CanvasRaster::tree(xml.as_bytes())?;
                     resvg::render(&tree, Transform::identity(), &mut band.as_mut());
@@ -272,7 +274,7 @@ fn polyline(points: &[[f64; 2]]) -> String {
     format!(r#"<polyline points="{data}" fill="none"/>"#)
 }
 
-fn vector(item: &CanvasElement, outline: bool) -> Result<String> {
+fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<String> {
     let b = item.bounds;
     let [cx, cy] = b.center();
     let (x, y, w, h) = (b.x, b.y, b.width, b.height);
@@ -317,6 +319,14 @@ fn vector(item: &CanvasElement, outline: bool) -> Result<String> {
     }
     if let Some(text) = &item.text {
         let size = item.font_size;
+        let alignment = item
+            .label
+            .as_ref()
+            .map_or(CanvasTextAlign::Start, |label| label.alignment[0]);
+        if item.label.as_ref().is_some_and(|label| label.on_arrow) {
+            let area = b.expand(4.);
+            xml.push_str(&format!(r#"<rect x="{}" y="{}" width="{}" height="{}" rx="3" stroke="none" fill="{background}"/>"#, area.x,area.y,area.width,area.height));
+        }
         let (tx, ty) = if item.kind.is_path() {
             (cx, cy - size - 5.)
         } else if item.kind == CanvasElementKind::Rectangle {
@@ -325,11 +335,18 @@ fn vector(item: &CanvasElement, outline: bool) -> Result<String> {
             (x, y)
         };
         for (i, line) in text.lines().enumerate() {
-            let baseline = ty + size * (1. + i as f64 * 1.25);
+            let baseline = ty + size * (1. + i as f64 * item.line_height);
             if outline {
-                let path = CanvasGlyphs::line(line, size as f32)?;
+                let (path, advance) = CanvasGlyphs::line(line, size as f32)?;
+                let tx = tx + (b.width - advance) * alignment.fraction();
                 xml.push_str(&format!(r#"<path fill="{stroke}" stroke="none" transform="translate({tx} {baseline})" d="{path}"/>"#));
             } else {
+                let tx = tx + b.width * alignment.fraction();
+                let anchor = match alignment {
+                    CanvasTextAlign::Start => "start",
+                    CanvasTextAlign::Center => "middle",
+                    CanvasTextAlign::End => "end",
+                };
                 let line: String = line
                     .chars()
                     .filter(|c| *c == '\t' || !c.is_control())
@@ -338,7 +355,7 @@ fn vector(item: &CanvasElement, outline: bool) -> Result<String> {
                     .replace('&', "&amp;")
                     .replace('<', "&lt;")
                     .replace('>', "&gt;");
-                xml.push_str(&format!(r#"<text xml:space="preserve" stroke="none" fill="{stroke}" x="{tx}" y="{baseline}" font-family="sans-serif" font-size="{size}">{safe}</text>"#));
+                xml.push_str(&format!(r#"<text xml:space="preserve" text-anchor="{anchor}" stroke="none" fill="{stroke}" x="{tx}" y="{baseline}" font-family="sans-serif" font-size="{size}">{safe}</text>"#));
             }
         }
     }

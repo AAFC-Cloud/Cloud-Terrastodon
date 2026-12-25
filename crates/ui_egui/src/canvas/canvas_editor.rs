@@ -141,8 +141,7 @@ impl CanvasEditor {
             return;
         }
         if !self.busy && self.view_due.take().is_some() {
-            self.changes
-                .push(CanvasChange::Save(self.doc.clone(), "View"));
+            self.changes.push(CanvasChange::View(self.doc.clone()));
         }
         self.changes.push(change);
         self.busy = true;
@@ -163,8 +162,7 @@ impl CanvasEditor {
             && self.conflict.is_none()
         {
             if due <= Instant::now() {
-                self.changes
-                    .push(CanvasChange::Save(self.doc.clone(), "View"));
+                self.changes.push(CanvasChange::View(self.doc.clone()));
                 self.view_due = None;
             } else {
                 worker

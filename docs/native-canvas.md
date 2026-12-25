@@ -20,7 +20,8 @@ The editor saves gestures automatically. Selection and view changes are saved se
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
 | Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
 | Draw freehand or erase | P, X or 7 for freehand and E or 0 to erase |
-| Write or edit text | T or 8 to add text. Double-click a label to edit it |
+| Write or edit text | T or 8, or double-click a blank spot. Enter saves, Shift+Enter inserts a line break and Esc cancels |
+| Label a shape or arrow | Select it and press Enter, double-click it or click it with the Text tool. Alt+click with Text adds separate text. **More** offers **Unbind label** and **Remove label** |
 | Insert imagery | Drop PNG or JPEG files, paste with Ctrl+V, or use 9 for a path |
 | Insert a registry icon | Alt+Q, type a few letters, use the arrow keys and Enter |
 | Insert a CT reference | Drag a tab onto the drawing or use Link. The address is text. The original tab stays open |
@@ -54,7 +55,7 @@ $actions = @'
 [
   {"op":"shape","kind":"rectangle","bounds":{"x":0,"y":0,"width":180,"height":80}},
   {"op":"style","stroke":"#364fc7","fill":"#edf2ff"},
-  {"op":"text","at":[30,25],"text":"New request"},
+  {"op":"label","text":"New request"},
   {"op":"path","kind":"arrow","points":[[185,40],[250,10],[320,40]],"curved":true,"bind":true},
   {"op":"fit"}
 ]
@@ -72,6 +73,8 @@ ct excalidraw export $id ./request-flow.excalidraw
 
 Set `"bind":true` on an arrow or moved endpoint to snap to nearby, unlocked, unrotated shapes and images already in the drawing. CLI coordinates stay exact by default. The editor enables snapping by default. Moving a bound shape adjusts the tip and keeps intermediate bends in place. Moving the arrow alone detaches it. Duplicate an arrow with its targets to copy the connections too. Existing JSON Canvas edges retain their original node routing.
 
+Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.
+
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
 
 Use **Export → Copy in CT** or `ct excalidraw copy ID TITLE` to make an independent drawing inside the current library. A copy starts at revision zero with the same viewport and original image data. Its edits and history stay separate.
@@ -86,14 +89,16 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | --- | --- | --- |
 | `shape` | `kind` and `bounds` | Add a rectangle, ellipse or diamond |
 | `path` | `kind`, `points`, optional `curved`, `bind` | Add an arrow, line or freedraw path using absolute point pairs |
-| `text` | `at`, `text` | Add a multiline label |
+| `text` | `at`, `text` | Add independent multiline text |
+| `label` | `text` | Create or edit an attached label on the selected shape or arrow. An empty string removes the label |
+| `unbind_label` | — | Detach the label and select it as independent text |
 | `reference` | `at`, `address` | Add a non-executing address |
 | `select` | `ids` | Replace selection, or pass an empty array to clear it |
 | `select_all` | — | Select all unlocked elements |
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
 | `resize` | `bounds` | Set the selected shape's position and dimensions |
 | `set_point` | `index`, `at`, optional `bind` | Move one path vertex by zero-based index |
-| `set_text` | `text` | Change the selected label |
+| `set_text` | `text` | Change selected independent text |
 | `style` | Optional `stroke`, `fill`, `weight`, `rounded` | Set hex colors, stroke width or rounding |
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |

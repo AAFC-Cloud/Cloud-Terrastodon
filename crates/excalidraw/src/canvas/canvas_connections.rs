@@ -1,5 +1,5 @@
-//! Maintain the reciprocals of changed arrow bindings. The opaque original
-//! values of unrelated arrows, text labels and future data stay untouched.
+//! Maintain the reciprocals of changed arrow and text bindings. Leave
+//! unrelated entries and their opaque fields intact.
 use super::CanvasAction;
 use super::CanvasBinding;
 use super::CanvasDrawing;
@@ -88,7 +88,7 @@ impl CanvasElement {
     }
 }
 
-fn pairs(drawing: &CanvasDrawing) -> BTreeSet<(&str, &str)> {
+fn pairs(drawing: &CanvasDrawing) -> BTreeSet<(&str, &str, &'static str)> {
     drawing
         .elements
         .iter()
@@ -96,7 +96,12 @@ fn pairs(drawing: &CanvasDrawing) -> BTreeSet<(&str, &str)> {
             item.bindings
                 .iter()
                 .flatten()
-                .map(|binding| (binding.element_id.0.as_str(), item.id.0.as_str()))
+                .map(|binding| (binding.element_id.0.as_str(), item.id.0.as_str(), "arrow"))
+                .chain(
+                    item.label
+                        .iter()
+                        .map(|label| (label.container_id.0.as_str(), item.id.0.as_str(), "text")),
+                )
         })
         .collect()
 }
@@ -112,11 +117,11 @@ pub(super) fn reconcile(
         return Ok(());
     }
     let mut changes = BTreeMap::new();
-    for &(target, arrow) in before.symmetric_difference(&after) {
+    for &(target, id, kind) in before.symmetric_difference(&after) {
         changes
             .entry(target)
             .or_insert_with(BTreeMap::new)
-            .insert(arrow, after.contains(&(target, arrow)));
+            .insert(id, (kind, after.contains(&(target, id, kind))));
     }
     for fields in scene.elements.iter_mut().filter(|f| !deleted(f)) {
         let Some(id) = string(fields, "id") else {
@@ -132,9 +137,9 @@ pub(super) fn reconcile(
             .transpose()?
             .unwrap_or_default();
         refs.retain(|entry| {
-            if string(entry, "type").as_deref() == Some("arrow")
-                && let Some(id) = string(entry, "id")
-                && let Some(&keep) = updates.get(id.as_str())
+            if let Some(id) = string(entry, "id")
+                && let Some(&(kind, keep)) = updates.get(id.as_str())
+                && string(entry, "type").as_deref() == Some(kind)
             {
                 if keep {
                     updates.remove(id.as_str());
@@ -143,11 +148,11 @@ pub(super) fn reconcile(
             }
             true
         });
-        for (id, add) in updates {
+        for (id, (kind, add)) in updates {
             if add {
                 let mut entry = SceneFields::new();
                 set(&mut entry, "id", &id)?;
-                set(&mut entry, "type", &"arrow")?;
+                set(&mut entry, "type", &kind)?;
                 refs.push(entry);
             }
         }

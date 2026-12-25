@@ -19,4 +19,17 @@ pub struct CanvasSummary {
     pub warnings: Vec<String>,
 }
 
+impl CanvasSummary {
+    /// A pane can be resized independently in two windows. Avoid treating a
+    /// different layout alone as a competing edit or a reason to reload.
+    pub fn same_head(&self, other: &Self) -> bool {
+        if self.viewport.size == other.viewport.size {
+            return self == other;
+        }
+        let mut adjusted = self.clone();
+        adjusted.viewport.size = other.viewport.size;
+        adjusted == *other
+    }
+}
+
 cloud_terrastodon_registry::register_thing!(CanvasSummary);

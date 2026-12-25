@@ -209,7 +209,7 @@ impl CanvasLibrary {
                         if let Some(editor) = self.editors.get(&row.id)
                             && editor.clean()
                             && row.revision.number >= editor.summary.revision.number
-                            && editor.summary != *row
+                            && !editor.summary.same_head(row)
                         {
                             self.editors.remove(&row.id);
                         }

@@ -27,6 +27,12 @@ pub enum CanvasAction {
         at: [f64; 2],
         text: String,
     },
+    /// Set the selected container's label. Empty text removes that label.
+    Label {
+        text: String,
+    },
+    /// Keep the current label as independent text.
+    UnbindLabel,
     Reference {
         at: [f64; 2],
         address: String,
@@ -81,6 +87,9 @@ impl CanvasAction {
             [CanvasAction::Shape { .. }] => "Draw shape",
             [CanvasAction::Path { .. }] => "Draw path",
             [CanvasAction::Text { .. }] => "Add text",
+            [CanvasAction::Label { text }] if text.trim().is_empty() => "Remove label",
+            [CanvasAction::Label { .. }] => "Edit label",
+            [CanvasAction::UnbindLabel] => "Unbind label",
             [CanvasAction::Reference { .. }] => "Insert reference",
             [CanvasAction::Style { .. }] => "Change style",
             [CanvasAction::Move { .. }] => "Move",

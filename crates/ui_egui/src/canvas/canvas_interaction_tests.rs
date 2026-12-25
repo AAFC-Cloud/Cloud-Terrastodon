@@ -706,6 +706,134 @@ async fn connections_follow_live_drags_and_ctrl_releases_an_endpoint() -> Result
 }
 
 #[tokio::test]
+async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protected() -> Result<()>
+{
+    use super::canvas_library::CanvasLibrary;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let id = canvas.editor.summary.id;
+            let snapshot = canvas.worker.store.open(id)?;
+            let mut viewport = snapshot.document.viewport;
+            viewport.center = [160., 60.];
+            viewport.zoom = 0.65;
+            let external = canvas
+                .worker
+                .store
+                .apply(&snapshot, &[CanvasAction::View { viewport }])?;
+            // Opening Editor from the cached Overview only changes size.
+            canvas.editor.flush_view(&canvas.worker);
+            canvas.drain().await?;
+            assert!(canvas.editor.clean());
+            assert_eq!(canvas.worker.store.summary(id)?, external.summary);
+            let worker = canvas.worker;
+            let mut library = CanvasLibrary::new(worker.store.clone());
+            library.editors.insert(id, canvas.editor);
+            library.refresh_visible(&worker.ctx);
+            timeout(Duration::from_secs(6), async {
+                while library.inventory.is_some() {
+                    library.receive(&worker);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(!library.editors.contains_key(&id));
+            library.ensure(&worker.ctx, id);
+            timeout(Duration::from_secs(6), async {
+                while !library.editors.contains_key(&id) {
+                    library.receive(&worker);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert_eq!(library.editors[&id].doc.viewport, viewport);
+            let mut different_size = external.document.clone();
+            different_size.viewport.size = [888., 500.];
+            worker.store.save_editor_view(&external, different_size)?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Ok((worker.store.list()?, vec![])))?;
+            library.inventory = Some(rx);
+            library.receive(&worker);
+            assert_eq!(library.editors[&id].doc.viewport, viewport);
+            worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn bound_text_edits_drag_previews_and_arrow_labels_use_the_same_selection() -> Result<()> {
+    use super::canvas_dialog::CanvasDialog;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let primary = PointerButton::Primary;
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(120., 250.), pos2(320., 350.), primary);
+            let owner = canvas.editor.doc.selected().unwrap().id.clone();
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(matches!(canvas.editor.dialog, Some(CanvasDialog::Label { .. })));
+            assert!(!canvas.editor.has_draft());
+            canvas.frame(vec![Event::Text("Deploy".into())]);
+            assert!(canvas.editor.has_draft());
+            canvas.frame_with([true, false].into_iter().map(|pressed| Event::Key {
+                key: Key::Enter, physical_key: Some(Key::Enter), pressed, repeat: false, modifiers: Modifiers::SHIFT,
+            }).collect(), Modifiers::SHIFT);
+            canvas.frame(vec![Event::Text("to staging".into())]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(canvas.editor.dialog.is_none());
+            canvas.frame(vec![]);
+            let doc = &canvas.editor.doc;
+            let label = doc.drawing().label_for(&owner).unwrap();
+            assert_eq!(label.text.as_deref(), Some("Deploy\nto staging"));
+            let bounds = label.bounds;
+            let start = pos2(220., 300.);
+            let end = start + vec2(60., 32.);
+            canvas.pointer(start, primary, true);
+            canvas.frame(vec![Event::PointerMoved(end)]);
+            let doc = &canvas.editor.doc;
+            let preview = canvas.editor.gesture.as_ref().unwrap().preview(doc, doc.drawing().label_for(&owner).unwrap()).unwrap();
+            assert_eq!(preview.bounds, bounds.translated([60., 32.]));
+            canvas.pointer(end, primary, false);
+            assert_eq!(canvas.editor.doc.drawing().label_for(&owner), Some(&preview));
+            canvas.time += 0.7;
+            canvas.click(end);
+            canvas.click(end);
+            assert!(matches!(&canvas.editor.dialog, Some(CanvasDialog::Label { original, .. }) if original == "Deploy\nto staging"));
+            assert!(!canvas.editor.has_draft());
+            canvas.key(Key::Escape, Modifiers::NONE);
+            canvas.frame(vec![]);
+            assert!(canvas.editor.dialog.is_none());
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.drag(pos2(381., 332.), pos2(810., 332.), primary);
+            let arrow = canvas.editor.doc.selected().unwrap().id.clone();
+            canvas.key(Key::T, Modifiers::NONE);
+            canvas.click(pos2(590., 332.));
+            assert!(matches!(canvas.editor.dialog, Some(CanvasDialog::Label { .. })));
+            assert_eq!(canvas.editor.doc.selected().unwrap().id, arrow);
+            canvas.frame(vec![Event::Text("Verify".into())]);
+            assert!(matches!(&canvas.editor.dialog, Some(CanvasDialog::Label { value, .. }) if value == "Verify"));
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(vec![]);
+            let doc = &canvas.editor.doc;
+            let label = doc.drawing().label_for(&arrow).unwrap();
+            assert!(label.label.as_ref().unwrap().on_arrow);
+            assert_eq!(label.text.as_deref(), Some("Verify"));
+            canvas.drain().await?;
+            let reopened = canvas.worker.store.open(canvas.editor.summary.id)?;
+            assert_eq!(reopened.document.drawing(), canvas.editor.doc.drawing());
+            assert_eq!(reopened.summary.revision.number, 5);
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert!(canvas.editor.doc.drawing().label_for(&arrow).is_none());
+            assert!(canvas.editor.doc.drawing().label_for(&owner).is_some());
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn dense_path_handles_remain_pickable_at_different_zooms() -> Result<()> {
     use super::canvas_gesture::CanvasGesture;
     use eframe::egui::Shape;

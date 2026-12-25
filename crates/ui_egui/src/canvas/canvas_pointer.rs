@@ -101,6 +101,7 @@ impl CanvasEditor {
                         delta[usize::from(delta[0].abs() > delta[1].abs())] = 0.;
                     }
                 }
+                CanvasGesture::Text { .. } => {}
                 CanvasGesture::Box { end, .. } => *end = at,
                 CanvasGesture::Vertex {
                     at: point, bind, ..
@@ -207,7 +208,11 @@ impl CanvasEditor {
                     });
                 }
             }
-            CanvasTool::Draw(CanvasElementKind::Text) => self.text(at, false),
+            CanvasTool::Draw(CanvasElementKind::Text) => {
+                // Open on release so the click that chose the position cannot
+                // take focus away from the newly opened text field.
+                self.gesture = Some(CanvasGesture::Text { at, free: m.alt });
+            }
             CanvasTool::Draw(CanvasElementKind::Freedraw) => {
                 self.gesture = Some(CanvasGesture::Pencil(vec![at]))
             }
@@ -235,6 +240,19 @@ impl CanvasEditor {
         let moved = |d: [f64; 2]| d[0].hypot(d[1]) * surface.view.zoom > 2.;
         match gesture {
             CanvasGesture::Pan { .. } => {}
+            CanvasGesture::Text { at, free } => {
+                if !free
+                    && let Some(owner) = self.doc.drawing().hit(at, surface.view.zoom)
+                    && owner.can_label()
+                {
+                    self.act(CanvasAction::Select {
+                        ids: vec![owner.id.clone()],
+                    });
+                    self.edit_text(at);
+                } else {
+                    self.text(at, false);
+                }
+            }
             CanvasGesture::Draw { kind, start, end } => {
                 let drag = moved([start[0] - end[0], start[1] - end[1]]);
                 if kind.is_path() {
@@ -272,12 +290,12 @@ impl CanvasEditor {
                     } else {
                         CanvasAction::Move { delta }
                     });
-                } else if double
-                    && self.doc.selected().is_some_and(|item| {
-                        item.kind == CanvasElementKind::Text && item.reference.is_none()
-                    })
-                {
-                    self.text(at, true);
+                } else if double && !m.shift {
+                    if m.alt {
+                        self.text(at, false);
+                    } else {
+                        self.edit_text(at);
+                    }
                 }
             }
             CanvasGesture::Box {
@@ -317,6 +335,8 @@ impl CanvasEditor {
                     .is_some_and(|p| moved([p[0] - at[0], p[1] - at[1]]))
                 {
                     self.act(CanvasAction::SetPoint { index, at, bind });
+                } else if double && !m.shift && !m.alt {
+                    self.edit_text(at);
                 }
             }
             CanvasGesture::Erase(ids) => {

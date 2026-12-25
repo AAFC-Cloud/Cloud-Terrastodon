@@ -25,6 +25,7 @@ impl CanvasEditor {
         self.conflict.is_some()
             || self.path.len() >= 2
             || match &self.dialog {
+                Some(CanvasDialog::Label { value, original }) => value != original,
                 Some(CanvasDialog::Text { value, edit, .. }) => {
                     let original = if *edit {
                         self.doc

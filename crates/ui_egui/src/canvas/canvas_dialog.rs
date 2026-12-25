@@ -24,6 +24,10 @@ pub(super) enum CanvasDialog {
         edit: bool,
         value: String,
     },
+    Label {
+        value: String,
+        original: String,
+    },
     Reference {
         at: [f64; 2],
         address: String,
@@ -88,6 +92,36 @@ impl CanvasEditor {
         self.focus = true;
     }
 
+    pub fn edit_text(&mut self, at: [f64; 2]) -> bool {
+        if self.busy || self.conflict.is_some() {
+            return false;
+        }
+        let Some(owner) = self.doc.selected() else {
+            return false;
+        };
+        if owner.can_label() {
+            let item = self.doc.drawing().label_for(&owner.id);
+            if item.is_some_and(|e| e.locked) {
+                self.error = Some("The label is locked".into());
+                return true;
+            }
+            let original = item
+                .and_then(|e| e.label.as_ref())
+                .map(|label| label.original.clone())
+                .unwrap_or_default();
+            self.dialog = Some(CanvasDialog::Label {
+                value: original.clone(),
+                original,
+            });
+            self.focus = true;
+        } else if owner.kind == CanvasElementKind::Text && owner.reference.is_none() {
+            self.text(at, true);
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub fn dialog_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
@@ -100,6 +134,8 @@ impl CanvasEditor {
                 let title = match &dialog {
                     CanvasDialog::Icons { .. } => "Insert icon",
                     CanvasDialog::Image { .. } => "Insert image",
+                    CanvasDialog::Label { original, .. } if original.is_empty() => "Add label",
+                    CanvasDialog::Label { .. } => "Edit label",
                     CanvasDialog::Text { edit: true, .. } => "Edit text",
                     CanvasDialog::Text { .. } => "Add text",
                     CanvasDialog::Reference { .. } => "Insert resource reference",
@@ -108,7 +144,7 @@ impl CanvasEditor {
                 ui.add_space(6.);
                 let ready;
                 let field = match &mut dialog {
-                    CanvasDialog::Text { value, .. } => {
+                    CanvasDialog::Text { value, .. } | CanvasDialog::Label { value, .. } => {
                         ui.weak("Enter to save · Shift+Enter for a new line");
                         let r = ui.add(
                             TextEdit::multiline(value)
@@ -228,6 +264,7 @@ impl CanvasEditor {
             return;
         }
         match dialog {
+            CanvasDialog::Label { value, .. } => self.act(CanvasAction::Label { text: value }),
             CanvasDialog::Text { at, edit, value } => self.act(if edit {
                 CanvasAction::SetText { text: value }
             } else {

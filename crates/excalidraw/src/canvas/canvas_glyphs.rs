@@ -18,7 +18,7 @@ pub(super) struct CanvasGlyphs {
 }
 
 impl CanvasGlyphs {
-    pub fn line(line: &str, size: f32) -> Result<String> {
+    pub fn line(line: &str, size: f32) -> Result<(String, f64)> {
         let mut pen = Self::default();
         let size = Size::new(size);
         let fonts = [
@@ -51,7 +51,7 @@ impl CanvasGlyphs {
                 pen.x += width;
             }
         }
-        Ok(pen.path)
+        Ok((pen.path, f64::from(pen.x)))
     }
 }
 

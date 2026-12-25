@@ -11,16 +11,22 @@ use tokio::sync::oneshot;
 
 pub(super) enum CanvasChange {
     Save(CanvasDocument, &'static str),
+    View(CanvasDocument),
     History(CanvasHistoryAction),
     Paste(oneshot::Receiver<Result<(CanvasImage, CanvasRect)>>),
     Icon(String, [f64; 2]),
 }
 
 impl CanvasChange {
+    pub fn replaces_document(&self) -> bool {
+        !matches!(self, Self::Save(..) | Self::View(_))
+    }
+
     /// A pending image waits asynchronously for its turn. Never block one
     /// worker thread waiting for another to run on the same pool.
     pub async fn commit(self, store: CanvasStore, base: CanvasSnapshot) -> Result<CanvasSnapshot> {
         let apply: Box<dyn FnOnce() -> Result<CanvasSnapshot> + Send> = match self {
+            Self::View(doc) => Box::new(move || store.save_editor_view(&base, doc)),
             Self::Save(doc, label) => Box::new(move || store.commit(&base, doc, label)),
             Self::History(action) => Box::new(move || store.change_history(&base, action)),
             Self::Paste(incoming) => {

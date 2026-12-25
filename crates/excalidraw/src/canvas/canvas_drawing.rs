@@ -56,11 +56,13 @@ impl CanvasDrawing {
             .and_then(|v| facet_json::from_str::<SceneFields>(v.as_str()).ok())
             .and_then(|state| string(&state, "viewBackgroundColor"))
             .unwrap_or_else(|| "#ffffff".into());
-        Ok(Self {
+        let mut drawing = Self {
             elements,
             background,
             warnings,
-        })
+        };
+        drawing.resolve_labels();
+        Ok(drawing)
     }
 
     pub fn bounds(&self) -> Option<CanvasRect> {
@@ -83,10 +85,19 @@ impl CanvasDrawing {
     }
 
     pub fn hit(&self, point: [f64; 2], zoom: f64) -> Option<&CanvasElement> {
-        self.elements.iter().rev().find(|e| {
-            !e.locked
-                && e.visible_bounds().expand(5. / zoom).contains(point)
-                && e.hit(point, 5. / zoom)
+        self.elements.iter().rev().find_map(|e| {
+            if e.locked
+                || !e.visible_bounds().expand(5. / zoom).contains(point)
+                || !e.hit(point, 5. / zoom)
+            {
+                return None;
+            }
+            if let Some(label) = &e.label {
+                self.element(&label.container_id)
+                    .filter(|target| !target.locked)
+            } else {
+                Some(e)
+            }
         })
     }
 }

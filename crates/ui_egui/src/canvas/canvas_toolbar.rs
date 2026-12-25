@@ -120,6 +120,35 @@ impl CanvasEditor {
                                     ui.close();
                                 }
                             }
+                            if let Some(owner) = self.doc.selected().filter(|e| e.can_label()) {
+                                let existing = self.doc.drawing().label_for(&owner.id).is_some();
+                                ui.separator();
+                                let title = if existing {
+                                    "Edit label    Enter"
+                                } else {
+                                    "Add label    Enter"
+                                };
+                                if ui.button(title).clicked() {
+                                    self.edit_text(self.doc.viewport.center);
+                                    ui.close();
+                                }
+                                if existing
+                                    && ui
+                                        .button("Unbind label")
+                                        .on_hover_text("Keep the words as a separate text element")
+                                        .clicked()
+                                {
+                                    self.act(CanvasAction::UnbindLabel);
+                                    ui.close();
+                                }
+                                if existing && ui.button("Remove label").clicked() {
+                                    self.act(CanvasAction::Label {
+                                        text: String::new(),
+                                    });
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
                             if ui.button("Duplicate    Ctrl+D").clicked() {
                                 self.act(CanvasAction::Duplicate { delta: [16., 16.] });
                                 ui.close();
@@ -210,6 +239,8 @@ impl CanvasEditor {
                     "Drag to connect · Ctrl for a free arrow".to_owned()
                 } else if self.saving {
                     "Saving…".to_owned()
+                } else if self.doc.selected().is_some_and(|e| e.can_label()) {
+                    format!("Enter to label  ·  r{}", self.summary.revision.number)
                 } else if self.doc.selection.is_empty() {
                     format!(
                         "{} elements  ·  r{}",

@@ -9,6 +9,7 @@ use super::CanvasScene;
 use super::CanvasViewport;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_connections::reconcile;
+use super::canvas_text_layout::CanvasTextLayout;
 use crate::ExcalidrawElementBase;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
@@ -126,8 +127,10 @@ impl CanvasDocument {
     }
 
     fn rebuild(&mut self) -> Result<()> {
-        let drawing = CanvasDrawing::read(&self.scene)?;
-        reconcile(&self.drawing, &drawing, Arc::make_mut(&mut self.scene))?;
+        let mut drawing = CanvasDrawing::read(&self.scene)?;
+        let scene = Arc::make_mut(&mut self.scene);
+        drawing.move_labels(&self.drawing, scene)?;
+        reconcile(&self.drawing, &drawing, scene)?;
         self.drawing = Arc::new(drawing);
         Ok(())
     }
@@ -159,14 +162,30 @@ impl CanvasDocument {
             }
             CanvasAction::Select { ids } => {
                 let mut seen = HashSet::new();
+                let mut selected = HashSet::new();
+                self.selection.clear();
                 for id in ids {
+                    let item = self
+                        .drawing
+                        .element(id)
+                        .ok_or_else(|| eyre!("Missing element {}", id.0))?;
                     ensure!(
-                        seen.insert(id) && self.drawing.element(id).is_some_and(|e| !e.locked),
-                        "Missing, locked or repeated element {}",
+                        seen.insert(id) && !item.locked,
+                        "Locked or repeated element {}",
                         id.0
                     );
+                    let owner = item.selection_id();
+                    if item.label.is_some() {
+                        ensure!(
+                            self.drawing.element(owner).is_some_and(|e| !e.locked),
+                            "Locked text container {}",
+                            owner.0
+                        );
+                    }
+                    if selected.insert(owner) {
+                        self.selection.push(owner.clone());
+                    }
                 }
-                self.selection = ids.clone();
                 return Ok(());
             }
             CanvasAction::SelectAll => {
@@ -174,7 +193,7 @@ impl CanvasDocument {
                     .drawing
                     .elements
                     .iter()
-                    .filter(|e| !e.locked)
+                    .filter(|e| !e.locked && e.label.is_none())
                     .map(|e| e.id.clone())
                     .collect();
                 return Ok(());
@@ -246,13 +265,22 @@ impl CanvasDocument {
                 }
                 self.push(record)?;
             }
+            CanvasAction::Label { text } => self.change_label(Some(text))?,
+            CanvasAction::UnbindLabel => self.change_label(None)?,
+            CanvasAction::Resize { bounds } => {
+                validate_box(*bounds)?;
+                let owner = self
+                    .selected()
+                    .ok_or_else(|| eyre!("Select exactly one element"))?;
+                let bounds = self.drawing.fit_label(owner, *bounds)?;
+                self.edit_selection(&CanvasAction::Resize { bounds })?;
+            }
             CanvasAction::Move { .. }
             | CanvasAction::Delete
             | CanvasAction::Duplicate { .. }
             | CanvasAction::Style { .. }
             | CanvasAction::SetPoint { .. }
-            | CanvasAction::SetText { .. }
-            | CanvasAction::Resize { .. } => self.edit_selection(action)?,
+            | CanvasAction::SetText { .. } => self.edit_selection(action)?,
         }
         if matches!(
             action,
@@ -261,6 +289,111 @@ impl CanvasDocument {
             super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene))?;
         }
         self.rebuild()
+    }
+
+    fn change_label(&mut self, value: Option<&str>) -> Result<()> {
+        let mut owner = self
+            .selected()
+            .filter(|e| e.can_label() && !e.locked)
+            .cloned()
+            .ok_or_else(|| eyre!("Select a rectangle, ellipse, diamond or arrow to label"))?;
+        let existing = self.drawing.label_for(&owner.id).cloned();
+        ensure!(
+            !existing.as_ref().is_some_and(|e| e.locked),
+            "The label is locked"
+        );
+        let Some(text) = value.filter(|v| !v.trim().is_empty()) else {
+            let item = existing.ok_or_else(|| eyre!("This element has no label"))?;
+            let row = Arc::make_mut(&mut self.scene)
+                .elements
+                .iter_mut()
+                .find(|f| !deleted(f) && string(f, "id").as_ref() == Some(&item.id.0))
+                .ok_or_else(|| eyre!("Missing label"))?;
+            if value.is_none() {
+                edit(row, |fields| {
+                    item.write_label(fields)?;
+                    set(fields, "containerId", &Option::<String>::None)?;
+                    set(fields, "labelPosition", &Option::<f64>::None)
+                })?;
+                self.selection = vec![item.id];
+            } else {
+                edit(row, |fields| set(fields, "isDeleted", &true))?;
+            }
+            return Ok(());
+        };
+        let value = text;
+        if existing
+            .as_ref()
+            .and_then(|item| item.label.as_ref())
+            .is_some_and(|label| label.original == value)
+        {
+            return Ok(());
+        }
+        let (font, line) = existing
+            .as_ref()
+            .map_or((20., 1.25), |item| (item.font_size, item.line_height));
+        let (layout, bounds) =
+            CanvasTextLayout::for_container(owner.kind, owner.bounds, value, font, line)?;
+        if bounds != owner.bounds {
+            // Expanding the box also moves its connected arrow endpoints.
+            self.edit_selection(&CanvasAction::Resize { bounds })?;
+            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene))?;
+            self.rebuild()?;
+            owner.bounds = bounds;
+        }
+        let scene = Arc::make_mut(&mut self.scene);
+        let write = |fields: &mut SceneFields| -> Result<()> {
+            set(fields, "text", &layout.text)?;
+            set(fields, "originalText", &value)?;
+            set(fields, "width", &layout.width)?;
+            set(fields, "height", &layout.height)?;
+            let mut item = CanvasElement::read(fields)?;
+            item.place_label(&owner);
+            item.write_label(fields)
+        };
+        if let Some(item) = existing {
+            let fields = scene
+                .elements
+                .iter_mut()
+                .find(|f| !deleted(f) && string(f, "id").as_ref() == Some(&item.id.0))
+                .ok_or_else(|| eyre!("Missing label"))?;
+            edit(fields, write)?;
+        } else {
+            let index = scene
+                .elements
+                .iter()
+                .position(|fields| {
+                    !deleted(fields) && string(fields, "id").as_ref() == Some(&owner.id.0)
+                })
+                .ok_or_else(|| eyre!("Missing label container"))?;
+            let mut fields = new_record(CanvasElementKind::Text, bounds)?;
+            for key in ["frameId", "groupIds"] {
+                if let Some(value) = scene.elements[index].get(key) {
+                    fields.insert(key.to_owned(), value.clone());
+                }
+            }
+            set(&mut fields, "fontFamily", &2)?;
+            set(&mut fields, "fontSize", &font)?;
+            set(&mut fields, "lineHeight", &line)?;
+            set(&mut fields, "textAlign", &"center")?;
+            set(&mut fields, "verticalAlign", &"middle")?;
+            set(&mut fields, "autoResize", &true)?;
+            set(&mut fields, "containerId", &owner.id)?;
+            let background = super::canvas_rgba(&owner.fill)
+                .filter(|rgba| rgba[3] > 127)
+                .or_else(|| super::canvas_rgba(&self.drawing.background));
+            if let Some([r, g, b, _]) = background
+                && 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) < 125000
+            {
+                set(&mut fields, "strokeColor", &"#ffffff")?;
+            }
+            if owner.kind == CanvasElementKind::Arrow {
+                set(&mut fields, "labelPosition", &0.5)?;
+            }
+            write(&mut fields)?;
+            scene.elements.insert(index + 1, fields);
+        }
+        Ok(())
     }
 
     fn edit_selection(&mut self, action: &CanvasAction) -> Result<()> {
@@ -276,7 +409,19 @@ impl CanvasDocument {
         ) {
             ensure!(self.selection.len() == 1, "Select exactly one element");
         }
-        let selected: HashSet<_> = self.selection.iter().map(|id| id.0.as_str()).collect();
+        let mut selected: HashSet<_> = self.selection.iter().map(|id| id.0.as_str()).collect();
+        if matches!(
+            action,
+            CanvasAction::Duplicate { .. } | CanvasAction::Delete
+        ) {
+            for item in &self.drawing.elements {
+                if let Some(label) = &item.label
+                    && selected.contains(label.container_id.0.as_str())
+                {
+                    selected.insert(item.id.0.as_str());
+                }
+            }
+        }
         let scene = Arc::make_mut(&mut self.scene);
         let mut copies = Vec::new();
         let mut copy_ids = Vec::new();
@@ -323,9 +468,17 @@ impl CanvasDocument {
                     copy.remove(key);
                 }
                 item.copy_bindings(&mut copy, &duplicate_ids)?;
+                if let Some(label) = &item.label {
+                    let target = duplicate_ids
+                        .get(label.container_id.0.as_str())
+                        .ok_or_else(|| eyre!("Copy the label's container too"))?;
+                    set(&mut copy, "containerId", target)?;
+                }
                 translate(&mut copy, *delta)?;
                 copies.push(copy);
-                copy_ids.push(id);
+                if item.label.is_none() {
+                    copy_ids.push(id);
+                }
                 continue;
             }
             edit(fields, |fields| match action {
@@ -416,10 +569,7 @@ impl CanvasDocument {
                 _ => Err(eyre!("Unsupported selection edit")),
             })?;
         }
-        ensure!(
-            found == self.selection.len(),
-            "Selection changed before the edit"
-        );
+        ensure!(found == selected.len(), "Selection changed before the edit");
         if !copies.is_empty() {
             scene.elements.extend(copies);
             self.selection = copy_ids;
@@ -501,13 +651,9 @@ fn text_geometry(fields: &mut SceneFields, text: &str) -> Result<()> {
         .get("autoResize")
         .is_none_or(|v| v.as_str() != "false")
     {
-        let width = text.lines().map(|s| s.chars().count()).max().unwrap_or(1) as f64 * size * 0.56;
-        set(fields, "width", &width)?;
-        set(
-            fields,
-            "height",
-            &(text.lines().count() as f64 * size * line_height),
-        )?;
+        let layout = CanvasTextLayout::measure(text, size, line_height, f64::INFINITY)?;
+        set(fields, "width", &layout.width)?;
+        set(fields, "height", &layout.height)?;
     }
     set(fields, "text", &text)?;
     set(fields, "originalText", &text)

@@ -117,6 +117,20 @@ impl JsonCanvas {
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
         let mut shape_bounds = HashMap::new();
+        let labels = document
+            .drawing()
+            .elements
+            .iter()
+            .filter_map(|e| {
+                e.label
+                    .as_ref()
+                    .map(|label| (&label.container_id, label.original.as_str()))
+            })
+            .collect::<HashMap<_, _>>();
+        ensure!(
+            allow_lossy || labels.is_empty(),
+            "JSON Canvas maps bound text to node and edge labels. Allow lossy export or use .excalidraw."
+        );
         for (fields, item) in scene
             .elements
             .iter()
@@ -133,7 +147,7 @@ impl JsonCanvas {
                         && item.stroke != "transparent"),
                 "JSON Canvas cannot represent this rotation, opacity or style. Allow lossy export or use .excalidraw."
             );
-            if item.kind.is_path() {
+            if item.kind.is_path() || item.label.is_some() {
                 continue;
             }
             let original = custom(fields, "ctJsonNode")?;
@@ -158,6 +172,9 @@ impl JsonCanvas {
                 }
             }
             set(&mut node, "id", &item.id)?;
+            if let Some(label) = labels.get(&item.id) {
+                set(&mut node, "label", label)?;
+            }
             if string(&node, "type").as_deref() == Some("text") {
                 set(&mut node, "text", &item.text.as_deref().unwrap_or_default())?;
             }
@@ -214,6 +231,9 @@ impl JsonCanvas {
             );
             let mut edge = SceneFields::new();
             set(&mut edge, "id", &item.id)?;
+            if let Some(label) = labels.get(&item.id) {
+                set(&mut edge, "label", label)?;
+            }
             for (key, side, binding, point) in [
                 ("fromNode", "fromSide", "startBinding", item.points.first()),
                 ("toNode", "toSide", "endBinding", item.points.last()),
@@ -225,12 +245,9 @@ impl JsonCanvas {
                     .and_then(|f| string(&f, "elementId"))
                     .map(ExcalidrawElementId)
                     .filter(|id| shape_bounds.contains_key(id));
-                let near = document
-                    .drawing()
-                    .elements
-                    .iter()
-                    .rev()
-                    .find(|e| !e.kind.is_path() && e.bounds.expand(12.).contains(point));
+                let near = document.drawing().elements.iter().rev().find(|e| {
+                    shape_bounds.contains_key(&e.id) && e.bounds.expand(12.).contains(point)
+                });
                 if let Some(id) = bound.or_else(|| near.map(|e| e.id.clone())) {
                     set(&mut edge, key, &id)?;
                     set(

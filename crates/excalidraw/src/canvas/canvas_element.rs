@@ -1,5 +1,6 @@
 use super::CanvasBinding;
 use super::CanvasElementKind;
+use super::CanvasLabel;
 use super::CanvasRect;
 use super::canvas_binding::BINDING_KEYS;
 use crate::ExcalidrawElementId;
@@ -26,6 +27,8 @@ pub struct CanvasElement {
     pub opacity: f64,
     pub text: Option<String>,
     pub font_size: f64,
+    pub line_height: f64,
+    pub label: Option<CanvasLabel>,
     pub file_id: Option<String>,
     pub uv: [[f64; 2]; 2],
     pub points: Vec<[f64; 2]>,
@@ -100,7 +103,17 @@ impl CanvasElement {
             opacity: number(fields, "opacity").unwrap_or(100.).clamp(0., 100.) / 100.,
             text: string(fields, "text")
                 .or_else(|| custom.as_ref().and_then(|data| string(data, "ctCaption"))),
-            font_size: number(fields, "fontSize").unwrap_or(20.),
+            font_size: number(fields, "fontSize")
+                .filter(|n| *n > 0. && n.is_finite())
+                .unwrap_or(20.),
+            line_height: number(fields, "lineHeight")
+                .filter(|n| *n > 0. && n.is_finite())
+                .unwrap_or(1.25),
+            label: if kind == CanvasElementKind::Text {
+                CanvasLabel::read(fields)
+            } else {
+                None
+            },
             uv: Self::read_uv(fields, kind)?,
             file_id: string(fields, "fileId"),
             rounded: has("roundness")

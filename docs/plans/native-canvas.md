@@ -128,6 +128,20 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - In headless egui, a drop above the drawing stayed available to the shell. A mixed unsupported batch produced feedback and left the drawing untouched. A JPEG and a real upstream embedded PNG arrived in input order with nonoverlapping bounds and identical bytes, even with an immediate zoom. Undo kept the first image. The same PNG on Overview opened its editable scene while a plain PNG produced an error. A folder drop wrote no settings and started no scan. These tests exercise native egui events without touching the user's clipboard or desktop.
 - All 79 regular core checks and 19 focused desktop checks passed. The separate 12-image burst produced its first preview in 47.9 ms and saved in 4.77 seconds, with 1.61 ms CPU p95 over 300 frames.
 
+### Text on shapes and arrows
+
+- The local upstream sources `components/App.tsx`, `components/App.text.ts`, `actions/actionBoundText.tsx`, `textElement.ts` and `linearElementEditor.ts` informed the gestures, container padding and arrow positioning. New labels use regular text elements with `containerId`, reciprocal `boundElements`, `originalText` and a midpoint `labelPosition` for arrows. The editor honors imported alignments and retains the original inset on translation. Older arrow labels without a position use the center of the path by vertex order.
+- Selecting a label selects its owner. Move, duplicate and delete include the label in a single gesture. Width changes reflow from the original wording using the same bundled font advances as the PNG renderer and Unicode word and grapheme boundaries. CT approximates upstream fonts, glyph shaping, kerning, and curve length. The words transfer to JSON Canvas group or edge labels only with explicit permission for layout loss.
+- Four core regressions cover multi-line and Unicode text, arc distance and moving endpoints, reciprocal references, IDs, independent copies, undo after reopening, the existing interactive CT demo and exports. A synthetic Text tool test initially failed to save a new arrow label after the pointer release followed dialog creation. The field now opens on release.
+
+### Passive viewport updates
+
+- The first layout capture after the label work found a stale save. A drawing cached in Overview first saw a new zoom through the CLI. Opening that drawing changed its pane dimensions and tried to save them with an older viewport. CT displayed a conflict even though the user had made no edit.
+- Pane size now yields to an active writer or a newer saved view. A skipped save keeps the writer's original comparison state until the cached drawing is actually refreshed. A subsequent content edit from a stale editor still needs conflict resolution. A different pane size alone does not cause two open windows to invalidate each other.
+- 84 regular core tests and 21 focused desktop checks passed. These cover changing the viewport with another editor, opening the cached drawing, refreshing to the newer view, contending with an active writer, and keeping the conflict guard for user edits. A separate CLI fixture exercised creation, movement, removal of the text binding, undo, the reciprocal records in Excalidraw and group and edge labels in JSON Canvas.
+
+- Repeated the actual CLI and desktop capture sequence in two fresh hidden windows after rebuilding. The 1420 × 860 window showed the routing diagram at 100%, and 980 × 650 showed it at 53%. Both displayed four attached shape labels, two centered curve labels and no false conflict. The script produced twelve layouts and both windows closed cleanly.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
