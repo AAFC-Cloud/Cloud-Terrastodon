@@ -177,7 +177,7 @@ Keep the original filename and its matching folder together when moving a CT exp
 ct excalidraw import ./map.canvas --with-assets
 ```
 
-CT reads only matching file nodes whose names contain the complete content hash and a supported image extension. Each original is verified and copied into the active profile once, including icons and repeated images. A missing or changed companion stops this import before a drawing is added. Use a local folder and ordinary files. Links, junctions and cloud placeholders cannot supply companion images.
+CT reads only matching file nodes whose names contain the complete content hash and a supported image extension. Each original is verified and copied into the active profile once, including icons and repeated images. A missing or changed companion stops this import before a drawing is added. Choose a folder whose contents are available locally. CT checks folder identity and image hashes even when another editor has a file open. Links, junctions and files marked for cloud recall cannot supply companion images.
 
 **Import**, dropping a drawing on **Overview**, and `ct excalidraw import ./map.canvas` keep all files as references. Use these choices for a drawing with no companion folder. Neither mode searches for other files or opens URLs. After restoring images, exporting to a new `.canvas` filename also creates a matching folder with the originals.
 

@@ -66,6 +66,7 @@ mod json_canvas_companion_tests;
 mod json_canvas_companions;
 mod json_canvas_edge;
 mod json_canvas_end;
+mod json_canvas_location;
 mod json_canvas_node;
 mod json_canvas_node_kind;
 mod json_canvas_route;

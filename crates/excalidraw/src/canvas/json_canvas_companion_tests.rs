@@ -39,6 +39,12 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
     let target = CanvasStore::new(dir.path().join("destination"));
     let plain = target.import(&path)?;
     assert!(plain.document.scene().files.is_empty());
+    // Simulate a local editor with the file open for writing. The reader
+    // still validates the bytes before publishing anything into the library.
+    let drawing_writer = fs::OpenOptions::new().write(true).open(&path)?;
+    let image_writer = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join(exported.nodes[5].file.as_ref().unwrap()))?;
     let id = exported.nodes[5].id.clone();
     assert_eq!(
         plain.document.drawing().element(&id).unwrap().reference,
@@ -46,6 +52,8 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
     );
     CancellationToken::new().with_scope(|scope| {
         let restored = target.import_with_assets(&path, &scope)?;
+        drop(drawing_writer);
+        drop(image_writer);
         assert_eq!(fs::read_to_string(&path)?, original);
         let scene = restored.document.scene();
         assert_eq!(scene.files.len(), 2);
@@ -97,12 +105,66 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
             ],
         )?;
         assert_eq!(duplicate.document.scene().files.len(), 2);
+        let copy = duplicate.document.selected().unwrap();
+        assert_eq!(copy.kind, CanvasElementKind::Image);
+        let next = dir.path().join("duplicate.canvas");
+        let receipt = target.export(&duplicate, &next, false)?;
+        assert_eq!(fs::read_dir(receipt.assets.unwrap())?.count(), 2);
+        let saved: JsonCanvas = facet_json::from_str(&fs::read_to_string(&next)?)?;
+        assert_eq!(saved.nodes.len(), revised.nodes.len() + 1);
+        assert_eq!(saved.edges, revised.edges);
+        let new = saved.nodes.last().unwrap();
+        let original = &saved.nodes[5];
+        assert_eq!(new.id, copy.id);
+        assert_ne!(new.id, original.id);
+        assert_eq!([new.x, new.y], [original.x + 10, original.y + 10]);
+        assert_eq!(new.file, original.file);
+        assert!(
+            new.file
+                .as_deref()
+                .unwrap()
+                .starts_with("duplicate.canvas.assets/")
+        );
+        let reread = target.import_with_assets(&next, &scope)?;
+        assert_eq!(reread.document.scene().files.len(), 2);
+        let view = reread.document.drawing();
         assert_eq!(
-            duplicate.document.selected().unwrap().kind,
-            CanvasElementKind::Image
+            view.element(&new.id).unwrap().file_id,
+            view.element(&original.id).unwrap().file_id
         );
         Ok(())
     })
+}
+
+#[test]
+fn a_different_folder_with_the_same_name_and_contents_cannot_supply_a_companion() -> Result<()> {
+    use super::json_canvas_location::JsonCanvasLocation;
+    use same_file::Handle;
+
+    let dir = tempfile::tempdir()?;
+    let first = dir.path().join("one/map.canvas.assets");
+    let second = dir.path().join("two/map.canvas.assets");
+    let image = CanvasRaster::from_rgba(2, 1, vec![122; 8])?.png()?;
+    let file = format!("{}.png", CanvasAssetDigest::of(&image));
+    for folder in [&first, &second] {
+        fs::create_dir_all(folder)?;
+        fs::write(folder.join(&file), &image)?;
+    }
+    let handle = Handle::from_file(JsonCanvasLocation::Directory.open(&first)?)?;
+    let source = JsonCanvasLocation::Companion(&handle);
+    source.open(&first.join(&file))?;
+    assert!(source.open(&second.join(&file)).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = first.join("linked.png");
+        symlink(second.join(&file), &link)?;
+        assert!(source.open(&link).is_err());
+        let alias = dir.path().join("link.canvas.assets");
+        symlink(&first, &alias)?;
+        assert!(JsonCanvasLocation::Directory.open(&alias).is_err());
+    }
+    Ok(())
 }
 
 #[test]

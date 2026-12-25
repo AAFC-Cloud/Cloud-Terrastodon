@@ -1521,6 +1521,8 @@ dependencies = [
  "nucleo",
  "png 0.18.1",
  "resvg",
+ "rustix 1.1.4",
+ "same-file",
  "skrifa",
  "teamy-cancellation",
  "teamy-facet",
