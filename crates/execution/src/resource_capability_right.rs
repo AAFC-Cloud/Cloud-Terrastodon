@@ -7,6 +7,7 @@ use facet::Facet;
 pub enum ResourceCapabilityRight {
     Read,
     Write,
+    CreateNew,
     Append,
     Seek,
     Subscribe,

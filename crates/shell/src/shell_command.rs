@@ -6,6 +6,8 @@ use crate::CallCommand;
 use crate::CloudTerrastodonShellContext;
 use crate::DenyCommand;
 use crate::EchoCommand;
+use crate::FilesArgs;
+use crate::FilesCommand;
 use crate::HelpCommand;
 use crate::IfCommand;
 use crate::NotebookArgs;
@@ -97,6 +99,8 @@ pub enum ShellCommand {
     Repo(RepoArgs),
     /// Build paths without touching disk.
     Path(PathArgs),
+    /// List entries in an absolute directory path without modifying files.
+    Files(FilesArgs),
     /// Open an absolute file path as a scoped capability.
     Open(OpenCommand),
     /// Read lines, Unicode scalars or bytes from a file.
@@ -289,6 +293,11 @@ impl ShellCommandArgs {
                 Some(ShellPipelineShape::reflected(PathBuf::SHAPE))
             }
             ShellCommand::Tutor(_) => Some(ShellPipelineShape::reflected(String::SHAPE)),
+            ShellCommand::Files(args) => match &args.command {
+                FilesCommand::List(list) => {
+                    Some(ShellPipelineShape::reflected(list.static_source_shape()))
+                }
+            },
             ShellCommand::Open(_) => Some(ShellPipelineShape::reflected(ResourceDescriptor::SHAPE)),
             ShellCommand::Account(args) => args.static_source_shape(),
             ShellCommand::Agent(args) => args.static_source_shape(),
@@ -343,6 +352,12 @@ impl ShellCommandArgs {
                 let command = AgentShellCommand::for_args(a)?;
                 Ok((command, command.name.clone(), false))
             }
+            ShellCommand::Files(a) => match &a.command {
+                FilesCommand::List(list) => {
+                    let command = AgentShellCommand::for_args(list)?;
+                    Ok((command, command.name.clone(), false))
+                }
+            },
             ShellCommand::Open(a) => {
                 let command = AgentShellCommand::for_args(a)?;
                 Ok((command, command.name.clone(), false))
@@ -615,6 +630,9 @@ impl ShellCommandArgs {
             }
             ShellCommand::Path(a) => a.join().invoke(input),
             ShellCommand::Tutor(a) => Ok(a.invoke()),
+            ShellCommand::Files(_) => {
+                bail!("Missing authorized directory target");
+            }
             ShellCommand::Open(_) => {
                 bail!("Missing authorized file target");
             }
@@ -784,6 +802,7 @@ impl ShellCommandArgs {
                 | ShellCommand::RunAs(_)
                 | ShellCommand::Repo(_)
                 | ShellCommand::Ui(_)
+                | ShellCommand::Files(_)
                 | ShellCommand::Open(_)
                 | ShellCommand::Read(_)
                 | ShellCommand::Write(_)

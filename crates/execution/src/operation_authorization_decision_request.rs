@@ -11,6 +11,7 @@ use crate::OperationAuthorizationScopeContext;
 use crate::PipelineInputAuthorization;
 use crate::PresentedOperationArguments;
 use crate::ResourceCapabilityGrant;
+use crate::ResourceCapabilityRight;
 use crate::ResourceDescriptor;
 use crate::ResourceKind;
 use crate::ValueProvenance;
@@ -132,19 +133,24 @@ impl OperationAuthorizationDecisionRequest {
         selectors
     }
 
-    /// An approved open grants exactly the reviewed target and mode, even
-    /// when the command argument constraint is broader. Never delegate a lease.
+    /// An approved open grants exactly the reviewed target and mode, and a
+    /// create-new rule also grants follow-up access on a create-new-leased
+    /// handle, even when the command argument constraint is broader. Never
+    /// delegate a lease.
     pub fn reviewed_file_grants(&self) -> Vec<ResourceCapabilityGrant> {
-        self.resources
-            .iter()
+        self.referenced_resources()
             .filter(|r| {
-                r.kind == ResourceKind::LiveFileHandle && r.live_handle_id.is_none() && !r.revoked
+                r.kind == ResourceKind::LiveFileHandle
+                    && !r.revoked
+                    && !r.required_rights.is_empty()
+                    && (r.live_handle_id.is_none()
+                        || r.rights.contains(&ResourceCapabilityRight::CreateNew))
             })
             .map(|r| ResourceCapabilityGrant {
                 kind: r.kind,
                 id: Some(r.id.clone()),
                 allowed_rights: r.required_rights.clone(),
-                live_handle_id: None,
+                live_handle_id: r.live_handle_id,
                 generation: Some(r.generation),
                 delegatable: false,
             })
@@ -233,5 +239,93 @@ impl OperationAuthorizationDecisionRequest {
                 .pipeline_input
                 .as_ref()
                 .is_some_and(|p| p.provenance.has_hidden_content())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LiveHandleId;
+
+    fn base_request() -> OperationAuthorizationDecisionRequest {
+        OperationAuthorizationDecisionRequest {
+            caller: Some(CallerPrincipal::AnonymousAgent),
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
+            operation: "example::Write".to_owned(),
+            argument_shapes: Vec::new(),
+            canonical_arguments: None,
+            presented_arguments: None,
+            subspace_snapshot: None,
+            origin: ExecutionOrigin::Agent,
+            scope_context: Default::default(),
+            parent_permit: None,
+        }
+    }
+
+    #[test]
+    fn reviewed_file_grants_cover_stage_one_and_create_new_leased_pipeline_handles() {
+        let handle_id = LiveHandleId::new();
+        let create_new_lease = ResourceDescriptor {
+            kind: ResourceKind::LiveFileHandle,
+            id: "/tmp/cttranscript-a.txt".to_owned(),
+            owner: CallerPrincipal::AnonymousAgent,
+            live_handle_id: Some(handle_id),
+            generation: 1,
+            rights: vec![
+                ResourceCapabilityRight::Read,
+                ResourceCapabilityRight::Write,
+                ResourceCapabilityRight::CreateNew,
+                ResourceCapabilityRight::Seek,
+            ],
+            required_rights: vec![ResourceCapabilityRight::Write],
+            revoked: false,
+            label: None,
+        };
+        let mut stage_two = base_request();
+        stage_two.pipeline_input = Some(PipelineInputAuthorization {
+            shape: "ResourceDescriptor".to_owned(),
+            canonical_value: None,
+            value_digest: None,
+            bound_field: None,
+            resource: Some(create_new_lease),
+            provenance: ValueProvenance::new(),
+        });
+        let grants = stage_two.reviewed_file_grants();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].live_handle_id, Some(handle_id));
+        assert_eq!(
+            grants[0].allowed_rights,
+            vec![ResourceCapabilityRight::Write]
+        );
+        assert!(stage_two.resource_ask(&grants).is_none());
+
+        // Non-create-new live handles must NOT receive automatic grants via reviewed_file_grants.
+        let regular_write_lease = ResourceDescriptor {
+            kind: ResourceKind::LiveFileHandle,
+            id: "/tmp/existing.txt".to_owned(),
+            owner: CallerPrincipal::AnonymousAgent,
+            live_handle_id: Some(LiveHandleId::new()),
+            generation: 1,
+            rights: vec![
+                ResourceCapabilityRight::Read,
+                ResourceCapabilityRight::Write,
+                ResourceCapabilityRight::Seek,
+            ],
+            required_rights: vec![ResourceCapabilityRight::Write],
+            revoked: false,
+            label: None,
+        };
+        let mut regular = base_request();
+        regular.pipeline_input = Some(PipelineInputAuthorization {
+            shape: "ResourceDescriptor".to_owned(),
+            canonical_value: None,
+            value_digest: None,
+            bound_field: None,
+            resource: Some(regular_write_lease),
+            provenance: ValueProvenance::new(),
+        });
+        assert!(regular.reviewed_file_grants().is_empty());
     }
 }

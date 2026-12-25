@@ -24,8 +24,10 @@ impl TutorCommand {
                 "Check agent chat context usage CHAT_ID. Use agent chat context create CHAT_ID, then edit, diff and commit with CHAT_ID DRAFT_ID. Commit replaces the entire working context. Preserve user instructions and paired tool calls and replies."
             }
             TutorTopic::Files => {
-                r#"Configure the checkout with repo set PATH. Use absolute paths. Try scope push; $f = open $(path join $(repo show) "Cargo.toml"); $f | read --line 1 --count 20; scope pop
-Use --mode append for write --text, or --mode write for write --text TEXT --truncate. Scope pop releases local handles."#
+                r#"Configure the checkout with repo set PATH. Use absolute paths. List directories with files list $(repo show) (optional --extension EXT and --recursive).
+Try scope push; $f = open $(path join $(repo show) "Cargo.toml"); $f | read --line 1 --count 20; scope pop
+Use --mode create-new to create a file without overwriting an existing file, --mode append for write --text, or --mode write for write --text TEXT --truncate. Scope pop releases local handles.
+Scope rules with permit --read-under DIR or permit --create-new-under DIR (optionally narrowed with --name-prefix PREFIX)."#
             }
             TutorTopic::Search => {
                 r#"Filter incoming text with lines | find TERM. For records use where name == "example" | select name | limit 5. Use last 5 for the end."#

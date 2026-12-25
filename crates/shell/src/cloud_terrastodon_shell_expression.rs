@@ -355,7 +355,7 @@ impl CloudTerrastodonShellExpression {
         let slot = match stage {
             [ShellToken::Literal(cmd), ..] if cmd == "open" => Some(1),
             [ShellToken::Literal(cmd), ShellToken::Literal(op), ..]
-                if cmd == "path" && op == "join" =>
+                if (cmd == "path" && op == "join") || (cmd == "files" && op == "list") =>
             {
                 Some(2)
             }
@@ -503,7 +503,10 @@ impl CloudTerrastodonShellExpression {
             "Shell stage {position} needs a command"
         );
         let hint = match stage_args[0].as_str() {
-            "ls" | "pwd" | "cd" => Some(
+            "ls" => Some(
+                "Use files list PATH (with repo show or path join for explicit locations). Run 'tutor files'.",
+            ),
+            "pwd" | "cd" => Some(
                 "Use repo list or repo show and path join for explicit locations. Run 'tutor files'.",
             ),
             "cat" => Some("Use open PATH | read. Run 'tutor files'."),
@@ -696,8 +699,12 @@ impl CloudTerrastodonShellExpression {
         };
         let argument_provenance = cloud_terrastodon_app::figue_field_provenance(&parsed)?;
         let mut args = parsed.value;
-        if let Some(ShellCommand::Open(open)) = args.shell_command() {
-            open.validate()?;
+        match args.shell_command() {
+            Some(ShellCommand::Open(open)) => open.validate()?,
+            Some(ShellCommand::Files(crate::FilesArgs {
+                command: crate::FilesCommand::List(list),
+            })) => list.validate()?,
+            _ => {}
         }
         if matches!(args.shell_command(), Some(ShellCommand::RunAs(_))) {
             args.children()?;

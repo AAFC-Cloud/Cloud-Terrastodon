@@ -119,6 +119,7 @@ impl<'a> PipelineBehavior<'a> {
             | Cmd::Last(_)
             | Cmd::Mod(_)
             | Cmd::Notebook(_)
+            | Cmd::Files(_)
             | Cmd::Open(_)
             | Cmd::Path(_)
             | Cmd::Pause(_)

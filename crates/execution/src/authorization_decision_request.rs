@@ -207,6 +207,13 @@ impl AuthorizationDecisionRequest {
         }
     }
 
+    pub fn referenced_resources(&self) -> Vec<&ResourceDescriptor> {
+        match self {
+            Self::Execution(request) => request.referenced_resources().collect(),
+            Self::ResultDisclosure(_) => Vec::new(),
+        }
+    }
+
     pub fn has_hidden_inputs(&self) -> bool {
         match self {
             Self::Execution(request) => request.has_hidden_inputs(),

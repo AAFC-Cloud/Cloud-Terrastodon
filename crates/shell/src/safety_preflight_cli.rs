@@ -144,15 +144,29 @@ impl SafetyPreflightArgs {
         }
         if !stage.needs_pipeline_input {
             command.canonicalize_arguments(&mut stage, executor).await?;
-            if let Some(ShellCommand::Open(open)) = command.shell_command() {
-                stage.resources.push(
-                    crate::file_open_target::FileOpenTarget::pin(
-                        &open.path,
-                        open.mode,
-                        rule_store.directory(),
-                    )?
-                    .descriptor()?,
-                );
+            match command.shell_command() {
+                Some(ShellCommand::Open(open)) => {
+                    stage.resources.push(
+                        crate::file_open_target::FileOpenTarget::pin(
+                            &open.path,
+                            open.mode,
+                            rule_store.directory(),
+                        )?
+                        .descriptor()?,
+                    );
+                }
+                Some(ShellCommand::Files(crate::FilesArgs {
+                    command: crate::FilesCommand::List(list),
+                })) => {
+                    stage.resources.push(
+                        crate::file_list_target::FileListTarget::pin(
+                            &list.path,
+                            rule_store.directory(),
+                        )?
+                        .descriptor()?,
+                    );
+                }
+                _ => {}
             }
         }
         if let Some(query) = command.stream_query() {

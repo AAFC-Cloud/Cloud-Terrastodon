@@ -86,6 +86,7 @@ impl LiveFileHandle {
             match right {
                 Right::Read => "read",
                 Right::Write => "write",
+                Right::CreateNew => "create-new",
                 Right::Append => "append",
                 Right::Seek => "seek",
                 Right::Subscribe => "subscribe",

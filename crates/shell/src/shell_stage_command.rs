@@ -1,6 +1,8 @@
 use crate::AgentApprovalStore;
 use crate::AgentShellStage;
 use crate::CallCommand;
+use crate::FilesArgs;
+use crate::FilesCommand;
 use crate::PipelineInput;
 use crate::SafetyArgs;
 use crate::SafetyCommand;
@@ -10,8 +12,10 @@ use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleEngine;
 use crate::ShellRuleExpression;
 use crate::ShellToolResults;
+use crate::file_list_target::FileListTarget;
 use crate::file_open_target::FileOpenTarget;
 use crate::hidden_log_denied::HiddenLogDenied;
+use crate::pinned_file_target::PinnedFileTarget;
 use crate::shell_children::ShellChildren;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_variable_access::ShellVariableAccess;
@@ -43,7 +47,7 @@ pub(crate) enum ShellStageCommand {
     Foreign(Box<crate::foreign_invocation::ForeignInvocation>),
     Shell(
         Box<ShellCommandArgs>,
-        Option<Box<FileOpenTarget>>,
+        Option<PinnedFileTarget>,
         std::sync::OnceLock<Box<ShellChildren>>,
     ),
     Registered(Box<dyn CliCommand>),
@@ -160,8 +164,15 @@ impl ShellStageCommand {
     }
 
     pub(crate) fn needs_pipeline_input(&self) -> bool {
-        matches!(self.shell_command(),Some(ShellCommand::Open(a)) if a.path.as_os_str()=="$_")
-            || matches!(self, Self::Registered(leaf) if matches!(leaf.pipeline_input(), CliPipelineInput::Required { .. }))
+        matches!(
+            self.shell_command(),
+            Some(ShellCommand::Open(a)) if a.path.as_os_str() == "$_"
+        ) || matches!(
+            self.shell_command(),
+            Some(ShellCommand::Files(FilesArgs {
+                command: FilesCommand::List(a),
+            })) if a.path.as_os_str() == "$_"
+        ) || matches!(self, Self::Registered(leaf) if matches!(leaf.pipeline_input(), CliPipelineInput::Required { .. }))
             || matches!(self, Self::Foreign(call) if call.pipeline_text.is_some())
     }
 
@@ -236,15 +247,24 @@ impl ShellStageCommand {
                     // A receiver remains pipeline input. It is never a call argument.
                     return Ok(stage);
                 }
-                let Some(ShellCommand::Open(open)) = &mut args.command else {
-                    return Err(eyre!("missing path binding"));
-                };
-                open.path = input
+                let bound_path = input
                     .peek_facet()
                     .ok_or_else(|| eyre!("Expected path"))?
                     .get::<PathBuf>()?
                     .clone();
-                open.validate()?;
+                match &mut args.command {
+                    Some(ShellCommand::Open(open)) => {
+                        open.path = bound_path;
+                        open.validate()?;
+                    }
+                    Some(ShellCommand::Files(FilesArgs {
+                        command: FilesCommand::List(list),
+                    })) => {
+                        list.path = bound_path;
+                        list.validate()?;
+                    }
+                    _ => return Err(eyre!("missing path binding")),
+                }
                 "path".to_owned()
             }
             Self::Foreign(call) => {
@@ -348,12 +368,23 @@ impl ShellStageCommand {
         tool_results: Option<&ShellToolResults>,
         rule_store: &AgentApprovalStore,
     ) -> Result<bool> {
-        if let Self::Shell(args, pin, _) = self
-            && let Some(ShellCommand::Open(open)) = &mut args.command
-        {
-            let target = FileOpenTarget::pin(&open.path, open.mode, rule_store.directory())?;
-            stage.resources = vec![target.descriptor()?];
-            *pin = Some(Box::new(target));
+        if let Self::Shell(args, pin, _) = self {
+            match &mut args.command {
+                Some(ShellCommand::Open(open)) => {
+                    let target =
+                        FileOpenTarget::pin(&open.path, open.mode, rule_store.directory())?;
+                    stage.resources = vec![target.descriptor()?];
+                    *pin = Some(PinnedFileTarget::Open(Box::new(target)));
+                }
+                Some(ShellCommand::Files(FilesArgs {
+                    command: FilesCommand::List(list),
+                })) => {
+                    let target = FileListTarget::pin(&list.path, rule_store.directory())?;
+                    stage.resources = vec![target.descriptor()?];
+                    *pin = Some(PinnedFileTarget::List(Box::new(target)));
+                }
+                _ => {}
+            }
         }
         self.canonicalize_arguments(stage, executor).await?;
 
@@ -540,8 +571,17 @@ impl ShellStageCommand {
                     ShellCommandArgs {
                         command: Some(ShellCommand::Open(open)),
                     },
-                    Some(target),
+                    Some(PinnedFileTarget::Open(target)),
                 ) => open.invoke(executor, rule_store, *target),
+                (
+                    ShellCommandArgs {
+                        command:
+                            Some(ShellCommand::Files(FilesArgs {
+                                command: FilesCommand::List(list),
+                            })),
+                    },
+                    Some(PinnedFileTarget::List(target)),
+                ) => list.invoke(executor, rule_store, *target),
                 (args, None) => {
                     let children = children
                         .into_inner()
@@ -556,7 +596,9 @@ impl ShellStageCommand {
                     ))
                     .await
                 }
-                _ => Err(eyre!("A pinned file target requires an open command")),
+                _ => Err(eyre!(
+                    "A pinned file target requires a matching file command"
+                )),
             },
             Self::Registered(leaf) => leaf.invoke_with_input(input, executor).await,
         }

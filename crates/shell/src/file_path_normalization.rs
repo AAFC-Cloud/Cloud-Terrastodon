@@ -60,30 +60,40 @@ pub(crate) fn identity(path: &Path) -> Result<PathBuf> {
     #[cfg(not(windows))]
     Ok(text.into())
 }
-pub(crate) fn validate_read_root(path: &Path) -> Result<()> {
+pub(crate) fn validate_directory_root(path: &Path, flag: &str) -> Result<()> {
     absolute(path)?;
     ensure!(
         !path.components().any(|part| part == Component::ParentDir),
-        "permit --read-under cannot contain '..' components"
+        "permit {flag} cannot contain '..' components"
     );
     Ok(())
 }
 
 /// Resolve directory links once when accepting a rule, never while matching a request.
-pub(crate) fn canonical_read_root(path: &Path) -> Result<PathBuf> {
-    validate_read_root(path)?;
-    let directory = path.canonicalize().wrap_err_with(|| {
-        format!(
-            "Resolving permit --read-under directory `{}`",
-            path.display()
-        )
-    })?;
+pub(crate) fn canonical_directory_root(path: &Path, flag: &str) -> Result<PathBuf> {
+    validate_directory_root(path, flag)?;
+    let directory = path
+        .canonicalize()
+        .wrap_err_with(|| format!("Resolving permit {flag} directory `{}`", path.display()))?;
     ensure!(
         directory.metadata()?.is_dir(),
-        "permit --read-under requires a directory"
+        "permit {flag} requires a directory"
     );
-    validate_read_root(&directory)?;
+    validate_directory_root(&directory, flag)?;
     identity(&directory)
+}
+
+pub(crate) fn validate_name_prefix(prefix: &str) -> Result<()> {
+    ensure!(!prefix.is_empty(), "permit --name-prefix cannot be empty");
+    ensure!(
+        !prefix.contains(['/', '\\', '\0']),
+        "permit --name-prefix cannot contain path separators or NUL"
+    );
+    ensure!(
+        !matches!(prefix, "." | ".."),
+        "permit --name-prefix cannot be '.' or '..'"
+    );
+    Ok(())
 }
 
 pub(crate) fn protect(path: &Path, store: &Path) -> Result<()> {

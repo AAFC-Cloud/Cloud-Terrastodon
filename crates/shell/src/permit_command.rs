@@ -4,7 +4,8 @@ use crate::RuleEvaluationContext;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
 use crate::file_path_normalization::identity;
-use crate::file_path_normalization::validate_read_root;
+use crate::file_path_normalization::validate_directory_root;
+use crate::file_path_normalization::validate_name_prefix;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -39,6 +40,12 @@ pub struct PermitCommand {
     /// Restrict this permit to read-only opens under a canonical absolute directory.
     #[facet(figue::named, default)]
     pub read_under: Option<PathBuf>,
+    /// Restrict this permit to no-clobber file creation and follow-up access under a canonical absolute directory.
+    #[facet(figue::named, default)]
+    pub create_new_under: Option<PathBuf>,
+    /// Restrict `--read-under` or `--create-new-under` permits to targets whose filename starts with this prefix.
+    #[facet(figue::named, default)]
+    pub name_prefix: Option<String>,
     /// Explicitly grant access to the matched chat or inventory. Ordinary command permits do not cross chat boundaries.
     #[facet(figue::named, default)]
     pub chat_access: bool,
@@ -72,8 +79,22 @@ impl PermitCommand {
             !(self.any_args && self.equivalent_args),
             "permit cannot combine --any-args and --equivalent-args"
         );
+        ensure!(
+            !(self.read_under.is_some() && self.create_new_under.is_some()),
+            "permit cannot combine --read-under and --create-new-under"
+        );
         if let Some(dir) = &self.read_under {
-            validate_read_root(dir)?;
+            validate_directory_root(dir, "--read-under")?;
+        }
+        if let Some(dir) = &self.create_new_under {
+            validate_directory_root(dir, "--create-new-under")?;
+        }
+        if let Some(prefix) = &self.name_prefix {
+            ensure!(
+                self.read_under.is_some() || self.create_new_under.is_some(),
+                "permit --name-prefix requires --read-under or --create-new-under"
+            );
+            validate_name_prefix(prefix)?;
         }
         ensure!(
             self.timespan.is_none() && self.max_uses.is_none(),
@@ -137,6 +158,26 @@ impl PermitCommand {
         Ok((command, command.name.clone(), false))
     }
 
+    fn matches_name_prefix(path: &Path, root: &Path, prefix: Option<&str>) -> bool {
+        let Some(prefix) = prefix else {
+            return true;
+        };
+        if path == root {
+            return false;
+        }
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        #[cfg(windows)]
+        {
+            file_name.starts_with(&prefix.to_lowercase())
+        }
+        #[cfg(not(windows))]
+        {
+            file_name.starts_with(prefix)
+        }
+    }
+
     pub(crate) fn invoke_in_rule_context(
         self,
         context: &RuleEvaluationContext,
@@ -146,11 +187,12 @@ impl PermitCommand {
             // The request identity has already been canonicalized during preparation.
             // Rule evaluation itself must never perform filesystem I/O.
             let root = identity(dir)?;
-            let targets = context.request.resources();
+            let targets = context.request.referenced_resources();
             if targets.is_empty()
                 || !targets.iter().all(|target| {
                     let path = Path::new(&target.id);
                     target.kind == ResourceKind::LiveFileHandle
+                        && !target.revoked
                         && target.live_handle_id.is_none()
                         && target.required_rights.contains(&Right::Read)
                         && target
@@ -159,6 +201,38 @@ impl PermitCommand {
                             .all(|r| matches!(r, Right::Read | Right::Seek))
                         && path.starts_with(&root)
                         && !path.components().any(|part| part == Component::ParentDir)
+                        && Self::matches_name_prefix(path, &root, self.name_prefix.as_deref())
+                })
+            {
+                return Ok(CliOutput::none());
+            }
+            context.request.reviewed_file_grants()
+        } else if let Some(dir) = &self.create_new_under {
+            // The request identity has already been canonicalized during preparation.
+            // Rule evaluation itself must never perform filesystem I/O.
+            let root = identity(dir)?;
+            let targets = context.request.referenced_resources();
+            if targets.is_empty()
+                || !targets.iter().all(|target| {
+                    let path = Path::new(&target.id);
+                    let allowed_rights = !target.required_rights.is_empty()
+                        && target.required_rights.iter().all(|r| {
+                            matches!(
+                                r,
+                                Right::Read | Right::Write | Right::CreateNew | Right::Seek
+                            )
+                        });
+                    let stage_one_create_new = target.live_handle_id.is_none()
+                        && target.required_rights.contains(&Right::CreateNew);
+                    let stage_two_create_new_lease = target.rights.contains(&Right::CreateNew);
+                    target.kind == ResourceKind::LiveFileHandle
+                        && !target.revoked
+                        && allowed_rights
+                        && (stage_one_create_new || stage_two_create_new_lease)
+                        && path != root
+                        && path.starts_with(&root)
+                        && !path.components().any(|part| part == Component::ParentDir)
+                        && Self::matches_name_prefix(path, &root, self.name_prefix.as_deref())
                 })
             {
                 return Ok(CliOutput::none());
@@ -408,6 +482,45 @@ mod tests {
             .validate_flags()
             .is_err()
         );
+        let dir = std::env::temp_dir();
+        assert!(
+            PermitCommand {
+                read_under: Some(dir.clone()),
+                create_new_under: Some(dir.clone()),
+                ..PermitCommand::default()
+            }
+            .validate_flags()
+            .is_err()
+        );
+        assert!(
+            PermitCommand {
+                name_prefix: Some("cttranscript".to_owned()),
+                ..PermitCommand::default()
+            }
+            .validate_flags()
+            .is_err()
+        );
+        for bad_prefix in ["", ".", "..", "a/b", r"a\b", "a\0b"] {
+            assert!(
+                PermitCommand {
+                    create_new_under: Some(dir.clone()),
+                    name_prefix: Some(bad_prefix.to_owned()),
+                    ..PermitCommand::default()
+                }
+                .validate_flags()
+                .is_err(),
+                "expected {bad_prefix:?} to fail validation"
+            );
+        }
+        assert!(
+            PermitCommand {
+                create_new_under: Some(dir),
+                name_prefix: Some("cttranscript".to_owned()),
+                ..PermitCommand::default()
+            }
+            .validate_flags()
+            .is_ok()
+        );
     }
 
     #[test]
@@ -424,6 +537,8 @@ mod tests {
             RuleEvaluationContext::new(sample_request(true), Some("allow-demo".to_owned()), now);
         let command = PermitCommand {
             read_under: None,
+            create_new_under: None,
+            name_prefix: None,
             chat_access: false,
             timespan: None,
             timeout: Some("30s".to_owned()),

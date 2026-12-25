@@ -151,6 +151,7 @@ impl ShellChildren {
             | ShellCommand::Last(_)
             | ShellCommand::Mod(_)
             | ShellCommand::Notebook(_)
+            | ShellCommand::Files(_)
             | ShellCommand::Open(_)
             | ShellCommand::Path(_)
             | ShellCommand::Pause(_)

@@ -33,6 +33,12 @@ pub struct IsCommand {
     /// JSON array of canonical argument names allowed to vary in an authorization comparison.
     #[facet(figue::named, default)]
     pub except_arguments: Option<String>,
+    /// Match when the input string starts with this prefix.
+    #[facet(figue::named, default)]
+    pub starts_with: Option<String>,
+    /// Match when the input string ends with this suffix.
+    #[facet(figue::named, default)]
+    pub ends_with: Option<String>,
 }
 
 impl IsCommand {
@@ -70,13 +76,30 @@ impl IsCommand {
     }
 
     pub(crate) fn prepare_in_rule(&self, request_path: Option<&RuleRequestPath<'_>>) -> Result<()> {
+        let string_predicate = self.starts_with.is_some() || self.ends_with.is_some();
         ensure!(
             usize::from(self.present)
                 + usize::from(self.missing)
                 + usize::from(self.expected.is_some())
+                + usize::from(self.starts_with.is_some())
+                + usize::from(self.ends_with.is_some())
                 == 1,
             "Choose one comparison or presence check"
         );
+        if string_predicate {
+            ensure!(
+                !self.one_of && self.except_arguments.is_none(),
+                "Incompatible string predicate options"
+            );
+            ensure!(
+                matches!(
+                    self.comparison,
+                    None | Some(ShellComparison::Eq | ShellComparison::Ne)
+                ),
+                "--starts-with and --ends-with only support equality or `is not`"
+            );
+            return Ok(());
+        }
         ensure!(
             self.comparison.is_none()
                 || (self.expected.is_some() && !self.one_of && self.except_arguments.is_none()),
@@ -133,6 +156,23 @@ impl IsCommand {
         }
     }
 
+    fn matches_string_predicate(&self, actual: &Value) -> Option<bool> {
+        let negate = self.comparison == Some(ShellComparison::Ne);
+        if let Some(prefix) = &self.starts_with {
+            let matched = actual
+                .as_string()
+                .is_some_and(|text| text.as_str().starts_with(prefix.as_str()));
+            return Some(matched != negate);
+        }
+        if let Some(suffix) = &self.ends_with {
+            let matched = actual
+                .as_string()
+                .is_some_and(|text| text.as_str().ends_with(suffix.as_str()));
+            return Some(matched != negate);
+        }
+        None
+    }
+
     pub(crate) fn compare(
         &self,
         path: &RuleRequestPath<'_>,
@@ -149,6 +189,9 @@ impl IsCommand {
         let Some(actual) = actual else {
             return Ok(false);
         };
+        if let Some(matched) = self.matches_string_predicate(&actual) {
+            return Ok(matched);
+        }
         let expected = if let Some(path) = self.expected.as_deref().filter(|s| s.starts_with('$')) {
             let Some(value) = RuleRequestPath::parse(path)?.resolve(context)? else {
                 return Ok(false);
@@ -198,6 +241,14 @@ impl IsCommand {
         scope: &CancellationScope,
     ) -> Result<CliOutput> {
         let input = input.ok_or_else(|| eyre!("is requires output from a previous command"))?;
+        if self.starts_with.is_some() || self.ends_with.is_some() {
+            return input.project_facet(|actual| {
+                scope.bail_if_cancelled()?;
+                Ok(self
+                    .matches_string_predicate(&peek_to_value(actual)?)
+                    .unwrap_or(false))
+            });
+        }
         let expected = self.expected_value()?;
         input.project_facet(|actual| {
             scope.bail_if_cancelled()?;
@@ -248,6 +299,31 @@ mod tests {
                     ("1 | is -ge -2", true),
                     ("1 | is lt 1", false),
                     ("1 | is --one-of [1,2]", true),
+                    (
+                        r#"echo "cttranscript-session.txt" | is --starts-with "cttranscript""#,
+                        true,
+                    ),
+                    (
+                        r#"echo "other.txt" | is --starts-with "cttranscript""#,
+                        false,
+                    ),
+                    (
+                        r#"echo "other.txt" | is not --starts-with "cttranscript""#,
+                        true,
+                    ),
+                    (
+                        r#"echo "cttranscript-session.txt" | is --ends-with ".txt""#,
+                        true,
+                    ),
+                    (
+                        r#"echo "cttranscript-session.mp4" | is --ends-with ".txt""#,
+                        false,
+                    ),
+                    (
+                        r#"echo "cttranscript-session.mp4" | is not --ends-with ".txt""#,
+                        true,
+                    ),
+                    (r#"1 | is --starts-with "1""#, false),
                 ] {
                     let output = source
                         .parse::<CloudTerrastodonShellExpression>()?
@@ -266,6 +342,9 @@ mod tests {
                     "1 | is not",
                     "1 | is < --one-of [1,2]",
                     "echo hi | is >= 1",
+                    r#"echo hi | is --starts-with "h" --ends-with "i""#,
+                    r#"echo hi | is < --starts-with "h""#,
+                    r#"echo hi | is --starts-with "h" "hi""#,
                 ] {
                     let result = async {
                         source

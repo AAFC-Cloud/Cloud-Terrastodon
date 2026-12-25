@@ -7,6 +7,7 @@ pub enum FileOpenMode {
     #[default]
     Read,
     Write,
+    CreateNew,
     Append,
 }
 impl FileOpenMode {
@@ -14,6 +15,7 @@ impl FileOpenMode {
         match self {
             Self::Read => vec![Right::Read, Right::Seek],
             Self::Write => vec![Right::Read, Right::Write, Right::Seek],
+            Self::CreateNew => vec![Right::Read, Right::Write, Right::CreateNew, Right::Seek],
             Self::Append => vec![Right::Read, Right::Append, Right::Seek],
         }
     }

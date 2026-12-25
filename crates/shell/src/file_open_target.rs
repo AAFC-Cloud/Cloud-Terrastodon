@@ -26,21 +26,31 @@ impl FileOpenTarget {
         absolute(path)?;
         let exists = path.try_exists()?;
         let path = if exists {
-            ensure!(path.metadata()?.is_file(), "Expected a regular file");
-            path.canonicalize()?
+            let canonical = path.canonicalize()?;
+            absolute(&canonical)?;
+            protect(&canonical, store)?;
+            ensure!(
+                mode != FileOpenMode::CreateNew,
+                "Refusing to overwrite existing file in create-new mode: {}",
+                path.display()
+            );
+            ensure!(canonical.metadata()?.is_file(), "Expected a regular file");
+            canonical
         } else {
             ensure!(
                 mode != FileOpenMode::Read,
                 "File does not exist: {}",
                 path.display()
             );
-            path.parent()
+            let canonical = path
+                .parent()
                 .ok_or_else(|| eyre!("Missing parent"))?
                 .canonicalize()?
-                .join(path.file_name().ok_or_else(|| eyre!("Missing name"))?)
+                .join(path.file_name().ok_or_else(|| eyre!("Missing name"))?);
+            absolute(&canonical)?;
+            protect(&canonical, store)?;
+            canonical
         };
-        absolute(&path)?;
-        protect(&path, store)?;
         let parent = Handle::from_path(path.parent().ok_or_else(|| eyre!("Missing parent"))?)?;
         let existing = exists.then(|| Handle::from_path(&path)).transpose()?;
         Ok(Self {
@@ -82,9 +92,12 @@ impl FileOpenTarget {
         let mut options = OpenOptions::new();
         options
             .read(true)
-            .write(self.mode == FileOpenMode::Write)
+            .write(matches!(
+                self.mode,
+                FileOpenMode::Write | FileOpenMode::CreateNew
+            ))
             .append(self.mode == FileOpenMode::Append)
-            .create_new(self.existing.is_none());
+            .create_new(self.mode == FileOpenMode::CreateNew || self.existing.is_none());
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;

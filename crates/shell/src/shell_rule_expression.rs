@@ -9,7 +9,7 @@ use crate::PermitCommand;
 use crate::SelectCommand;
 use crate::ShellVariables;
 use crate::extend_command::ExtendCommand;
-use crate::file_path_normalization::canonical_read_root;
+use crate::file_path_normalization::canonical_directory_root;
 use crate::from_json_command::FromJsonCommand;
 use crate::is_command::IsCommand;
 use crate::rule_request_path::RuleRequestPath;
@@ -200,8 +200,8 @@ impl ShellRuleExpression {
 
     /// The rule source is also its persisted form. Only replace the directory
     /// tokens, preserving surrounding quoting, predicates and literal messages.
-    fn normalize_read_roots(source: &str) -> Result<Cow<'_, str>> {
-        if !source.contains("read-under") {
+    fn normalize_directory_roots(source: &str) -> Result<Cow<'_, str>> {
+        if !source.contains("read-under") && !source.contains("create-new-under") {
             return Ok(Cow::Borrowed(source));
         }
         let mut tokens = ShellTokenStream::new(source);
@@ -221,7 +221,7 @@ impl ShellRuleExpression {
                 ShellToken::Block(body)
                     if matches!(command.as_deref(), Some("if" | "var" | "variable")) =>
                 {
-                    format!("{{{}}}", Self::normalize_read_roots(&body)?)
+                    format!("{{{}}}", Self::normalize_directory_roots(&body)?)
                 }
                 ShellToken::Literal(arg) if command.is_none() => {
                     if let Some((_, rhs)) = ShellVariableReference::assignment(&source[start..]) {
@@ -235,34 +235,46 @@ impl ShellRuleExpression {
                     continue;
                 }
                 ShellToken::Literal(arg)
-                    if command.as_deref() == Some("if") && arg.contains("read-under") =>
+                    if command.as_deref() == Some("if")
+                        && (arg.contains("read-under") || arg.contains("create-new-under")) =>
                 {
-                    ShellTokenStream::quote_argument(&Self::normalize_read_roots(&arg)?)
+                    ShellTokenStream::quote_argument(&Self::normalize_directory_roots(&arg)?)
                 }
                 ShellToken::Literal(arg) if command.as_deref() == Some("permit") => {
-                    if matches!(arg.as_str(), "--message" | "--stop-after") {
+                    if matches!(
+                        arg.as_str(),
+                        "--message"
+                            | "--stop-after"
+                            | "--name-prefix"
+                            | "--timespan"
+                            | "--timeout"
+                            | "--max-uses"
+                            | "--scope"
+                    ) {
                         tokens
                             .next()
                             .transpose()?
                             .ok_or_else(|| eyre::eyre!("Missing argument after {arg}"))?;
                         continue;
                     }
-                    let path = if arg == "--read-under" {
+                    let (flag, path) = if arg == "--read-under" || arg == "--create-new-under" {
                         let Some(ShellToken::Literal(path)) = tokens.next().transpose()? else {
-                            bail!("permit --read-under requires a directory");
+                            bail!("permit {arg} requires a directory");
                         };
-                        path
+                        (arg.as_str(), path)
                     } else if let Some(path) = arg.strip_prefix("--read-under=") {
-                        path.to_owned()
+                        ("--read-under", path.to_owned())
+                    } else if let Some(path) = arg.strip_prefix("--create-new-under=") {
+                        ("--create-new-under", path.to_owned())
                     } else {
                         continue;
                     };
-                    let root = canonical_read_root(Path::new(&path))?;
+                    let root = canonical_directory_root(Path::new(&path), flag)?;
                     let root = root
                         .to_str()
                         .ok_or_else(|| eyre::eyre!("Invalid root encoding"))?;
                     let escaped = root.replace('\\', "\\\\").replace('"', "\\\"");
-                    format!("--read-under \"{escaped}\"")
+                    format!("{flag} \"{escaped}\"")
                 }
                 _ => continue,
             };
@@ -700,7 +712,7 @@ impl FromStr for ShellRuleExpression {
     type Err = Report;
 
     fn from_str(value: &str) -> Result<Self> {
-        let normalized = Self::normalize_read_roots(value)?;
+        let normalized = Self::normalize_directory_roots(value)?;
         Self::validated(normalized.trim())
     }
 }
