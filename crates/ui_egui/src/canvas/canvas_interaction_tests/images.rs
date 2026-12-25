@@ -218,6 +218,58 @@ async fn a_menu_text_paste_does_not_eat_the_next_screenshot() -> Result<()> {
 }
 
 #[tokio::test]
+async fn first_paint_counts_visible_placements_then_returns_to_the_normal_hint() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasImage;
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+    use eframe::egui::Shape;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let store = CanvasStore::new(dir.path().to_owned());
+            let mut drawing = Drawing::new(&scope, store.clone())?;
+            let image = |color: [u8; 4]| {
+                CanvasImage::paste(
+                    &store.assets(),
+                    &CanvasRaster::from_rgba(64, 36, color.repeat(64 * 36))?,
+                )
+            };
+            let warm = image([116, 202, 98, 255])?;
+            let cold = image([206, 52, 41, 255])?;
+            let hidden = image([31, 96, 234, 255])?;
+            let doc = warm.place(&drawing.editor.doc, [-100., 0.], None)?;
+            drawing.editor = CanvasEditor::new(store.save_copy("Warm".into(), &doc)?);
+            timeout(Duration::from_secs(5), async {
+                while drawing.textures.get(warm.digest()).is_none() {
+                    drawing.frame(vec![]);
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }).await?;
+            let doc = warm.place(&doc, [0., 0.], None)?;
+            let doc = cold.place(&doc, [100., 0.], None)?;
+            let doc = hidden.place(&doc, [2000., 0.], None)?;
+            drawing.editor = CanvasEditor::new(store.save_copy("Four placements".into(), &doc)?);
+            let shows_progress = |drawing: &mut Drawing| {
+                drawing.frame(vec![]).shapes.iter().any(|paint| {
+                    matches!(&paint.shape, Shape::Text(text) if text.galley.text() == "2 of 3 images shown")
+                })
+            };
+            assert!(shows_progress(&mut drawing));
+            timeout(Duration::from_secs(5), async {
+                while drawing.textures.get(cold.digest()).is_none() {
+                    drawing.frame(vec![]);
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }).await?;
+            assert!(!shows_progress(&mut drawing));
+            assert!(drawing.textures.get(hidden.digest()).is_none());
+            assert_eq!(drawing.textures.requests(), 2);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn a_failed_original_keeps_its_preview_and_waits_for_an_explicit_retry() -> Result<()> {
     use cloud_terrastodon_excalidraw::CanvasImage;
     use cloud_terrastodon_excalidraw::CanvasRaster;

@@ -55,6 +55,8 @@ ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 
 For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles.
 
+When opening an image-heavy drawing, the editor footer counts how many images in the current view have appeared. A repeated image counts once for each visible placement. A preview stays visible as finer detail loads. The image issues menu lists any failures and lets you retry them.
+
 The first open after a preview format update may rebuild reduced images from the originals. CT keeps older previews separate. A detected read error or damaged preview triggers a fallback to verified original pixels. Zooming beyond the original resolution reuses the available pixels.
 
 The editor shares image levels between visible panes. It submits at most 8 MiB of canvas pixels per egui frame, including repeated layout passes. Large levels upload a few rows at a time with overlapping source pixels for smooth filtering. A complete preview stays visible while finer pixels arrive. If two levels cannot fit together, CT temporarily uses a smaller cached preview. Other visible images stay resident. The 128 MiB texture budget keeps 120 MiB for complete images and reserves 8 MiB for replacements, even as you switch tabs. Provisional paste previews use up to 8 MiB separately while originals are being saved. Worker memory, driver allocations, source files and the disposable on-disk previews are separate from that budget.
@@ -76,6 +78,12 @@ For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script
 Use `./tools/measure-canvas-transfer.ps1 -PasteBurst` for concurrent paste and save timing. Optionally supply `-Counts 1,16,16,16,64` to include repeat runs. Each count runs the headless desktop test in a fresh process with distinct synthetic 4K images. `measurements.csv` includes first visible image, halfway and final save times, frame percentiles and memory. CPU frame time includes egui tessellation. Clipboard capture and GPU presentation are excluded.
 
 For full-color images, add `-FullColor` to `./tools/review-canvas.ps1 -ImageBenchmark` or `./tools/measure-canvas-transfer.ps1 -PasteBurst`. Each dashboard includes four dithered heat maps. The view benchmark reports how many source PNGs are indexed and how many are full color. It checks the image hashes on a portable round trip and compares a decoded image with the original pixels at each count. With `-Include256` the review keeps all four drawings. Use `-Counts 1,16,64,256` to measure the matching paste bursts.
+
+To test 1,024 unique, limited-color screenshots in a 32 × 32 grid, use the following command. Allow several minutes and at least 4 GiB of temporary disk space. It also tests a portable import into a second library and a managed reopen.
+
+```powershell
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::thousand_4k_screenshots --ignored --nocapture --test-threads=1
+```
 
 ## Start a drawing
 

@@ -2,6 +2,7 @@ use super::canvas_texture_band::CanvasTextureBand;
 use eframe::egui::Color32;
 use eframe::egui::Mesh;
 use eframe::egui::Painter;
+use eframe::egui::Pos2;
 use eframe::egui::Rect;
 use eframe::egui::Shape;
 use eframe::egui::TextureHandle;
@@ -59,6 +60,18 @@ impl CanvasResident {
         opacity: f64,
     ) {
         let color = Color32::from_white_alpha((opacity * 255.) as u8);
+        // The fitted view commonly contains hundreds of whole, unrotated
+        // thumbnails. They need neither band projection nor a rotation.
+        if let [handle] = self.handles.as_slice()
+            && angle == 0.
+            && uv == [[0., 0.], [1., 1.]]
+        {
+            if painter.clip_rect().intersects(rect) {
+                let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+                painter.image(handle.id(), rect, whole, color);
+            }
+            return;
+        }
         let rotation = Rot2::from_angle(angle as f32);
         for (band, handle) in CanvasTextureBand::split(self.size).zip(&self.handles) {
             let Some((area, sample)) = band.project(rect, uv) else {

@@ -43,6 +43,7 @@ mod canvas_tool;
 mod canvas_toolbar;
 mod canvas_ui;
 mod canvas_view;
+mod canvas_visible_images;
 mod canvas_worker;
 mod canvas_write_guard;
 mod canvas_writer;

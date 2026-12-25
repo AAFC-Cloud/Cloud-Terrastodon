@@ -34,8 +34,9 @@ fn portal_card_text_fits_its_world_layout_at_multiple_zooms() -> Result<()> {
                 |ui| {
                     let painter = CanvasPainter::new(ui.id(), ui.painter(), screen, view);
                     right = painter.rect(bounds).right();
-                    let issues = painter.scene(&doc, &mut textures, None);
-                    assert!(issues.is_empty());
+                    let images = painter.scene(&doc, &mut textures, None);
+                    assert!(images.issues.is_empty());
+                    assert!(images.progress().is_none());
                 },
             );
             output.textures_delta.clear();

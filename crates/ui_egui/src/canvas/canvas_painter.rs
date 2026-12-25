@@ -1,6 +1,7 @@
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_textures::CanvasTextures;
+use super::canvas_visible_images::CanvasVisibleImages;
 use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasDocument;
@@ -163,8 +164,8 @@ impl CanvasPainter {
         doc: &CanvasDocument,
         textures: &mut CanvasTextures,
         gesture: Option<&CanvasGesture>,
-    ) -> Vec<CanvasImageIssue> {
-        let mut issues = Vec::new();
+    ) -> CanvasVisibleImages {
+        let mut images = CanvasVisibleImages::default();
         let drawing = doc.drawing();
         let bounds = self.view.bounds();
         self.paint
@@ -179,11 +180,6 @@ impl CanvasPainter {
                 continue;
             }
             let rect = self.rect(item.bounds);
-            let stroke = Stroke::new(
-                (item.weight * self.view.zoom).clamp(0.45, 2048.) as f32,
-                ink(&item.stroke, item.opacity, INK),
-            );
-            let fill = ink(&item.fill, item.opacity, Color32::TRANSPARENT);
             if item.kind == CanvasElementKind::Image {
                 if !rect.is_positive() {
                     continue;
@@ -192,7 +188,7 @@ impl CanvasPainter {
                 let key = asset.and_then(|a| a.digest());
                 let error = key.is_none_or(|key| textures.error(key).is_some());
                 if error {
-                    issues.push(CanvasImageIssue {
+                    images.issues.push(CanvasImageIssue {
                         element: item.id.clone(),
                         digest: key.copied(),
                     });
@@ -201,8 +197,10 @@ impl CanvasPainter {
                 let pixels = source.width.max(source.height) * scale;
                 if let Some(level) = asset.and_then(|a| textures.sample(a, pixels, max_side, delay))
                 {
+                    images.shown += 1;
                     level.paint(&self.paint, rect, item.uv, item.angle, item.opacity);
                 } else {
+                    images.waiting += usize::from(!error);
                     self.paint.rect_filled(
                         rect,
                         3,
@@ -228,6 +226,11 @@ impl CanvasPainter {
                 }
                 continue;
             }
+            let stroke = Stroke::new(
+                (item.weight * self.view.zoom).clamp(0.45, 2048.) as f32,
+                ink(&item.stroke, item.opacity, INK),
+            );
+            let fill = ink(&item.fill, item.opacity, Color32::TRANSPARENT);
             if let Some(card) = &item.card {
                 self.card(item, card, rect, stroke.width);
                 continue;
@@ -332,7 +335,7 @@ impl CanvasPainter {
                 }
             }
         }
-        issues
+        images
     }
 
     fn card(&self, item: &CanvasElement, card: &CanvasCard, rect: Rect, weight: f32) {

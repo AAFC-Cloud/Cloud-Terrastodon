@@ -8,6 +8,7 @@ use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
+use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasScene;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use eframe::egui::Context;
@@ -190,7 +191,7 @@ async fn full_color_burst_keeps_the_surface_interactive() -> Result<()> {
 
 async fn run_image_burst(
     scope: &CancellationScope,
-    screenshot: fn(usize) -> Result<cloud_terrastodon_excalidraw::CanvasRaster>,
+    screenshot: fn(usize) -> Result<CanvasRaster>,
 ) -> Result<()> {
     use std::collections::HashSet;
     use std::env;

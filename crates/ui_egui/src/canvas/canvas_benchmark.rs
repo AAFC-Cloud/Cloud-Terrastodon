@@ -212,6 +212,7 @@ async fn measure(
         .filter_map(|item| doc.scene().asset(item.file_id.as_deref()?)?.digest())
         .collect();
     let start = Instant::now();
+    let mut last_upload = start;
     let mut first_image = None;
     let mut half_visible = None;
     let mut first_view = None;
@@ -225,6 +226,9 @@ async fn measure(
             .filter(|key| textures.get(key).is_some())
             .count();
         let (ms, bytes) = frame(&ctx, &mut textures, assets, doc, view);
+        if bytes != 0 {
+            last_upload = Instant::now();
+        }
         cold_frames.push(ms);
         uploaded += bytes;
         max_upload = max_upload.max(bytes);
@@ -249,8 +253,9 @@ async fn measure(
             }
         }
         ensure!(
-            start.elapsed() < Duration::from_secs(180),
-            "Texture queue stalled"
+            last_upload.elapsed() < Duration::from_secs(180),
+            "Texture queue stalled after {painted} of {} visible images",
+            visible.len()
         );
         // Let real blocking-worker completions arrive between headless frames.
         tokio::time::sleep(Duration::from_millis(2)).await;
@@ -527,6 +532,12 @@ async fn large_4k_contact_sheet() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "32 × 32 grid of distinct 4K screenshots. Allow several minutes and 4 GiB of scratch space."]
+async fn thousand_4k_screenshots() -> Result<()> {
+    measure_grids(&[1024], screenshot).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Distinct full-color 4K dashboards with dithered heat maps."]
 async fn full_color_4k_screenshots() -> Result<()> {
     measure_grids(&[1, 16, 64], full_color_screenshot).await
@@ -576,7 +587,13 @@ async fn measure_grids(
             compressed += encoded.len();
             // The PNG IHDR color type distinguishes indexed and full-color
             // input. Check source pixels outside the measured interval.
-            indexed += usize::from(encoded[25] == 3);
+            ensure!(
+                encoded.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+                    && matches!(encoded.get(25), Some(2 | 3 | 6)),
+                "Expected a generated indexed or true-color PNG for image {}",
+                images.len()
+            );
+            indexed += usize::from(encoded.get(25) == Some(&3));
             assert!(originals.insert(*image.digest()));
             if images.len() + 1 == count {
                 let restored = CanvasRaster::decode(&encoded)?.0;

@@ -8,6 +8,7 @@ use super::canvas_painter::paint_arrowhead;
 use super::canvas_painter::zoom_label;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
+use super::canvas_visible_images::CanvasVisibleImages;
 use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasArrowheadSelection;
@@ -215,9 +216,10 @@ impl CanvasEditor {
     pub fn footer(
         &mut self,
         ui: &mut Ui,
-        issues: &[CanvasImageIssue],
+        images: &CanvasVisibleImages,
         textures: &mut CanvasTextures,
     ) {
+        let issues = &images.issues;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             // Reading a diagnostic or retrying a texture never edits the scene.
@@ -300,6 +302,8 @@ impl CanvasEditor {
                     "Drag to connect · Ctrl for a free arrow".to_owned()
                 } else if self.saving {
                     "Saving…".to_owned()
+                } else if let Some(progress) = images.progress() {
+                    progress
                 } else if self.active_bend().is_some() {
                     "Bend · Arrows to move · Del to remove · Esc to leave".to_owned()
                 } else if self.tool == CanvasTool::Select
