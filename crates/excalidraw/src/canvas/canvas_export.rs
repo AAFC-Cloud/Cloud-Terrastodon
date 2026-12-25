@@ -8,6 +8,7 @@ use super::canvas_assets::publish_output;
 use super::canvas_assets::stage_output;
 use super::canvas_render::CanvasRender;
 use super::canvas_store::publish_when_ready;
+use crate::interactive_scene_fields::non_null;
 use eyre::Context;
 use eyre::Result;
 use eyre::bail;
@@ -113,11 +114,13 @@ impl CanvasStore {
                 publish_when_ready(scope, "Publishing Excalidraw file", || {
                     publish_output(output, path)
                 })?;
-                if snapshot
-                    .document
-                    .scene()
-                    .header
-                    .contains_key("ctJsonCanvas")
+                if non_null(&snapshot.document.scene().header, "ctJsonCanvas").is_some()
+                    || snapshot
+                        .document
+                        .drawing()
+                        .elements
+                        .iter()
+                        .any(|item| item.json_edge || item.json_node.is_some())
                 {
                     receipt.warnings.push("JSON Canvas references remain inert unless imported as images. External editors may drop CT extension data.".into());
                 }

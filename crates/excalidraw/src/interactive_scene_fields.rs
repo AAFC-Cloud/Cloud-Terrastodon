@@ -51,6 +51,13 @@ pub(crate) fn custom_data(fields: &SceneFields) -> Result<Option<SceneFields>> {
         .wrap_err("Reading Excalidraw customData")
 }
 
+/// Optional Excalidraw fields can be absent or explicitly null. Interpret
+/// both the same way while preserving the original field through edits.
+pub(crate) fn non_null<'a>(fields: &'a SceneFields, name: &str) -> Option<&'a str> {
+    let value = fields.get(name)?.as_str();
+    (value != "null").then_some(value)
+}
+
 pub(crate) fn string(fields: &SceneFields, name: &str) -> Option<String> {
     read_string(fields.get(name)?.as_str())
 }

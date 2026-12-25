@@ -17,6 +17,7 @@ use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::envelope_type;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Context;
@@ -274,8 +275,8 @@ fn remap_links(
     }
     if let Some(mut custom) = custom_data(fields)? {
         for key in ["ctJsonNode", "ctJsonEdge"] {
-            if let Some(raw) = custom.get(key) {
-                let mut record: SceneFields = facet_json::from_str(raw.as_str())?;
+            if let Some(raw) = non_null(&custom, key) {
+                let mut record: SceneFields = facet_json::from_str(raw)?;
                 set(&mut record, "id", id)?;
                 if key == "ctJsonEdge" {
                     for endpoint in ["fromNode", "toNode"] {
@@ -291,7 +292,7 @@ fn remap_links(
                 set(fields, "customData", &custom)?;
             }
         }
-        return Ok(custom.contains_key("ctJsonEdge"));
+        return Ok(non_null(&custom, "ctJsonEdge").is_some());
     }
     Ok(false)
 }

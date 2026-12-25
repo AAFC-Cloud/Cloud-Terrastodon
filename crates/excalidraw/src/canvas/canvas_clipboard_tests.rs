@@ -9,6 +9,7 @@ use super::CanvasScene;
 use super::CanvasStore;
 use super::JsonCanvas;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
@@ -322,6 +323,73 @@ fn unrelated_json_is_text_and_unknown_element_fields_survive_a_scene_paste() -> 
             assert_eq!(row["future"].as_str(), u64::MAX.to_string());
             assert_eq!(groups(row), group);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn null_extensions_survive_copy_paste_without_creating_a_json_canvas_graph() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut scene = diagram()?.scene().clone();
+    let mut data = SceneFields::new();
+    set(&mut data, "ctJsonNode", &None::<u8>)?;
+    set(&mut data, "ctJsonEdge", &None::<u8>)?;
+    set(&mut data, "future", &u64::MAX)?;
+    for fields in &mut scene.elements {
+        set(fields, "customData", &data)?;
+    }
+    set(&mut scene.header, "ctJsonCanvas", &None::<u8>)?;
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
+    let original = doc.scene().excalidraw_json(&assets)?;
+    assert!(original.contains(r#""ctJsonCanvas":null"#));
+    assert!(JsonCanvas::export(&doc, &HashMap::new(), false).is_err());
+    JsonCanvas::export(&doc, &HashMap::new(), true)?;
+    let text = CanvasClipboard::copy(&doc)?.to_text(&assets)?;
+    let pasted = CanvasClipboard::read(&text, &assets)?
+        .unwrap()
+        .paste(&CanvasDocument::open(CanvasScene::blank()?)?, [100., 200.])?;
+    assert!(!pasted.scene().header.contains_key("ctJsonCanvas"));
+    let duplicate = pasted.apply(&[CanvasAction::Duplicate { delta: [400., 0.] }])?;
+    let json = duplicate.scene().excalidraw_json(&assets)?;
+    let result = CanvasScene::import_excalidraw(&json, &assets)?;
+    assert_eq!(result.elements.len(), 2 * doc.scene().elements.len());
+    for fields in &result.elements {
+        assert_eq!(custom_data(fields)?.as_ref(), Some(&data));
+    }
+    Ok(())
+}
+
+#[test]
+fn null_counterparts_keep_json_canvas_connections() -> Result<()> {
+    let mut scene = JsonCanvas::import(include_str!(
+        "../../tests/fixtures/jsoncanvas/sample.canvas"
+    ))?;
+    for fields in &mut scene.elements {
+        let mut data = custom_data(fields)?.unwrap();
+        let absent = if data.contains_key("ctJsonEdge") {
+            "ctJsonNode"
+        } else {
+            "ctJsonEdge"
+        };
+        set(&mut data, absent, &None::<u8>)?;
+        set(fields, "customData", &data)?;
+    }
+    let doc = CanvasDocument::open(scene)?.apply(&[
+        CanvasAction::SelectAll,
+        CanvasAction::Duplicate { delta: [1000., 0.] },
+        CanvasAction::Move { delta: [10., 50.] },
+    ])?;
+    let graph: JsonCanvas =
+        facet_json::from_str(&JsonCanvas::export(&doc, &HashMap::new(), false)?)?;
+    assert_eq!(graph.edges.len(), 2);
+    assert_ne!(graph.edges[0].from_node, graph.edges[1].from_node);
+    assert_ne!(graph.edges[0].to_node, graph.edges[1].to_node);
+    for fields in &doc.scene().elements {
+        let data = custom_data(fields)?.unwrap();
+        let n = data["ctJsonNode"].as_str() == "null";
+        let e = data["ctJsonEdge"].as_str() == "null";
+        assert_ne!(n, e);
     }
     Ok(())
 }

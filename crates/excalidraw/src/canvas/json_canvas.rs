@@ -14,6 +14,7 @@ use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::edit;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Context;
@@ -89,11 +90,11 @@ impl JsonCanvas {
             }
         }
         for fields in scene.elements.iter_mut().filter(|f| !deleted(f)) {
-            let Some(raw) = custom_data(fields)?.and_then(|mut data| data.remove("ctJsonEdge"))
-            else {
+            let data = custom_data(fields)?.unwrap_or_default();
+            let Some(raw) = non_null(&data, "ctJsonEdge") else {
                 continue;
             };
-            let edge: JsonCanvasEdge = facet_json::from_str(raw.as_str())?;
+            let edge: JsonCanvasEdge = facet_json::from_str(raw)?;
             let mut points = CanvasElement::read(fields)?.points;
             ensure!(points.len() >= 2, "Invalid JSON Canvas edge {}", edge.id.0);
             if !nodes.contains_key(&edge.from_node) || !nodes.contains_key(&edge.to_node) {
@@ -159,10 +160,8 @@ impl JsonCanvas {
         allow_lossy: bool,
     ) -> Result<String> {
         let scene = document.scene();
-        let mut root: SceneFields = scene
-            .header
-            .get("ctJsonCanvas")
-            .map(|j| facet_json::from_str(j.as_str()))
+        let mut root: SceneFields = non_null(&scene.header, "ctJsonCanvas")
+            .map(facet_json::from_str)
             .transpose()?
             .unwrap_or_default();
         let mut nodes = Vec::new();
@@ -201,9 +200,9 @@ impl JsonCanvas {
             if item.kind.is_path() || item.label.is_some() {
                 continue;
             }
-            let original = custom_data(fields)?
-                .and_then(|mut data| data.remove("ctJsonNode"))
-                .map(|raw| facet_json::from_str::<SceneFields>(raw.as_str()))
+            let data = custom_data(fields)?.unwrap_or_default();
+            let original = non_null(&data, "ctJsonNode")
+                .map(facet_json::from_str::<SceneFields>)
                 .transpose()?;
             ensure!(
                 allow_lossy || original.is_some(),
@@ -280,9 +279,10 @@ impl JsonCanvas {
             if !item.kind.is_path() {
                 continue;
             }
-            if let Some(raw) = custom_data(fields)?.and_then(|mut data| data.remove("ctJsonEdge")) {
-                let original: JsonCanvasEdge = facet_json::from_str(raw.as_str())?;
-                let mut edge: SceneFields = facet_json::from_str(raw.as_str())?;
+            let data = custom_data(fields)?.unwrap_or_default();
+            if let Some(raw) = non_null(&data, "ctJsonEdge") {
+                let original: JsonCanvasEdge = facet_json::from_str(raw)?;
+                let mut edge: SceneFields = facet_json::from_str(raw)?;
                 ensure!(
                     allow_lossy || item.points == original.points(&shape_bounds)?,
                     "JSON Canvas will reroute edited paths. Allow lossy export to continue."

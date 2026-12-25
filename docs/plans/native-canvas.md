@@ -349,6 +349,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The queue now has an owner from submission until it goes idle. The owner releases state and wakes the editor on cancellation, including before the first poll. A locally edited drawing offers recovery in a new copy. An interrupted command with no unpublished edit shows a notice and can be retried. Each dispatched mutation finishes independently. Waiting for an image and starting later actions remain cancellable. Undelivered errors reach the tracker. A file error already delivered to a live editor stays recoverable there.
 - All 11 lifecycle tests passed, including an in-progress cut followed by a cancelled paste, retry after cancelling a pending image, and exact recovery with the original unchanged. Repeated the five cancellation and lost-receiver cases 12 times on Windows. Scoped Clippy, 133 core and 68 desktop tests passed. The UI controls and file drop handlers already gate operations while a library job runs. These tests use synthetic inputs and real tracked tasks, without touching the OS clipboard.
 
+### Keep explicit nulls through canvas interchange
+
+- Both new regression cases reproduced an import failure when an Excalidraw element carried a null `ctJsonEdge` or `ctJsonNode` extension. An absent or null extension now contributes no graph data. The stored value and unrelated custom properties survive edits and clipboard operations. A malformed non-null graph record still produces a diagnostic. Excalidraw export also warns about JSON Canvas references when the drawing contains cards or edges but an external editor omitted its header.
+- Scoped Clippy and 135 core tests passed. Verified loss opt-in on plain shapes, preservation of nulls and a 64-bit extension through copy, paste, duplicate, export and re-import, and independent connections after duplicating and moving the pinned JSON Canvas sample.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

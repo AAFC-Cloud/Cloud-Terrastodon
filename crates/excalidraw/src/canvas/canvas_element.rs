@@ -12,6 +12,7 @@ use super::canvas_binding::BINDING_KEYS;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
+use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::string;
 use eyre::Context;
@@ -93,9 +94,10 @@ impl CanvasElement {
             CanvasRect::between([x, y], [x + scalar("width")?, y + scalar("height")?])
         };
         bounds.validate()?;
-        let has = |key: &str| fields.get(key).is_some_and(|v| v.as_str() != "null");
+        let has = |key: &str| non_null(fields, key).is_some();
         let custom = custom_data(fields)
-            .wrap_err_with(|| format!("Reading extension fields on element {id}"))?;
+            .wrap_err_with(|| format!("Reading extension fields on element {id}"))?
+            .unwrap_or_default();
         let metric = |key: &str, default: f64| -> Result<f64> {
             if !has(key) {
                 return Ok(default);
@@ -115,7 +117,7 @@ impl CanvasElement {
             "Invalid strokeWidth on {id}"
         );
         let opacity = metric("opacity", 100.)?.clamp(0., 100.) / 100.;
-        let reference = custom.as_ref().and_then(|data| string(data, "ctReference"));
+        let reference = string(&custom, "ctReference");
         let mut item = Self {
             id: ExcalidrawElementId(id),
             card: None,
@@ -137,8 +139,7 @@ impl CanvasElement {
             fill: string(fields, "backgroundColor").unwrap_or_else(|| "transparent".into()),
             weight,
             opacity,
-            text: string(fields, "text")
-                .or_else(|| custom.as_ref().and_then(|data| string(data, "ctCaption"))),
+            text: string(fields, "text").or_else(|| string(&custom, "ctCaption")),
             font_size: number(fields, "fontSize")
                 .filter(|n| *n > 0. && n.is_finite())
                 .unwrap_or(20.),
@@ -162,8 +163,8 @@ impl CanvasElement {
             locked: fields.get("locked").is_some_and(|v| v.as_str() == "true")
                 || kind == CanvasElementKind::Unknown,
         };
-        if let Some(raw) = custom.as_ref().and_then(|data| data.get("ctJsonEdge")) {
-            let edge: JsonCanvasEdge = facet_json::from_str(raw.as_str())
+        if let Some(raw) = non_null(&custom, "ctJsonEdge") {
+            let edge: JsonCanvasEdge = facet_json::from_str(raw)
                 .wrap_err_with(|| format!("Reading CT JSON Canvas edge on {}", item.id.0))?;
             ensure!(
                 item.kind == CanvasElementKind::Arrow,
@@ -184,8 +185,8 @@ impl CanvasElement {
                 }
             }
         }
-        if let Some(raw) = custom.as_ref().and_then(|data| data.get("ctJsonNode")) {
-            let node: JsonCanvasNode = facet_json::from_str(raw.as_str())
+        if let Some(raw) = non_null(&custom, "ctJsonNode") {
+            let node: JsonCanvasNode = facet_json::from_str(raw)
                 .wrap_err_with(|| format!("Reading CT JSON Canvas node on {}", item.id.0))?;
             let compatible = matches!(
                 (item.kind, node.kind),
