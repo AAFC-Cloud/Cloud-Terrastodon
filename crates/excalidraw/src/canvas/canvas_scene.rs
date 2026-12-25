@@ -6,13 +6,17 @@ use super::CanvasImageMime;
 use super::CanvasRect;
 use super::canvas_document::new_record;
 use crate::ExcalidrawAppState;
-use crate::ExcalidrawInteractiveDocument;
+use crate::excalidraw_scene_view::ExcalidrawSceneView;
+use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::retain_fields;
 use crate::interactive_scene_fields::set;
 use eyre::Context;
 use eyre::Result;
 use facet::Facet;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::io::BufWriter;
 use std::io::Write;
 use uuid::Uuid;
 
@@ -79,31 +83,27 @@ impl CanvasScene {
     }
 
     pub fn import_excalidraw(json: &str, assets: &CanvasAssets) -> Result<Self> {
-        Self::from_document(ExcalidrawInteractiveDocument::from_json(json)?, assets)
-    }
-
-    pub(super) fn from_document(
-        document: ExcalidrawInteractiveDocument,
-        assets: &CanvasAssets,
-    ) -> Result<Self> {
-        let (mut header, elements) = document.into_parts();
+        let ExcalidrawSceneView {
+            mut header,
+            elements,
+        } = ExcalidrawSceneView::read(json)?;
         let mut files = BTreeMap::new();
         let raw = header.remove("files");
         let had_files = raw.is_some();
         if let Some(raw) = raw {
-            let records: SceneFields =
-                facet_json::from_str(raw.as_str()).wrap_err("Reading Excalidraw image map")?;
-            drop(raw);
-            for (id, record) in records {
-                let metadata = facet_json::from_str(record.as_str())
-                    .wrap_err_with(|| format!("Reading metadata for image {id}"))?;
+            // Read both map levels together. Capturing raw file records and
+            // then parsing each one again scans every image an extra time.
+            let records: HashMap<String, SceneFieldViews<'_>> =
+                facet_json::from_str_borrowed(raw.as_str())
+                    .wrap_err("Reading Excalidraw image map and metadata")?;
+            for (id, metadata) in records {
                 let file = CanvasAsset::extract(metadata, assets)
                     .wrap_err_with(|| format!("Importing image {id}"))?;
                 files.insert(id, file);
             }
         }
         Ok(Self {
-            header,
+            header: retain_fields(header),
             elements,
             files,
             had_files,
@@ -116,19 +116,17 @@ impl CanvasScene {
 
     /// Stream the portable scene to its destination. Only one image is
     /// base64-encoded at a time, regardless of total canvas size.
-    pub fn write_excalidraw(&self, mut writer: impl Write, assets: &CanvasAssets) -> Result<()> {
-        write!(
-            writer,
-            "{{\"elements\":{}",
-            facet_json::to_string(&self.elements)?
-        )?;
+    pub fn write_excalidraw(&self, writer: impl Write, assets: &CanvasAssets) -> Result<()> {
+        // Facet streams object delimiters in small writes. Buffer them, and
+        // let large embedded fields pass straight through to the destination.
+        let mut writer = BufWriter::new(writer);
+        writer.write_all(b"{\"elements\":")?;
+        facet_json::to_writer_std(&mut writer, &self.elements)?;
         for (key, value) in &self.header {
-            write!(
-                writer,
-                ",{}:{}",
-                facet_json::to_string(key)?,
-                value.as_str()
-            )?;
+            writer.write_all(b",")?;
+            facet_json::to_writer_std(&mut writer, key)?;
+            writer.write_all(b":")?;
+            writer.write_all(value.as_str().as_bytes())?;
         }
         if self.had_files || !self.files.is_empty() {
             writer.write_all(b",\"files\":{")?;
@@ -137,16 +135,14 @@ impl CanvasScene {
                     writer.write_all(b",")?;
                 }
                 let metadata = file.portable(assets)?;
-                write!(
-                    writer,
-                    "{}:{}",
-                    facet_json::to_string(id)?,
-                    facet_json::to_string(&metadata)?
-                )?;
+                facet_json::to_writer_std(&mut writer, id)?;
+                writer.write_all(b":")?;
+                facet_json::to_writer_std(&mut writer, &metadata)?;
             }
             writer.write_all(b"}")?;
         }
         writer.write_all(b"}")?;
+        writer.flush()?;
         Ok(())
     }
 
@@ -183,11 +179,35 @@ mod tests {
         files.insert("../opaque", file);
         set(&mut scene.header, "files", &files)?;
         scene.had_files = false;
-        let imported = CanvasScene::import_excalidraw(&scene.excalidraw_json(&assets)?, &assets)?;
+        let source = scene.excalidraw_json(&assets)?;
+        // Discovery, the file index and the selected record must all point
+        // into the same input. A second copy of files can dwarf the drawing.
+        let view = ExcalidrawSceneView::read(&source)?;
+        let record = view.header["files"].as_str();
+        let map: HashMap<String, SceneFieldViews<'_>> = facet_json::from_str_borrowed(record)?;
+        let raw = map["../opaque"]["dataURL"].as_str();
+        let payload: std::borrow::Cow<'_, str> = facet_json::from_str_borrowed(raw)?;
+        let input = source.as_bytes().as_ptr_range();
+        for slice in [record, raw, payload.as_ref()] {
+            assert!(
+                input.contains(&slice.as_ptr()),
+                "Made a {}-byte copy",
+                slice.len()
+            );
+        }
+        let imported = CanvasScene::import_excalidraw(&source, &assets)?;
         let serialized = facet_json::to_string(&imported)?;
         assert!(!serialized.contains("iVBOR"));
         let restored: CanvasScene = facet_json::from_str(&serialized)?;
         let portable = restored.excalidraw_json(&assets)?;
+        // A short destination can fail on the final buffered write.
+        // Never publish a truncated document as a successful export.
+        let mut short = vec![0_u8; portable.len() - 1];
+        assert!(restored.write_excalidraw(&mut short[..], &assets).is_err());
+        assert_eq!(
+            facet_json::from_str::<SceneFields>(&portable)?,
+            facet_json::from_str::<SceneFields>(&source)?
+        );
         assert!(portable.contains(&STANDARD.encode(png)));
         assert!(portable.contains(&u64::MAX.to_string()));
         assert!(portable.contains("unknown"));

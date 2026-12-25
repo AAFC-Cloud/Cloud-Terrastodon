@@ -1,7 +1,9 @@
 use super::CanvasAssetDigest;
 use super::CanvasAssets;
 use super::CanvasImageMime;
+use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::retain_fields;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use base64::Engine;
@@ -15,6 +17,7 @@ use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
+use std::borrow::Cow;
 
 /// Original encoded bytes live outside revisions. The asset metadata retains
 /// file IDs, creation time and unknown fields, including unsupported data URLs.
@@ -48,23 +51,34 @@ impl CanvasAsset {
             .and_then(CanvasImageMime::supported)
     }
 
-    pub(super) fn extract(mut metadata: SceneFields, assets: &CanvasAssets) -> Result<Self> {
-        let url = string(&metadata, "dataURL");
-        if url.is_some() {
-            metadata.remove("dataURL");
-        }
+    pub(super) fn extract(
+        mut metadata: SceneFieldViews<'_>,
+        assets: &CanvasAssets,
+    ) -> Result<Self> {
+        // Unknown representations (including null) stay in the original
+        // record. Ordinary base64 has no escapes and can use its input slice.
+        let raw = if metadata
+            .get("dataURL")
+            .is_some_and(|v| v.as_str().starts_with('"'))
+        {
+            metadata.remove("dataURL")
+        } else {
+            None
+        };
         let mut file = Self {
-            metadata,
+            metadata: retain_fields(metadata),
             prefix: None,
             digest: None,
             opaque_data_url: None,
         };
-        let Some(url) = url else {
+        let Some(raw) = raw else {
             return Ok(file);
         };
+        let url: Cow<'_, str> =
+            facet_json::from_str_borrowed(raw.as_str()).wrap_err("Reading image dataURL")?;
         let (prefix, payload) = url
             .split_once(',')
-            .map_or((url.as_str(), None), |(p, data)| (p, Some(data)));
+            .map_or((url.as_ref(), None), |(p, data)| (p, Some(data)));
         if Self::image_prefix(prefix).is_some()
             && prefix
                 .rsplit(';')

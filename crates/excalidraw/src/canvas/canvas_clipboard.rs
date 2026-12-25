@@ -10,8 +10,10 @@ use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::nonce;
 use super::canvas_document::translate;
 use crate::ExcalidrawElementId;
+use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
+use crate::interactive_scene_fields::envelope_type;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Context;
@@ -96,15 +98,15 @@ impl CanvasClipboard {
         if !text.starts_with('{') {
             return Ok(None);
         }
-        let Ok(header) = facet_json::from_str::<SceneFields>(text) else {
+        let Ok(header) = facet_json::from_str_borrowed::<SceneFieldViews<'_>>(text) else {
             return Ok(None);
         };
         Self::from_header(header, assets)
     }
 
-    fn from_header(mut header: SceneFields, assets: &CanvasAssets) -> Result<Option<Self>> {
+    fn from_header(mut header: SceneFieldViews<'_>, assets: &CanvasAssets) -> Result<Option<Self>> {
         if !matches!(
-            string(&header, "type").as_deref(),
+            envelope_type(&header).as_deref(),
             Some(TYPE | "excalidraw-api/clipboard" | "excalidraw")
         ) {
             return Ok(None);
@@ -121,10 +123,10 @@ impl CanvasClipboard {
             !clip.scene.elements.is_empty(),
             "No visible elements on the clipboard"
         );
-        let mut records: SceneFields = header
-            .remove("files")
+        let mut records: SceneFieldViews<'_> = header
+            .get("files")
             .filter(|raw| raw.as_str() != "null")
-            .map(|raw| facet_json::from_str(raw.as_str()))
+            .map(|raw| facet_json::from_str_borrowed(raw.as_str()))
             .transpose()?
             .unwrap_or_default();
         for fields in &clip.scene.elements {
@@ -134,7 +136,7 @@ impl CanvasClipboard {
                 let file = records
                     .remove(&id)
                     .ok_or_else(|| eyre!("Missing clipboard image {id}"))?;
-                let metadata = facet_json::from_str(file.as_str())
+                let metadata = facet_json::from_str_borrowed(file.as_str())
                     .wrap_err_with(|| format!("Reading metadata for clipboard image {id}"))?;
                 let file = CanvasAsset::extract(metadata, assets)
                     .wrap_err_with(|| format!("Importing clipboard image {id}"))?;
@@ -336,7 +338,7 @@ impl CanvasStore {
     ) -> Result<CanvasSnapshot> {
         // The CLI explicitly named a selection file. Keep the parser's
         // diagnostics, unlike the editor's ordinary text fallback.
-        let header = facet_json::from_str(text.trim_start_matches('\u{feff}'))
+        let header = facet_json::from_str_borrowed(text.trim_start_matches('\u{feff}'))
             .wrap_err("Parsing the selection file")?;
         let clip = CanvasClipboard::from_header(header, &self.assets())?
             .ok_or_else(|| eyre!("Expected Excalidraw clipboard data or an Excalidraw scene"))?;

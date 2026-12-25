@@ -261,6 +261,23 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Verified the remaining review concerns against source. The pinned egui painter intersects its parent clip rectangle. The PNG writer validates positive dimensions before rounding up. An imported JSON edge cannot also own ordinary bound text. The icon registry uses embedded data. These paths needed no proposed workaround.
 - Scoped Clippy, 118 document tests and 62 selected desktop tests passed. Headless input now checks the preview against a saved JSON Canvas resize, clears and undoes a label, scrolls the icon picker to the last row on a small display and inserts the exact registered Storage account SVG with Alt+Q and `strg acct`.
 
+### Measure portable transfer and the first open without previews
+
+- Added [measure-canvas-transfer.ps1](../../tools/measure-canvas-transfer.ps1) for real CLI processes using the three synthetic review drawings. Each run uses fresh temporary destinations. It checks byte-identical re-export, managed reopens, discovery of just the exported files, selection copies to empty libraries, fresh element IDs, the copied bytes and one undo then redo of each paste. The owner's clipboard is untouched.
+- A borrowed Facet view now shares the source buffer across discovery, scene import and the selection reader. Retain ordered opaque fields after detaching originals. The pinned Facet BTreeMap requires static values, so only the temporary view uses a HashMap. A regression checks that the index, data URL and ordinary unescaped payload point into the input. Wrapped base64, unsupported URLs and unknown metadata stay covered. Stream output fields with an explicit final flush. A short destination must fail.
+- The first change reduced memory while a 64-image import took 1.93–2.08 s versus the initial 1.71 s. In four local timing probes the separate file-record and metadata scans cost 263–357 ms. Reading both map levels together took 134–177 ms. With that change, two full CLI imports took 1.42 and 1.62 s. This is a small debug sample with varying storage latency. The more consistent change was in process memory.
+- Measured Windows process working sets include CT startup. The table uses the last complete transfer run. Peaks are the process high-water marks sampled every 10 ms. CSV also includes CPU and sampled private memory. The managed records below exclude the separate original assets and disposable previews.
+
+| 4K images | Portable bytes | Managed scene bytes | Import wall ms | Import peak MiB before → after |
+| --- | --- | --- | --- | --- |
+| 1 | 1,265,091 | 973 | 231 | 64.0 → 63.1 |
+| 16 | 19,834,600 | 12,484 | 637 | 102.4 → 81.9 |
+| 64 | 79,386,838 | 49,354 | 1,421 | 217.9 → 138.4 |
+
+- Discovery over the three files fell from 213.0 to 136.1 MiB. Reopening the largest scene via `show` took 215–240 ms in three processes at about 61 MiB. Export took 759 ms at 66.9 MiB. Pasting the selection to another library took 1,593 ms at 138.3 MiB. Both versions emitted the same three file hashes. This check applies to the canonical synthetic exports. Arbitrary vendor documents need not retain whitespace, field order or base64 padding.
+- Extended the ignored egui benchmark to import each portable file into empty storage and repeat in a fresh egui context. With three readers, 16 images took 3.16 s to fill the first view, then 63 ms on reopen. At 4.234% the first of 64 arrived after 626 ms, half at 6.41 s and all at 12.46 s. During that load CPU p95 was 1.73 ms per frame. Reopening took 77 ms with zero source decodes. The original pasted canvas fit in 54 ms at 1× and 179 ms at 2×. These headless debug timings include tessellation but exclude GPU presentation and OS clipboard latency. Investigate the first-open cost separately from the already responsive cached path.
+- Scoped Clippy, 118 document tests and 62 selected desktop tests passed for the borrowing change. Repeated the document checks after combining scans. The rebuilt CT CLI passed `./tools/verify-canvas.ps1` including the real Windows junction cases, wrapped clipboard data and the public JSON Canvas fixture.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

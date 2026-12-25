@@ -1,10 +1,12 @@
 use crate::ExcalidrawLogLevel;
 use crate::ExcalidrawLogRecord;
 use crate::excalidraw_control_bounds::ExcalidrawControlBounds;
+use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::log_output;
+use crate::interactive_scene_fields::retain_fields;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use crate::interactive_scene_fields::text;
@@ -44,30 +46,12 @@ impl ExcalidrawInteractiveDocument {
         &mut self.elements
     }
 
-    /// Transfer the exact wire records into CT's native canvas asset store.
-    pub(crate) fn into_parts(self) -> (SceneFields, Vec<SceneFields>) {
-        (self.fields, self.elements)
-    }
-
     pub fn from_json(json: &str) -> Result<Self> {
-        Self::from_json_if_scene(json)?
-            .ok_or_else(|| eyre::eyre!("expected an Excalidraw JSON scene (type = excalidraw)"))
-    }
-
-    /// Discovery can distinguish an unrelated object from an unreadable
-    /// drawing while still parsing a large file only once.
-    pub(crate) fn from_json_if_scene(json: &str) -> Result<Option<Self>> {
-        let mut fields: SceneFields = facet_json::from_str(json.trim_start_matches('\u{feff}'))
-            .wrap_err("reading Excalidraw document object")?;
-        if string(&fields, "type").as_deref() != Some("excalidraw") {
-            return Ok(None);
-        }
-        let elements = fields
-            .remove("elements")
-            .ok_or_else(|| eyre::eyre!("drawing has no elements array"))?;
-        let elements =
-            facet_json::from_str(elements.as_str()).wrap_err("reading Excalidraw elements")?;
-        Ok(Some(Self { fields, elements }))
+        let view = ExcalidrawSceneView::read(json)?;
+        Ok(Self {
+            fields: retain_fields(view.header),
+            elements: view.elements,
+        })
     }
 
     pub fn to_json(&self) -> Result<String> {

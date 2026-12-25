@@ -7,6 +7,7 @@ use facet::Facet;
 )]
 use facet_json::RawJson;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -19,13 +20,35 @@ use std::time::UNIX_EPOCH;
 )]
 pub(crate) type SceneFields = BTreeMap<String, RawJson<'static>>;
 
+// The pinned Facet implementation requires 'static values for BTreeMap.
+// Borrow while parsing. Retained fields use the ordered representation above.
+#[allow(
+    clippy::disallowed_types,
+    reason = "Excalidraw transport borrows opaque JSON to avoid copying entire embedded file maps."
+)]
+pub(crate) type SceneFieldViews<'a> = HashMap<String, RawJson<'a>>;
+
+pub(crate) fn envelope_type(header: &SceneFieldViews<'_>) -> Option<String> {
+    read_string(header.get("type")?.as_str())
+}
+
+/// Retain unknown fields only after detaching any large embedded data.
+pub(crate) fn retain_fields(fields: SceneFieldViews<'_>) -> SceneFields {
+    fields
+        .into_iter()
+        .map(|(key, value)| (key, value.into_owned()))
+        .collect()
+}
+
 pub(crate) fn string(fields: &SceneFields, name: &str) -> Option<String> {
+    read_string(fields.get(name)?.as_str())
+}
+
+fn read_string(raw: &str) -> Option<String> {
     // Excalidraw writes null for absent optional fields such as containerId.
     // Decoding directly as String coerces null into "null", which would turn
     // an unbound label into a reference to a nonexistent container.
-    facet_json::from_str::<Option<String>>(fields.get(name)?.as_str())
-        .ok()
-        .flatten()
+    facet_json::from_str::<Option<String>>(raw).ok().flatten()
 }
 
 pub(crate) fn number(fields: &SceneFields, name: &str) -> Option<f64> {

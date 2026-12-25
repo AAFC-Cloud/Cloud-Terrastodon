@@ -159,13 +159,18 @@ async fn measure(
         .filter_map(|item| doc.scene().asset(item.file_id.as_deref()?)?.digest())
         .collect();
     let start = Instant::now();
+    let mut first_image = None;
+    let mut half_visible = None;
     let mut first_view = None;
     let mut uploaded = 0;
     let mut max_upload = 0;
     let mut cold_frames = Vec::new();
     loop {
         // Uploads at the end of the pass are painted on the next frame.
-        let painted = visible.iter().all(|key| textures.get(key).is_some());
+        let painted = visible
+            .iter()
+            .filter(|key| textures.get(key).is_some())
+            .count();
         let (ms, bytes) = frame(&ctx, &mut textures, assets, doc, view);
         cold_frames.push(ms);
         uploaded += bytes;
@@ -177,8 +182,15 @@ async fn measure(
                 textures.error(key)
             );
         }
-        if painted {
-            first_view.get_or_insert_with(|| start.elapsed().as_secs_f64() * 1000.);
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        if painted > 0 {
+            first_image.get_or_insert(elapsed);
+        }
+        if painted >= visible.len().div_ceil(2) {
+            half_visible.get_or_insert(elapsed);
+        }
+        if painted == visible.len() {
+            first_view.get_or_insert(elapsed);
             if textures.settled() {
                 break;
             }
@@ -213,12 +225,15 @@ async fn measure(
     assert!(requests >= visible.len() as u64 && requests <= 2 * visible.len() as u64);
     assert!(uploaded >= textures.bytes());
     let first = first_view.unwrap();
+    let initial = first_image.unwrap();
+    let half = half_visible.unwrap();
+    assert!(initial <= half && half <= first);
     assert!(textures.bytes() <= CanvasTextures::BUDGET);
     let p50 = percentile(&mut samples, 50);
     let p95 = percentile(&mut samples, 95);
     let cold95 = percentile(&mut cold_frames, 95);
     println!(
-        "CTCANVAS count={} view={label} ppp={scale} zoom={:.3}% visible={} reads={requests} decodes={} submitted_mib={:.3} resident_mib={:.3} largest_frame_mib={:.3} preview_ms={first:.2} ready_ms={cold:.2} cold_p95_ms={cold95:.3} warm_p50_ms={p50:.3} warm_p95_ms={p95:.3}",
+        "CTCANVAS count={} view={label} ppp={scale} zoom={:.3}% visible={} reads={requests} decodes={} submitted_mib={:.3} resident_mib={:.3} largest_frame_mib={:.3} first_image_ms={initial:.2} half_ms={half:.2} preview_ms={first:.2} ready_ms={cold:.2} cold_p95_ms={cold95:.3} warm_p50_ms={p50:.3} warm_p95_ms={p95:.3}",
         doc.drawing().elements.len(),
         view.zoom * 100.,
         visible.len(),
@@ -500,7 +515,7 @@ async fn distinct_4k_screenshots() -> Result<()> {
         doc.viewport = view;
         doc.viewport.fit(doc.drawing().bounds().unwrap(), false);
         doc.selection.clear();
-        store.commit(&base, doc, "Paste fixture")?;
+        let fixture = store.commit(&base, doc, "Paste fixture")?;
         println!("CTCANVAS drawing={} count={count}", base.summary.id);
         let start = Instant::now();
         let doc = store.open(base.summary.id)?.document;
@@ -551,6 +566,34 @@ async fn distinct_4k_screenshots() -> Result<()> {
                 assert!(bytes > 96 * 1024 * 1024 && bytes <= CanvasTextures::BUDGET);
             }
         }
+        // Portable documents do not include a CT preview pyramid. Exercise
+        // first paint in an empty destination, then a second open in a new
+        // egui context that can use only the newly generated previews.
+        let transfer = dir.path().join(format!("transfer-{count}"));
+        std::fs::create_dir(&transfer)?;
+        let portable = transfer.join("source.excalidraw");
+        store.export(&fixture, &portable, false)?;
+        let other = CanvasStore::new(transfer.join("managed"));
+        let imported = other.import(&portable)?;
+        let destination = other.assets();
+        assert!(!destination.preview_directory().exists());
+        let (reads, decodes, _) =
+            measure(&destination, &imported.document, view, "portable-first", 1.).await?;
+        assert_eq!((reads, decodes), (count as u64, count as u64));
+        let reopened = other.open(imported.summary.id)?;
+        let (_, decodes, _) = measure(
+            &destination,
+            &reopened.document,
+            view,
+            "portable-reopen",
+            1.,
+        )
+        .await?;
+        assert_eq!(
+            decodes,
+            u64::from(count == 1),
+            "Only the 1-image fit exceeds the cached 1024px level"
+        );
     }
     Ok(())
 }

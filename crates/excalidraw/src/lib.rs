@@ -40,6 +40,7 @@ mod excalidraw_row_layout;
 mod excalidraw_scene;
 mod excalidraw_scene_replacement;
 mod excalidraw_scene_type;
+mod excalidraw_scene_view;
 mod excalidraw_scrollbar;
 mod excalidraw_shared_file;
 mod excalidraw_stroke_style;

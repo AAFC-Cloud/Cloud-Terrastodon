@@ -55,6 +55,10 @@ The editor shares image levels between visible panes. It submits at most 8 MiB o
 
 To measure and inspect the exact same synthetic images, run `./tools/review-canvas.ps1 -ImageBenchmark -Sizes 1640x900` after a debug build. This runs the ignored 4K benchmark, keeps its three drawings in a fresh temporary profile, captures each fitted to the actual editor viewport and takes a 100% detail view crossing an upload boundary and a 100% view of four neighboring screenshots. The terminal prints the profile location, cold and warm timings, original decodes, bytes submitted and resident textures. Timing is CPU time in headless egui including tessellation. GPU presentation and OS clipboard latency are outside this test.
 
+The same benchmark opens a portable copy in an empty library. Its first view decodes visible original images and builds reusable previews. The `portable-reopen` case uses a fresh egui context to show the effect of those previews.
+
+To measure the real CLI with those fixtures, run `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory>`. Supply the directory containing the review's `profile` folder. It reports wall time, CPU time and sampled process memory for each command. It also verifies the original image files, a copy and paste between temporary libraries, undo and redo. The printed transfer directory contains the exports and `measurements.csv`.
+
 ## Start a drawing
 
 ```powershell

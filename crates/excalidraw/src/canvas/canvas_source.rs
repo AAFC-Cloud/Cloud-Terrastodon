@@ -6,7 +6,7 @@ use super::CanvasStore;
 use super::EmbeddedScene;
 use super::JsonCanvas;
 use super::json_canvas_companions::JsonCanvasCompanions;
-use crate::ExcalidrawInteractiveDocument;
+use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::deleted;
 use eyre::Context;
 use eyre::Result;
@@ -19,7 +19,7 @@ use std::path::Path;
 use teamy_cancellation::CancellationScope;
 
 pub(super) enum CanvasSource {
-    Drawing(ExcalidrawInteractiveDocument),
+    Drawing(String),
     JsonCanvas(CanvasScene),
 }
 
@@ -35,33 +35,32 @@ impl CanvasSource {
                 )?)));
             }
         };
-        let Some(json) = json else {
-            return Ok(None);
-        };
-        let document = ExcalidrawInteractiveDocument::from_json(&json)?;
-        Ok(Some(Self::Drawing(document)))
+        Ok(json.map(Self::Drawing))
     }
 
     pub(super) fn inspect(path: &Path, format: CanvasFormat) -> Result<Option<CanvasFile>> {
-        let source = if path
-            .extension()
-            .is_some_and(|v| v.eq_ignore_ascii_case("json"))
-        {
-            let json = fs::read_to_string(path)?;
-            let json = json.trim_start_matches('\u{feff}').trim_start();
-            if !json.starts_with('{') {
-                return Ok(None);
-            }
-            ExcalidrawInteractiveDocument::from_json_if_scene(json)?.map(Self::Drawing)
-        } else {
-            Self::read(path, format)?
-        };
-        let Some(source) = source else {
+        let Some(source) = Self::read(path, format)? else {
             return Ok(None);
         };
-        let elements = match &source {
-            Self::Drawing(d) => d.elements(),
-            Self::JsonCanvas(scene) => &scene.elements,
+        let elements = match source {
+            Self::Drawing(json) => {
+                if path
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("json"))
+                {
+                    let json = json.trim_start_matches('\u{feff}').trim_start();
+                    if !json.starts_with('{') {
+                        return Ok(None);
+                    }
+                    let Some(view) = ExcalidrawSceneView::if_scene(json)? else {
+                        return Ok(None);
+                    };
+                    view.elements
+                } else {
+                    ExcalidrawSceneView::read(&json)?.elements
+                }
+            }
+            Self::JsonCanvas(scene) => scene.elements,
         };
         Ok(Some(CanvasFile {
             path: path.to_owned(),
@@ -87,9 +86,8 @@ impl CanvasStore {
             .wrap_err_with(|| format!("Reading {}", path.display()))?
             .ok_or_else(|| eyre!("Image does not contain an Excalidraw scene"))?;
         let scene = match source {
-            CanvasSource::Drawing(document) => {
-                CanvasScene::from_document(document, &self.assets())?
-            }
+            CanvasSource::Drawing(json) => CanvasScene::import_excalidraw(&json, &self.assets())
+                .wrap_err_with(|| format!("Importing {}", path.display()))?,
             CanvasSource::JsonCanvas(scene) => scene,
         };
         self.create_import(path, scene)

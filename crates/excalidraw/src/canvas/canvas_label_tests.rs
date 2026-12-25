@@ -170,7 +170,10 @@ fn labels_stay_with_an_arrow_and_its_targets_across_copy_delete_and_undo() -> Re
 fn moving_an_existing_ct_label_preserves_its_inset_frame_and_unknown_fields() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let assets = CanvasStore::new(temp.path().to_owned()).assets();
-    let mut scene = CanvasScene::from_document(ExcalidrawInteractiveDocument::demo()?, &assets)?;
+    let mut scene = CanvasScene::import_excalidraw(
+        &ExcalidrawInteractiveDocument::demo()?.to_json()?,
+        &assets,
+    )?;
     let fields = scene
         .elements
         .iter_mut()
