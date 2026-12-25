@@ -301,6 +301,73 @@ fn invalid_or_constrained_bends_leave_the_original_path_intact() -> Result<()> {
 }
 
 #[test]
+fn loops_follow_their_box_and_keep_their_label_on_the_curve() -> Result<()> {
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([0., 0.], [100., 80.]),
+        },
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![
+                [100., 40.],
+                [164., 40.],
+                [164., -64.],
+                [50., -64.],
+                [50., 0.],
+            ],
+            curved: true,
+            bind: true,
+        },
+        CanvasAction::Label {
+            text: "retry".into(),
+        },
+    ])?;
+    let arrow = doc.selected().unwrap();
+    let owner = &doc.drawing().elements[0];
+    assert!(
+        arrow
+            .bindings
+            .iter()
+            .all(|b| b.as_ref().unwrap().element_id == owner.id)
+    );
+    let label = doc.drawing().label_for(&arrow.id).unwrap();
+    let delta = [35., 48.];
+    let moved = doc.apply(&[select(&doc, 0), CanvasAction::Move { delta }])?;
+    let after = moved.drawing().element(&arrow.id).unwrap();
+    assert_eq!(after.bounds, arrow.bounds.translated(delta));
+    for (p, q) in arrow.points.iter().zip(&after.points) {
+        assert_eq!(*q, [p[0] + delta[0], p[1] + delta[1]]);
+    }
+    assert_eq!(after.bindings, arrow.bindings);
+    assert_eq!(backrefs(&moved, 0)?, from_ref(&arrow.id));
+    let caption = moved.drawing().label_for(&arrow.id).unwrap();
+    let expected = label.bounds.translated(delta);
+    assert!((caption.bounds.x - expected.x).abs() < 1e-8);
+    assert!((caption.bounds.y - expected.y).abs() < 1e-8);
+    // Resizing shifts the interior with the first anchor. The second
+    // anchor still follows the top edge of the new box independently.
+    let resized = doc.apply(&[
+        select(&doc, 0),
+        CanvasAction::Resize {
+            bounds: CanvasRect::between([10., 20.], [170., 140.]),
+        },
+    ])?;
+    let points = &resized.drawing().element(&arrow.id).unwrap().points;
+    assert_eq!(
+        points,
+        &[
+            [176., 80.],
+            [234., 80.],
+            [234., -24.],
+            [120., -24.],
+            [90., 14.]
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn endpoints_follow_their_targets_and_round_trip_in_both_directions() -> Result<()> {
     let doc = diagram()?;
     let arrow = doc.selected().unwrap();

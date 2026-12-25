@@ -96,6 +96,57 @@ async fn changing_selection_cancels_a_live_point_edit() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_multi_click_loop_moves_with_its_box_before_and_after_release() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let primary = PointerButton::Primary;
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(200., 300.), pos2(360., 400.), primary);
+            let owner = canvas.editor.doc.selected().unwrap().id.clone();
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.key(Key::A, Modifiers::NONE);
+            for [x, y] in [
+                [360., 350.],
+                [470., 350.],
+                [470., 190.],
+                [280., 190.],
+                [280., 300.],
+            ] {
+                canvas.click(pos2(x, y));
+            }
+            canvas.key(Key::Enter, Modifiers::NONE);
+            let arrow = canvas.editor.doc.selected().unwrap().clone();
+            assert!(arrow.rounded && arrow.points.len() == 5);
+            assert!(
+                arrow
+                    .bindings
+                    .iter()
+                    .all(|b| b.as_ref().unwrap().element_id == owner)
+            );
+            let start = pos2(240., 360.);
+            let end = start + vec2(120., 75.);
+            canvas.pointer(start, primary, true);
+            canvas.frame(vec![Event::PointerMoved(end)]);
+            let gesture = canvas.editor.gesture.as_ref().unwrap();
+            let preview = gesture.preview(&canvas.editor.doc, &arrow).unwrap();
+            assert_eq!(preview.bounds, arrow.bounds.translated([120., 75.]));
+            canvas.pointer(end, primary, false);
+            assert_eq!(
+                canvas.editor.doc.drawing().element(&arrow.id),
+                Some(&preview)
+            );
+            canvas.drain().await?;
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.drawing().element(&arrow.id), Some(&arrow));
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn midpoint_drag_previews_a_bound_label_and_commits_one_reversible_bend() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

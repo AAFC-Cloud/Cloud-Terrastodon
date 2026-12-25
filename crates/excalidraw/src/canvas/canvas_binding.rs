@@ -122,8 +122,9 @@ impl CanvasDrawing {
         bindings
     }
 
-    /// Moving a target adjusts only its anchored endpoint. Keep intermediate
-    /// bends in world space. A whole-arrow drag is handled by the caller.
+    /// Moving one box keeps the bends between separate boxes stationary.
+    /// A return arrow carries its bends with its starting anchor, as in
+    /// Excalidraw's updateBoundArrow and LinearElementEditor.movePoints.
     pub fn follow_targets(
         &self,
         arrow: &CanvasElement,
@@ -145,6 +146,17 @@ impl CanvasDrawing {
             }
         }
         let mut result = changed?;
+        if let [Some(start), Some(end)] = &arrow.bindings
+            && start.element_id == end.element_id
+        {
+            let [x, y] = arrow.points[0];
+            let [u, v] = result.points[0];
+            let last = result.points.len() - 1;
+            for point in &mut result.points[1..last] {
+                point[0] += u - x;
+                point[1] += v - y;
+            }
+        }
         result.bounds = CanvasRect::enclosing(&result.points)?;
         Some(result)
     }

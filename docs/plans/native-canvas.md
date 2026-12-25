@@ -517,6 +517,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Draw local quadratic corners on Excalidraw elbows. Trim by at most 16 world units and at most half of either adjacent leg. Keep degenerate and nonorthogonal vertices intact. The same geometry supplies hit testing, labels and static rendering.
 - Reproduced both failures before the change. The upstream five-point path now passes the tangent and midpoint checks. An insert, move and removal on an ordinary arrow retain the original empty field. All 164 active core tests and scoped Clippy passed.
 
+### Keep a return arrow on its box
+
+- Verified `updateBoundArrow` in Excalidraw’s `binding.ts` and `LinearElementEditor.movePoints`. If both ends target the same element, interior points follow the first endpoint. Between distinct owners, moving just one box still leaves the intermediate bends in world space.
+- The old loop grew from 104 to 152 units high during a simple translation. The fixed loop and its label translate together. Resizing the box also keeps the two endpoints anchored independently. Replayed a five-click curved arrow, drag preview, release and undo through egui.
+- Scoped Clippy, 165 active core tests and 88 active canvas UI tests passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
