@@ -20,6 +20,7 @@ use crate::portal_tab_menu::REOPEN_TAB_SHORTCUT;
 use crate::portal_tab_menu::show_portal_tab_menu;
 use crate::portal_tab_menu::show_reopen_tab_item;
 use crate::portal_tab_metadata::PortalTabMetadata;
+use crate::portal_typography;
 use crate::portal_window::PortalWindow;
 use crate::portal_window_id::PortalWindowId;
 use crate::portal_window_pane_geometry::PortalWindowPaneGeometry;
@@ -120,10 +121,16 @@ impl PortalShell {
         let system_dark = matches!(ui.ctx().system_theme(), Some(Theme::Dark));
         let root_theme = host.theme_for_window(ui.ctx(), PortalWindowId::ROOT, system_dark);
         ShellThemeResource::install_active(ui.ctx(), root_theme.clone());
+        let focused_window = host.tabs().active_window();
+        let font_theme = if focused_window == PortalWindowId::ROOT {
+            root_theme
+        } else {
+            host.theme_for_window(ui.ctx(), focused_window, system_dark)
+        };
+        portal_typography::sync_theme_fonts(ui, &font_theme.typography);
         let root_visuals = host.visuals_for_window(ui.ctx(), PortalWindowId::ROOT, system_dark);
         ui.ctx().set_visuals(root_visuals);
 
-        let focused_window = host.tabs().active_window();
         Self::draw_window(host, ui, PortalWindowId::ROOT);
         host.on_root_window_after(ui.ctx());
 
@@ -201,7 +208,7 @@ impl PortalShell {
         let window_visuals = host.visuals_for_window(ui.ctx(), window_id, system_dark);
         let central_fill = window_theme.palette.canvas_color();
         ui.push_id(("portal-window", window_id), |ui| {
-            window_theme.typography.apply_to_style(ui.style_mut());
+            window_theme.typography.apply_to_ui_style(ui);
             ui.style_mut().visuals = window_visuals;
             if !prefs.toolbar_per_pane {
                 let _ = host.show_omnibar(ui, window_id, focused);

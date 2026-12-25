@@ -49,6 +49,7 @@ impl PortalHistoryEntry {
             ),
             PortalTabTarget::LocalPath(_)
             | PortalTabTarget::AzureTenant(_)
+            | PortalTabTarget::ThemeResource { .. }
             | PortalTabTarget::HelixServer { .. } => false,
             _ => true,
         }

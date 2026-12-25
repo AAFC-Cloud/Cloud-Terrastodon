@@ -30,6 +30,7 @@ use crate::workers::load_subscriptions::load_subscriptions_with_invalidation;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_azure::ScopeImpl;
 use cloud_terrastodon_command::app_work::Loadable;
+use cloud_terrastodon_ui_shell::shell_theme_store::ShellThemeStore;
 use eframe::egui::Ui;
 
 impl MyApp {
@@ -347,6 +348,9 @@ impl MyApp {
                 self.local_path_previews.get(path),
                 Some(Loadable::Loading { .. })
             ),
+            PortalTabTarget::Page(PortalPage::Theme) | PortalTabTarget::ThemeResource { .. } => {
+                true
+            }
             PortalTabTarget::Page(
                 PortalPage::StartingPoints
                 | PortalPage::SelectedItems
@@ -356,7 +360,6 @@ impl MyApp {
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
                 | PortalPage::About
-                | PortalPage::Theme
                 | PortalPage::ChatTheme
                 | PortalPage::DemoMode
                 | PortalPage::Auditing
@@ -645,6 +648,9 @@ impl MyApp {
                 self.handle_account_picker_action(AzureAccountPickerAction::Reload, ui.ctx());
             }
             PortalTabTarget::LocalPath(path) => load_local_path(self, path),
+            PortalTabTarget::Page(PortalPage::Theme) | PortalTabTarget::ThemeResource { .. } => {
+                let _ = ShellThemeStore::reload(ui.ctx());
+            }
             PortalTabTarget::Page(
                 PortalPage::StartingPoints
                 | PortalPage::SelectedItems
@@ -654,7 +660,6 @@ impl MyApp {
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
                 | PortalPage::About
-                | PortalPage::Theme
                 | PortalPage::ChatTheme
                 | PortalPage::DemoMode
                 | PortalPage::Auditing

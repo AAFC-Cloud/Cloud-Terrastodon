@@ -15,6 +15,7 @@ use crate::ui_appearance_preferences::UiAppearancePreferences;
 use crate::ui_theme_colors::UiThemeColors;
 use cloud_terrastodon_command::app_work::ActiveAppWork;
 use cloud_terrastodon_command::app_work::AppWorkId;
+use cloud_terrastodon_ui_shell::shell_theme_resource::ShellThemeResource;
 use eframe::egui::Align;
 use eframe::egui::Align2;
 use eframe::egui::Area;
@@ -224,7 +225,7 @@ fn show_activity_bar(
 ) -> (Option<ToastClick>, Option<PortalTabOpen>) {
     let mut open = None;
     let bar_height = ui.text_style_height(&TextStyle::Body).max(18.0) + 10.0;
-    let fill = UiThemeColors::chrome_bar_fill(ui.visuals());
+    let fill = ShellThemeResource::active(ui).palette.chrome_bar_color();
     let panel = Panel::bottom(ui.make_persistent_id("portal_status_bar"))
         .resizable(false)
         .exact_size(bar_height)

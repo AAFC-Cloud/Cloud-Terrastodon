@@ -2,7 +2,7 @@ use crate::portal_route::PortalRoute;
 use crate::response_tooltip::ResponseTooltip;
 use crate::shell_icon::ShellIcon;
 use crate::shell_tab_open::ShellTabOpen;
-use crate::ui_theme_colors::UiThemeColors;
+use crate::shell_theme_resource::ShellThemeResource;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CursorIcon;
@@ -61,6 +61,7 @@ impl<R> ShellResourceHeader<R> {
         R: PortalRoute + Send + Sync,
     {
         let mut open = None;
+        let active_palette = ShellThemeResource::active(ui).palette;
         let response = Frame::NONE
             .inner_margin(Margin {
                 left: 12,
@@ -86,7 +87,7 @@ impl<R> ShellResourceHeader<R> {
                             ui.painter().rect_filled(
                                 rect.expand(2.0),
                                 6.0,
-                                UiThemeColors::subtle_hover_fill(ui.visuals()),
+                                active_palette.hover_color(),
                             );
                         }
                         self.icon.paint_at(ui, rect.shrink(2.0), icon_tint);
@@ -130,7 +131,7 @@ impl<R> ShellResourceHeader<R> {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&self.title).strong().size(22.0));
+                            ui.label(RichText::new(&self.title).heading().strong().size(22.0));
                             ui.with_layout(Layout::right_to_left(Align::Center), actions);
                         });
                         ui.horizontal_wrapped(|ui| {
@@ -172,7 +173,7 @@ impl<R> ShellResourceHeader<R> {
             })
             .response;
 
-        let divider = UiThemeColors::subtle_border_color(ui.visuals());
+        let divider = active_palette.line_color();
         ui.painter().hline(
             response.rect.x_range(),
             response.rect.bottom(),

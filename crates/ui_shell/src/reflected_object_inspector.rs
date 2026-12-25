@@ -54,17 +54,37 @@ impl ReflectedObjectInspector {
         Id::new(("reflected-object-format-v1", table_id))
     }
 
-    /// Load the selected detail format for `table_id`.
+    fn format_cache_id(table_id: Id) -> Id {
+        Id::new(("reflected-object-format-cache-v1", table_id))
+    }
+
+    /// Load the selected detail format for `table_id` from persisted egui storage
+    /// (cached in temp memory so repeated frames avoid JSON decoding).
     #[must_use]
     pub fn load_format(ctx: &Context, table_id: Id, has_summary: bool) -> ReflectedObjectFormat {
-        let default = if has_summary {
+        let storage_id = Self::format_id(table_id);
+        let cache_id = Self::format_cache_id(table_id);
+        let saved = ctx.data_mut(|data| {
+            if let Some(cached) = data.get_temp::<Option<ReflectedObjectFormat>>(cache_id) {
+                return cached;
+            }
+            let decoded = data.get_persisted::<String>(storage_id).and_then(|text| {
+                match facet_json::from_str::<ReflectedObjectFormat>(&text) {
+                    Ok(format) => Some(format),
+                    Err(error) => {
+                        tracing::warn!(%error, "Cannot restore reflected object inspector format");
+                        None
+                    }
+                }
+            });
+            data.insert_temp(cache_id, decoded);
+            decoded
+        });
+        let format = saved.unwrap_or(if has_summary {
             ReflectedObjectFormat::Summary
         } else {
             ReflectedObjectFormat::Rich
-        };
-        let format = ctx
-            .data(|data| data.get_temp::<ReflectedObjectFormat>(Self::format_id(table_id)))
-            .unwrap_or(default);
+        });
         if !has_summary && format == ReflectedObjectFormat::Summary {
             ReflectedObjectFormat::Rich
         } else {
@@ -72,9 +92,19 @@ impl ReflectedObjectInspector {
         }
     }
 
-    /// Persist the chosen detail format for `table_id` in session memory.
+    /// Persist the chosen detail format for `table_id` across application restarts.
     pub fn save_format(ctx: &Context, table_id: Id, format: ReflectedObjectFormat) {
-        ctx.data_mut(|data| data.insert_temp(Self::format_id(table_id), format));
+        let storage_id = Self::format_id(table_id);
+        let cache_id = Self::format_cache_id(table_id);
+        ctx.data_mut(|data| {
+            data.insert_temp(cache_id, Some(format));
+            match facet_json::to_string(&format) {
+                Ok(text) => data.insert_persisted(storage_id, text),
+                Err(error) => {
+                    tracing::warn!(%error, "Cannot save reflected object inspector format");
+                }
+            }
+        });
         ctx.request_repaint();
     }
 
@@ -666,5 +696,46 @@ mod tests {
         assert!(json.contains("Standard_LRS"), "{json}");
         assert!(json.contains("<redacted>"), "{json}");
         assert!(!json.contains("super-secret-value"), "{json}");
+    }
+
+    #[test]
+    fn inspector_format_persists_across_temp_cache_invalidation() {
+        let ctx = Context::default();
+        let table_id = Id::new("persisted-inspector-format-test");
+        assert_eq!(
+            ReflectedObjectInspector::load_format(&ctx, table_id, false),
+            ReflectedObjectFormat::Rich
+        );
+        assert_eq!(
+            ReflectedObjectInspector::load_format(&ctx, table_id, true),
+            ReflectedObjectFormat::Summary
+        );
+
+        for format in [
+            ReflectedObjectFormat::Json,
+            ReflectedObjectFormat::Rich,
+            ReflectedObjectFormat::Summary,
+        ] {
+            ReflectedObjectInspector::save_format(&ctx, table_id, format);
+            // Evict the temp cache to confirm decoding from persisted egui storage.
+            ctx.data_mut(|data| {
+                data.remove::<Option<ReflectedObjectFormat>>(
+                    ReflectedObjectInspector::format_cache_id(table_id),
+                );
+            });
+            assert_eq!(
+                ReflectedObjectInspector::load_format(&ctx, table_id, true),
+                format
+            );
+            let expected_without_summary = if format == ReflectedObjectFormat::Summary {
+                ReflectedObjectFormat::Rich
+            } else {
+                format
+            };
+            assert_eq!(
+                ReflectedObjectInspector::load_format(&ctx, table_id, false),
+                expected_without_summary
+            );
+        }
     }
 }

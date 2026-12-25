@@ -1,5 +1,6 @@
 use crate::reflected_value::ReflectedValue;
 use crate::reflected_value_kind::ReflectedValueKind;
+use crate::reflected_value_presentation_descriptor::ReflectedValuePresentationDescriptor;
 use facet::Facet;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -7,9 +8,9 @@ use jiff::tz::TimeZone;
 /// User-selectable cell presentation format for a [`crate::reflected_table::ReflectedTable`] column.
 ///
 /// Designed to stay Facet-serializable so column presentation preferences persist cleanly
-/// between sessions and remain extensible as richer registry presentations arrive.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Facet)]
-#[repr(u8)]
+/// between sessions while allowing registry-backed custom presentations via [`Self::Custom`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Facet)]
+#[repr(C)]
 pub enum ReflectedValuePresentation {
     /// Follow the column's declared default presentation (or the type's standard format).
     #[default]
@@ -28,6 +29,8 @@ pub enum ReflectedValuePresentation {
     Full,
     /// Compact JSON representation respecting `#[facet(sensitive)]`.
     Json,
+    /// Custom presentation registered for a Facet type under a stable identifier.
+    Custom(String),
 }
 
 impl ReflectedValuePresentation {
@@ -44,7 +47,7 @@ impl ReflectedValuePresentation {
 
     /// Short human-readable label for column-management dropdowns.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::Auto => "Auto",
             Self::Default => "Default",
@@ -54,12 +57,27 @@ impl ReflectedValuePresentation {
             Self::Compact => "Compact",
             Self::Full => "Full",
             Self::Json => "JSON",
+            Self::Custom(id) => id.as_str(),
         }
     }
 
-    /// Presentations relevant to a column of the detected `kind` and `column_default`.
+    /// Short human-readable label resolving any registered [`Self::Custom`] descriptor.
     #[must_use]
-    pub const fn options_for(kind: ReflectedValueKind, column_default: Self) -> &'static [Self] {
+    pub fn label_with_custom<'a>(
+        &'a self,
+        custom: &[ReflectedValuePresentationDescriptor],
+    ) -> &'a str {
+        if let Self::Custom(id) = self
+            && let Some(descriptor) = custom.iter().find(|entry| entry.id == id)
+        {
+            return descriptor.label;
+        }
+        self.label()
+    }
+
+    /// Built-in presentations relevant to a column of the detected `kind` and `column_default`.
+    #[must_use]
+    pub fn options_for(kind: ReflectedValueKind, column_default: &Self) -> &'static [Self] {
         if matches!(
             column_default,
             Self::RelativeTime | Self::LocalDateTime | Self::UtcDateTime
@@ -74,12 +92,32 @@ impl ReflectedValuePresentation {
         }
     }
 
+    /// Built-in plus registered custom presentations relevant to a column.
+    #[must_use]
+    pub fn options_with_custom(
+        kind: ReflectedValueKind,
+        column_default: &Self,
+        custom: &[ReflectedValuePresentationDescriptor],
+    ) -> Vec<Self> {
+        let mut options = Self::options_for(kind, column_default).to_vec();
+        for descriptor in custom {
+            let candidate = Self::Custom(descriptor.id.to_owned());
+            if !options.contains(&candidate) {
+                options.push(candidate);
+            }
+        }
+        if matches!(column_default, Self::Custom(_)) && !options.contains(column_default) {
+            options.push(column_default.clone());
+        }
+        options
+    }
+
     /// Resolve `Auto` against a column's declared default presentation.
     #[must_use]
-    pub const fn resolve(self, column_default: Self) -> Self {
+    pub fn resolve<'a>(&'a self, column_default: &'a Self) -> &'a Self {
         match self {
             Self::Auto => match column_default {
-                Self::Auto => Self::Default,
+                Self::Auto => &Self::Default,
                 other => other,
             },
             other => other,
@@ -88,16 +126,26 @@ impl ReflectedValuePresentation {
 
     /// Label shown in a dropdown when `self` is selected, noting what `Auto` resolves to.
     #[must_use]
-    pub fn selected_label(self, column_default: Self) -> String {
-        if self == Self::Auto {
+    pub fn selected_label(&self, column_default: &Self) -> String {
+        self.selected_label_with_custom(column_default, &[])
+    }
+
+    /// Label shown in a dropdown when `self` is selected, resolving custom presentation labels.
+    #[must_use]
+    pub fn selected_label_with_custom(
+        &self,
+        column_default: &Self,
+        custom: &[ReflectedValuePresentationDescriptor],
+    ) -> String {
+        if *self == Self::Auto {
             let resolved = self.resolve(column_default);
-            if resolved == Self::Default {
+            if *resolved == Self::Default {
                 "Auto".to_owned()
             } else {
-                format!("Auto ({})", resolved.label())
+                format!("Auto ({})", resolved.label_with_custom(custom))
             }
         } else {
-            self.label().to_owned()
+            self.label_with_custom(custom).to_owned()
         }
     }
 
@@ -105,14 +153,14 @@ impl ReflectedValuePresentation {
     /// fall back to its standard `ReflectedTableSemantics::table_text` rendering.
     #[must_use]
     pub fn format_value(
-        self,
+        &self,
         value: ReflectedValue<'_>,
-        column_default: Self,
+        column_default: &Self,
         now: Timestamp,
     ) -> Option<String> {
         let effective = self.resolve(column_default);
         match effective {
-            Self::Auto | Self::Default => None,
+            Self::Auto | Self::Default | Self::Custom(_) => None,
             Self::RelativeTime => value
                 .as_timestamp()
                 .map(|timestamp| Self::format_timestamp_delta(timestamp, now)),
@@ -263,7 +311,8 @@ mod tests {
     }
 
     #[test]
-    fn formats_compact_integers_and_round_trips_via_facet_json() -> eyre::Result<()> {
+    fn formats_compact_integers_and_preserves_legacy_and_custom_json_roundtrips() -> eyre::Result<()>
+    {
         assert_eq!(ReflectedValuePresentation::format_compact_i128(420), "420");
         assert_eq!(
             ReflectedValuePresentation::format_compact_i128(42_500),
@@ -273,9 +322,27 @@ mod tests {
             ReflectedValuePresentation::format_compact_i128(3_140_000),
             "3.14M"
         );
+        // Existing persisted unit variants keep exact string wire representation.
         let json = facet_json::to_string(&ReflectedValuePresentation::LocalDateTime)?;
+        assert_eq!(json, "\"LocalDateTime\"");
         let decoded: ReflectedValuePresentation = facet_json::from_str(&json)?;
         assert_eq!(decoded, ReflectedValuePresentation::LocalDateTime);
+
+        // Custom presentations round-trip cleanly alongside built-in variants.
+        let custom = ReflectedValuePresentation::Custom("azure.resource_group.arm_id".to_owned());
+        let custom_json = facet_json::to_string(&custom)?;
+        let decoded_custom: ReflectedValuePresentation = facet_json::from_str(&custom_json)?;
+        assert_eq!(decoded_custom, custom);
+
+        let descriptors = [ReflectedValuePresentationDescriptor {
+            id: "azure.resource_group.arm_id",
+            label: "ARM resource ID",
+        }];
+        assert_eq!(custom.label_with_custom(&descriptors), "ARM resource ID");
+        assert_eq!(
+            ReflectedValuePresentation::Auto.selected_label_with_custom(&custom, &descriptors),
+            "Auto (ARM resource ID)"
+        );
         Ok(())
     }
 }

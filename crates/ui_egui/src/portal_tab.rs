@@ -9,6 +9,9 @@ use cloud_terrastodon_shell::SemanticNode;
 use cloud_terrastodon_shell::SemanticRole;
 use cloud_terrastodon_ui_shell::portal_route::PortalRoute;
 use cloud_terrastodon_ui_shell::portal_tab_metadata::PortalTabMetadata;
+use cloud_terrastodon_ui_shell::shell_theme_id::ShellThemeId;
+use cloud_terrastodon_ui_shell::shell_theme_route::ShellThemeRoute;
+use cloud_terrastodon_ui_shell::shell_theme_section::ShellThemeSection;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -22,6 +25,19 @@ impl PortalRoute for PortalTabTarget {
 
     fn fallback_after_delete(&self) -> Self {
         Self::Page(self.page())
+    }
+}
+
+impl ShellThemeRoute for PortalTabTarget {
+    fn themes_inventory_route() -> Self {
+        Self::Page(PortalPage::Theme)
+    }
+
+    fn theme_detail_route(id: ShellThemeId, section: ShellThemeSection) -> Self {
+        Self::ThemeResource {
+            theme_id: id,
+            section,
+        }
     }
 }
 

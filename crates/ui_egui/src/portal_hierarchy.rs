@@ -20,6 +20,7 @@ use cloud_terrastodon_azure::ManagementGroupId;
 use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_azure::SubscriptionId;
 use cloud_terrastodon_command::app_work::Loadable;
+use cloud_terrastodon_ui_shell::shell_theme_section::ShellThemeSection;
 use std::sync::Arc;
 
 impl PortalTabTarget {
@@ -155,6 +156,15 @@ fn hierarchy_from_ancestors(
         }
         if matches!(target, PortalTabTarget::Page(PortalPage::ChatTheme)) {
             hierarchy.push(PortalTabTarget::Page(PortalPage::Theme));
+        }
+        if let PortalTabTarget::ThemeResource { theme_id, section } = target {
+            hierarchy.push(PortalTabTarget::Page(PortalPage::Theme));
+            if *section != ShellThemeSection::Overview {
+                hierarchy.push(PortalTabTarget::ThemeResource {
+                    theme_id: theme_id.clone(),
+                    section: ShellThemeSection::Overview,
+                });
+            }
         }
         hierarchy.push(target.clone());
         return hierarchy;

@@ -1,8 +1,10 @@
 use crate::reflected_table_link::ReflectedTableLink;
 use crate::reflected_value::ReflectedValue;
 use crate::reflected_value_presentation::ReflectedValuePresentation;
+use crate::reflected_value_presentation_descriptor::ReflectedValuePresentationDescriptor;
 use eframe::egui::Id;
 use eframe::egui::Ui;
+use facet::Shape;
 use jiff::Timestamp;
 
 /// Domain-specific value formatting, sorting, default navigation, and cell rendering
@@ -12,16 +14,41 @@ pub trait ReflectedTableSemantics<O: ReflectedTableLink> {
         value.table_text()
     }
 
+    /// Extra custom presentations registered for values of `shape` (after unwrapping
+    /// `Option` and smart pointers).
+    fn custom_presentations_for_shape(
+        &self,
+        _shape: &'static Shape,
+    ) -> Vec<ReflectedValuePresentationDescriptor> {
+        Vec::new()
+    }
+
+    /// Format `value` using a custom presentation identified by `presentation_id`, or
+    /// return `None` to fall back to standard table text.
+    fn format_custom_presentation(
+        &self,
+        _value: ReflectedValue<'_>,
+        _presentation_id: &str,
+        _now: Timestamp,
+    ) -> Option<String> {
+        None
+    }
+
     /// Format a cell value using an explicit column [`ReflectedValuePresentation`].
     fn table_text_with_presentation(
         &self,
         value: ReflectedValue<'_>,
-        presentation: ReflectedValuePresentation,
-        column_default: ReflectedValuePresentation,
+        presentation: &ReflectedValuePresentation,
+        column_default: &ReflectedValuePresentation,
         now: Timestamp,
     ) -> Option<String> {
         let effective = presentation.resolve(column_default);
-        if effective == ReflectedValuePresentation::Full
+        if let ReflectedValuePresentation::Custom(id) = effective {
+            return self
+                .format_custom_presentation(value, id, now)
+                .or_else(|| self.table_text(value));
+        }
+        if *effective == ReflectedValuePresentation::Full
             && let Some(expanded) = self.shape_expanded_text(value)
         {
             return Some(expanded);

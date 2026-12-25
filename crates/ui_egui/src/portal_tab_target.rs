@@ -38,6 +38,8 @@ use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::RuleCheckId;
+use cloud_terrastodon_ui_shell::shell_theme_id::ShellThemeId;
+use cloud_terrastodon_ui_shell::shell_theme_section::ShellThemeSection;
 use facet::Facet;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -134,6 +136,10 @@ pub enum PortalTabTarget {
     Notebook {
         id: NotebookId,
         view: NotebookView,
+    },
+    ThemeResource {
+        theme_id: ShellThemeId,
+        section: ShellThemeSection,
     },
 }
 
@@ -278,6 +284,13 @@ impl PortalTabTarget {
                     Cow::Owned(format!("Notebook {id} · {}", view.label()))
                 }
             }
+            Self::ThemeResource { theme_id, section } => {
+                if *section == ShellThemeSection::Overview {
+                    Cow::Borrowed(theme_id.as_str())
+                } else {
+                    Cow::Owned(format!("{theme_id} · {}", section.label()))
+                }
+            }
         }
     }
 
@@ -317,6 +330,7 @@ impl PortalTabTarget {
             Self::ResourceOutput { resource, .. } => resource.inventory(),
             Self::LocalPath(_) => PortalPage::WorkDirs,
             Self::Notebook { .. } => PortalPage::Notebooks,
+            Self::ThemeResource { .. } => PortalPage::Theme,
         }
     }
 }

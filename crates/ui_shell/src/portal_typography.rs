@@ -1,18 +1,23 @@
+use crate::shell_theme_typography::ShellThemeTypography;
 use eframe::egui::Context;
 use eframe::egui::FontData;
 use eframe::egui::FontDefinitions;
 use eframe::egui::FontFamily;
 use eframe::egui::FontTweak;
+use eframe::egui::Id;
+use eframe::egui::Ui;
 use eframe::egui::epaint::TextOptions;
 use eframe::egui::epaint::text::FontsImpl;
 use eframe::egui::epaint::text::VariationCoords;
-#[cfg(windows)]
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use tracing::debug;
 
@@ -45,10 +50,20 @@ const REQUIRED_BOX_DRAWING_PROBES: [char; 17] = [
 /// disclosure chevrons, checkmarks, and geometric icons (`▸`, `▾`, `✓`, `◆`).
 const REQUIRED_UI_SYMBOL_PROBES: [char; 8] = ['▾', '▸', '▼', '▶', '◀', '▲', '✓', '◆'];
 
-static HOST_PROPORTIONAL_IPA_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
-static HOST_MONOSPACE_IPA_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
-static HOST_BOX_DRAWING_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
-static HOST_UI_SYMBOL_FONT: OnceLock<Option<(String, Arc<FontData>)>> = OnceLock::new();
+type ResolvedHostFont = (String, Arc<FontData>);
+type AppliedThemeFontKey = (Option<String>, Option<String>, Option<String>);
+
+static HOST_PROPORTIONAL_IPA_FONT: OnceLock<Option<ResolvedHostFont>> = OnceLock::new();
+static HOST_MONOSPACE_IPA_FONT: OnceLock<Option<ResolvedHostFont>> = OnceLock::new();
+static HOST_BOX_DRAWING_FONT: OnceLock<Option<ResolvedHostFont>> = OnceLock::new();
+static HOST_UI_SYMBOL_FONT: OnceLock<Option<ResolvedHostFont>> = OnceLock::new();
+static SYSTEM_FONT_INDEX: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
+static REQUESTED_HOST_FONT_CACHE: OnceLock<Mutex<HashMap<String, Option<ResolvedHostFont>>>> =
+    OnceLock::new();
+
+fn applied_theme_fonts_cache_id() -> Id {
+    Id::new("portal-typography-theme-fonts-v1")
+}
 
 /// Build the portal [`FontDefinitions`] with bundled Allo Variable, verified host
 /// IPA fallbacks, and egui's default emoji/icon fallbacks.
@@ -105,7 +120,438 @@ pub fn build_font_definitions() -> FontDefinitions {
         insert_before_emoji_fallback(&mut definitions, name, data);
     }
 
+    seed_theme_font_families(&mut definitions);
+
     definitions
+}
+
+/// Build portal [`FontDefinitions`] with optional theme font families layered in front of
+/// the bundled Allo Variable / Hack and verified host symbol/IPA/emoji fallback chains.
+#[must_use]
+pub fn build_font_definitions_for(typography: &ShellThemeTypography) -> FontDefinitions {
+    let mut definitions = build_font_definitions();
+    apply_theme_typography_to_definitions(&mut definitions, typography);
+    definitions
+}
+
+/// Update the named `theme-proportional`, `theme-heading`, and `theme-monospace` families inside
+/// `definitions` to reflect `typography` while preserving `FontFamily::Proportional`,
+/// `FontFamily::Monospace`, bundled symbol/emoji fallbacks, and any host-registered custom families.
+pub fn apply_theme_typography_to_definitions(
+    definitions: &mut FontDefinitions,
+    typography: &ShellThemeTypography,
+) {
+    let base_proportional = definitions
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let base_monospace = definitions
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+
+    let (prop_req, head_req, mono_req) = typography.normalized_font_names();
+    let resolved_prop = prop_req
+        .as_deref()
+        .and_then(|name| resolve_font_into_definitions(definitions, name));
+    let resolved_head = head_req
+        .as_deref()
+        .and_then(|name| resolve_font_into_definitions(definitions, name));
+    let resolved_mono = mono_req
+        .as_deref()
+        .and_then(|name| resolve_font_into_definitions(definitions, name));
+
+    let mut proportional_chain = Vec::with_capacity(base_proportional.len() + 1);
+    if let Some(face) = resolved_prop.as_ref() {
+        push_unique_face(&mut proportional_chain, face);
+    }
+    for face in &base_proportional {
+        push_unique_face(&mut proportional_chain, face);
+    }
+
+    let mut heading_chain = Vec::with_capacity(base_proportional.len() + 2);
+    if let Some(face) = resolved_head.as_ref() {
+        push_unique_face(&mut heading_chain, face);
+    }
+    if let Some(face) = resolved_prop.as_ref() {
+        push_unique_face(&mut heading_chain, face);
+    }
+    for face in &base_proportional {
+        push_unique_face(&mut heading_chain, face);
+    }
+
+    let mut monospace_chain = Vec::with_capacity(base_monospace.len() + 1);
+    if let Some(face) = resolved_mono.as_ref() {
+        push_unique_face(&mut monospace_chain, face);
+    }
+    for face in &base_monospace {
+        push_unique_face(&mut monospace_chain, face);
+    }
+
+    definitions.families.insert(
+        ShellThemeTypography::theme_proportional_family(),
+        proportional_chain,
+    );
+    definitions
+        .families
+        .insert(ShellThemeTypography::theme_heading_family(), heading_chain);
+    definitions.families.insert(
+        ShellThemeTypography::theme_monospace_family(),
+        monospace_chain,
+    );
+}
+
+/// Synchronize `typography`'s requested font families into `ui.ctx()`'s `FontDefinitions`
+/// only when the `(proportional, heading, monospace)` selection has changed (or when the
+/// named theme families are missing).
+///
+/// Returns `true` when `Context::set_fonts` was queued for the next pass, or `false` when the
+/// cached selection was already active (zero filesystem I/O and zero font rebuild work).
+pub fn sync_theme_fonts(ui: &Ui, typography: &ShellThemeTypography) -> bool {
+    let desired_key = typography.normalized_font_names();
+    let cache_id = applied_theme_fonts_cache_id();
+    let cached_key = ui
+        .ctx()
+        .data(|data| data.get_temp::<AppliedThemeFontKey>(cache_id));
+    let has_theme_families = ui.fonts_mut(|fonts| {
+        let families = &fonts.definitions().families;
+        families.contains_key(&ShellThemeTypography::theme_proportional_family())
+            && families.contains_key(&ShellThemeTypography::theme_heading_family())
+            && families.contains_key(&ShellThemeTypography::theme_monospace_family())
+    });
+
+    if cached_key.as_ref() == Some(&desired_key) && has_theme_families {
+        return false;
+    }
+
+    // If no custom fonts are requested and build_font_definitions() already seeded the
+    // theme families on startup, record the cache key without triggering a redundant rebuild.
+    if cached_key.is_none() && desired_key == (None, None, None) && has_theme_families {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(cache_id, desired_key));
+        return false;
+    }
+
+    let mut definitions = ui.fonts_mut(|fonts| fonts.definitions().clone());
+    apply_theme_typography_to_definitions(&mut definitions, typography);
+    ui.ctx().set_fonts(definitions);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(cache_id, desired_key));
+    ui.ctx().request_repaint();
+    true
+}
+
+/// Check whether `requested` resolves to either an already-installed font in `definitions`
+/// or a valid host system font (using the process-wide font cache).
+#[must_use]
+pub fn is_font_family_available(requested: &str, definitions: &FontDefinitions) -> bool {
+    let trimmed = requested.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    find_existing_font_key(definitions, trimmed).is_some()
+        || resolve_cached_system_font(trimmed).is_some()
+}
+
+fn seed_theme_font_families(definitions: &mut FontDefinitions) {
+    let proportional = definitions
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let monospace = definitions
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+    definitions
+        .families
+        .entry(ShellThemeTypography::theme_proportional_family())
+        .or_insert_with(|| proportional.clone());
+    definitions
+        .families
+        .entry(ShellThemeTypography::theme_heading_family())
+        .or_insert(proportional);
+    definitions
+        .families
+        .entry(ShellThemeTypography::theme_monospace_family())
+        .or_insert(monospace);
+}
+
+fn push_unique_face(chain: &mut Vec<String>, face: &str) {
+    if !chain.iter().any(|existing| existing == face) {
+        chain.push(face.to_owned());
+    }
+}
+
+fn resolve_font_into_definitions(
+    definitions: &mut FontDefinitions,
+    requested: &str,
+) -> Option<String> {
+    if let Some(existing_key) = find_existing_font_key(definitions, requested) {
+        return Some(existing_key);
+    }
+    let (font_key, font_data) = resolve_cached_system_font(requested)?;
+    definitions
+        .font_data
+        .entry(font_key.clone())
+        .or_insert(font_data);
+    Some(font_key)
+}
+
+fn find_existing_font_key(definitions: &FontDefinitions, requested: &str) -> Option<String> {
+    let needle = normalize_font_token(requested);
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some(key) = definitions
+        .font_data
+        .keys()
+        .find(|key| normalize_font_token(key) == needle)
+    {
+        return Some(key.clone());
+    }
+    // Support short bundled aliases like "Allo" or "Ubuntu".
+    let alias = match needle.as_str() {
+        "allo" | "allovariable" => Some("Allo Variable"),
+        "ubuntu" | "ubuntulight" => Some("Ubuntu-Light"),
+        "hack" => Some("Hack"),
+        _ => None,
+    }?;
+    definitions
+        .font_data
+        .contains_key(alias)
+        .then(|| alias.to_owned())
+}
+
+fn normalize_font_token(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
+fn resolve_cached_system_font(requested: &str) -> Option<(String, Arc<FontData>)> {
+    let normalized = normalize_font_token(requested);
+    if normalized.is_empty() {
+        return None;
+    }
+    let cache = REQUESTED_HOST_FONT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = guard.get(&normalized) {
+            return cached.clone();
+        }
+    }
+    let loaded = load_requested_system_font(requested, &normalized);
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.insert(normalized, loaded.clone());
+    loaded
+}
+
+fn load_requested_system_font(
+    requested: &str,
+    normalized: &str,
+) -> Option<(String, Arc<FontData>)> {
+    let mut candidate_paths = well_known_system_font_paths(normalized);
+    let index = system_font_file_index();
+    let trimmed_lower = requested.trim().to_ascii_lowercase();
+    for (stem_token, path) in index {
+        let filename_matches = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(&trimmed_lower));
+        let stem_matches = stem_token == normalized
+            || stem_token == &format!("{normalized}regular")
+            || stem_token == &format!("{normalized}nerdfontregular")
+            || stem_token == &format!("{normalized}nerdfontmonoregular");
+        if (filename_matches || stem_matches) && !candidate_paths.contains(path) {
+            candidate_paths.push(path.clone());
+        }
+    }
+
+    for path in candidate_paths {
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if !has_sfnt_header(&bytes) {
+            continue;
+        }
+        let font_data = Arc::new(FontData::from_owned(bytes));
+        if font_loads_cleanly(&font_data) {
+            let key = format!("theme-font:{normalized}");
+            debug!(
+                requested = %requested,
+                path = %path.display(),
+                "Resolved theme font family from host system fonts"
+            );
+            return Some((key, font_data));
+        }
+    }
+    debug!(
+        requested = %requested,
+        "Theme font family not found on host; falling back to bundled fonts"
+    );
+    None
+}
+
+fn font_loads_cleanly(font_data: &Arc<FontData>) -> bool {
+    let mut definitions = FontDefinitions::empty();
+    let probe_font_name = "theme-font-probe".to_owned();
+    definitions
+        .font_data
+        .insert(probe_font_name.clone(), Arc::clone(font_data));
+    definitions
+        .families
+        .insert(FontFamily::Proportional, vec![probe_font_name]);
+
+    let Ok(mut fonts) = catch_unwind(AssertUnwindSafe(|| {
+        FontsImpl::new(TextOptions::default(), definitions)
+    })) else {
+        return false;
+    };
+
+    let mut family = fonts.font(&FontFamily::Proportional);
+    !family.characters().is_empty()
+}
+
+fn system_font_file_index() -> &'static [(String, PathBuf)] {
+    SYSTEM_FONT_INDEX
+        .get_or_init(|| {
+            let mut entries = Vec::new();
+            for dir in system_font_directories() {
+                collect_font_files_in(&dir, 2, &mut entries);
+            }
+            entries
+        })
+        .as_slice()
+}
+
+fn collect_font_files_in(dir: &Path, remaining_depth: usize, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if remaining_depth > 0 {
+                collect_font_files_in(&path, remaining_depth - 1, out);
+            }
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if !(ext.eq_ignore_ascii_case("ttf")
+            || ext.eq_ignore_ascii_case("otf")
+            || ext.eq_ignore_ascii_case("ttc"))
+        {
+            continue;
+        }
+        if let Some(stem) = path.file_stem().and_then(|value| value.to_str()) {
+            let token = normalize_font_token(stem);
+            if !token.is_empty() {
+                out.push((token, path));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn system_font_directories() -> Vec<PathBuf> {
+    let mut dirs = vec![windows_fonts_dir()];
+    if let Some(local_app_data) = env::var_os("LOCALAPPDATA")
+        && !local_app_data.is_empty()
+    {
+        dirs.push(
+            PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
+    }
+    dirs
+}
+
+#[cfg(not(windows))]
+fn system_font_directories() -> Vec<PathBuf> {
+    let mut dirs = vec![
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("/usr/local/share/fonts"),
+        PathBuf::from("/System/Library/Fonts"),
+        PathBuf::from("/Library/Fonts"),
+    ];
+    if let Some(home) = env::var_os("HOME")
+        && !home.is_empty()
+    {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".local/share/fonts"));
+        dirs.push(home.join(".fonts"));
+        dirs.push(home.join("Library/Fonts"));
+    }
+    dirs
+}
+
+#[cfg(windows)]
+fn well_known_system_font_paths(normalized: &str) -> Vec<PathBuf> {
+    let files: &[&str] = match normalized {
+        "segoeui" => &["segoeui.ttf", "SegUIVar.ttf"],
+        "segoeuisemibold" => &["seguisb.ttf"],
+        "segoeuibold" => &["segoeuib.ttf"],
+        "segoeuilight" => &["segoeuil.ttf"],
+        "segoeuisemilight" => &["segoeuisl.ttf"],
+        "segoeuivariable" => &["SegUIVar.ttf", "segoeui.ttf"],
+        "consolas" => &["consola.ttf"],
+        "cascadiacode" => &["CascadiaCode.ttf"],
+        "cascadiamono" => &["CascadiaMono.ttf"],
+        "couriernew" => &["cour.ttf"],
+        "lucidaconsole" => &["lucon.ttf"],
+        "arial" => &["arial.ttf"],
+        "calibri" => &["calibri.ttf"],
+        "cambria" => &["cambria.ttc"],
+        "georgia" => &["georgia.ttf"],
+        "tahoma" => &["tahoma.ttf"],
+        "verdana" => &["verdana.ttf"],
+        "trebuchetms" => &["trebuc.ttf"],
+        "timesnewroman" => &["times.ttf"],
+        "bahnschrift" => &["bahnschrift.ttf"],
+        "aptos" => &["Aptos.ttf", "segoeui.ttf"],
+        _ => &[],
+    };
+    let dirs = system_font_directories();
+    let mut paths = Vec::new();
+    for file in files {
+        for dir in &dirs {
+            paths.push(dir.join(file));
+        }
+    }
+    paths
+}
+
+#[cfg(not(windows))]
+fn well_known_system_font_paths(normalized: &str) -> Vec<PathBuf> {
+    let candidates: &[&str] = match normalized {
+        "dejavusans" => &["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
+        "dejavusansbold" => &["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
+        "dejavusansmono" => &["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"],
+        "notosans" => &["/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"],
+        "notosansmono" => &["/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf"],
+        "liberationsans" => &["/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"],
+        "liberationmono" => &["/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"],
+        "arial" => &["/System/Library/Fonts/Supplemental/Arial.ttf"],
+        "couriernew" => &["/System/Library/Fonts/Supplemental/Courier New.ttf"],
+        "menlo" => &["/System/Library/Fonts/Menlo.ttc"],
+        "helvetica" => &["/System/Library/Fonts/Helvetica.ttc"],
+        _ => &[],
+    };
+    candidates.iter().map(PathBuf::from).collect()
 }
 
 fn insert_before_emoji_fallback(
@@ -558,5 +1004,174 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn theme_font_definitions_preserve_fallbacks_host_families_and_gracefully_fallback() {
+        let mut definitions = build_font_definitions();
+        let host_family = FontFamily::Name(Arc::from("HostCustomHeading"));
+        definitions
+            .families
+            .insert(host_family.clone(), vec!["Allo Variable".to_owned()]);
+
+        let missing = ShellThemeTypography {
+            proportional_font: Some("DefinitelyMissingFont9000".to_owned()),
+            heading_font: Some("AlsoMissingHeading9000".to_owned()),
+            monospace_font: Some("MissingMono9000".to_owned()),
+            ..ShellThemeTypography::default()
+        };
+        apply_theme_typography_to_definitions(&mut definitions, &missing);
+        assert_eq!(
+            definitions.families.get(&host_family).map(Vec::as_slice),
+            Some(&["Allo Variable".to_owned()][..]),
+            "host-registered custom font families must be preserved"
+        );
+        assert_eq!(
+            definitions
+                .families
+                .get(&ShellThemeTypography::theme_proportional_family())
+                .and_then(|faces| faces.first())
+                .map(String::as_str),
+            Some("Allo Variable"),
+            "unavailable proportional font must fall back to Allo Variable"
+        );
+        assert_eq!(
+            definitions
+                .families
+                .get(&ShellThemeTypography::theme_monospace_family())
+                .and_then(|faces| faces.first())
+                .map(String::as_str),
+            Some("Hack"),
+            "unavailable monospace font must fall back to Hack"
+        );
+        assert!(
+            definitions
+                .families
+                .get(&ShellThemeTypography::theme_proportional_family())
+                .is_some_and(|faces| faces
+                    .iter()
+                    .any(|face| face.contains("Emoji") || face.contains("emoji"))),
+            "emoji fallback must stay in theme-proportional chain"
+        );
+
+        // Requesting a bundled font by name resolves without touching disk.
+        let bundled = ShellThemeTypography {
+            proportional_font: Some("Hack".to_owned()),
+            heading_font: None,
+            monospace_font: Some("Allo Variable".to_owned()),
+            ..ShellThemeTypography::default()
+        };
+        apply_theme_typography_to_definitions(&mut definitions, &bundled);
+        assert_eq!(
+            definitions
+                .families
+                .get(&ShellThemeTypography::theme_proportional_family())
+                .and_then(|faces| faces.first())
+                .map(String::as_str),
+            Some("Hack")
+        );
+        assert_eq!(
+            definitions
+                .families
+                .get(&ShellThemeTypography::theme_heading_family())
+                .and_then(|faces| faces.first())
+                .map(String::as_str),
+            Some("Hack"),
+            "heading should inherit proportional_font when heading_font is unset"
+        );
+        assert_eq!(
+            definitions
+                .families
+                .get(&ShellThemeTypography::theme_monospace_family())
+                .and_then(|faces| faces.first())
+                .map(String::as_str),
+            Some("Allo Variable")
+        );
+
+        // On Windows, Teamy Slate resolves Segoe UI / Segoe UI Semibold / Consolas (reusing
+        // already-loaded host fallback entries when present) while keeping bundled UI symbols
+        // and emoji fallbacks behind them.
+        if cfg!(windows) {
+            let slate = ShellThemeTypography::teamy_slate();
+            let slate_defs = build_font_definitions_for(&slate);
+            let prop_first = slate_defs
+                .families
+                .get(&ShellThemeTypography::theme_proportional_family())
+                .and_then(|faces| faces.first())
+                .map(String::as_str);
+            assert!(
+                matches!(prop_first, Some("segoe-ui" | "theme-font:segoeui")),
+                "expected Segoe UI primary face, got {prop_first:?}"
+            );
+            assert_eq!(
+                slate_defs
+                    .families
+                    .get(&ShellThemeTypography::theme_heading_family())
+                    .and_then(|faces| faces.first())
+                    .map(String::as_str),
+                Some("theme-font:segoeuisemibold")
+            );
+            let mono_first = slate_defs
+                .families
+                .get(&ShellThemeTypography::theme_monospace_family())
+                .and_then(|faces| faces.first())
+                .map(String::as_str);
+            assert!(
+                matches!(mono_first, Some("consolas" | "theme-font:consolas")),
+                "expected Consolas primary face, got {mono_first:?}"
+            );
+            let mut fonts = FontsImpl::new(TextOptions::default(), slate_defs);
+            for family in [
+                ShellThemeTypography::theme_proportional_family(),
+                ShellThemeTypography::theme_heading_family(),
+                ShellThemeTypography::theme_monospace_family(),
+            ] {
+                let mut font = fonts.font(&family);
+                let chars = font.characters();
+                for probe in ['A', '▸', '▾', '✓', '◆'] {
+                    assert!(
+                        chars.contains_key(&probe),
+                        "{family:?} lost fallback glyph {probe:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sync_theme_fonts_caches_by_family_tuple_and_only_rebuilds_on_change() {
+        let context = Context::default();
+        install(&context);
+        let default_typography = ShellThemeTypography::default();
+        let slate_typography = ShellThemeTypography::teamy_slate();
+
+        let run = |typography: &ShellThemeTypography| -> bool {
+            let mut rebuilt = false;
+            let mut output = context.run_ui(RawInput::default(), |ui| {
+                rebuilt = sync_theme_fonts(ui, typography);
+                typography.apply_to_ui_style(ui);
+                ui.heading("Heading");
+                ui.label("Body");
+                ui.monospace("Code");
+            });
+            output.textures_delta.clear();
+            rebuilt
+        };
+
+        // Startup build_font_definitions() already matches default (None, None, None).
+        assert!(!run(&default_typography));
+        assert!(!run(&default_typography));
+        // Switching to Teamy Slate triggers exactly one rebuild, then hits cache.
+        assert!(run(&slate_typography));
+        assert!(!run(&slate_typography));
+        // Changing only numeric font sizes does not rebuild FontDefinitions.
+        let bigger_slate = ShellThemeTypography {
+            body_size: 18.0,
+            ..slate_typography
+        };
+        assert!(!run(&bigger_slate));
+        // Switching back to default rebuilds once, then hits cache.
+        assert!(run(&default_typography));
+        assert!(!run(&default_typography));
     }
 }

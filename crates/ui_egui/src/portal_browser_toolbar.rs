@@ -11,7 +11,7 @@ use crate::portal_tabs::PortalTabs;
 use crate::portal_window_id::PortalWindowId;
 use crate::ui_action_id::UiActionId;
 use crate::ui_appearance_preferences::UiAppearancePreferences;
-use crate::ui_theme_colors::UiThemeColors;
+use cloud_terrastodon_ui_shell::shell_theme_resource::ShellThemeResource;
 use eframe::egui::Align;
 use eframe::egui::Frame;
 use eframe::egui::Id;
@@ -208,7 +208,7 @@ fn toolbar_panel(
     tab_id: Option<PortalTabId>,
     controls: impl FnOnce(&mut Ui),
 ) -> (Rect, Option<PortalTabOpen>) {
-    let fill = UiThemeColors::chrome_bar_fill(ui.visuals());
+    let fill = ShellThemeResource::active(ui).palette.chrome_bar_color();
     let toolbar = Panel::top(ui.make_persistent_id("portal_browser_toolbar"))
         .resizable(false)
         .frame(

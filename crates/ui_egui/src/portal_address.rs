@@ -261,7 +261,8 @@ impl PortalAddress {
             PortalTabTarget::Page(PortalPage::AgentChatTools) => {
                 return Ok(Some("ct safety profile list".into()));
             }
-            PortalTabTarget::Page(PortalPage::Theme | PortalPage::ChatTheme) => {
+            PortalTabTarget::Page(PortalPage::Theme | PortalPage::ChatTheme)
+            | PortalTabTarget::ThemeResource { .. } => {
                 return Ok(Some("ct ui show".into()));
             }
             PortalTabTarget::TabHistory => return Ok(None),
@@ -647,6 +648,7 @@ impl PortalAddress {
             PortalTabTarget::EntraAppRegistration(id)
             | PortalTabTarget::EntraAppRegistrationSection { id, .. } => id.to_string(),
             PortalTabTarget::AzureTenant(id) => id.to_string(),
+            PortalTabTarget::ThemeResource { theme_id, .. } => theme_id.as_str().to_owned(),
             PortalTabTarget::ResourcesOfType(kind) => kind.to_string(),
             PortalTabTarget::LocalPath(path) => path.display().to_string(),
             PortalTabTarget::AzureDevOpsOrganization { organization, view } => match view {

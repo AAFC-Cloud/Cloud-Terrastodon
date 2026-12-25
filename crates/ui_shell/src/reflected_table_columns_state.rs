@@ -3,10 +3,10 @@ use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_column_preference::ReflectedTableColumnPreference;
 use crate::reflected_value_kind::ReflectedValueKind;
 use crate::reflected_value_presentation::ReflectedValuePresentation;
+use crate::reflected_value_presentation_descriptor::ReflectedValuePresentationDescriptor;
 use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Align;
 use eframe::egui::Color32;
-use eframe::egui::ComboBox;
 use eframe::egui::Context;
 use eframe::egui::CursorIcon;
 use eframe::egui::Id;
@@ -169,6 +169,20 @@ impl ReflectedTableColumnsState {
         columns: &[ReflectedTableColumn<O>],
         sample_kinds: &[ReflectedValueKind],
     ) -> (Vec<ReflectedTableColumnPreference>, bool) {
+        Self::show_controls_with_custom(ui, table_id, columns, sample_kinds, &[])
+    }
+
+    /// Render the `Columns` management chip and popup near `Group by`, surfacing
+    /// any registered custom presentations per column.
+    ///
+    /// Returns `(reconciled_preferences, changed)`.
+    pub fn show_controls_with_custom<O>(
+        ui: &mut Ui,
+        table_id: Id,
+        columns: &[ReflectedTableColumn<O>],
+        sample_kinds: &[ReflectedValueKind],
+        custom_presentations: &[Vec<ReflectedValuePresentationDescriptor>],
+    ) -> (Vec<ReflectedTableColumnPreference>, bool) {
         let saved = Self::load(ui.ctx(), table_id);
         let mut prefs = saved.reconcile(columns);
         let defaults = Self::defaults_for(columns);
@@ -222,6 +236,7 @@ impl ReflectedTableColumnsState {
                     table_id,
                     columns,
                     sample_kinds,
+                    custom_presentations,
                     &mut prefs,
                     visible_count,
                     &mut changed,
@@ -275,6 +290,7 @@ fn show_column_rows<O>(
     table_id: Id,
     columns: &[ReflectedTableColumn<O>],
     sample_kinds: &[ReflectedValueKind],
+    custom_presentations: &[Vec<ReflectedValuePresentationDescriptor>],
     prefs: &mut [ReflectedTableColumnPreference],
     visible_count: usize,
     changed: &mut bool,
@@ -298,6 +314,9 @@ fn show_column_rows<O>(
                     .get(source_index)
                     .copied()
                     .unwrap_or(ReflectedValueKind::Other);
+                let custom = custom_presentations
+                    .get(source_index)
+                    .map_or(&[][..], Vec::as_slice);
                 let row_response = ui
                     .push_id(&key, |ui| {
                         ui.horizontal(|ui| {
@@ -362,20 +381,22 @@ fn show_column_rows<O>(
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let options = ReflectedValuePresentation::options_for(
+                                let options = ReflectedValuePresentation::options_with_custom(
                                     kind,
-                                    column.default_presentation,
+                                    &column.default_presentation,
+                                    custom,
                                 );
-                                let selected_text = pref
-                                    .presentation
-                                    .selected_label(column.default_presentation);
-                                ComboBox::from_id_salt(("col-format", &key))
-                                    .width(126.0)
-                                    .selected_text(selected_text)
-                                    .show_ui(ui, |ui| {
-                                        for &option in options {
-                                            let label =
-                                                option.selected_label(column.default_presentation);
+                                let selected_text = pref.presentation.selected_label_with_custom(
+                                    &column.default_presentation,
+                                    custom,
+                                );
+                                ui.push_id(("col-format", &key), |ui| {
+                                    ui.menu_button(selected_text, |ui| {
+                                        for option in options {
+                                            let label = option.selected_label_with_custom(
+                                                &column.default_presentation,
+                                                custom,
+                                            );
                                             if ui
                                                 .selectable_value(
                                                     &mut pref.presentation,
@@ -385,9 +406,11 @@ fn show_column_rows<O>(
                                                 .changed()
                                             {
                                                 *changed = true;
+                                                ui.close();
                                             }
                                         }
                                     });
+                                });
                             });
                         });
                     })
@@ -523,5 +546,35 @@ mod tests {
             ));
         });
         assert_eq!(ReflectedTableColumnsState::load(&ctx, table_id), expected);
+    }
+
+    #[test]
+    fn legacy_persisted_column_json_decodes_cleanly_alongside_custom_presentations()
+    -> eyre::Result<()> {
+        let legacy_json = r#"{"columns":[{"key":"finished_at","visible":true,"presentation":"LocalDateTime"},{"key":"name","visible":false,"presentation":"Auto"}]}"#;
+        let decoded: ReflectedTableColumnsState = facet_json::from_str(legacy_json)?;
+        assert_eq!(decoded.columns.len(), 2);
+        assert_eq!(
+            decoded.columns[0].presentation,
+            ReflectedValuePresentation::LocalDateTime
+        );
+        assert_eq!(
+            decoded.columns[1].presentation,
+            ReflectedValuePresentation::Auto
+        );
+
+        let custom_state = ReflectedTableColumnsState {
+            columns: vec![ReflectedTableColumnPreference {
+                key: "id".to_owned(),
+                visible: true,
+                presentation: ReflectedValuePresentation::Custom(
+                    "azure.resource_group.subscription_id".to_owned(),
+                ),
+            }],
+        };
+        let encoded = facet_json::to_string(&custom_state)?;
+        let decoded_custom: ReflectedTableColumnsState = facet_json::from_str(&encoded)?;
+        assert_eq!(decoded_custom, custom_state);
+        Ok(())
     }
 }

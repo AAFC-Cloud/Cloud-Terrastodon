@@ -17,6 +17,7 @@ use crate::reflected_table_sort::ReflectedTableSort;
 use crate::reflected_value::ReflectedValue;
 use crate::reflected_value_kind::ReflectedValueKind;
 use crate::reflected_value_presentation::ReflectedValuePresentation;
+use crate::reflected_value_presentation_descriptor::ReflectedValuePresentationDescriptor;
 use crate::response_tooltip::ResponseTooltip;
 use crate::shell_icon::ShellIcon;
 use crate::table_filter::TableFilter;
@@ -39,7 +40,11 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use egui_extras::Column;
 use egui_extras::TableRow;
+use facet::Def;
 use facet::Facet;
+use facet::Shape;
+use facet::Type;
+use facet::UserType;
 use facet_reflect::PeekListLike;
 use jiff::Timestamp;
 use std::collections::HashMap;
@@ -221,8 +226,10 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             return None;
         }
         self.inline_height = Some(height);
-        let sample_kinds = self.sample_column_kinds(total.min(16), &value_at);
-        let (search, grouping, filters) = self.show_exploration_controls(ui, &sample_kinds);
+        let (sample_kinds, custom_presentations) =
+            self.sample_column_metadata(None, total.min(16), &value_at);
+        let (search, grouping, filters) =
+            self.show_exploration_controls(ui, &sample_kinds, &custom_presentations);
         let sort = self.sort(ui);
         let order_id = self.inline_order_id(ui);
         let order = ui
@@ -515,10 +522,12 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
     ) -> Option<O> {
         let all_rows: Vec<&'row T> = rows.into_iter().collect();
         let total = all_rows.len();
-        let sample_kinds = self.sample_column_kinds(total.min(16), |index| {
-            all_rows.get(index).map(|row| (*row).into())
-        });
-        let (search, grouping, filters) = self.show_exploration_controls(ui, &sample_kinds);
+        let (sample_kinds, custom_presentations) =
+            self.sample_column_metadata(Some(T::SHAPE), total.min(16), |index| {
+                all_rows.get(index).map(|row| (*row).into())
+            });
+        let (search, grouping, filters) =
+            self.show_exploration_controls(ui, &sample_kinds, &custom_presentations);
         let rows: Vec<_> = all_rows
             .into_iter()
             .filter(|row| self.matches_search(*row, &search) || extra_match(*row, &search))
@@ -553,29 +562,44 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         navigation
     }
 
-    fn sample_column_kinds<'row>(
+    fn sample_column_metadata<'row>(
         &self,
+        root_shape: Option<&'static Shape>,
         sample_count: usize,
         value_at: impl Fn(usize) -> Option<ReflectedValue<'row>>,
-    ) -> Vec<ReflectedValueKind> {
+    ) -> (
+        Vec<ReflectedValueKind>,
+        Vec<Vec<ReflectedValuePresentationDescriptor>>,
+    ) {
         let mut kinds = vec![ReflectedValueKind::Other; self.columns.len()];
+        let mut shapes: Vec<Option<&'static Shape>> = self
+            .columns
+            .iter()
+            .map(|column| root_shape.and_then(|root| shape_at_field_path(root, column.field)))
+            .collect();
         for row_idx in 0..sample_count {
             let Some(row) = value_at(row_idx) else {
                 continue;
             };
             let mut unresolved = false;
             for (col_idx, column) in self.columns.iter().enumerate() {
-                if kinds[col_idx] != ReflectedValueKind::Other {
+                if kinds[col_idx] != ReflectedValueKind::Other && shapes[col_idx].is_some() {
                     continue;
                 }
                 if let Some(cell) = row.column(column.field) {
-                    let kind = cell.kind();
-                    if kind != ReflectedValueKind::Other {
-                        kinds[col_idx] = kind;
-                    } else {
-                        unresolved = true;
+                    if kinds[col_idx] == ReflectedValueKind::Other {
+                        let kind = cell.kind();
+                        if kind != ReflectedValueKind::Other {
+                            kinds[col_idx] = kind;
+                        }
                     }
-                } else {
+                    if shapes[col_idx].is_none()
+                        && let Some(unwrapped) = cell.table_value()
+                    {
+                        shapes[col_idx] = Some(unwrapped.peek().shape());
+                    }
+                }
+                if kinds[col_idx] == ReflectedValueKind::Other || shapes[col_idx].is_none() {
                     unresolved = true;
                 }
             }
@@ -583,13 +607,22 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 break;
             }
         }
-        kinds
+        let custom_presentations = shapes
+            .into_iter()
+            .map(|shape| {
+                shape.map_or_else(Vec::new, |shape| {
+                    self.semantics.custom_presentations_for_shape(shape)
+                })
+            })
+            .collect();
+        (kinds, custom_presentations)
     }
 
     fn show_exploration_controls(
         &self,
         ui: &mut Ui,
         sample_kinds: &[ReflectedValueKind],
+        custom_presentations: &[Vec<ReflectedValuePresentationDescriptor>],
     ) -> (String, Option<&'static str>, Vec<TableFilter>) {
         let table_id = ui.id().with(self.id);
         let search_id = table_id.with("search");
@@ -638,11 +671,12 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                             }
                         });
                     });
-                    let _ = ReflectedTableColumnsState::show_controls(
+                    let _ = ReflectedTableColumnsState::show_controls_with_custom(
                         ui,
                         self.id,
                         self.columns,
                         sample_kinds,
+                        custom_presentations,
                     );
                 }
                 let (filters, filters_changed) =
@@ -1104,20 +1138,20 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                 visible_columns.iter().enumerate()
                             {
                                 let column = &self.columns[*source_index];
-                                let presentation = pref.presentation;
+                                let presentation = &pref.presentation;
                                 let resolved_presentation =
-                                    presentation.resolve(column.default_presentation);
+                                    presentation.resolve(&column.default_presentation);
                                 let mut show_cell = |ui: &mut Ui| {
                                     let cell = reflected.column(column.field);
                                     if let (Some(render), Some(cell)) = (column.render_cell, cell)
-                                        && resolved_presentation
+                                        && *resolved_presentation
                                             == ReflectedValuePresentation::Default
                                     {
                                         render(ui, cell);
                                         return;
                                     }
                                     if self.inline_height.is_some()
-                                        && resolved_presentation
+                                        && *resolved_presentation
                                             == ReflectedValuePresentation::Default
                                         && let Some(cell) = cell
                                         && let Some(shape_open) = self.semantics.show_shape_cell(
@@ -1163,7 +1197,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                             self.semantics.table_text_with_presentation(
                                                 value,
                                                 presentation,
-                                                column.default_presentation,
+                                                &column.default_presentation,
                                                 now,
                                             )
                                         }) {
@@ -1333,6 +1367,55 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         }
         (navigation, group_toggled)
     }
+}
+
+fn unwrap_shape(mut shape: &'static Shape) -> &'static Shape {
+    for _ in 0..8 {
+        match shape.def {
+            Def::Option(option) => shape = option.t,
+            Def::Pointer(pointer) => {
+                if let Some(pointee) = pointer.pointee {
+                    shape = pointee;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    shape
+}
+
+fn shape_at_field_path(root: &'static Shape, path: &str) -> Option<&'static Shape> {
+    let mut current = unwrap_shape(root);
+    if path.is_empty() {
+        return Some(current);
+    }
+    let mut remaining = path;
+    while !remaining.is_empty() {
+        current = unwrap_shape(current);
+        let Type::User(UserType::Struct(record)) = current.ty else {
+            return None;
+        };
+        if let Some(field) = record
+            .fields
+            .iter()
+            .find(|field| field.name == remaining && !field.is_sensitive())
+        {
+            return Some(unwrap_shape(field.shape()));
+        }
+        let (segment, rest) = remaining.split_once('.')?;
+        if rest.is_empty() {
+            return None;
+        }
+        let field = record
+            .fields
+            .iter()
+            .find(|field| field.name == segment && !field.is_sensitive())?;
+        current = field.shape();
+        remaining = rest;
+    }
+    Some(unwrap_shape(current))
 }
 
 fn group_by_column<'row, O, S>(

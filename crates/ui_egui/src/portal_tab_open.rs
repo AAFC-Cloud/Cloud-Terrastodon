@@ -12,6 +12,7 @@ use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
 use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_azure::SubscriptionName;
 use cloud_terrastodon_ui_shell::reflected_table_link::ReflectedTableLink;
+use cloud_terrastodon_ui_shell::shell_tab_open::ShellTabOpen;
 use eframe::egui::PointerButton;
 use eframe::egui::Response;
 
@@ -40,6 +41,14 @@ pub(crate) enum PortalTabOpen {
 }
 
 impl PortalTabOpen {
+    pub(crate) fn from_shell(open: ShellTabOpen<PortalTabTarget>) -> Self {
+        match open {
+            ShellTabOpen::Current(target) => Self::Current(target),
+            ShellTabOpen::Background(target) => Self::Background(target),
+            ShellTabOpen::Split { target, side } => Self::Split { target, side },
+        }
+    }
+
     pub fn target(&self) -> &PortalTabTarget {
         match self {
             Self::Current(target)

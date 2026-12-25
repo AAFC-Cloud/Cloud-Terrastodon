@@ -62,6 +62,7 @@ mod reflected_table_virtualization_tests;
 pub mod reflected_value;
 pub mod reflected_value_kind;
 pub mod reflected_value_presentation;
+pub mod reflected_value_presentation_descriptor;
 pub mod response_tooltip;
 pub mod screen_rect;
 pub mod shell_action_item;

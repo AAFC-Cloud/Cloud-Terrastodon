@@ -1,5 +1,5 @@
+use cloud_terrastodon_ui_shell::shell_theme_resource::ShellThemeResource;
 use eframe::egui::Button;
-use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
 use eframe::egui::RichText;
 use eframe::egui::Stroke;
@@ -18,9 +18,9 @@ pub(crate) fn portal_section_tabs<T: Copy + PartialEq>(
     label: impl Fn(T) -> &'static str,
 ) {
     ui.scope(|ui| {
-        let hover_fill = crate::ui_theme_colors::UiThemeColors::subtle_card_fill(ui.visuals());
+        let palette = ShellThemeResource::active(ui).palette;
         let hovered = &mut ui.visuals_mut().widgets.hovered;
-        hovered.weak_bg_fill = hover_fill;
+        hovered.weak_bg_fill = palette.hover_color();
         hovered.bg_stroke = Stroke::NONE;
         for choice in choices {
             let active = choice == *selected;
@@ -40,7 +40,7 @@ pub(crate) fn portal_section_tabs<T: Copy + PartialEq>(
                 ui.painter().hline(
                     response.rect.x_range(),
                     response.rect.bottom() - 1.0,
-                    Stroke::new(2.0, Color32::from_rgb(0, 120, 212)),
+                    Stroke::new(2.0, palette.accent_color()),
                 );
             }
             if response.clicked() {

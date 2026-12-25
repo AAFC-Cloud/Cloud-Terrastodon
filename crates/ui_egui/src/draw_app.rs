@@ -27,6 +27,7 @@ use crate::portal_tab_action::PortalTabAction;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
+use crate::portal_theme_ui::show_portal_theme_resource;
 use crate::portal_window_id::PortalWindowId;
 use crate::portal_workspace::navigation_drop;
 use crate::registry_view::RegistryView;
@@ -38,7 +39,6 @@ use crate::shell_navigation::show_shell_navigation;
 use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
 use crate::sidebar_state::SidebarState;
 use crate::storage_explorer_ui::storage_container_ui;
-use crate::ui_appearance_preferences::UiAppearancePreferences;
 use crate::windows::azure_devops_organizations_window::azure_devops_organizations_ui;
 use crate::windows::dir_window::local_path_ui;
 use crate::windows::management_groups_window::management_groups_ui;
@@ -67,7 +67,6 @@ use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
-use eframe::egui::Visuals;
 use std::borrow::Cow;
 use std::time::Instant;
 
@@ -120,15 +119,8 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         self.navigation = state;
     }
 
-    fn visuals_for_window(
-        &self,
-        ctx: &Context,
-        window: PortalWindowId,
-        system_dark: bool,
-    ) -> Visuals {
-        UiAppearancePreferences::load(ctx)
-            .effective_theme(window)
-            .visuals(system_dark)
+    fn themes_route(&self) -> Option<PortalTabTarget> {
+        Some(PortalTabTarget::Page(PortalPage::Theme))
     }
 
     fn shortcuts_enabled(&self) -> bool {
@@ -365,6 +357,7 @@ impl MyApp {
                     | PortalTabTarget::AzureDevOpsPipelineRun(_)
                     | PortalTabTarget::AzureDevOpsWorkItem { .. }
                     | PortalTabTarget::HelixServer { .. }
+                    | PortalTabTarget::ThemeResource { .. }
             );
         // Home places its account control beside the services heading.
         let show_picker = !matches!(
@@ -583,6 +576,9 @@ impl MyApp {
                 | PortalPage::DemoMode,
             )
             | PortalTabTarget::AzureTenant(_) => show_portal_about(self, ui, &target),
+            PortalTabTarget::ThemeResource { theme_id, section } => {
+                show_portal_theme_resource(self, ui, &theme_id, section)
+            }
             PortalTabTarget::Page(
                 page @ (PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit
@@ -702,7 +698,8 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
         | PortalTabTarget::Operation { .. }
         | PortalTabTarget::ModAdd
         | PortalTabTarget::ModVersion(_)
-        | PortalTabTarget::Notebook { .. } => true,
+        | PortalTabTarget::Notebook { .. }
+        | PortalTabTarget::ThemeResource { .. } => true,
         _ => false,
     }
 }

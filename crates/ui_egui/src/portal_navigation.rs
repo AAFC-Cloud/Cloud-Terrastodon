@@ -7,7 +7,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
 use crate::sidebar_state::SidebarState;
-use crate::ui_theme_colors::UiThemeColors;
+use cloud_terrastodon_ui_shell::shell_theme_resource::ShellThemeResource;
 use eframe::egui::Align2;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -92,7 +92,7 @@ impl MyApp {
     pub fn portal_navigation(&mut self, ui: &mut Ui) {
         let pane = self.tabs.active_pane();
         let mut sidebar = self.main_navigation_state(pane);
-        let sidebar_fill = UiThemeColors::sidebar_fill(ui.visuals());
+        let sidebar_fill = ShellThemeResource::active(ui).palette.sidebar_color();
         sidebar.show(
             ui,
             Id::new((
@@ -245,11 +245,14 @@ impl MyApp {
             || (page == PortalPage::Pim && current.is_pim_section())
             || (page == PortalPage::SHELL_HOME && current.is_shell_section());
         if active || response.hovered() || response.has_focus() {
-            ui.painter().rect_filled(
-                response.rect,
-                0.0,
-                UiThemeColors::nav_item_fill(ui.visuals(), active),
-            );
+            ui.painter().rect_filled(response.rect, 0.0, {
+                let palette = ShellThemeResource::active(ui).palette;
+                if active {
+                    palette.selected_color()
+                } else {
+                    palette.hover_color()
+                }
+            });
         }
         let icon_rect = Rect::from_center_size(
             response.rect.left_center() + Vec2::new(22.0, 0.0),

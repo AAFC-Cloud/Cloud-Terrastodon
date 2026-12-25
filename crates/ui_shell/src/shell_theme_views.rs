@@ -2,6 +2,7 @@ use crate::inheritance::Inheritance;
 use crate::portal_pane_id::PortalPaneId;
 use crate::portal_tab_metadata::PortalTabMetadata;
 use crate::portal_tabs::PortalTabs;
+use crate::portal_typography;
 use crate::portal_window_id::PortalWindowId;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
@@ -36,6 +37,7 @@ use eframe::egui::Slider;
 use eframe::egui::Stroke;
 use eframe::egui::TextEdit;
 use eframe::egui::TextFormat;
+use eframe::egui::TextStyle;
 use eframe::egui::Theme;
 use eframe::egui::Ui;
 use eframe::egui::text::LayoutJob;
@@ -858,11 +860,37 @@ fn show_theme_typography_editor(
 ) {
     show_theme_live_preview(ui, theme);
     ui.add_space(12.0);
+    let definitions = ui.fonts_mut(|fonts| fonts.definitions().clone());
     ui.add_enabled_ui(editable, |ui| {
         Grid::new("theme-typography-grid")
             .num_columns(2)
             .spacing([18.0, 8.0])
             .show(ui, |ui| {
+                edit_optional_font_row(
+                    ui,
+                    "Proportional font",
+                    "Bundled default (Allo Variable)",
+                    &mut theme.typography.proportional_font,
+                    &definitions,
+                    dirty,
+                );
+                edit_optional_font_row(
+                    ui,
+                    "Heading font",
+                    "Inherit proportional font",
+                    &mut theme.typography.heading_font,
+                    &definitions,
+                    dirty,
+                );
+                edit_optional_font_row(
+                    ui,
+                    "Monospace font",
+                    "Bundled default (Hack)",
+                    &mut theme.typography.monospace_font,
+                    &definitions,
+                    dirty,
+                );
+
                 ui.label("Body text size");
                 if ui
                     .add(Slider::new(&mut theme.typography.body_size, 11.0..=20.0).suffix(" pt"))
@@ -946,6 +974,40 @@ fn show_theme_typography_editor(
                 ui.end_row();
             });
     });
+}
+
+fn edit_optional_font_row(
+    ui: &mut Ui,
+    label: &str,
+    hint: &str,
+    field: &mut Option<String>,
+    definitions: &eframe::egui::FontDefinitions,
+    dirty: &mut bool,
+) {
+    ui.label(label);
+    let mut text = field.clone().unwrap_or_default();
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                TextEdit::singleline(&mut text)
+                    .desired_width(220.0)
+                    .hint_text(hint),
+            )
+            .changed()
+        {
+            let trimmed = text.trim();
+            *field = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            *dirty = true;
+        }
+        if let Some(configured) = field.as_deref() {
+            if portal_typography::is_font_family_available(configured, definitions) {
+                ui.weak("Resolved");
+            } else {
+                ui.colored_label(ui.visuals().warn_fg_color, "Fallback to bundled");
+            }
+        }
+    });
+    ui.end_row();
 }
 
 fn show_theme_json_view(ui: &mut Ui, theme: &ShellThemeResource) {
@@ -1059,7 +1121,15 @@ fn show_syntax_preview(ui: &mut Ui, theme: &ShellThemeResource) {
         .corner_radius(theme.geometry.widget_corner_radius)
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            let font = FontId::monospace(theme.typography.monospace_size.clamp(11.0, 18.0));
+            let mono_family = ui
+                .style()
+                .text_styles
+                .get(&TextStyle::Monospace)
+                .map_or(eframe::egui::FontFamily::Monospace, |id| id.family.clone());
+            let font = FontId::new(
+                theme.typography.monospace_size.clamp(11.0, 18.0),
+                mono_family,
+            );
             let mut job = LayoutJob::default();
             let push = |job: &mut LayoutJob, text: &str, color: Color32, bg: Color32| {
                 let mut fmt = TextFormat::simple(font.clone(), color);

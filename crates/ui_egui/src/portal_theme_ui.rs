@@ -5,9 +5,11 @@ use crate::inheritance::Inheritance;
 use crate::locale::Locale;
 use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_page::PortalPage;
+use crate::portal_section_tabs::portal_section_tabs;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_theme_section::PortalThemeSection;
 use crate::portal_window_id::PortalWindowId;
 use crate::ui_action_id::UiActionId;
 use crate::ui_action_surface::UiActionSurface;
@@ -18,10 +20,19 @@ use crate::ui_element_visibility::UiElementVisibility;
 use crate::ui_rgb_color::UiRgbColor;
 use crate::ui_strings::UiStrings;
 use crate::ui_theme_mode::UiThemeMode;
+use cloud_terrastodon_ui_shell::shell_appearance_preferences::ShellAppearancePreferences;
+use cloud_terrastodon_ui_shell::shell_theme_id::ShellThemeId;
+use cloud_terrastodon_ui_shell::shell_theme_section::ShellThemeSection;
+use cloud_terrastodon_ui_shell::shell_theme_views::show_theme_resource_nav;
+use cloud_terrastodon_ui_shell::shell_theme_views::show_theme_resource_view;
+use cloud_terrastodon_ui_shell::shell_theme_views::show_themes_inventory_view;
+use cloud_terrastodon_ui_shell::shell_theme_views::theme_resource_header;
+use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
 use eframe::egui::ComboBox;
 use eframe::egui::Frame;
 use eframe::egui::Grid;
+use eframe::egui::Id;
 use eframe::egui::Margin;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
@@ -35,30 +46,93 @@ pub(crate) fn show_portal_theme(app: &mut MyApp, ui: &mut Ui) {
     }
 }
 
+pub(crate) fn show_portal_theme_resource(
+    app: &mut MyApp,
+    ui: &mut Ui,
+    theme_id: &ShellThemeId,
+    section: ShellThemeSection,
+) {
+    let window_id = app.tabs.active_window();
+    let pane = app.tabs.active_pane();
+    if let Some(open) =
+        theme_resource_header::<PortalTabTarget>(ui.ctx(), theme_id).show(ui, |_| {})
+        && PortalTabOpen::from_shell(open).apply(app)
+    {
+        return;
+    }
+    if let Some(open) = show_theme_resource_nav(ui, &mut app.tabs, pane, theme_id, section)
+        && PortalTabOpen::from_shell(open).apply(app)
+    {
+        return;
+    }
+    if let Some(open) = CentralPanel::default()
+        .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
+        .show(ui, |ui| {
+            show_theme_resource_view::<PortalTabTarget>(ui, window_id, theme_id, section)
+        })
+        .inner
+    {
+        PortalTabOpen::from_shell(open).apply(app);
+    }
+}
+
+fn portal_theme_section_id() -> Id {
+    Id::new("portal-theme-active-section-v1")
+}
+
 fn show_portal_theme_view(
     ui: &mut Ui,
     window_id: PortalWindowId,
     tab_id: PortalTabId,
 ) -> Option<PortalTabOpen> {
     let mut navigation = None;
+    let current_prefs = UiAppearancePreferences::load(ui.ctx());
+    let strings = current_prefs.strings(window_id, Some(tab_id));
+    let section_id = ui.id().with(portal_theme_section_id());
+    let mut active_section = ui
+        .data(|d| d.get_temp::<PortalThemeSection>(section_id))
+        .unwrap_or_default();
 
-    ScrollArea::vertical().show(ui, |ui| {
-        let current_prefs = UiAppearancePreferences::load(ui.ctx());
-        let strings = current_prefs.strings(window_id, Some(tab_id));
-        ui.weak(strings.appearance_intro);
-        ui.add_space(10.0);
+    ui.weak(strings.appearance_intro);
+    ui.add_space(8.0);
 
-        ui.horizontal_wrapped(|ui| {
-            let link = ui.button(strings.customize_chat_theme);
-            if let Some(open) = PortalTabOpen::from_navigation_response(&link, || {
-                PortalTabTarget::Page(PortalPage::ChatTheme)
-            }) {
-                navigation = Some(open);
-            }
-        });
+    ui.horizontal_wrapped(|ui| {
+        portal_section_tabs(
+            ui,
+            &mut active_section,
+            PortalThemeSection::ALL,
+            PortalThemeSection::label,
+        );
         ui.add_space(12.0);
+        let link = ui.button(strings.customize_chat_theme);
+        if let Some(open) = PortalTabOpen::from_navigation_response(&link, || {
+            PortalTabTarget::Page(PortalPage::ChatTheme)
+        }) {
+            navigation = Some(open);
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(section_id, active_section));
+    ui.separator();
+    ui.add_space(8.0);
 
+    match active_section {
+        PortalThemeSection::Themes => {
+            if let Some(open) = show_themes_inventory_view::<PortalTabTarget>(ui, window_id) {
+                navigation = Some(PortalTabOpen::from_shell(open));
+            }
+        }
+        PortalThemeSection::Appearance => {
+            show_portal_appearance_controls(ui, window_id, tab_id);
+        }
+    }
+
+    navigation
+}
+
+fn show_portal_appearance_controls(ui: &mut Ui, window_id: PortalWindowId, tab_id: PortalTabId) {
+    ScrollArea::vertical().show(ui, |ui| {
         let nav_snapshot = PortalNavigationPreferences::load(ui.ctx());
+        let mut clear_app_theme_override = false;
         UiAppearancePreferences::edit(ui, |prefs, ui| {
             let strings = prefs.strings(window_id, Some(tab_id));
             ui.strong(strings.theme);
@@ -70,7 +144,12 @@ fn show_portal_theme_view(
                     ui.label(strings.scope_global);
                     ui.horizontal(|ui| {
                         for mode in UiThemeMode::ALL {
-                            ui.selectable_value(&mut prefs.theme, mode, mode.label(strings));
+                            if ui
+                                .selectable_value(&mut prefs.theme, mode, mode.label(strings))
+                                .clicked()
+                            {
+                                clear_app_theme_override = true;
+                            }
                         }
                     });
                     ui.end_row();
@@ -150,10 +229,13 @@ fn show_portal_theme_view(
                 ],
             );
         });
+        if clear_app_theme_override {
+            ShellAppearancePreferences::mutate(ui.ctx(), |shell| {
+                shell.app_theme = Inheritance::Inherit;
+            });
+        }
         UiAppearancePreferences::load(ui.ctx()).sync_legacy_navigation(ui.ctx());
     });
-
-    navigation
 }
 
 pub(crate) fn show_portal_chat_theme(app: &mut MyApp, ui: &mut Ui) {
@@ -759,6 +841,81 @@ mod tests {
     fn theme_and_chat_theme_pages_render_in_light_dark_and_french() {
         render_in_mode(UiThemeMode::Light, Locale::En);
         render_in_mode(UiThemeMode::Dark, Locale::Fr);
+    }
+
+    #[test]
+    fn theme_page_renders_shell_theme_gallery_appearance_controls_and_resource_editor()
+    -> eyre::Result<()> {
+        use cloud_terrastodon_ui_shell::shell_theme_store::ShellThemeStore;
+        use eframe::egui::Shape;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new()?;
+        let ctx = Context::default();
+        ShellThemeStore::store_in_cache(&ctx, ShellThemeStore::load_from(dir.path().to_path_buf()));
+
+        let draw_texts = |render: &dyn Fn(&mut Ui)| -> Vec<String> {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 720.0))),
+                    ..Default::default()
+                },
+                render,
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Default tab surfaces ShellThemeViews inventory + built-in presets.
+        let gallery_texts = draw_texts(&|ui| {
+            let _ = show_portal_theme_view(ui, PortalWindowId(0), PortalTabId(1));
+        });
+        assert!(
+            gallery_texts.iter().any(|t| t == "Teamy Slate"),
+            "ShellThemeViews gallery should list Teamy Slate: {gallery_texts:?}"
+        );
+        assert!(
+            gallery_texts.iter().any(|t| t == "Azure Portal Dark"),
+            "ShellThemeViews gallery should list Azure Portal Dark: {gallery_texts:?}"
+        );
+
+        // Appearance controls preserve locale + chrome visibility settings.
+        let appearance_texts = draw_texts(&|ui| {
+            show_portal_appearance_controls(ui, PortalWindowId(0), PortalTabId(1));
+        });
+        assert!(
+            appearance_texts.iter().any(|t| t == "Language"),
+            "Appearance controls should include Language: {appearance_texts:?}"
+        );
+
+        // Theme resource detail view + ShellResourceHeader render cleanly for Teamy Slate.
+        let detail_texts = draw_texts(&|ui| {
+            let _ =
+                theme_resource_header::<PortalTabTarget>(ui.ctx(), &ShellThemeId::teamy_slate())
+                    .show(ui, |_| {});
+            let _ = show_theme_resource_view::<PortalTabTarget>(
+                ui,
+                PortalWindowId(0),
+                &ShellThemeId::teamy_slate(),
+                ShellThemeSection::Typography,
+            );
+        });
+        assert!(
+            detail_texts.iter().any(|t| t == "Teamy Slate"),
+            "Theme detail header should show Teamy Slate: {detail_texts:?}"
+        );
+        assert!(
+            detail_texts.iter().any(|t| t == "Proportional font"),
+            "Typography editor should surface font family controls: {detail_texts:?}"
+        );
+        Ok(())
     }
 
     #[test]

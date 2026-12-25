@@ -96,11 +96,27 @@ impl UiAppearancePreferences {
 
     pub(crate) fn save(ctx: &Context, prefs: &Self) {
         let existing = ShellAppearancePreferences::load(ctx);
+        let app_theme = if prefs.theme != existing.theme {
+            Inheritance::Inherit
+        } else {
+            existing.app_theme
+        };
+        let mut window_theme_selections = existing.window_theme_selections;
+        for (&window_id, mode) in &prefs.window_themes {
+            if existing.window_themes.get(&window_id) != Some(mode) {
+                window_theme_selections.remove(&window_id);
+            }
+        }
+        for &window_id in existing.window_themes.keys() {
+            if !prefs.window_themes.contains_key(&window_id) {
+                window_theme_selections.remove(&window_id);
+            }
+        }
         let shell = ShellAppearancePreferences {
             theme: prefs.theme,
             window_themes: prefs.window_themes.clone(),
-            app_theme: existing.app_theme,
-            window_theme_selections: existing.window_theme_selections,
+            app_theme,
+            window_theme_selections,
             locale: prefs.locale,
             window_locales: prefs.window_locales.clone(),
             tab_locales: prefs.tab_locales.clone(),
@@ -140,7 +156,7 @@ impl UiAppearancePreferences {
 
     /// Resolve effective theme for `window`, cascading `Global -> Window`.
     #[must_use]
-    pub(crate) fn effective_theme(&self, window: PortalWindowId) -> UiThemeMode {
+    pub fn effective_theme(&self, window: PortalWindowId) -> UiThemeMode {
         self.window_themes
             .get(&window.0)
             .copied()
@@ -454,6 +470,67 @@ mod tests {
         let encoded = facet_json::to_string(&prefs)?;
         let decoded: UiAppearancePreferences = facet_json::from_str(&encoded)?;
         assert_eq!(decoded, prefs);
+        Ok(())
+    }
+
+    #[test]
+    fn shell_theme_override_persists_across_locale_edits_and_yields_to_explicit_mode_change()
+    -> Result<()> {
+        use cloud_terrastodon_ui_shell::shell_theme_id::ShellThemeId;
+        use cloud_terrastodon_ui_shell::shell_theme_selection::ShellThemeSelection;
+        use cloud_terrastodon_ui_shell::shell_theme_store::ShellThemeStore;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new()?;
+        let store = ShellThemeStore::load_from(dir.path().to_path_buf());
+        let ctx = Context::default();
+
+        // Pin Teamy Slate at the per-app ShellThemeSelection layer.
+        ShellAppearancePreferences::mutate(&ctx, |shell| {
+            shell.set_app_theme_selection(Inheritance::Override(ShellThemeSelection::pinned(
+                ShellThemeId::teamy_slate(),
+            )));
+        });
+        assert_eq!(
+            store
+                .resolve_theme(
+                    &ShellAppearancePreferences::load(&ctx),
+                    PortalWindowId::ROOT,
+                    false
+                )
+                .id,
+            ShellThemeId::teamy_slate()
+        );
+
+        // Editing locale or chat palette through UiAppearancePreferences keeps Teamy Slate active.
+        UiAppearancePreferences::mutate(&ctx, |prefs| {
+            prefs.locale = Locale::Fr;
+        });
+        assert_eq!(
+            store
+                .resolve_theme(
+                    &ShellAppearancePreferences::load(&ctx),
+                    PortalWindowId::ROOT,
+                    false
+                )
+                .id,
+            ShellThemeId::teamy_slate()
+        );
+
+        // Explicitly changing legacy UiThemeMode (e.g. via `ct ui` patch) clears the old app_theme pin.
+        UiAppearancePreferences::mutate(&ctx, |prefs| {
+            prefs.theme = UiThemeMode::Light;
+        });
+        assert_eq!(
+            store
+                .resolve_theme(
+                    &ShellAppearancePreferences::load(&ctx),
+                    PortalWindowId::ROOT,
+                    true
+                )
+                .id,
+            ShellThemeId::azure_light()
+        );
         Ok(())
     }
 }

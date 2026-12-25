@@ -39,6 +39,7 @@ mod registered_operation;
 mod registered_shape;
 mod registered_shape_index;
 mod registered_thing;
+mod registered_value_presentation;
 mod registration_site;
 mod registry_catalogue;
 mod registry_function_entry;
@@ -93,6 +94,8 @@ pub use discovery_plan_node::DiscoveryPlanNode;
 pub use discovery_plan_node_kind::DiscoveryPlanNodeKind;
 pub use effect::Effect;
 pub use execution_future::ExecutionFuture;
+#[doc(hidden)]
+pub use facet_reflect as __facet_reflect;
 pub use function_descriptor::FunctionDescriptor;
 pub use function_descriptor::KNOWN_FUNCTION_DESCRIPTORS;
 pub use function_descriptor::describe_function;
@@ -102,6 +105,8 @@ pub use function_kind::FunctionKind;
 pub use function_trait_contract::FunctionTraitContract;
 pub use input_dependency::InputDependency;
 pub use invocation_denied::InvocationDenied;
+#[doc(hidden)]
+pub use jiff as __jiff;
 pub use known_shape_info::KnownShapeInfo;
 #[doc(hidden)]
 pub use linkme as __linkme;
@@ -128,6 +133,7 @@ pub use registered_operation::RegisteredOperation;
 pub use registered_shape::RegisteredShape;
 pub use registered_shape_index::RegisteredShapeIndex;
 pub use registered_thing::RegisteredThing;
+pub use registered_value_presentation::RegisteredValuePresentation;
 pub use registration_site::RegistrationSite;
 pub use registry_catalogue::RegistryCatalogue;
 pub use registry_function_entry::RegistryFunctionEntry;

@@ -75,7 +75,7 @@ impl<O> ReflectedTableColumn<O> {
 
     /// Declare the default cell presentation when the user leaves this column on `Auto`.
     #[must_use]
-    pub const fn with_presentation(mut self, presentation: ReflectedValuePresentation) -> Self {
+    pub fn with_presentation(mut self, presentation: ReflectedValuePresentation) -> Self {
         self.default_presentation = presentation;
         self
     }
