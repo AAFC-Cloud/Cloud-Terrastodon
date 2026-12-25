@@ -34,18 +34,10 @@ impl ExcalidrawImageArgs {
     fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
         let view = base.document.viewport;
-        let center = view.insertion_point(
-            self.x.map(CanvasCoordinate::get),
-            self.y.map(CanvasCoordinate::get),
-        )?;
+        let center = view.insertion_point(self.x, self.y)?;
         scope.bail_if_cancelled()?;
         let image = CanvasImageInput::read(&self.path)?;
-        let bounds = CanvasImage::placement(
-            image.size(),
-            view,
-            center,
-            self.width.map(CanvasImageWidth::get),
-        )?;
+        let bounds = CanvasImage::placement(image.size(), view, center, self.width)?;
         scope.with_deferral("Saving a canvas image", |_| {
             Ok(image
                 .save(&store.assets())?

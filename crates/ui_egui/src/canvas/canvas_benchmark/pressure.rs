@@ -185,7 +185,12 @@ async fn relieved_pressure_withdraws_a_pending_shrink_before_it_can_replace_nati
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle cx="5" cy="5" r="{i}"/></svg>"#
         );
-        let bounds = CanvasImage::placement([10, 10], overview.viewport, [0., 0.], Some(width))?;
+        let bounds = CanvasImage::placement(
+            [10, 10],
+            overview.viewport,
+            [0., 0.],
+            Some(width.try_into()?),
+        )?;
         overview = overview.insert_image(&assets, svg.as_bytes(), CanvasImageMime::Svg, bounds)?;
     }
     let ctx = Context::default();

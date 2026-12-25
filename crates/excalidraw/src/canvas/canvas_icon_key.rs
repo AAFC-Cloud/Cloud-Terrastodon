@@ -55,7 +55,7 @@ impl CanvasIconKey {
                 let value = projection.invoke_ref_boxed(instance.as_ref())?;
                 Ok(*value
                     .downcast::<Cow<'static, str>>()
-                    .map_err(|_| eyre!("Invalid icon projection for {key}"))?)
+                    .map_err(|_| eyre!("Invalid {contract} projection for {key}"))?)
             };
             let icon = CanvasIcon {
                 key: Self(key),

@@ -1,5 +1,6 @@
 use super::CanvasAssetDigest;
 use super::CanvasAssets;
+use super::CanvasCoordinate;
 use super::CanvasDocument;
 use super::CanvasImageInput;
 use super::CanvasImageMime;
@@ -24,8 +25,6 @@ pub struct CanvasImage {
 }
 
 impl CanvasImage {
-    pub(super) const ICON_WIDTH: f64 = 80.;
-
     pub(super) fn save(
         assets: &CanvasAssets,
         pixels: &CanvasRaster,
@@ -79,7 +78,11 @@ impl CanvasImage {
         center: [f64; 2],
         width: Option<f64>,
     ) -> Result<CanvasDocument> {
-        let bounds = self.bounds(doc.viewport, center, width)?;
+        let bounds = self.bounds(
+            doc.viewport,
+            center,
+            width.map(CanvasImageWidth::try_from).transpose()?,
+        )?;
         doc.place_image(self.digest, self.mime, bounds)
     }
 
@@ -87,10 +90,10 @@ impl CanvasImage {
         &self,
         view: CanvasViewport,
         center: [f64; 2],
-        width: Option<f64>,
+        width: Option<CanvasImageWidth>,
     ) -> Result<CanvasRect> {
         let width =
-            width.or_else(|| (self.mime == CanvasImageMime::Svg).then_some(Self::ICON_WIDTH));
+            width.or_else(|| (self.mime == CanvasImageMime::Svg).then_some(CanvasImageWidth::ICON));
         Self::placement(self.size, view, center, width)
     }
 
@@ -99,14 +102,14 @@ impl CanvasImage {
         size: [u32; 2],
         view: CanvasViewport,
         center: [f64; 2],
-        width: Option<f64>,
+        width: Option<CanvasImageWidth>,
     ) -> Result<CanvasRect> {
         ensure!(!size.contains(&0), "Invalid source image size");
         view.validate()?;
         let [w, h] = size.map(f64::from);
         let width = width
+            .map(CanvasImageWidth::get)
             .unwrap_or_else(|| w.min(0.7 * view.size[0].min(view.size[1] * w / h) / view.zoom));
-        let width = CanvasImageWidth::try_from(width)?.get();
         let height = width * h / w;
         let bounds = CanvasRect {
             x: center[0] - width / 2.,
@@ -122,9 +125,9 @@ impl CanvasImage {
         &self,
         store: &CanvasStore,
         base: &CanvasSnapshot,
-        x: Option<f64>,
-        y: Option<f64>,
-        width: Option<f64>,
+        x: Option<CanvasCoordinate>,
+        y: Option<CanvasCoordinate>,
+        width: Option<CanvasImageWidth>,
     ) -> Result<CanvasSnapshot> {
         let view = base.document.viewport;
         let bounds = self.bounds(view, view.insertion_point(x, y)?, width)?;
@@ -161,17 +164,39 @@ mod tests {
             center: [-73., 451.],
             ..Default::default()
         };
-        assert_eq!(view.insertion_point(Some(8.), None)?, [8., 451.]);
-        assert_eq!(view.insertion_point(None, Some(0.))?, [-73., 0.]);
+        assert_eq!(
+            view.insertion_point(Some(8.0.try_into()?), None)?,
+            [8., 451.]
+        );
+        assert_eq!(
+            view.insertion_point(None, Some(0.0.try_into()?))?,
+            [-73., 0.]
+        );
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(view.insertion_point(Some(invalid), None).is_err());
-            assert!(view.insertion_point(None, Some(invalid)).is_err());
+            assert!(CanvasCoordinate::try_from(invalid).is_err());
+            let bad = CanvasViewport {
+                center: [invalid, 0.],
+                ..view
+            };
+            assert!(bad.insertion_point(None, None).is_err());
         }
-        for width in [0., -1., f64::NAN, f64::INFINITY, f64::from_bits(1)] {
-            assert!(CanvasImage::placement([8, 2], view, view.center, Some(width)).is_err());
+        for width in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(CanvasImageWidth::try_from(width).is_err());
         }
-        assert!(CanvasImage::placement([2, 8], view, view.center, Some(f64::MAX)).is_err());
-        let bounds = CanvasImage::placement([6, 4], view, view.center, Some(120.))?;
+        // Finite, positive widths can still overflow or underflow the height.
+        assert!(
+            CanvasImage::placement(
+                [8, 2],
+                view,
+                view.center,
+                Some(f64::from_bits(1).try_into()?)
+            )
+            .is_err()
+        );
+        assert!(
+            CanvasImage::placement([2, 8], view, view.center, Some(f64::MAX.try_into()?)).is_err()
+        );
+        let bounds = CanvasImage::placement([6, 4], view, view.center, Some(120.0.try_into()?))?;
         assert_eq!(bounds.center(), view.center);
         assert_eq!([bounds.width, bounds.height], [120., 80.]);
         Ok(())

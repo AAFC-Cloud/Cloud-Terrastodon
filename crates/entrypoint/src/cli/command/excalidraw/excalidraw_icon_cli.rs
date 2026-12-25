@@ -32,19 +32,9 @@ pub struct ExcalidrawIconArgs {
 impl ExcalidrawIconArgs {
     fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
-        let center = base.document.viewport.insertion_point(
-            self.x.map(CanvasCoordinate::get),
-            self.y.map(CanvasCoordinate::get),
-        )?;
+        let center = base.document.viewport.insertion_point(self.x, self.y)?;
         scope.with_deferral("Saving a canvas icon", |_| {
-            Ok(CanvasIcon::insert(
-                store,
-                &base,
-                self.key,
-                center,
-                self.width.map(CanvasImageWidth::get),
-            )?
-            .summary)
+            Ok(CanvasIcon::insert(store, &base, self.key, center, self.width)?.summary)
         })
     }
 }

@@ -10,6 +10,8 @@ use facet::Facet;
 pub struct CanvasImageWidth(f64);
 
 impl CanvasImageWidth {
+    pub(super) const ICON: Self = Self(80.);
+
     pub fn get(self) -> f64 {
         self.0
     }

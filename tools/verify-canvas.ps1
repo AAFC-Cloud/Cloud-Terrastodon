@@ -96,16 +96,17 @@ try {
     $head = (Invoke-CanvasFixture show $id).summary.revision.number
     # Bad arguments must fail even when the target drawing cannot be opened.
     foreach ($target in @($id, [guid]::NewGuid().ToString())) {
-        foreach ($placement in @(
-            @('paste-elements', $target, $invalid, '--x', 'NaN'),
-            @('image', $target, $source, '--width', '0'),
-            @('icon', $target, $hits[0].key, '--width', '0'),
-            @('image', $target, $source, '--y', 'inf'),
-            @('icon', $target, 'MissingSyntheticIcon')
+        foreach ($case in @(
+            @{Arguments=@('paste-elements', $target, $invalid, '--x', 'NaN'); Expected='coordinates must be finite'},
+            @{Arguments=@('image', $target, $source, '--width', '0'); Expected='positive image width'},
+            @{Arguments=@('icon', $target, $hits[0].key, '--width', '0'); Expected='positive image width'},
+            @{Arguments=@('image', $target, $source, '--y', 'inf'); Expected='coordinates must be finite'},
+            @{Arguments=@('icon', $target, 'MissingSyntheticIcon'); Expected='Unknown canvas icon MissingSyntheticIcon'}
         )) {
+            $placement = $case.Arguments
             $failure = & $Executable --output-format json excalidraw @placement 2>&1 | Out-String
-            if ($LASTEXITCODE -eq 0 -or $failure -notmatch 'positive image width|coordinates must be finite|Unknown canvas icon') {
-                throw "Expected a placement error for $($placement[0]). $failure"
+            if ($LASTEXITCODE -eq 0 -or !$failure.Contains($case.Expected)) {
+                throw "Expected '$($case.Expected)' for $($placement[0]). $failure"
             }
             if ((Test-Path -LiteralPath $assets) -and @(Get-ChildItem -LiteralPath $assets -File -Recurse).Count) {
                 throw "Rejected $($placement[0]) wrote image data"

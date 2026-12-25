@@ -2,6 +2,7 @@ use super::CanvasAssets;
 use super::CanvasIconKey;
 use super::CanvasImage;
 use super::CanvasImageMime;
+use super::CanvasImageWidth;
 use super::CanvasSnapshot;
 use super::CanvasStore;
 use eyre::Result;
@@ -43,14 +44,14 @@ impl CanvasIcon {
         base: &CanvasSnapshot,
         key: CanvasIconKey,
         center: [f64; 2],
-        width: Option<f64>,
+        width: Option<CanvasImageWidth>,
     ) -> Result<CanvasSnapshot> {
         let svg = key.svg()?;
         let bounds = CanvasImage::placement(
             CanvasImage::vector_size(svg)?,
             base.document.viewport,
             center,
-            width.or(Some(CanvasImage::ICON_WIDTH)),
+            width.or(Some(CanvasImageWidth::ICON)),
         )?;
         let next = base.document.insert_image(
             &store.assets(),
