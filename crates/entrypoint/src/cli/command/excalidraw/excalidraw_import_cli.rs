@@ -22,7 +22,7 @@ impl ExcalidrawImportArgs {
         let snapshot = if self.with_assets {
             store.import_with_assets(&self.path, scope)?
         } else {
-            store.import(&self.path)?
+            store.import_scoped(&self.path, scope)?
         };
         Ok(snapshot.summary)
     }

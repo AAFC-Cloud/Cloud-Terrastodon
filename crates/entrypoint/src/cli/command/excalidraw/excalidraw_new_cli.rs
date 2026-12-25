@@ -15,10 +15,11 @@ pub struct ExcalidrawNewArgs {
 }
 
 impl ExcalidrawNewArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
-        Ok(store
-            .create(self.title, None, CanvasScene::blank()?)?
-            .summary)
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
+        let scene = CanvasScene::blank()?;
+        scope.with_deferral("Creating a canvas", |_| {
+            Ok(store.create(self.title, None, scene)?.summary)
+        })
     }
 }
 

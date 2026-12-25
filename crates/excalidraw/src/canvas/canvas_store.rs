@@ -27,6 +27,7 @@ use std::fs::TryLockError;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use teamy_cancellation::CancellationScope;
 
 /// Native, profile-local library. Only the atomic head selects a committed
 /// revision. A failed write can leave unreferenced bytes, never a head that
@@ -90,7 +91,7 @@ impl CanvasStore {
         self.create_document(title, None, document.clone(), "Copy")
     }
 
-    fn create_document(
+    pub(super) fn create_document(
         &self,
         title: String,
         source: Option<PathBuf>,
@@ -390,6 +391,20 @@ impl CanvasStore {
         };
         save(&self.revision_path(summary.id, number), &summary.revision)?;
         self.commit_head(summary, document)
+    }
+}
+
+/// Keep preparation interruptible. Standalone library callers can complete
+/// synchronously. A tracked job must still be active before the first write.
+/// The callback owns just the synchronous write, with no nested requests.
+pub(super) fn publish_when_ready<T>(
+    scope: Option<&CancellationScope>,
+    reason: &'static str,
+    write: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    match scope {
+        Some(scope) => scope.with_deferral(reason, |_| write()),
+        None => write(),
     }
 }
 

@@ -17,13 +17,13 @@ pub struct ExcalidrawRestoreArgs {
 }
 
 impl ExcalidrawRestoreArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
-        Ok(store
-            .change_history(
-                &store.open(self.id)?,
-                CanvasHistoryAction::Restore(self.revision),
-            )?
-            .summary)
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
+        let base = store.open(self.id)?;
+        scope.with_deferral("Saving canvas history", |_| {
+            Ok(store
+                .change_history(&base, CanvasHistoryAction::Restore(self.revision))?
+                .summary)
+        })
     }
 }
 

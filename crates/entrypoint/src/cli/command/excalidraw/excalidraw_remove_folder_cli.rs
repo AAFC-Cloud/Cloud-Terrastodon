@@ -13,8 +13,10 @@ pub struct ExcalidrawRemoveFolderArgs {
 }
 
 impl ExcalidrawRemoveFolderArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<Vec<PathBuf>> {
-        store.configure_folder(&self.path, false)
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<Vec<PathBuf>> {
+        scope.with_deferral("Updating canvas discovery folders", |_| {
+            store.configure_folder(&self.path, false)
+        })
     }
 }
 

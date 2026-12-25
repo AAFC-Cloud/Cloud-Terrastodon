@@ -190,6 +190,71 @@ async fn close_keeps_late_failures_visible_without_treating_whitespace_as_a_draf
 }
 
 #[tokio::test]
+async fn cancelling_one_import_before_publication_keeps_the_window_available_for_retry()
+-> Result<()> {
+    use crate::canvas::canvas_result::CanvasResult;
+    use tokio::sync::oneshot;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let Drawing { worker, .. } =
+                Drawing::new(&scope, CanvasStore::new(dir.path().join("library")))?;
+            let mut library = CanvasLibrary::new(worker.store.clone());
+            let path = dir.path().join("retry.excalidraw");
+            let source = CanvasScene::blank()?.excalidraw_json(&worker.store.assets())?;
+            std::fs::write(&path, &source)?;
+            let (ready, wait) = oneshot::channel();
+            let (resume, block) = std::sync::mpsc::sync_channel(1);
+            let file = path.clone();
+            library.submit_scoped(&worker, "Import test drawing", move |store, job| {
+                ready.send(()).unwrap();
+                block.recv_timeout(Duration::from_secs(8))?;
+                let opened = store.import_scoped(&file, job)?;
+                Ok(CanvasResult::Opened(Box::new(opened)))
+            });
+            timeout(Duration::from_secs(5), wait).await??;
+            let tasks = worker.tracker.active_work()?;
+            let import = tasks
+                .iter()
+                .find(|row| row.description == "Import test drawing")
+                .unwrap();
+            assert!(
+                worker
+                    .tracker
+                    .cancel(import.work_id, "Stop one canvas import")?
+            );
+            resume.send(())?;
+            timeout(Duration::from_secs(8), async {
+                while library.job.is_some() {
+                    assert!(library.receive(&worker).is_none());
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(library.error.is_some());
+            assert!(!scope.is_cancelled());
+            assert_eq!(worker.store.list()?.documents.len(), 1);
+            assert_eq!(std::fs::read_to_string(&path)?, source);
+            library.import(&worker, path, false);
+            let opened = timeout(Duration::from_secs(8), async {
+                loop {
+                    if let Some(id) = library.receive(&worker) {
+                        break id;
+                    }
+                    assert!(library.job.is_some(), "{:?}", library.error);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert_eq!(worker.store.open(opened)?.summary.title, "retry");
+            assert_eq!(worker.store.list()?.documents.len(), 2);
+            worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn closing_after_a_failed_library_operation_waits_for_the_error_to_be_shown() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

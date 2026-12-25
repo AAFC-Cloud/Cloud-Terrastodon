@@ -21,9 +21,11 @@ pub struct ExcalidrawCopyArgs {
 }
 
 impl ExcalidrawCopyArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let source = store.open_at(self.id, self.revision)?;
-        Ok(store.save_copy(self.title, &source.document)?.summary)
+        scope.with_deferral("Saving a canvas copy", |_| {
+            Ok(store.save_copy(self.title, &source.document)?.summary)
+        })
     }
 }
 

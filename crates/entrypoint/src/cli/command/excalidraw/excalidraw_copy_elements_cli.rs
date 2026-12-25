@@ -21,9 +21,11 @@ pub struct ExcalidrawCopyElementsArgs {
 }
 
 impl ExcalidrawCopyElementsArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
-        Ok(store.copy_elements_to(&base, &self.path, self.cut)?.summary)
+        scope.with_deferral("Publishing the canvas selection", |_| {
+            Ok(store.copy_elements_to(&base, &self.path, self.cut)?.summary)
+        })
     }
 }
 

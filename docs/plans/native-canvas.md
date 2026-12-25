@@ -304,6 +304,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Continue comparing the full resolved discovery path exactly. Windows can host case-sensitive directories. A changed path needs a fresh selection. Discovery skips nested links, including files, as documented in the guide. Ordinary imports still keep JSON Canvas file nodes inert.
 - Scoped Clippy and 124 document tests passed. A held writer no longer prevented import on Windows. A different directory with the same basename and identical contents was rejected. Exporting and reopening a duplicated image retained its new ID and position, shared file bytes, and the original edges. The rebuilt CT CLI passed `./tools/verify-canvas.ps1`, including actual NTFS junctions. Windows tests use local synthetic files only. No live sync provider was accessed and the Unix branch has not been run on this host.
 
+### Cancel a tracked import without stopping the whole window
+
+- Read the pinned `teamy-cancellation` scope implementation. A blanket write deferral did suppress checkpoints during decode, as Neon reported. The reflected CLI operation now admits the blocking job under a linked child scope. Its read/write declarations, account choice and registry path are unchanged. Each write owns its synchronous completion boundary.
+- Check cancellation after reading the scene, between source images or selection records, and before publishing any prepared drawing or paste. Protect a single content-addressed original at a time, then the atomic head update. A completed original can remain unreferenced if a later stage stops. Files selected for import are read-only. CLI file-image decode and edit preparation run before write admission. The registry macro owns its imports.
+- Desktop imports use the tracked job's child, so canceling one task does not stop the window. Keep the result sender on the blocking worker through any already-admitted write. The headless test cancels one job via the actual app work tracker, confirms that no document was added and the source is unchanged, and reimports successfully in the same library. Existing close, recovery and image tests still pass.
+- Scoped Clippy, 125 document tests, 63 selected native desktop tests and three entrypoint tests passed. File export and delivery of a copied selection are still single protected operations here. Separate their expensive preparation from final publication next.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

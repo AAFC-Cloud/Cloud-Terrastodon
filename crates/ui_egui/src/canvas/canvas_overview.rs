@@ -279,12 +279,11 @@ impl CanvasLibrary {
     }
 
     pub(super) fn import(&mut self, worker: &CanvasWorker, path: PathBuf, with_assets: bool) {
-        let scope = worker.scope.clone();
-        self.submit(worker, "Importing canvas", move |store| {
+        self.submit_scoped(worker, "Importing canvas", move |store, scope| {
             let snapshot = if with_assets {
-                store.import_with_assets(&path, &scope)?
+                store.import_with_assets(&path, scope)?
             } else {
-                store.import(&path)?
+                store.import_scoped(&path, scope)?
             };
             Ok(CanvasResult::Opened(Box::new(snapshot)))
         });

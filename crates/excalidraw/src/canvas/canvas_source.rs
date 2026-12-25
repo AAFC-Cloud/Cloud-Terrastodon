@@ -1,3 +1,4 @@
+use super::CanvasDocument;
 use super::CanvasFile;
 use super::CanvasFormat;
 use super::CanvasScene;
@@ -5,6 +6,7 @@ use super::CanvasSnapshot;
 use super::CanvasStore;
 use super::EmbeddedScene;
 use super::JsonCanvas;
+use super::canvas_store::publish_when_ready;
 use super::json_canvas_companions::JsonCanvasCompanions;
 use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::deleted;
@@ -74,6 +76,19 @@ impl CanvasStore {
     /// Import into a fresh managed document. No writes are made beside the
     /// source. File, URL and tab references remain inert.
     pub fn import(&self, path: &Path) -> Result<CanvasSnapshot> {
+        self.read_import(path, None)
+    }
+
+    /// Ordinary import from a tracked CLI or desktop job.
+    pub fn import_scoped(&self, path: &Path, scope: &CancellationScope) -> Result<CanvasSnapshot> {
+        self.read_import(path, Some(scope))
+    }
+
+    fn read_import(
+        &self,
+        path: &Path,
+        scope: Option<&CancellationScope>,
+    ) -> Result<CanvasSnapshot> {
         let format = CanvasFormat::for_path(path)
             .ok_or_else(|| eyre!("Expected .excalidraw, .json, .canvas, .png or .svg"))?;
         ensure!(
@@ -85,12 +100,17 @@ impl CanvasStore {
         let source = CanvasSource::read(path, format)
             .wrap_err_with(|| format!("Reading {}", path.display()))?
             .ok_or_else(|| eyre!("Image does not contain an Excalidraw scene"))?;
+        if let Some(scope) = scope {
+            scope.bail_if_cancelled()?;
+        }
         let scene = match source {
-            CanvasSource::Drawing(json) => CanvasScene::import_excalidraw(&json, &self.assets())
-                .wrap_err_with(|| format!("Importing {}", path.display()))?,
+            CanvasSource::Drawing(json) => {
+                CanvasScene::read_excalidraw(&json, &self.assets(), scope)
+                    .wrap_err_with(|| format!("Importing {}", path.display()))?
+            }
             CanvasSource::JsonCanvas(scene) => scene,
         };
-        self.create_import(path, scene)
+        self.create_import(path, scene, scope)
     }
 
     /// Explicitly restore the exact originals in an exported .canvas.assets
@@ -104,16 +124,21 @@ impl CanvasStore {
             CanvasFormat::for_path(path) == Some(CanvasFormat::JsonCanvas),
             "Companion images require a .canvas drawing"
         );
-        scope.bail_if_cancelled()?;
         let json = JsonCanvasCompanions::read_drawing(path)?;
+        scope.bail_if_cancelled()?;
         let mut companions = JsonCanvasCompanions::open(path, self.assets(), scope)?;
         let scene = JsonCanvas::read(&json, Some(&mut companions))
             .wrap_err_with(|| format!("Restoring companion images for {}", path.display()))?;
         companions.finish()?;
-        self.create_import(path, scene)
+        self.create_import(path, scene, Some(scope))
     }
 
-    fn create_import(&self, path: &Path, scene: CanvasScene) -> Result<CanvasSnapshot> {
+    fn create_import(
+        &self,
+        path: &Path,
+        scene: CanvasScene,
+        scope: Option<&CancellationScope>,
+    ) -> Result<CanvasSnapshot> {
         let stem = path
             .file_stem()
             .and_then(|v| v.to_str())
@@ -123,22 +148,53 @@ impl CanvasStore {
             .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("excalidraw"))
             .map_or(stem, |(title, _)| title)
             .trim();
-        self.create(
-            if title.is_empty() {
-                "Imported canvas"
-            } else {
-                title
-            }
-            .to_owned(),
-            Some(std::path::absolute(path)?),
-            scene,
-        )
+        let title = if title.is_empty() {
+            "Imported canvas"
+        } else {
+            title
+        };
+        let source = std::path::absolute(path)?;
+        let doc = CanvasDocument::open(scene)?;
+        publish_when_ready(scope, "Publishing imported canvas", || {
+            self.create_document(title.to_owned(), Some(source), doc, "Import")
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_before_publication_keeps_the_library_and_drawing_unchanged() -> Result<()> {
+        use teamy_cancellation::CancellationError;
+        use teamy_cancellation::CancellationToken;
+
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source.excalidraw");
+        let store = CanvasStore::new(dir.path().join("library"));
+        let drawing = CanvasScene::blank()?;
+        let input = drawing.excalidraw_json(&store.assets())?;
+        fs::write(&source, &input)?;
+        CancellationToken::new().with_scope(|scope| {
+            let prepared = CanvasScene::import_excalidraw(&input, &store.assets())?;
+            scope.request_cancel("Stop before admitting the document write");
+            let error = store
+                .create_import(&source, prepared, Some(&scope))
+                .unwrap_err();
+            assert!(
+                error.downcast_ref::<CancellationError>().is_some(),
+                "{error:#}"
+            );
+            eyre::Ok(())
+        })?;
+        assert!(!store.directory.exists());
+        assert_eq!(fs::read_to_string(&source)?, input);
+        let retry =
+            CancellationToken::new().with_scope(|scope| store.import_scoped(&source, &scope))?;
+        assert_eq!(retry.document.scene(), &drawing);
+        Ok(())
+    }
 
     #[test]
     fn embedded_import_trims_only_one_suffix_and_supplies_a_missing_title() -> Result<()> {

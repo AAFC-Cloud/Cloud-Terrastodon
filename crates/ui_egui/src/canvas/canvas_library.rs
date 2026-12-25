@@ -12,6 +12,7 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_excalidraw::CanvasDiscovery;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasId;
@@ -250,6 +251,17 @@ impl CanvasLibrary {
         worker: &CanvasWorker,
         label: &'static str,
         task: impl FnOnce(&CanvasStore) -> Result<CanvasResult> + Send + 'static,
+    ) {
+        self.submit_scoped(worker, label, move |store, scope| {
+            scope.with_deferral(label, |_| task(store))
+        });
+    }
+
+    pub(super) fn submit_scoped(
+        &mut self,
+        worker: &CanvasWorker,
+        label: &'static str,
+        task: impl FnOnce(&CanvasStore, &CancellationScope) -> Result<CanvasResult> + Send + 'static,
     ) {
         if self.job.is_some() {
             return;

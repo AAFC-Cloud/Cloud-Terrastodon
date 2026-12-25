@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::BufWriter;
 use std::io::Write;
+use teamy_cancellation::CancellationScope;
 use uuid::Uuid;
 
 /// CT's revision payload. Asset bytes are never serialized into the edit log.
@@ -83,6 +84,14 @@ impl CanvasScene {
     }
 
     pub fn import_excalidraw(json: &str, assets: &CanvasAssets) -> Result<Self> {
+        Self::read_excalidraw(json, assets, None)
+    }
+
+    pub(super) fn read_excalidraw(
+        json: &str,
+        assets: &CanvasAssets,
+        scope: Option<&CancellationScope>,
+    ) -> Result<Self> {
         let ExcalidrawSceneView {
             mut header,
             elements,
@@ -99,7 +108,10 @@ impl CanvasScene {
                 facet_json::from_str_borrowed(raw.as_str())
                     .wrap_err("Reading Excalidraw image map and metadata")?;
             for (id, metadata) in records {
-                let file = CanvasAsset::extract(metadata, assets)
+                if let Some(scope) = scope {
+                    scope.bail_if_cancelled()?;
+                }
+                let file = CanvasAsset::extract(metadata, assets, scope)
                     .wrap_err_with(|| format!("Importing image {id}"))?;
                 files.insert(id, file);
             }

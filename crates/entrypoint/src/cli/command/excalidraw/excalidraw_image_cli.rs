@@ -1,7 +1,7 @@
 use super::canvas_operation::register_canvas_operation;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_excalidraw::CanvasId;
-use cloud_terrastodon_excalidraw::CanvasImage;
+use cloud_terrastodon_excalidraw::CanvasImageInput;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use cloud_terrastodon_excalidraw::CanvasSummary;
 use eyre::Result;
@@ -28,12 +28,16 @@ pub struct ExcalidrawImageArgs {
 }
 
 impl ExcalidrawImageArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
-        let image = CanvasImage::read(&store.assets(), &self.path)?;
-        Ok(image
-            .insert(store, &base, self.x, self.y, self.width)?
-            .summary)
+        scope.bail_if_cancelled()?;
+        let image = CanvasImageInput::read(&self.path)?;
+        scope.with_deferral("Saving a canvas image", |_| {
+            Ok(image
+                .save(&store.assets())?
+                .insert(store, &base, self.x, self.y, self.width)?
+                .summary)
+        })
     }
 }
 

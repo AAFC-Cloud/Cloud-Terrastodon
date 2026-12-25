@@ -1,6 +1,7 @@
 use super::canvas_operation::register_canvas_operation;
 use super::excalidraw_edit_actions_argument_cli::ExcalidrawEditActionsArgument;
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use cloud_terrastodon_excalidraw::CanvasSummary;
@@ -18,9 +19,15 @@ pub struct ExcalidrawEditArgs {
 }
 
 impl ExcalidrawEditArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
-        Ok(store.apply(&base, self.actions.as_slice())?.summary)
+        let actions = self.actions.as_slice();
+        let next = base.document.apply(actions)?;
+        scope.with_deferral("Saving canvas edits", |_| {
+            Ok(store
+                .commit(&base, next, CanvasAction::label(actions))?
+                .summary)
+        })
     }
 }
 

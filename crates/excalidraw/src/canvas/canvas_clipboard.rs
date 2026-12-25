@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
+use teamy_cancellation::CancellationScope;
 use uuid::Uuid;
 
 const TYPE: &str = "excalidraw/clipboard";
@@ -102,10 +103,14 @@ impl CanvasClipboard {
         let Ok(header) = facet_json::from_str_borrowed::<SceneFieldViews<'_>>(text) else {
             return Ok(None);
         };
-        Self::from_header(header, assets)
+        Self::from_header(header, assets, None)
     }
 
-    fn from_header(mut header: SceneFieldViews<'_>, assets: &CanvasAssets) -> Result<Option<Self>> {
+    fn from_header(
+        mut header: SceneFieldViews<'_>,
+        assets: &CanvasAssets,
+        scope: Option<&CancellationScope>,
+    ) -> Result<Option<Self>> {
         if !matches!(
             envelope_type(&header).as_deref(),
             Some(TYPE | "excalidraw-api/clipboard" | "excalidraw")
@@ -131,6 +136,9 @@ impl CanvasClipboard {
             .transpose()?
             .unwrap_or_default();
         for fields in &clip.scene.elements {
+            if let Some(scope) = scope {
+                scope.bail_if_cancelled()?;
+            }
             if let Some(id) = string(fields, "fileId")
                 && !clip.scene.files.contains_key(&id)
             {
@@ -139,7 +147,7 @@ impl CanvasClipboard {
                     .ok_or_else(|| eyre!("Missing clipboard image {id}"))?;
                 let metadata = facet_json::from_str_borrowed(file.as_str())
                     .wrap_err_with(|| format!("Reading metadata for clipboard image {id}"))?;
-                let file = CanvasAsset::extract(metadata, assets)
+                let file = CanvasAsset::extract(metadata, assets, scope)
                     .wrap_err_with(|| format!("Importing clipboard image {id}"))?;
                 clip.scene.files.insert(id, file);
             }
@@ -335,14 +343,18 @@ impl CanvasStore {
         base: &CanvasSnapshot,
         text: &str,
         at: [f64; 2],
+        scope: &CancellationScope,
     ) -> Result<CanvasSnapshot> {
         // The CLI explicitly named a selection file. Keep the parser's
         // diagnostics, unlike the editor's ordinary text fallback.
         let header = facet_json::from_str_borrowed(text.trim_start_matches('\u{feff}'))
             .wrap_err("Parsing the selection file")?;
-        let clip = CanvasClipboard::from_header(header, &self.assets())?
+        let clip = CanvasClipboard::from_header(header, &self.assets(), Some(scope))?
             .ok_or_else(|| eyre!("Expected Excalidraw clipboard data or an Excalidraw scene"))?;
-        self.commit(base, clip.paste(&base.document, at)?, "Paste elements")
+        let next = clip.paste(&base.document, at)?;
+        scope.with_deferral("Pasting canvas elements", |_| {
+            self.commit(base, next, "Paste elements")
+        })
     }
 }
 

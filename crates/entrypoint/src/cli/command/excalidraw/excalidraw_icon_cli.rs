@@ -27,12 +27,14 @@ pub struct ExcalidrawIconArgs {
 }
 
 impl ExcalidrawIconArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
-        let image = CanvasIcon::prepare(&store.assets(), &self.key)?;
-        Ok(image
-            .insert(store, &base, self.x, self.y, self.width)?
-            .summary)
+        scope.with_deferral("Saving a canvas icon", |_| {
+            let image = CanvasIcon::prepare(&store.assets(), &self.key)?;
+            Ok(image
+                .insert(store, &base, self.x, self.y, self.width)?
+                .summary)
+        })
     }
 }
 

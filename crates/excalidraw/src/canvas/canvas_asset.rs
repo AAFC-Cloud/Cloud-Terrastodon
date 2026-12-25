@@ -3,6 +3,7 @@ use super::CanvasAssets;
 use super::CanvasImageMime;
 use super::canvas_asset_payload::CanvasAssetPayload;
 use super::canvas_asset_record::CanvasAssetRecord;
+use super::canvas_store::publish_when_ready;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::retain_fields;
@@ -22,6 +23,7 @@ use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
 use std::borrow::Cow;
+use teamy_cancellation::CancellationScope;
 
 /// Original encoded bytes live outside revisions. The asset metadata retains
 /// file IDs, creation time and unknown fields, including unsupported data URLs.
@@ -70,6 +72,7 @@ impl CanvasAsset {
     pub(super) fn extract(
         mut metadata: SceneFieldViews<'_>,
         assets: &CanvasAssets,
+        scope: Option<&CancellationScope>,
     ) -> Result<Self> {
         // Unknown representations (including null) stay in the original
         // record. Ordinary base64 has no escapes and can use its input slice.
@@ -93,17 +96,20 @@ impl CanvasAsset {
         let (prefix, payload) = url
             .split_once(',')
             .map_or((url.as_ref(), None), |(p, data)| (p, Some(data)));
+        let store = |bytes: &[u8]| {
+            publish_when_ready(scope, "Saving a canvas original", || assets.store(bytes))
+        };
         let payload = if Self::is_base64_image(prefix) {
             let payload = payload.ok_or_else(|| eyre::eyre!("Missing base64 image payload"))?;
             let bytes = decode_image(payload)?;
             CanvasAssetPayload::Base64 {
                 prefix: prefix.to_owned(),
-                digest: assets.store(&bytes)?,
+                digest: store(&bytes)?,
             }
         } else {
             // For example, percent-encoded SVG. Never fetch or execute a
             // URI. Even an unsupported value can be a multi-megabyte string.
-            CanvasAssetPayload::OpaqueDataUrl(assets.store(url.as_bytes())?)
+            CanvasAssetPayload::OpaqueDataUrl(store(url.as_bytes())?)
         };
         Ok(Self {
             metadata,

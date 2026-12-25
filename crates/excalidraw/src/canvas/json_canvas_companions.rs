@@ -121,14 +121,19 @@ impl<'a> JsonCanvasCompanions<'a> {
         self.scope.bail_if_cancelled()?;
         if mime == CanvasImageMime::Svg {
             // The canvas SVG reader disables both local and data URL resolution.
-            CanvasImage::vector(&self.assets, std::str::from_utf8(&bytes)?)?;
+            let svg = std::str::from_utf8(&bytes)?;
+            self.scope.with_deferral("Saving a canvas vector", |_| {
+                CanvasImage::vector(&self.assets, svg)
+            })?;
         } else {
             let (raster, decoded) = CanvasRaster::decode(&bytes)?;
             ensure!(
                 decoded == mime,
                 "The companion does not match its image type"
             );
-            CanvasImage::save(&self.assets, &raster, &bytes, mime)?;
+            self.scope.with_deferral("Saving a canvas image", |_| {
+                CanvasImage::save(&self.assets, &raster, &bytes, mime)
+            })?;
         }
         Ok(())
     }

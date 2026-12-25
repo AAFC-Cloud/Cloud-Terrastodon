@@ -14,6 +14,7 @@ use crate::interactive_scene_fields::string;
 use eyre::Result;
 use std::collections::HashMap;
 use std::fs;
+use teamy_cancellation::CancellationToken;
 
 fn diagram() -> Result<CanvasDocument> {
     CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
@@ -183,7 +184,9 @@ fn failed_delivery_never_cuts_and_successful_transfer_is_undoable() -> Result<()
             .copy_elements(&src, true, |_, _| Err(eyre::eyre!("Clipboard busy")))
             .is_err()
     );
-    let malformed = store.paste_elements(&src, "{", [0., 0.]).unwrap_err();
+    let malformed = CancellationToken::new()
+        .with_scope(|scope| store.paste_elements(&src, "{", [0., 0.], &scope))
+        .unwrap_err();
     assert!(malformed.chain().count() > 1);
     assert_eq!(store.open(src.summary.id)?.summary, src.summary);
     let path = dir.path().join("selection.json");
@@ -200,7 +203,19 @@ fn failed_delivery_never_cuts_and_successful_transfer_is_undoable() -> Result<()
     assert_eq!(cut.summary.elements, 0);
     let restored = store.change_history(&cut, CanvasHistoryAction::Undo)?;
     assert_eq!(restored.document.drawing(), src.document.drawing());
-    let pasted = store.paste_elements(&restored, &wire, [10., 80.])?;
+    let cancelled = CancellationToken::new().with_scope(|scope| {
+        scope.request_cancel("Stop the selection transfer");
+        store.paste_elements(&restored, &wire, [10., 80.], &scope)
+    });
+    assert!(
+        cancelled
+            .unwrap_err()
+            .downcast_ref::<teamy_cancellation::CancellationError>()
+            .is_some()
+    );
+    assert_eq!(store.open(restored.summary.id)?.summary, restored.summary);
+    let pasted = CancellationToken::new()
+        .with_scope(|scope| store.paste_elements(&restored, &wire, [10., 80.], &scope))?;
     assert_eq!(pasted.document.selection.len(), 2);
     let items = &pasted.document.drawing().elements;
     assert_eq!(items.len(), 8);
@@ -242,7 +257,8 @@ fn pasted_json_canvas_graph_reconnects_only_to_its_own_nodes() -> Result<()> {
     assert_ne!(graph.edges[0].to_node, graph.edges[1].to_node);
     let empty = store.create("Graph".into(), None, CanvasScene::blank()?)?;
     let wire = CanvasClipboard::copy(&doc)?.to_text(&store.assets())?;
-    let head = store.paste_elements(&empty, &wire, [700., 300.])?;
+    let head = CancellationToken::new()
+        .with_scope(|scope| store.paste_elements(&empty, &wire, [700., 300.], &scope))?;
     let graph: JsonCanvas =
         facet_json::from_str(&JsonCanvas::export(&head.document, &HashMap::new(), true)?)?;
     let id = &graph.edges[0].id;

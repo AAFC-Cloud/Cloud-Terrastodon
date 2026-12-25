@@ -34,17 +34,17 @@ pub struct ExcalidrawExportArgs {
 }
 
 impl ExcalidrawExportArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasExport> {
-        store.export_with(
-            &store.open_at(self.id, self.revision)?,
-            &self.path,
-            CanvasExportOptions {
-                allow_lossy: self.allow_lossy,
-                embed_scene: self.embed_scene,
-                current_view: self.current_view,
-                scale: self.scale,
-            },
-        )
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasExport> {
+        let snapshot = store.open_at(self.id, self.revision)?;
+        let options = CanvasExportOptions {
+            allow_lossy: self.allow_lossy,
+            embed_scene: self.embed_scene,
+            current_view: self.current_view,
+            scale: self.scale,
+        };
+        scope.with_deferral("Exporting a canvas", |_| {
+            store.export_with(&snapshot, &self.path, options)
+        })
     }
 }
 

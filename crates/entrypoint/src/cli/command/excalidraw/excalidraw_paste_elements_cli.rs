@@ -26,13 +26,15 @@ pub struct ExcalidrawPasteElementsArgs {
 }
 
 impl ExcalidrawPasteElementsArgs {
-    fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasSummary> {
+    fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
         let [x, y] = base.document.viewport.center;
         let at = [self.x.unwrap_or(x), self.y.unwrap_or(y)];
+        scope.bail_if_cancelled()?;
         let text = fs::read_to_string(&self.path)
             .wrap_err_with(|| format!("Reading {}", self.path.display()))?;
-        Ok(store.paste_elements(&base, &text, at)?.summary)
+        scope.bail_if_cancelled()?;
+        Ok(store.paste_elements(&base, &text, at, scope)?.summary)
     }
 }
 

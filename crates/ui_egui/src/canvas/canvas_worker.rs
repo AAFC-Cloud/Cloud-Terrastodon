@@ -1,5 +1,4 @@
 use crate::app::MyApp;
-use crate::background_load;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_excalidraw::CanvasStore;
@@ -45,15 +44,31 @@ impl CanvasWorker {
     pub fn launch<T: Send + 'static>(
         &self,
         label: &'static str,
-        task: impl FnOnce(&CanvasStore) -> Result<T> + Send + 'static,
+        task: impl FnOnce(&CanvasStore, &CancellationScope) -> Result<T> + Send + 'static,
     ) -> Result<Receiver<Result<T>>> {
         let (tx, rx) = mpsc::sync_channel(1);
         let ctx = self.ctx.clone();
         let store = self.store.clone();
-        background_load::spawn_read(&self.tracker, &self.scope, label, move || {
-            let _ = tx.send(task(&store));
-            ctx.request_repaint();
-        })?;
+        self.tracker.spawn(
+            &self.scope,
+            &Handle::current(),
+            label.into(),
+            async move |child| {
+                let span = tracing::Span::current();
+                // App work can cancel this individual job. Keep the sender
+                // with the blocking task so an admitted write can still
+                // report its result even as the wrapper is shutting down.
+                tokio::task::spawn_blocking(move || {
+                    span.in_scope(|| {
+                        let result = child.with_scope(|job| task(&store, &job));
+                        let _ = tx.send(result);
+                        ctx.request_repaint();
+                    })
+                })
+                .await?;
+                Ok(())
+            },
+        )?;
         Ok(rx)
     }
 }
