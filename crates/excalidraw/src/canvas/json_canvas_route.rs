@@ -72,7 +72,7 @@ impl CanvasElement {
     pub(super) fn route_bounds(&self) -> CanvasRect {
         self.controls()
             .and_then(|points| CanvasRect::enclosing(&points))
-            .unwrap_or(self.bounds)
+            .unwrap_or_else(|| self.spline_bounds())
     }
 
     pub(super) fn routed_curve(&self) -> Option<Cow<'_, [[f64; 2]]>> {
@@ -82,7 +82,7 @@ impl CanvasElement {
         {
             return Some(Cow::Borrowed(&self.points));
         }
-        // Match the editor's existing 12 linear segments per half-curve.
+        // Sample both halves of the cubic connector, including its center.
         const STEPS: u32 = 24;
         let path = (0..=STEPS)
             .map(|step| {

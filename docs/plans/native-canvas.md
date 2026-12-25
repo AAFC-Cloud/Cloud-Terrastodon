@@ -499,6 +499,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The 256 images comprise 8100 MiB of raw pixels, 226.89 MiB of PNGs and 266 MiB of previews. Import of the 302.69 MiB portable file took 4.21 s. After import, first display took 528 ms and generating all previews from originals took 19.61 s. A managed reopen took 54 ms plus 55 ms to show all previews in a new context. The first portable view remains the expensive case.
 - The separate `./tools/measure-canvas-transfer.ps1 -PasteBurst -Counts 1,16,64,256` test passed in fresh processes. At 256 pastes, first display took 57 ms and all saves completed in 85.58 s. Process peak working set was 175.61 MiB. Of 4895 measured frames, CPU p95 was 3.093 ms and p99 was 4.855 ms. One frame exceeded 16.67 ms (34.312 ms). CPU frame measurements include tessellation and exclude OS clipboard capture and GPU presentation. Timings vary between runs. Both fitted benchmark sizes and scoped Clippy passed.
 
+### Keep curves visible between offscreen vertices
+
+- A 40 × 24 viewport crossing only the bowed middle of a rounded path rendered white at its center. The path itself hit the test point. Visibility used just the vertices, so the stroke was skipped before painting.
+- Bound each Catmull–Rom span using the control polygons of two cubic Bézier halves. This requires no allocation or offscreen tessellation. Rotate the resulting bounds around the same source pivot used to draw the path. The fitted export, PNG and SVG center pixel, ordinary picks and rotated picks now agree.
+- Ran focused Clippy and all 162 active core tests. The new regression failed on white instead of purple before the change, then passed with both renderers.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

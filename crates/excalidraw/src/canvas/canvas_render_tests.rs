@@ -224,6 +224,50 @@ fn pixel(image: &CanvasRaster, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+fn bowed_segment_remains_pickable_and_visible_beyond_the_vertices() -> Result<()> {
+    // Only the middle of the curved span crosses this tiny view. All
+    // vertices, including their stroke margins, are well outside it.
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Path {
+            kind: CanvasElementKind::Line,
+            points: vec![[-400., -900.], [-400., -100.], [400., -100.], [400., -900.]],
+            curved: true,
+            bind: false,
+        },
+        CanvasAction::Style {
+            stroke: Some("#6741d9".into()),
+            weight: Some(6.),
+            fill: None,
+            rounded: None,
+        },
+    ])?;
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let item = doc.selected().unwrap();
+    assert!(item.hit([0., 0.], 0.));
+    let [png, svg] = static_views(&assets, doc.scene().clone(), [40., 24.])?;
+    for image in [png, svg] {
+        assert_eq!(pixel(&image, 20, 12), [103, 65, 217, 255]);
+        assert_eq!(pixel(&image, 20, 1), [255; 4]);
+    }
+    let fit = CanvasExportOptions::default().output_view(&doc)?;
+    assert!(fit.bounds().contains([0., 0.]));
+    assert_eq!(doc.drawing().hit([0., 0.], 1.), Some(item));
+    let mut raw = doc.scene().clone();
+    set(&mut raw.elements[0], "angle", &FRAC_PI_2)?;
+    let rotated = CanvasDocument::open(raw)?;
+    let turned = &rotated.drawing().elements[0];
+    let at = turned.rotate([0., 0.], false);
+    assert_eq!(rotated.drawing().hit(at, 1.), Some(turned));
+    assert!(turned.path().iter().all(|&point| {
+        turned
+            .visible_bounds()
+            .contains(turned.rotate(point, false))
+    }));
+    Ok(())
+}
+
+#[test]
 fn a_tall_vector_only_needs_the_visible_strip() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().join("library")).assets();

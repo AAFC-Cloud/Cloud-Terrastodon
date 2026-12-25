@@ -18,6 +18,34 @@ impl CanvasElement {
             .unwrap_or_else(|| interpolated_path(&self.points, self.rounded))
     }
 
+    /// A Catmull-Rom curve can bow outside the box enclosing its vertices.
+    /// Bound each span by the control polygons of its two cubic Bezier
+    /// halves. This takes no allocation and avoids tessellating offscreen
+    /// paths just to decide whether to draw them.
+    pub(super) fn spline_bounds(&self) -> CanvasRect {
+        let mut bounds = self.bounds;
+        if !self.rounded || self.points.len() < 3 {
+            return bounds;
+        }
+        let midpoint = |p: [f64; 2], q: [f64; 2]| [p[0].midpoint(q[0]), p[1].midpoint(q[1])];
+        for i in 0..self.points.len() - 1 {
+            let [a, b, c, d] = span(&self.points, i);
+            let left = std::array::from_fn(|j| b[j] + (c[j] - a[j]) / 6.);
+            let right = std::array::from_fn(|j| c[j] - (d[j] - b[j]) / 6.);
+            if bounds.contains(left) && bounds.contains(right) {
+                continue;
+            }
+            // Split once at t = 0.5 to avoid large margins at sharp turns.
+            let p = midpoint(b, left);
+            let q = midpoint(left, right);
+            let r = midpoint(right, c);
+            for point in [p, midpoint(p, q), midpoint(q, r), r] {
+                bounds = bounds.union(CanvasRect::between(point, point));
+            }
+        }
+        bounds
+    }
+
     /// Elbows and JSON Canvas edges have their own routing constraints.
     /// Freehand samples can carry pressure values indexed by point.
     pub fn can_edit_bends(&self) -> bool {
@@ -114,6 +142,15 @@ pub(super) fn path_position(path: &[[f64; 2]], fraction: f64) -> Option<([f64; 2
     Some((*path.last()?, total))
 }
 
+fn span(points: &[[f64; 2]], i: usize) -> [[f64; 2]; 4] {
+    [
+        points[i.saturating_sub(1)],
+        points[i],
+        points[i + 1],
+        points[(i + 2).min(points.len() - 1)],
+    ]
+}
+
 pub fn interpolated_path(points: &[[f64; 2]], rounded: bool) -> Cow<'_, [[f64; 2]]> {
     if !rounded || points.len() < 3 {
         return Cow::Borrowed(points);
@@ -121,10 +158,7 @@ pub fn interpolated_path(points: &[[f64; 2]], rounded: bool) -> Cow<'_, [[f64; 2
     let mut path = Vec::with_capacity((points.len() - 1) * CURVE_STEPS as usize + 1);
     path.push(points[0]);
     for i in 0..points.len() - 1 {
-        let a = points[i.saturating_sub(1)];
-        let b = points[i];
-        let c = points[i + 1];
-        let d = points[(i + 2).min(points.len() - 1)];
+        let [a, b, c, d] = span(points, i);
         for step in 1..=CURVE_STEPS {
             let t = f64::from(step) / f64::from(CURVE_STEPS);
             let coord = |j: usize| {

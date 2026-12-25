@@ -276,7 +276,9 @@ impl CanvasElement {
         let (s, c) = self.angle.sin_cos();
         let w = b.width * c.abs() + b.height * s.abs();
         let h = b.height * c.abs() + b.width * s.abs();
-        let [x, y] = b.center();
+        // Decorations and curved spans may shift the visible center.
+        // The rotation pivot is still the center of the source geometry.
+        let [x, y] = self.rotate(b.center(), false);
         CanvasRect {
             x: x - w / 2.,
             y: y - h / 2.,
