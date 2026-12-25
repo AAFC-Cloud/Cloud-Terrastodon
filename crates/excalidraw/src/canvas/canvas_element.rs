@@ -70,10 +70,10 @@ impl CanvasElement {
         };
         bounds.validate()?;
         let has = |key: &str| fields.get(key).is_some_and(|v| v.as_str() != "null");
-        let reference = fields
+        let custom = fields
             .get("customData")
-            .and_then(|value| facet_json::from_str::<SceneFields>(value.as_str()).ok())
-            .and_then(|data| string(&data, "ctReference"));
+            .and_then(|value| facet_json::from_str::<SceneFields>(value.as_str()).ok());
+        let reference = custom.as_ref().and_then(|data| string(data, "ctReference"));
         Ok(Self {
             id: ExcalidrawElementId(id),
             kind,
@@ -85,7 +85,8 @@ impl CanvasElement {
             fill: string(fields, "backgroundColor").unwrap_or_else(|| "transparent".into()),
             weight: number(fields, "strokeWidth").unwrap_or(1.0),
             opacity: number(fields, "opacity").unwrap_or(100.).clamp(0., 100.) / 100.,
-            text: string(fields, "text"),
+            text: string(fields, "text")
+                .or_else(|| custom.as_ref().and_then(|data| string(data, "ctCaption"))),
             font_size: number(fields, "fontSize").unwrap_or(20.),
             file_id: string(fields, "fileId"),
             rounded: has("roundness")

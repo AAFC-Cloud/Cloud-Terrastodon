@@ -48,7 +48,14 @@ impl CanvasScene {
     }
 
     pub fn import_excalidraw(json: &str, assets: &CanvasAssets) -> Result<Self> {
-        let (mut header, elements) = ExcalidrawInteractiveDocument::from_json(json)?.into_parts();
+        Self::from_document(ExcalidrawInteractiveDocument::from_json(json)?, assets)
+    }
+
+    pub(super) fn from_document(
+        document: ExcalidrawInteractiveDocument,
+        assets: &CanvasAssets,
+    ) -> Result<Self> {
+        let (mut header, elements) = document.into_parts();
         let mut files = BTreeMap::new();
         let raw = header.remove("files");
         let had_files = raw.is_some();

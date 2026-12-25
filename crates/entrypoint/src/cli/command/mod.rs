@@ -172,7 +172,7 @@ impl CloudTerrastodonCommand {
                 Box::pin(args.invoke(executor, log_capture)).await
             }
             CloudTerrastodonCommand::Excalidraw(args) => {
-                return Box::pin(args.invoke(cancellation)).await;
+                return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Echo(args) => return args.invoke(None),
             CloudTerrastodonCommand::Mod(args) => return args.invoke(executor).await,

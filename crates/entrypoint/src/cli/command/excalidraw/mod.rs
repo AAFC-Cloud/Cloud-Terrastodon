@@ -1,7 +1,23 @@
+mod canvas_operation;
+mod excalidraw_add_folder_cli;
 mod excalidraw_cli;
+mod excalidraw_discover_cli;
+mod excalidraw_edit_actions_argument_cli;
+mod excalidraw_edit_cli;
+mod excalidraw_export_cli;
+mod excalidraw_folders_cli;
+mod excalidraw_history_cli;
+mod excalidraw_import_cli;
 mod excalidraw_interactive_cli;
 mod excalidraw_interactive_session;
+mod excalidraw_list_cli;
+mod excalidraw_new_cli;
+mod excalidraw_redo_cli;
+mod excalidraw_remove_folder_cli;
+mod excalidraw_restore_cli;
+mod excalidraw_show_cli;
 mod excalidraw_target_picker;
+mod excalidraw_undo_cli;
 
 pub use excalidraw_cli::*;
 pub(in crate::cli::command) use excalidraw_interactive_session::ExcalidrawInteractiveSession;

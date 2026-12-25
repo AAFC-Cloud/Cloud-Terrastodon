@@ -16,6 +16,13 @@ Work in progress on `feature/ctmp`, starting at `15c4efed`. Review locally befor
 - Original encoded image files are verified and deduplicated by BLAKE3 digest. Export writes the Excalidraw envelope with one encoded file at a time. Native files never resolve imported file IDs as paths. Compressed embedded metadata has a 512 MiB decompression safety budget. For larger scenes use plain Excalidraw JSON.
 - Six targeted tests passed with `cargo test --offline -p cloud_terrastodon_excalidraw --lib canvas::`. Coverage includes upstream MIT fixtures, Unicode and damaged image metadata, exact unknown fields and source bytes, branch restoration across reopen, conflicting edits, reverse arrows, and last-view framing. This does not measure GPU performance.
 
+## Milestone 2 · discovery, conversion and CLI
+
+- Explicit discovery roots start empty and skip filesystem links and junctions. Validated upstream PNG/SVG scenes and JSON Canvas files can be imported. Export uses fresh destinations and reports format restrictions. Imported JSON Canvas file paths remain inert. The original JSON node and edge data travels with its corresponding drawing element. Independent Excalidraw editors can discard extra metadata.
+- All 65 Excalidraw crate tests passed, including the [official JSON Canvas example](https://github.com/obsidianmd/jsoncanvas/blob/d23f60b99a33ae194711658d0750dd1bf066eaaa/sample.canvas), external references, unknown fields, endpoint updates and create-only export. The fixture includes its upstream license.
+- Built the normal debug executable offline with the locked dependencies. [The executable test](../../tools/verify-canvas.ps1) passed with a new temporary profile. It created three documents, edited a five-element drawing in one batch, verified a curved arrow, reopened history, undid and redid changes, exported and reimported a drawing, and identified five supported files under the explicit fixture root. [User guide and command examples](../native-canvas.md).
+- PNG/SVG output, image performance measurements and desktop interaction remain to be verified.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

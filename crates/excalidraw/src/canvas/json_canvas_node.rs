@@ -1,0 +1,103 @@
+use super::CanvasElementKind;
+use super::CanvasRect;
+use super::JsonCanvasNodeKind;
+use super::canvas_document::new_record;
+use super::json_canvas::canvas_color;
+use crate::ExcalidrawElementId;
+use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::set;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use facet::Facet;
+
+/// A [JSON Canvas node](https://jsoncanvas.org/spec/1.0/#nodes).
+/// File references, including group backgrounds, are never dereferenced.
+#[derive(Clone, Debug, Facet, PartialEq)]
+#[facet(rename_all = "camelCase")]
+pub struct JsonCanvasNode {
+    pub id: ExcalidrawElementId,
+    #[facet(rename = "type")]
+    pub kind: JsonCanvasNodeKind,
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+    pub text: Option<String>,
+    pub label: Option<String>,
+    pub color: Option<String>,
+    pub file: Option<String>,
+    pub subpath: Option<String>,
+    pub url: Option<String>,
+    pub background: Option<String>,
+    pub background_style: Option<String>,
+}
+
+impl JsonCanvasNode {
+    pub(super) fn bounds(&self) -> CanvasRect {
+        CanvasRect {
+            x: self.x as f64,
+            y: self.y as f64,
+            width: self.width as f64,
+            height: self.height as f64,
+        }
+    }
+
+    pub(super) fn record(&self, original: &SceneFields) -> Result<SceneFields> {
+        ensure!(
+            !self.id.0.is_empty() && self.width > 0 && self.height > 0,
+            "Invalid node ID or dimensions for {}",
+            self.id.0
+        );
+        let kind = if self.kind == JsonCanvasNodeKind::Group {
+            CanvasElementKind::Rectangle
+        } else {
+            CanvasElementKind::Text
+        };
+        let mut fields = new_record(kind, self.bounds())?;
+        set(&mut fields, "id", &self.id)?;
+        let mut custom = SceneFields::new();
+        set(&mut custom, "ctJsonNode", original)?;
+        let text = match self.kind {
+            JsonCanvasNodeKind::Group => self.label.clone().unwrap_or_default(),
+            JsonCanvasNodeKind::Text => self
+                .text
+                .clone()
+                .ok_or_else(|| eyre!("Text node {} needs text", self.id.0))?,
+            JsonCanvasNodeKind::File => {
+                let file = self
+                    .file
+                    .as_ref()
+                    .ok_or_else(|| eyre!("File node {} needs a file", self.id.0))?;
+                format!("{file}{}", self.subpath.as_deref().unwrap_or_default())
+            }
+            JsonCanvasNodeKind::Link => self
+                .url
+                .clone()
+                .ok_or_else(|| eyre!("Link node {} needs a URL", self.id.0))?,
+        };
+        if matches!(
+            self.kind,
+            JsonCanvasNodeKind::File | JsonCanvasNodeKind::Link
+        ) {
+            set(&mut custom, "ctReference", &text)?;
+        }
+        if self.kind == JsonCanvasNodeKind::Group {
+            set(&mut custom, "ctCaption", &text)?;
+        } else {
+            set(&mut fields, "text", &text)?;
+            set(&mut fields, "originalText", &text)?;
+            set(&mut fields, "fontSize", &18.)?;
+            set(&mut fields, "fontFamily", &2)?;
+            set(&mut fields, "lineHeight", &1.25)?;
+            set(&mut fields, "textAlign", &"left")?;
+            set(&mut fields, "verticalAlign", &"top")?;
+            set(&mut fields, "autoResize", &false)?;
+        }
+        set(&mut fields, "customData", &custom)?;
+        if let Some(color) = &self.color {
+            set(&mut fields, "strokeColor", &canvas_color(color))?;
+        }
+        Ok(fields)
+    }
+}

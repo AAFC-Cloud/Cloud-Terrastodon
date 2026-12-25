@@ -225,6 +225,12 @@ impl CanvasDocument {
             | CanvasAction::SetText { .. }
             | CanvasAction::Resize { .. } => self.edit_selection(action)?,
         }
+        if matches!(
+            action,
+            CanvasAction::Move { .. } | CanvasAction::Resize { .. } | CanvasAction::Delete
+        ) {
+            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene))?;
+        }
         self.rebuild()
     }
 

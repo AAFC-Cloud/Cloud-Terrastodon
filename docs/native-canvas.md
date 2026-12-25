@@ -1,0 +1,58 @@
+# Native canvas editor
+
+Use `ct excalidraw` for local drawings. The CLI and desktop editor share a managed library in the active CT profile. An import creates a new document with its own history. It never edits the selected file. An export needs a new destination. No cloud account is needed.
+
+## Start a drawing
+
+```powershell
+$canvas = ct --output-format json excalidraw new 'Request flow' | ConvertFrom-Json
+$id = $canvas.id
+$actions = @'
+[
+  {"op":"shape","kind":"rectangle","bounds":{"x":0,"y":0,"width":180,"height":80}},
+  {"op":"style","stroke":"#364fc7","fill":"#edf2ff"},
+  {"op":"text","at":[30,25],"text":"New request"},
+  {"op":"path","kind":"arrow","points":[[185,40],[250,10],[320,40]],"curved":true},
+  {"op":"fit"}
+]
+'@
+ct excalidraw edit $id --actions $actions
+ct excalidraw show $id
+ct excalidraw history $id
+ct excalidraw undo $id
+ct excalidraw redo $id
+ct excalidraw export $id ./request-flow.excalidraw
+```
+
+One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
+
+## Semantic actions
+
+Each action is a JSON object. World coordinates are independent of zoom. New shape bounds use positive width and height. See [the CLI smoke test](../tools/verify-canvas.ps1).
+
+| `op` | Fields | Result |
+| --- | --- | --- |
+| `shape` | `kind` and `bounds` | Add a rectangle, ellipse or diamond |
+| `path` | `kind`, `points`, optional `curved` | Add an arrow, line or freedraw path using absolute point pairs |
+| `text` | `at`, `text` | Add a multiline label |
+| `reference` | `at`, `address` | Add a non-executing address |
+| `select` | `ids` | Replace selection, or pass an empty array to clear it |
+| `select_all` | — | Select all unlocked elements |
+| `move`, `duplicate` | `delta` | Translate or duplicate the selection |
+| `resize` | `bounds` | Set the selected shape's position and dimensions |
+| `set_point` | `index`, `at` | Move one path vertex by zero-based index |
+| `set_text` | `text` | Change the selected label |
+| `style` | Optional `stroke`, `fill`, `weight`, `rounded` | Set hex colors, stroke width or rounding |
+| `delete` | — | Remove the selection from the visible scene |
+| `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |
+| `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |
+
+## Find and exchange drawings
+
+`folders` starts empty. Use `add-folder PATH`, `discover` and `remove-folder PATH`. Discovery recurses within the configured roots, skips symlinks and Windows reparse points, and reads the scene payload to distinguish editable images from normal ones. Removing a folder only changes the list. Use `import PATH` to import a file directly.
+
+- **Excalidraw** (`.excalidraw`, `.json`) preserves unmodeled properties, unsupported element records, original image bytes and tombstones. Review the full file before sharing. Hidden records and their assets may still be present. The separate CT revision history is omitted.
+- **JSON Canvas** (`.canvas`) preserves the node and edge records from imported [JSON Canvas 1.0 files](https://jsoncanvas.org/spec/1.0/). File paths, backgrounds and URLs remain references. Their targets are never loaded automatically. Converting a drawing with other shapes, free endpoints or fractional coordinates requires `--allow-lossy`. Nodes use integer geometry, paths are rerouted, and unsupported styles may be lost. Keep the exported `.canvas.assets` directory alongside its drawing.
+- **Embedded images** use the scene stored inside an Excalidraw PNG or SVG. The flattened image itself is never used as a substitute for missing metadata.
+
+See [the implementation ledger](plans/native-canvas.md) for evidence and limitations.

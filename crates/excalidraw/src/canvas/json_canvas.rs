@@ -1,0 +1,421 @@
+use super::CanvasDocument;
+use super::CanvasElement;
+use super::CanvasElementKind;
+use super::CanvasScene;
+use super::JsonCanvasEdge;
+use super::JsonCanvasNode;
+use super::JsonCanvasSide;
+use super::canvas_document::path_geometry;
+use crate::ExcalidrawElementId;
+use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::deleted;
+use crate::interactive_scene_fields::edit;
+use crate::interactive_scene_fields::set;
+use crate::interactive_scene_fields::string;
+use eyre::Context;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use facet::Facet;
+use std::collections::HashMap;
+use std::collections::HashSet;
+
+/// The [JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/) interchange model.
+/// The typed projection validates references. Original records travel alongside
+/// their corresponding shapes, so extensions survive native editing.
+#[derive(Debug, Clone, Facet, PartialEq)]
+pub struct JsonCanvas {
+    #[facet(default)]
+    pub nodes: Vec<JsonCanvasNode>,
+    #[facet(default)]
+    pub edges: Vec<JsonCanvasEdge>,
+}
+
+impl JsonCanvas {
+    pub fn import(json: &str) -> Result<CanvasScene> {
+        let json = json.trim_start_matches('\u{feff}');
+        let model: Self = facet_json::from_str(json).wrap_err("Reading JSON Canvas 1.0")?;
+        let mut header: SceneFields = facet_json::from_str(json)?;
+        let nodes = records(&mut header, "nodes")?;
+        let edges = records(&mut header, "edges")?;
+        let mut scene = CanvasScene::blank()?;
+        set(&mut scene.header, "ctJsonCanvas", &header)?;
+        let mut seen = HashSet::new();
+        let mut bounds = HashMap::new();
+        for (node, raw) in model.nodes.iter().zip(nodes) {
+            ensure!(seen.insert(&node.id), "Duplicate node ID {}", node.id.0);
+            bounds.insert(node.id.clone(), node.bounds());
+            scene.elements.push(node.record(&raw)?);
+        }
+        for (edge, raw) in model.edges.iter().zip(edges) {
+            ensure!(
+                !edge.id.0.is_empty() && seen.insert(&edge.id),
+                "Empty or duplicate edge ID {}",
+                edge.id.0
+            );
+            scene.elements.push(edge.record(&raw, &bounds)?);
+        }
+        Ok(scene)
+    }
+
+    /// Recompute imported edge anchors after a node moves. Removing an
+    /// endpoint also removes its edges as part of the same undoable edit.
+    pub(super) fn reattach(scene: &mut CanvasScene) -> Result<()> {
+        if !scene.header.contains_key("ctJsonCanvas") {
+            return Ok(());
+        }
+        let mut nodes = HashMap::new();
+        for fields in scene.elements.iter().filter(|f| !deleted(f)) {
+            let item = CanvasElement::read(fields)?;
+            if !item.kind.is_path() {
+                nodes.insert(item.id, item.bounds);
+            }
+        }
+        for fields in scene.elements.iter_mut().filter(|f| !deleted(f)) {
+            let Some(raw) = custom(fields, "ctJsonEdge")? else {
+                continue;
+            };
+            let edge: JsonCanvasEdge = facet_json::from_str(&facet_json::to_string(&raw)?)?;
+            let mut points = CanvasElement::read(fields)?.points;
+            ensure!(points.len() >= 2, "Invalid JSON Canvas edge {}", edge.id.0);
+            if !nodes.contains_key(&edge.from_node) || !nodes.contains_key(&edge.to_node) {
+                edit(fields, |fields| set(fields, "isDeleted", &true))?;
+                continue;
+            }
+            let anchors = edge.points(&nodes)?;
+            if points.first() == anchors.first() && points.last() == anchors.last() {
+                continue;
+            }
+            if points.len() == 2 || points.first() == points.last() {
+                points = anchors;
+            } else if let (Some(start), Some(end)) = (anchors.first(), anchors.last()) {
+                points[0] = *start;
+                if let Some(last) = points.last_mut() {
+                    *last = *end;
+                }
+            }
+            edit(fields, |fields| path_geometry(fields, &points))?;
+        }
+        Ok(())
+    }
+
+    /// Preserve a native JSON Canvas's extensions. Approximate other shapes
+    /// only on explicit opt-in. Image file paths must refer to bytes the
+    /// caller publishes adjacent to the .canvas file.
+    pub fn export(
+        document: &CanvasDocument,
+        images: &HashMap<String, String>,
+        allow_lossy: bool,
+    ) -> Result<String> {
+        let scene = document.scene();
+        let mut root: SceneFields = scene
+            .header
+            .get("ctJsonCanvas")
+            .map(|j| facet_json::from_str(j.as_str()))
+            .transpose()?
+            .unwrap_or_default();
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        let mut shape_bounds = HashMap::new();
+        for (fields, item) in scene
+            .elements
+            .iter()
+            .filter(|e| !deleted(e))
+            .zip(&document.drawing().elements)
+        {
+            ensure!(
+                allow_lossy
+                    || (item.angle == 0.
+                        && item.fill == "transparent"
+                        && item.opacity == 1.
+                        && item.weight == 2.
+                        && !item.rounded
+                        && item.stroke != "transparent"),
+                "JSON Canvas cannot represent this rotation, opacity or style. Allow lossy export or use .excalidraw."
+            );
+            if item.kind.is_path() {
+                continue;
+            }
+            let original = custom(fields, "ctJsonNode")?;
+            ensure!(
+                allow_lossy || original.is_some(),
+                "Converting Excalidraw shapes to JSON Canvas loses styling, bindings and some geometry. Explicitly allow lossy export or use .excalidraw."
+            );
+            let mut node = original.unwrap_or_default();
+            if node.is_empty() {
+                match item.kind {
+                    CanvasElementKind::Text => set(&mut node, "type", &"text")?,
+                    CanvasElementKind::Image => {
+                        let path = item
+                            .file_id
+                            .as_ref()
+                            .and_then(|id| images.get(id))
+                            .ok_or_else(|| eyre!("Missing portable image for {}", item.id.0))?;
+                        set(&mut node, "type", &"file")?;
+                        set(&mut node, "file", path)?;
+                    }
+                    _ => set(&mut node, "type", &"group")?,
+                }
+            }
+            set(&mut node, "id", &item.id)?;
+            if string(&node, "type").as_deref() == Some("text") {
+                set(&mut node, "text", &item.text.as_deref().unwrap_or_default())?;
+            }
+            let b = item.bounds;
+            for (name, n) in [
+                ("x", b.x),
+                ("y", b.y),
+                ("width", b.width),
+                ("height", b.height),
+            ] {
+                ensure!(
+                    allow_lossy || n.fract() == 0.,
+                    "Fractional coordinates need rounding for JSON Canvas. Allow lossy export to continue."
+                );
+                let value = n.round() as i64;
+                set(
+                    &mut node,
+                    name,
+                    &if matches!(name, "width" | "height") {
+                        value.max(1)
+                    } else {
+                        value
+                    },
+                )?;
+            }
+            update_color(&mut node, item)?;
+            shape_bounds.insert(item.id.clone(), item.bounds);
+            nodes.push(node);
+        }
+        for (fields, item) in scene
+            .elements
+            .iter()
+            .filter(|e| !deleted(e))
+            .zip(&document.drawing().elements)
+        {
+            if !item.kind.is_path() {
+                continue;
+            }
+            if let Some(mut edge) = custom(fields, "ctJsonEdge")? {
+                let original: JsonCanvasEdge =
+                    facet_json::from_str(&facet_json::to_string(&edge)?)?;
+                ensure!(
+                    allow_lossy || item.points == original.points(&shape_bounds)?,
+                    "JSON Canvas will reroute edited paths. Allow lossy export to continue."
+                );
+                update_color(&mut edge, item)?;
+                set(&mut edge, "id", &item.id)?;
+                edges.push(edge);
+                continue;
+            }
+            ensure!(
+                allow_lossy,
+                "Free paths need endpoints and rerouting for JSON Canvas. Allow lossy export or use .excalidraw."
+            );
+            let mut edge = SceneFields::new();
+            set(&mut edge, "id", &item.id)?;
+            for (key, side, binding, point) in [
+                ("fromNode", "fromSide", "startBinding", item.points.first()),
+                ("toNode", "toSide", "endBinding", item.points.last()),
+            ] {
+                let point = point.copied().ok_or_else(|| eyre!("Path has no points"))?;
+                let bound = fields
+                    .get(binding)
+                    .and_then(|v| facet_json::from_str::<SceneFields>(v.as_str()).ok())
+                    .and_then(|f| string(&f, "elementId"))
+                    .map(ExcalidrawElementId)
+                    .filter(|id| shape_bounds.contains_key(id));
+                let near = document
+                    .drawing()
+                    .elements
+                    .iter()
+                    .rev()
+                    .find(|e| !e.kind.is_path() && e.bounds.expand(12.).contains(point));
+                if let Some(id) = bound.or_else(|| near.map(|e| e.id.clone())) {
+                    set(&mut edge, key, &id)?;
+                    set(
+                        &mut edge,
+                        side,
+                        &JsonCanvasSide::facing(shape_bounds[&id], point),
+                    )?;
+                } else {
+                    // A free endpoint has no JSON Canvas counterpart.
+                    let id = uuid::Uuid::new_v4().simple().to_string();
+                    let mut anchor = SceneFields::new();
+                    set(&mut anchor, "id", &id)?;
+                    set(&mut anchor, "type", &"text")?;
+                    set(&mut anchor, "text", &"")?;
+                    set(&mut anchor, "x", &(point[0].round() as i64))?;
+                    set(&mut anchor, "y", &(point[1].round() as i64))?;
+                    set(&mut anchor, "width", &1)?;
+                    set(&mut anchor, "height", &1)?;
+                    nodes.push(anchor);
+                    set(&mut edge, key, &id)?;
+                }
+            }
+            set(
+                &mut edge,
+                "fromEnd",
+                &if item.start_arrow { "arrow" } else { "none" },
+            )?;
+            set(
+                &mut edge,
+                "toEnd",
+                &if item.end_arrow { "arrow" } else { "none" },
+            )?;
+            update_color(&mut edge, item)?;
+            edges.push(edge);
+        }
+        set(&mut root, "nodes", &nodes)?;
+        set(&mut root, "edges", &edges)?;
+        let output = facet_json::to_string(&root)?;
+        Self::import(&output).wrap_err("Verifying exported JSON Canvas references")?;
+        Ok(output)
+    }
+}
+
+fn update_color(record: &mut SceneFields, item: &CanvasElement) -> Result<()> {
+    let color = string(record, "color");
+    if color.as_deref().map(canvas_color).unwrap_or("#1e1e1e") != item.stroke {
+        if let Some(hex) = item.stroke.strip_prefix('#')
+            && hex.len() == 6
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            set(record, "color", &item.stroke)?;
+        } else {
+            record.remove("color");
+        }
+    }
+    Ok(())
+}
+
+fn records(header: &mut SceneFields, key: &str) -> Result<Vec<SceneFields>> {
+    Ok(header
+        .remove(key)
+        .map(|v| facet_json::from_str(v.as_str()))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+fn custom(fields: &SceneFields, key: &str) -> Result<Option<SceneFields>> {
+    let Some(raw) = fields.get("customData") else {
+        return Ok(None);
+    };
+    let Ok(data) = facet_json::from_str::<SceneFields>(raw.as_str()) else {
+        return Ok(None);
+    };
+    Ok(data
+        .get(key)
+        .map(|v| facet_json::from_str(v.as_str()))
+        .transpose()?)
+}
+
+pub(super) fn canvas_color(value: &str) -> &str {
+    match value {
+        "1" => "#e03131",
+        "2" => "#f08c00",
+        "3" => "#e5b500",
+        "4" => "#2f9e44",
+        "5" => "#1098ad",
+        "6" => "#7048e8",
+        _ => value,
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(JsonCanvas);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CanvasAction;
+    use crate::CanvasStore;
+
+    const SAMPLE: &str = include_str!("../../tests/fixtures/jsoncanvas/sample.canvas");
+
+    #[test]
+    fn official_sample_survives_native_and_excalidraw_round_trips() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let assets = CanvasStore::new(dir.path().to_owned()).assets();
+        let expected: JsonCanvas = facet_json::from_str(SAMPLE)?;
+        let mut input: SceneFields = facet_json::from_str(SAMPLE)?;
+        set(&mut input, "vendor", &u64::MAX)?;
+        let scene = JsonCanvas::import(&facet_json::to_string(&input)?)?;
+        let excalidraw = scene.excalidraw_json(&assets)?;
+        let doc = CanvasDocument::open(CanvasScene::import_excalidraw(&excalidraw, &assets)?)?;
+        let result = JsonCanvas::export(&doc, &HashMap::new(), false)?;
+        assert!(result.contains(&u64::MAX.to_string()));
+        let roundtrip: JsonCanvas = facet_json::from_str(&result)?;
+        assert_eq!(roundtrip, expected);
+        let edge = &expected.edges[0];
+        let before = doc.drawing().element(&edge.id).unwrap().points[0];
+        let moved = doc.apply(&[
+            CanvasAction::Select {
+                ids: vec![edge.from_node.clone()],
+            },
+            CanvasAction::Move { delta: [12., -20.] },
+        ])?;
+        assert_eq!(
+            moved.drawing().element(&edge.id).unwrap().points[0],
+            [before[0] + 12., before[1] - 20.]
+        );
+        let deleted = moved.apply(&[CanvasAction::Delete])?;
+        let remaining: JsonCanvas =
+            facet_json::from_str(&JsonCanvas::export(&deleted, &HashMap::new(), false)?)?;
+        assert!(remaining.edges.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn changed_color_survives_but_edited_geometry_or_fill_requires_consent() -> Result<()> {
+        let doc = CanvasDocument::open(JsonCanvas::import(SAMPLE)?)?;
+        let sample: JsonCanvas = facet_json::from_str(SAMPLE)?;
+        let colored = doc.apply(&[
+            CanvasAction::Select {
+                ids: vec![sample.edges[0].id.clone()],
+            },
+            CanvasAction::Style {
+                stroke: Some("#123456".into()),
+                fill: None,
+                weight: None,
+                rounded: None,
+            },
+        ])?;
+        let updated: JsonCanvas =
+            facet_json::from_str(&JsonCanvas::export(&colored, &HashMap::new(), false)?)?;
+        assert_eq!(updated.edges[0].color.as_deref(), Some("#123456"));
+        for action in [
+            CanvasAction::Style {
+                stroke: None,
+                fill: Some("#abcdef".into()),
+                weight: None,
+                rounded: None,
+            },
+            CanvasAction::SetPoint {
+                index: 0,
+                at: [1., 2.],
+            },
+        ] {
+            let changed = colored.apply(&[action])?;
+            assert!(JsonCanvas::export(&changed, &HashMap::new(), false).is_err());
+            JsonCanvas::export(&changed, &HashMap::new(), true)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_conversion_requires_opt_in_and_keeps_free_endpoints() -> Result<()> {
+        let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[0., 0.], [10., 50.], [200., 200.]],
+            curved: true,
+        }])?;
+        assert!(JsonCanvas::export(&doc, &HashMap::new(), false).is_err());
+        let exported = JsonCanvas::export(&doc, &HashMap::new(), true)?;
+        let projected: JsonCanvas = facet_json::from_str(&exported)?;
+        assert_eq!(projected.nodes.len(), 2);
+        assert_eq!(projected.edges.len(), 1);
+        let mut invalid = projected;
+        invalid.nodes.clear();
+        assert!(JsonCanvas::import(&facet_json::to_string(&invalid)?).is_err());
+        Ok(())
+    }
+}
