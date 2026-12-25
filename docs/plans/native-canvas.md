@@ -337,6 +337,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The PNG and a rasterized copy of the actual SVG agree on the red and blue regions of the tall source, asymmetric crop, mirroring, rotation, opacity and surrounding white. The SVG test enables only generated data URLs. Production SVG imports still do not resolve links. A translucent background preserves its alpha. SVG output now buffers writes and reports failed final flushes.
 - Checked the review's additional label alignment concern against `CanvasElement::read` and `text_align`. Only a text element may own alignment metadata. Inline JSON Canvas captions already start from their own bounds. Scoped Clippy and 131 regular document tests passed.
 
+### Stream screenshot rows across PNG export strips
+
+- Full-size, integer-aligned, uncropped non-interlaced RGBA8 screenshots now keep a PNG reader between 64 MiB output strips. The reader copies opaque spans and composites translucent spans with the usual rounding. It checks cancellation and validates the remaining rows even when the viewport clips the image. A separate 64 MiB estimate covers retained compressed input, decoder state and scanlines. Resampled, rotated, animated, other-format and over-budget inputs use the general renderer, which can decode once per intersecting strip.
+- Repeated `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory> -StaticExports -Verbose` on the same synthetic drawings in Windows debug builds. For 1, 16 and 64 distinct 4K screenshots, PNG wall time changed from 3.23/54.34/245.75 s on 03672ec7 to 1.22/13.77/53.90 s. Peak process working sets were 95.30/154.78/135.36 MiB, previously 126.50/181.24/188.98 MiB. The 64-image PNG was 31,428 × 17,988 pixels, 60,718,389 bytes. SVG took 0.70 s for 64. All six PNG and SVG SHA-256 digests matched the earlier output. These are local single runs, including process startup.
+- All 133 core tests, scoped Clippy and the real CLI smoke script passed. A pixel comparison checks six strip heights, overlapping transparency and one source read per screenshot. A damaged row below a visible crop still fails export.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

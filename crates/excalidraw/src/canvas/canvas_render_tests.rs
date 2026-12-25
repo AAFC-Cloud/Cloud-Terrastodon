@@ -276,6 +276,100 @@ fn a_rotated_mirrored_vector_clips_to_an_asymmetric_crop() -> Result<()> {
 }
 
 #[test]
+fn native_png_rows_match_the_compositor_across_bands_and_clipped_edges() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().join("library")).assets();
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    for (i, center) in [[-4., -4.], [4., 4.]].into_iter().enumerate() {
+        let mut raw = Vec::new();
+        for y in 0..16 {
+            for x in 0..24 {
+                let alpha = if y % 3 == 0 {
+                    255
+                } else {
+                    [0, 37, 127, 183, 255][x % 5]
+                };
+                raw.extend_from_slice(&[(x * 9) as u8, y * 13, 42 + (i as u8) * 97, alpha]);
+            }
+        }
+        let source = CanvasRaster::from_rgba(24, 16, raw)?;
+        let image = CanvasImage::paste(&assets, &source)?;
+        doc = image.place(&doc, center, Some(24.))?;
+    }
+    let doc = doc.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            size: [26., 18.],
+            ..Default::default()
+        },
+    }])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        &assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let draw = |height, budget| -> Result<(CanvasRaster, usize)> {
+        renderer.source_reads.set(0);
+        let mut out = Vec::new();
+        renderer.write_png(&mut out, height, budget)?;
+        Ok((CanvasRaster::decode(&out)?.0, renderer.source_reads.get()))
+    };
+    let (reference, fallback) = draw(3, 0)?;
+    assert!(fallback > 2);
+    for height in [1, 2, 3, 5, 13, 18] {
+        let (actual, reads) = draw(height, 1024 * 1024)?;
+        assert_eq!(reads, 2, "band height {height}");
+        assert_eq!(actual.size(), reference.size());
+        for y in 0..18 {
+            for x in 0..26 {
+                assert_eq!(
+                    pixel(&actual, x, y),
+                    pixel(&reference, x, y),
+                    "at ({x},{y}) with band height {height}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn streaming_a_clipped_png_still_detects_a_truncated_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().join("library")).assets();
+    let mut bytes = CanvasRaster::from_rgba(32, 64, [83, 42, 8, 255].repeat(32 * 64))?.png()?;
+    bytes.truncate(bytes.len() - 12);
+    let mut scene = CanvasScene::blank()?;
+    let image = scene.image_record(
+        assets.store(&bytes)?,
+        CanvasImageMime::Png,
+        CanvasRect::between([-16., -8.], [16., 56.]),
+    )?;
+    scene.elements.push(image);
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            size: [12., 8.],
+            ..Default::default()
+        },
+    }])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        &assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert!(renderer.write_png(Vec::new(), 2, 1024 * 1024).is_err());
+    assert_eq!(renderer.source_reads.get(), 1);
+    Ok(())
+}
+
+#[test]
 fn buffered_svg_reports_a_short_destination() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().join("library")).assets();

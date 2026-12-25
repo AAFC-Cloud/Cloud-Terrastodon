@@ -10,6 +10,8 @@ use super::CanvasRect;
 use super::CanvasTextAlign;
 use super::EmbeddedScene;
 use super::canvas_glyphs::CanvasGlyphs;
+use super::canvas_png_rows::CanvasPngRows;
+use super::canvas_png_rows::premultiply;
 use super::canvas_rgba;
 use base64::engine::general_purpose::STANDARD;
 use base64::write::EncoderWriter;
@@ -28,6 +30,10 @@ use resvg::tiny_skia::PixmapRef;
 use resvg::tiny_skia::Rect;
 use resvg::tiny_skia::Transform;
 use resvg::usvg::WriteOptions;
+#[cfg(test)]
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::BufWriter;
 use std::io::Cursor;
 use std::io::Write;
@@ -36,6 +42,8 @@ use teamy_cancellation::CancellationScope;
 /// Static views always use the source assets. Each PNG band has a bounded
 /// output buffer and visits only layers intersecting that portion of the view.
 pub(super) struct CanvasRender<'a> {
+    #[cfg(test)]
+    source_reads: Cell<usize>,
     assets: &'a CanvasAssets,
     doc: &'a CanvasDocument,
     bounds: CanvasRect,
@@ -54,6 +62,8 @@ impl<'a> CanvasRender<'a> {
     ) -> Result<Self> {
         let frame = options.output_view(doc)?;
         Ok(Self {
+            #[cfg(test)]
+            source_reads: Cell::new(0),
             assets,
             doc,
             bounds: frame.bounds(),
@@ -107,6 +117,8 @@ impl<'a> CanvasRender<'a> {
     }
 
     fn source(&self, item: &CanvasElement) -> Result<(Vec<u8>, bool)> {
+        #[cfg(test)]
+        self.source_reads.update(|count| count + 1);
         let asset = item
             .file_id
             .as_deref()
@@ -171,13 +183,18 @@ impl<'a> CanvasRender<'a> {
     }
 
     pub fn png(&self, out: impl Write) -> Result<()> {
-        let [w, h] = self.size;
+        let w = self.size[0];
         // Downstream PNG filters and the compositor need complete scanlines.
         const BAND_BYTES: u32 = 64 * 1024 * 1024;
         ensure!(
             w <= BAND_BYTES / 4,
             "Output scanline exceeds 64 MiB. Reduce the export scale or use SVG."
         );
+        self.write_png(out, BAND_BYTES / (w * 4), BAND_BYTES as usize)
+    }
+
+    fn write_png(&self, out: impl Write, height: u32, mut available: usize) -> Result<()> {
+        let [w, h] = self.size;
         let mut encoder = png::Encoder::new(out, w, h);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
@@ -191,7 +208,9 @@ impl<'a> CanvasRender<'a> {
         }
         let mut writer = encoder.write_header()?;
         let mut stream = writer.stream_writer_with_size(64 * 1024)?;
-        let height = BAND_BYTES / (w * 4);
+        // At most one additional band's worth of compressed sources and
+        // estimated decoder state can be retained across strip boundaries.
+        let mut readers = HashMap::<usize, CanvasPngRows>::new();
         let pixels = self.background();
         let [r, g, b, a] = pixels;
         let background = rgba(pixels);
@@ -209,7 +228,7 @@ impl<'a> CanvasRender<'a> {
                 width: f64::from(w) / self.scale,
                 height: f64::from(rows) / self.scale,
             };
-            for item in &self.doc.drawing().elements {
+            for (index, item) in self.doc.drawing().elements.iter().enumerate() {
                 if let Some(scope) = self.scope {
                     scope.bail_if_cancelled()?;
                 }
@@ -217,7 +236,46 @@ impl<'a> CanvasRender<'a> {
                     continue;
                 }
                 if item.kind == CanvasElementKind::Image {
-                    self.png_image(&mut band, item, view)?;
+                    // Image pixels have no outline. Do not reopen a completed
+                    // stream just because its selection margin meets this band.
+                    let b = item.bounds;
+                    if item.angle == 0.
+                        && (b.y + b.height <= view.y
+                            || b.y >= view.y + view.height
+                            || b.x + b.width <= view.x
+                            || b.x >= view.x + view.width)
+                    {
+                        continue;
+                    }
+                    let mut entry = match readers.entry(index) {
+                        Entry::Occupied(entry) => entry,
+                        Entry::Vacant(entry) => {
+                            let (bytes, svg) = self.source(item)?;
+                            if svg {
+                                self.png_vector(&mut band, item, view, &bytes)?;
+                                continue;
+                            }
+                            let Some(source) = CanvasPngRows::open(
+                                &bytes,
+                                item,
+                                self.bounds,
+                                self.scale,
+                                available,
+                            )?
+                            else {
+                                self.png_raster(&mut band, item, view, &bytes)?;
+                                continue;
+                            };
+                            available -= source.cost;
+                            entry.insert_entry(source)
+                        }
+                    };
+                    if !entry
+                        .get_mut()
+                        .paint(&mut band, top, top + rows == h, self.scope)?
+                    {
+                        available += entry.remove().cost;
+                    }
                 } else {
                     let xml = format!(
                         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{rows}" viewBox="{} {} {} {}" preserveAspectRatio="none">{}</svg>"#,
@@ -239,25 +297,20 @@ impl<'a> CanvasRender<'a> {
         Ok(())
     }
 
-    fn png_image(&self, band: &mut Pixmap, item: &CanvasElement, view: CanvasRect) -> Result<()> {
-        let (bytes, svg) = self.source(item)?;
+    fn png_raster(
+        &self,
+        band: &mut Pixmap,
+        item: &CanvasElement,
+        view: CanvasRect,
+        bytes: &[u8],
+    ) -> Result<()> {
         let b = item.bounds;
-        if svg {
-            return self.png_vector(band, item, view, &bytes);
-        }
-        let (raster, _) = CanvasRaster::decode(&bytes)?;
+        let (raster, _) = CanvasRaster::decode(bytes)?;
         let side = (b.width.max(b.height) * self.scale).ceil().max(1.) as u32;
         let pixels = raster.crop(item.uv).downsample(side);
         let [w, h] = pixels.size();
         let mut bytes = pixels.into_bytes();
-        for px in bytes.as_chunks_mut::<4>().0 {
-            let a = u32::from(px[3]);
-            if a != 255 {
-                for value in &mut px[..3] {
-                    *value = ((u32::from(*value) * a + 127) / 255) as u8;
-                }
-            }
-        }
+        premultiply(&mut bytes);
         let image =
             PixmapRef::from_bytes(&bytes, w, h).ok_or_else(|| eyre!("Invalid source image"))?;
         let [cx, cy] = b.center();

@@ -3,6 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $ReviewRoot,
+    [switch] $StaticExports,
     [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-transfer-" + [guid]::NewGuid()))
 )
@@ -15,6 +16,7 @@ $root = (New-Item -ItemType Directory -Path $FixtureRoot).FullName
 $profilePath = Join-Path $root 'profile'
 $inputs = (New-Item -ItemType Directory -Path (Join-Path $root 'inputs')).FullName
 $measurements = [Collections.Generic.List[object]]::new()
+$staticFiles = [Collections.Generic.List[object]]::new()
 
 function Invoke-CanvasTransfer {
     param([string] $ProfilePath, [int] $Images, [string] $Operation, [string[]] $Arguments)
@@ -74,6 +76,45 @@ foreach ($count in 1,16,64) {
         $_.elements -eq $count -and $_.title -eq $title -and $_.revision.change -eq 'Paste fixture' -and !$_.source
     })
     if ($rows.Count -ne 1) {throw "Missing synthetic drawing $title"}
+    if ($StaticExports) {
+        $svg = Join-Path $root "$count.svg"
+        $png = Join-Path $root "$count.png"
+        $null = Invoke-CanvasTransfer $source $count 'svg' @('export', $rows[0].id, $svg)
+        $null = Invoke-CanvasTransfer $source $count 'png' @('export', $rows[0].id, $png)
+        # Read only the dimensions. Loading the entire flattened drawing
+        # into a desktop bitmap could itself need more than two GiB.
+        $xml = [Xml.XmlReader]::Create($svg)
+        try {
+            $null = $xml.MoveToContent()
+            if ($xml.LocalName -ne 'svg') {throw 'Missing SVG root.'}
+            $width = [int]$xml.GetAttribute('width')
+            $height = [int]$xml.GetAttribute('height')
+        } finally { $xml.Dispose() }
+        $file = [IO.File]::OpenRead($png)
+        try {
+            $header = [byte[]]::new(24)
+            $file.ReadExactly($header, 0, $header.Length)
+        } finally { $file.Dispose() }
+        $columns = [Math]::Sqrt($count)
+        if ([Convert]::ToHexString($header, 0, 8) -ne '89504E470D0A1A0A' -or
+            [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($header, 16)) -ne $width -or
+            [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($header, 20)) -ne $height -or
+            $width -lt 3840 * $columns -or $height -lt 2160 * $columns) {
+            throw "Unexpected output dimensions for $title"
+        }
+        foreach ($path in $svg, $png) {
+            $record = [pscustomobject]@{
+                File = Split-Path -Leaf $path
+                Width = $width
+                Height = $height
+                Bytes = (Get-Item -LiteralPath $path).Length
+                SHA256 = (Get-FileHash -LiteralPath $path).Hash
+            }
+            $staticFiles.Add($record)
+            Write-Host ("Verified " + ($record | ConvertTo-Json -Compress))
+        }
+        continue
+    }
     $path = Join-Path $inputs "$count.excalidraw"
     $copy = Join-Path $root "$count-roundtrip.excalidraw"
     $null = Invoke-CanvasTransfer $source $count 'export' @('export', $rows[0].id, $path)
@@ -123,10 +164,14 @@ foreach ($count in 1,16,64) {
     }
     Write-Host "Verified original bytes, new element IDs, undo and redo for $title in a separate library."
 }
-$null = Invoke-CanvasTransfer $profilePath 0 'add-folder' @('add-folder', $inputs)
-$scan = Invoke-CanvasTransfer $profilePath 81 'discover' @('discover')
-if ($scan.errors.Count -or (($scan.files.elements | Sort-Object) -join ',') -ne '1,16,64') {
-    throw 'Discovery missed a synthetic scene.'
+if ($StaticExports) {
+    $staticFiles | Export-Csv -LiteralPath (Join-Path $root 'exports.csv') -NoTypeInformation -NoClobber
+} else {
+    $null = Invoke-CanvasTransfer $profilePath 0 'add-folder' @('add-folder', $inputs)
+    $scan = Invoke-CanvasTransfer $profilePath 81 'discover' @('discover')
+    if ($scan.errors.Count -or (($scan.files.elements | Sort-Object) -join ',') -ne '1,16,64') {
+        throw 'Discovery missed a synthetic scene.'
+    }
 }
 $measurements | Export-Csv -LiteralPath (Join-Path $root 'measurements.csv') -NoTypeInformation -NoClobber
 $measurements
