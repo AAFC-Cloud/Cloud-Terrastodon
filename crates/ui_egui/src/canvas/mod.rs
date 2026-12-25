@@ -26,6 +26,7 @@ mod canvas_paste_preview;
 mod canvas_pointer;
 mod canvas_refresh;
 mod canvas_resident;
+mod canvas_resize_handle;
 mod canvas_result;
 mod canvas_session;
 mod canvas_surface;

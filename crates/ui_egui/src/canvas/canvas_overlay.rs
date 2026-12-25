@@ -4,6 +4,7 @@ use super::canvas_painter::ACCENT;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_painter::INK;
 use super::canvas_painter::paint_arrowhead;
+use super::canvas_resize_handle::CanvasResizeHandle;
 use super::canvas_tool::CanvasTool;
 use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasBinding;
@@ -68,15 +69,22 @@ impl CanvasEditor {
         };
         let mut draft = self.path.clone();
         match &self.gesture {
-            Some(CanvasGesture::Draw { kind, start, end }) if kind.is_path() => {
+            Some(CanvasGesture::Draw {
+                kind, start, end, ..
+            }) if kind.is_path() => {
                 if draft.is_empty() {
                     draft.push(*start);
                 }
                 draft.push(*end);
             }
-            Some(CanvasGesture::Draw { kind, start, end }) => surface.shape(
+            Some(CanvasGesture::Draw {
+                kind,
+                start,
+                end,
+                centered,
+            }) => surface.shape(
                 *kind,
-                surface.rect(CanvasRect::between(*start, *end)),
+                surface.rect(CanvasGesture::shape_bounds(*start, *end, *centered)),
                 0.,
                 true,
                 Color32::TRANSPARENT,
@@ -229,13 +237,8 @@ impl CanvasEditor {
             }
             let rect = surface.rect(item.bounds);
             painter.rect_stroke(rect.expand(2.), 2, border, StrokeKind::Outside);
-            for p in [
-                rect.left_top(),
-                rect.right_top(),
-                rect.left_bottom(),
-                rect.right_bottom(),
-            ] {
-                handle(p);
+            for corner in CanvasResizeHandle::ALL {
+                handle(surface.pos(corner.point(item.bounds)));
             }
         } else {
             let bounds = match &self.gesture {

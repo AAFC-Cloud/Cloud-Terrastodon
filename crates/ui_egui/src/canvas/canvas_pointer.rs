@@ -1,6 +1,7 @@
 use super::canvas_editor::CanvasEditor;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::CanvasPainter;
+use super::canvas_resize_handle::CanvasResizeHandle;
 use super::canvas_tool::CanvasTool;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
@@ -56,9 +57,13 @@ impl CanvasEditor {
                     CursorIcon::Grabbing
                 }
                 (Some(CanvasGesture::Move { .. }), _) => CursorIcon::Move,
-                (Some(CanvasGesture::Resize { .. }), _) => CursorIcon::ResizeNwSe,
+                (Some(CanvasGesture::Resize { handle, .. }), _) => handle.cursor(),
                 (_, CanvasTool::Draw(CanvasElementKind::Text)) => CursorIcon::Text,
-                (_, CanvasTool::Select) => CursorIcon::Default,
+                (_, CanvasTool::Select) => self
+                    .doc
+                    .selected()
+                    .and_then(|item| CanvasResizeHandle::at(surface, item, pos))
+                    .map_or(CursorIcon::Default, CanvasResizeHandle::cursor),
                 _ => CursorIcon::Crosshair,
             };
             ui.ctx().set_cursor_icon(cursor);
@@ -103,7 +108,13 @@ impl CanvasEditor {
                     next.center[1] -= f64::from(d.y) / view.zoom;
                     self.view(next);
                 }
-                CanvasGesture::Draw { kind, start, end } => {
+                CanvasGesture::Draw {
+                    kind,
+                    start,
+                    end,
+                    centered,
+                } => {
+                    *centered = m.alt && kind.is_shape();
                     *end = if m.shift {
                         constrain(*start, at, kind.is_path())
                     } else {
@@ -159,29 +170,19 @@ impl CanvasEditor {
                     }
                     *bind = !m.command && !m.ctrl;
                 }
-                CanvasGesture::Resize { fixed, corner } => {
-                    *corner = at;
-                    if let Some(item) = self.doc.selected()
-                        && item.bounds.width > 0.
-                        && item.bounds.height > 0.
-                        && (m.shift != (item.kind == CanvasElementKind::Image))
-                    {
-                        let ratio = item.bounds.height / item.bounds.width;
-                        let dx = at[0] - fixed[0];
-                        let dy = at[1] - fixed[1];
-                        if dy.abs() > dx.abs() * ratio {
-                            corner[0] = fixed[0] + dy.abs() / ratio * dx.signum();
-                        } else {
-                            corner[1] = fixed[1] + dx.abs() * ratio * dy.signum();
-                        }
-                    }
-                    if self
-                        .doc
-                        .selected()
-                        .is_some_and(|item| item.json_node.is_some())
-                    {
-                        *fixed = fixed.map(f64::round);
-                        *corner = corner.map(f64::round);
+                CanvasGesture::Resize {
+                    origin,
+                    handle,
+                    bounds,
+                } => {
+                    if let Some(item) = self.doc.selected() {
+                        *bounds = match handle.resize(&self.doc, item, pos - *origin, m) {
+                            Ok(bounds) => bounds,
+                            Err(error) => {
+                                self.error = Some(format!("{error:#}"));
+                                item.bounds
+                            }
+                        };
                     }
                 }
                 CanvasGesture::Erase(ids) => {
@@ -273,22 +274,13 @@ impl CanvasEditor {
                                 return;
                             }
                         }
-                    } else {
-                        let b = surface.rect(item.bounds);
-                        for (corner, opposite) in [
-                            (b.left_top(), b.right_bottom()),
-                            (b.right_top(), b.left_bottom()),
-                            (b.left_bottom(), b.right_top()),
-                            (b.right_bottom(), b.left_top()),
-                        ] {
-                            if corner.distance(pos) <= 7. {
-                                self.gesture = Some(CanvasGesture::Resize {
-                                    fixed: surface.world(opposite),
-                                    corner: at,
-                                });
-                                return;
-                            }
-                        }
+                    } else if let Some(handle) = CanvasResizeHandle::at(surface, item, pos) {
+                        self.gesture = Some(CanvasGesture::Resize {
+                            origin: pos,
+                            handle,
+                            bounds: item.bounds,
+                        });
+                        return;
                     }
                 }
                 if let Some(hit) = self.doc.drawing().hit(at, surface.view.zoom) {
@@ -356,6 +348,7 @@ impl CanvasEditor {
                     kind,
                     start,
                     end: at,
+                    centered: false,
                 });
             }
             CanvasTool::Erase => self.gesture = Some(CanvasGesture::Erase(Vec::new())),
@@ -387,7 +380,12 @@ impl CanvasEditor {
                     self.text(at, false);
                 }
             }
-            CanvasGesture::Draw { kind, start, end } => {
+            CanvasGesture::Draw {
+                kind,
+                start,
+                end,
+                centered,
+            } => {
                 let drag = moved([start[0] - end[0], start[1] - end[1]]);
                 if kind.is_path() {
                     if self.path.is_empty() && drag {
@@ -404,9 +402,7 @@ impl CanvasEditor {
                         }
                     }
                 } else if drag {
-                    let mut bounds = CanvasRect::between(start, end);
-                    bounds.width = bounds.width.max(1.);
-                    bounds.height = bounds.height.max(1.);
+                    let bounds = CanvasGesture::shape_bounds(start, end, centered);
                     self.act(CanvasAction::Shape { kind, bounds });
                     self.after_draw();
                 }
@@ -456,8 +452,7 @@ impl CanvasEditor {
                     self.text(at, false);
                 }
             }
-            CanvasGesture::Resize { fixed, corner } => {
-                let bounds = CanvasRect::between(fixed, corner);
+            CanvasGesture::Resize { bounds, .. } => {
                 if bounds.width > 0.
                     && bounds.height > 0.
                     && self.doc.selected().is_some_and(|e| e.bounds != bounds)

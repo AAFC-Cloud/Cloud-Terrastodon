@@ -216,6 +216,43 @@ async fn fractional_zoom_moves_and_resizes_json_nodes_without_rounding_on_export
             assert_eq!(updated.edges, sample.edges);
             assert_eq!(updated.nodes[2].width, node.width + 12);
             assert_eq!(updated.nodes[2].y, node.y + 9);
+
+            // At a fractional zoom this node has an integral rectangle and
+            // a half-unit center. Snap the moving corner, then mirror it.
+            let from = world(&canvas, preview.bounds.end());
+            let [x, y] = preview.bounds.end();
+            let to = world(&canvas, [x + 11.67, y + 8.19]);
+            canvas.pointer_with(from, PointerButton::Primary, true, Modifiers::ALT);
+            canvas.frame_with(vec![Event::PointerMoved(to)], Modifiers::ALT);
+            let doc = &canvas.editor.doc;
+            let resize = canvas.editor.gesture.as_ref().unwrap();
+            let centered = resize.preview(doc, doc.selected().unwrap()).unwrap();
+            let routed = resize
+                .preview(doc, doc.drawing().element(&edge.id).unwrap())
+                .unwrap();
+            assert_eq!(centered.bounds.center(), preview.bounds.center());
+            assert_eq!(centered.bounds.width, preview.bounds.width + 24.);
+            assert_eq!(centered.bounds.height, preview.bounds.height + 16.);
+            canvas.pointer_with(to, PointerButton::Primary, false, Modifiers::ALT);
+            canvas.drain().await?;
+            let doc = &canvas.editor.doc;
+            assert_eq!(doc.selected().unwrap().bounds, centered.bounds);
+            assert_eq!(
+                doc.drawing().element(&edge.id).unwrap().points,
+                routed.points
+            );
+            let output = dir.path().join("centered.canvas");
+            let store = &canvas.worker.store;
+            store.export(
+                &store.open(id)?,
+                &output,
+                CanvasExportOptions::default(),
+                &scope,
+            )?;
+            let projected: JsonCanvas = facet_json::from_str(&std::fs::read_to_string(output)?)?;
+            assert_eq!(projected.nodes[2].width, node.width + 36);
+            assert_eq!(projected.nodes[2].y, node.y + 1);
+            assert_eq!(projected.edges, sample.edges);
             canvas.worker.tracker.finish(&scope).await
         })
         .await

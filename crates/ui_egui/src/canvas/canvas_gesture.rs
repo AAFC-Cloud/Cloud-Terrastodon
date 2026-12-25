@@ -1,3 +1,4 @@
+use super::canvas_resize_handle::CanvasResizeHandle;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
@@ -18,6 +19,7 @@ pub(super) enum CanvasGesture {
         kind: CanvasElementKind,
         start: [f64; 2],
         end: [f64; 2],
+        centered: bool,
     },
     Text {
         at: [f64; 2],
@@ -41,8 +43,9 @@ pub(super) enum CanvasGesture {
         bounds: Option<CanvasRect>,
     },
     Resize {
-        fixed: [f64; 2],
-        corner: [f64; 2],
+        origin: Pos2,
+        handle: CanvasResizeHandle,
+        bounds: CanvasRect,
     },
     Bend {
         index: usize,
@@ -59,6 +62,22 @@ pub(super) enum CanvasGesture {
 }
 
 impl CanvasGesture {
+    /// Keep the minimum size symmetric when the drag starts at the center.
+    pub(super) fn shape_bounds(start: [f64; 2], end: [f64; 2], centered: bool) -> CanvasRect {
+        let mut rect = CanvasRect::between(start, end);
+        if centered {
+            rect.width *= 2.;
+            rect.height *= 2.;
+        }
+        rect.width = rect.width.max(1.);
+        rect.height = rect.height.max(1.);
+        if centered {
+            rect.x = start[0] - rect.width * 0.5;
+            rect.y = start[1] - rect.height * 0.5;
+        }
+        rect
+    }
+
     pub fn button(&self) -> PointerButton {
         match self {
             Self::Pan { button, .. } => *button,
@@ -121,11 +140,7 @@ impl CanvasGesture {
                     Self::Move {
                         delta, copy: false, ..
                     } => Some(bounds.translated(*delta)),
-                    Self::Resize { fixed, corner } => {
-                        let owner = doc.drawing().element(target)?;
-                        let bounds = CanvasRect::between(*fixed, *corner);
-                        Some(doc.drawing().fit_label(owner, bounds).unwrap_or(bounds))
-                    }
+                    Self::Resize { bounds, .. } => Some(*bounds),
                     _ => None,
                 }
             });
@@ -140,13 +155,10 @@ impl CanvasGesture {
                 }
                 Some(preview)
             }
-            Self::Resize { fixed, corner } => {
-                let bounds = CanvasRect::between(*fixed, *corner);
-                Some(CanvasElement {
-                    bounds: doc.drawing().fit_label(item, bounds).unwrap_or(bounds),
-                    ..item.clone()
-                })
-            }
+            Self::Resize { bounds, .. } => Some(CanvasElement {
+                bounds: *bounds,
+                ..item.clone()
+            }),
             Self::Bend {
                 index,
                 at: Some(at),

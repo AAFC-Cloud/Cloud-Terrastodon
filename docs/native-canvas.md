@@ -23,7 +23,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Group or ungroup | Ctrl+G or Ctrl+Shift+G, also available in **More**. Click a group to select it. Ctrl+click or double-click to choose one member. Ctrl+drag a box to select individual members |
 | Align a selection | Ctrl+Shift+Left, Right, Up or Down aligns the corresponding edge. **More → Align & distribute** also offers horizontal and vertical centering |
 | Space evenly | Alt+H for horizontal gaps or Alt+V for vertical gaps, also in **More → Align & distribute** |
-| Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Shift for equal sides |
+| Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Alt to draw from the center, Shift for equal sides, or both |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
@@ -38,7 +38,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Insert a CT reference | Drag a tab onto the drawing or use Link. The original tab stays open |
 | Edit a CT reference | Select a card and press Enter or double-click it. Use Ctrl+A and Ctrl+C in the field to copy the complete address. Escape cancels |
 | Keep drawing with the chosen tool | Q |
-| Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize |
+| Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize. Alt keeps the center fixed. Shift keeps the proportions of shapes and frees the proportions of images |
 | Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
 | Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. The menu shows the shared percentage or **Mixed**. Use 100% to restore full opacity |
 | Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |

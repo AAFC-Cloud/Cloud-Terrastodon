@@ -37,6 +37,7 @@ mod library;
 mod lifecycle;
 mod recovery;
 mod references;
+mod resizing;
 mod split;
 
 struct Drawing {
@@ -110,15 +111,28 @@ impl Drawing {
     }
 
     fn pointer(&mut self, pos: Pos2, button: PointerButton, pressed: bool) {
-        self.frame(vec![
-            Event::PointerMoved(pos),
-            Event::PointerButton {
-                pos,
-                button,
-                pressed,
-                modifiers: Modifiers::NONE,
-            },
-        ]);
+        self.pointer_with(pos, button, pressed, Modifiers::NONE);
+    }
+
+    fn pointer_with(
+        &mut self,
+        pos: Pos2,
+        button: PointerButton,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) {
+        self.frame_with(
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                },
+            ],
+            modifiers,
+        );
     }
 
     fn menu_position(&mut self, prefix: &str) -> Pos2 {

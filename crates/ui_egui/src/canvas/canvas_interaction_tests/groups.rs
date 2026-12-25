@@ -2,18 +2,7 @@ use super::*;
 
 fn click_with(canvas: &mut Drawing, pos: Pos2, modifiers: Modifiers) {
     for pressed in [true, false] {
-        canvas.frame_with(
-            vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers,
-                },
-            ],
-            modifiers,
-        );
+        canvas.pointer_with(pos, PointerButton::Primary, pressed, modifiers);
     }
 }
 
