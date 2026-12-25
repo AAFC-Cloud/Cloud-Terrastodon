@@ -131,7 +131,7 @@ impl CanvasPainter {
         let bounds = self.view.bounds();
         self.paint
             .rect_filled(self.area, 0, ink(&drawing.background, 1., Color32::WHITE));
-        textures.prepare(self.paint.ctx(), assets, doc, self.view);
+        textures.prepare(self, assets, doc);
         for item in &drawing.elements {
             let preview = gesture.and_then(|g| g.preview(doc, item));
             let item = preview.as_ref().unwrap_or(item);

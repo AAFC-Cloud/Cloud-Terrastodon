@@ -1,6 +1,6 @@
 use super::CanvasAssets;
 use super::CanvasImageLevel;
-use super::canvas_assets::publish;
+use super::canvas_pyramid::CanvasPyramid;
 use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
@@ -17,13 +17,7 @@ use resvg::tiny_skia::Pixmap;
 use resvg::tiny_skia::Transform;
 use resvg::usvg;
 use std::fs;
-use std::fs::File;
 use std::io::Cursor;
-use std::io::Read;
-use std::io::Seek;
-use std::io::SeekFrom;
-use std::io::Write;
-use std::path::Path;
 
 /// An unpremultiplied RGBA raster owned by an image worker. Pixels are consumed
 /// by the texture upload and never retained in the undo stack.
@@ -35,7 +29,6 @@ impl CanvasRaster {
     /// One on-disk mip pyramid per unique raster. The first 512-pixel level
     /// and its smaller levels together cost <1.34 MiB even for a square image.
     pub const PREVIEW_SIDE: u32 = 512;
-    const MAGIC: &[u8; 8] = b"CTMIP001";
 
     pub fn from_rgba(width: u32, height: u32, bytes: Vec<u8>) -> Result<Self> {
         ensure!(
@@ -144,7 +137,7 @@ impl CanvasRaster {
         }
     }
 
-    fn dimensions([width, height]: [u32; 2], side: u32) -> [u32; 2] {
+    pub(super) fn dimensions([width, height]: [u32; 2], side: u32) -> [u32; 2] {
         let longest = width.max(height);
         if longest <= side {
             return [width, height];
@@ -159,7 +152,7 @@ impl CanvasRaster {
     /// Downsample directly from RGBA rows. Each source pixel contributes
     /// once. Weight RGB by coverage to keep transparent screenshot edges
     /// from leaking their hidden colors into opaque neighbors.
-    fn reduce(&self, [width, height]: [u32; 2]) -> Self {
+    pub(super) fn reduce(&self, [width, height]: [u32; 2]) -> Self {
         if self.size() == [width, height] {
             return Self {
                 pixels: self.pixels.clone(),
@@ -210,68 +203,58 @@ impl CanvasRaster {
         self.reduce(Self::dimensions(self.size(), side))
     }
 
+    /// A provisional clipboard image, replaced by a coverage-filtered mip at
+    /// commit. Sample nine positions per block so first feedback is bounded
+    /// by the screen preview dimensions even for very large input rasters.
+    pub(super) fn paste_preview(&self) -> Self {
+        const SIDE: u32 = 256;
+        let [w, h] = self.size();
+        if w.max(h) <= SIDE * 3 {
+            return self.shrink(SIDE);
+        }
+        let [width, height] = Self::dimensions([w, h], SIDE);
+        let positions = |count: u32, source: u32| {
+            (0..count).map(move |i| {
+                [1, 3, 5].map(|offset| {
+                    (u64::from(i * 6 + offset) * u64::from(source) / u64::from(count * 6)) as usize
+                })
+            })
+        };
+        let columns: Vec<_> = positions(width, w).collect();
+        let src = self.bytes().as_chunks::<4>().0;
+        let mut output = RgbaImage::new(width, height);
+        let dest = output.as_flat_samples_mut().samples.as_chunks_mut::<4>().0;
+        for (row, ys) in dest
+            .chunks_exact_mut(width as usize)
+            .zip(positions(height, h))
+        {
+            for (pixel, xs) in row.iter_mut().zip(&columns) {
+                let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
+                for y in ys {
+                    for &x in xs {
+                        let [red, green, blue, alpha] = src[y * w as usize + x];
+                        let alpha = u32::from(alpha);
+                        a += alpha;
+                        r += u32::from(red) * alpha;
+                        g += u32::from(green) * alpha;
+                        b += u32::from(blue) * alpha;
+                    }
+                }
+                if a > 0 {
+                    let channel = |sum: u32| ((sum + a / 2) / a) as u8;
+                    *pixel = [channel(r), channel(g), channel(b), ((a + 4) / 9) as u8];
+                }
+            }
+        }
+        Self { pixels: output }
+    }
+
     pub fn downsample(self, side: u32) -> Self {
         if self.size().into_iter().all(|n| n <= side) {
             self
         } else {
             self.shrink(side.max(1))
         }
-    }
-
-    fn write_preview(&self, path: &Path) -> Result<()> {
-        let mut level = self.shrink(Self::PREVIEW_SIDE);
-        let first = level.size();
-        publish(path, true, |file| {
-            file.write_all(Self::MAGIC)?;
-            for n in level.size() {
-                file.write_all(&n.to_le_bytes())?;
-            }
-            file.write_all(level.bytes())?;
-            let mut side = Self::PREVIEW_SIDE;
-            while side > 32 && level.size().into_iter().max().unwrap_or_default() > 32 {
-                side /= 2;
-                let [w, h] = Self::dimensions(first, side);
-                if level.size() == [w, h] {
-                    continue;
-                }
-                level = level.reduce([w, h]);
-                file.write_all(level.bytes())?;
-            }
-            Ok(())
-        })
-    }
-
-    fn read_preview(path: &Path, side: u32) -> Result<Self> {
-        let mut file = File::open(path)?;
-        let mut magic = [0; 8];
-        file.read_exact(&mut magic)?;
-        ensure!(&magic == Self::MAGIC, "Invalid preview format");
-        let mut dimensions = [0; 2];
-        for n in &mut dimensions {
-            let mut bytes = [0; 4];
-            file.read_exact(&mut bytes)?;
-            *n = u32::from_le_bytes(bytes);
-            ensure!(
-                *n > 0 && *n <= Self::PREVIEW_SIDE,
-                "Invalid preview dimensions"
-            );
-        }
-        let mut offset = 16;
-        let mut size = dimensions;
-        let mut level = Self::PREVIEW_SIDE;
-        while level > side.max(32) && size[0].max(size[1]) > 32 {
-            level /= 2;
-            let target = Self::dimensions(dimensions, level);
-            if target != size {
-                offset += u64::from(size[0] * size[1] * 4);
-                size = target;
-            }
-        }
-        file.seek(SeekFrom::Start(offset))?;
-        let [w, h] = size;
-        let mut bytes = vec![0; (w * h * 4) as usize];
-        file.read_exact(&mut bytes)?;
-        Self::from_rgba(w, h, bytes)
     }
 }
 
@@ -289,7 +272,7 @@ impl CanvasAssets {
             return Ok(());
         }
         fs::create_dir_all(self.directory.join("mip-v1"))?;
-        image.write_preview(&path)
+        CanvasPyramid::new(image).write(&path)
     }
 
     /// First paint of a large screenshot uses the existing 512-pixel level.
@@ -299,7 +282,7 @@ impl CanvasAssets {
         if !is_svg
             && side > preview
             && side.is_power_of_two()
-            && let Ok(pixels) = CanvasRaster::read_preview(&self.preview_path(digest)?, preview)
+            && let Ok(pixels) = CanvasPyramid::read(&self.preview_path(digest)?, preview)
         {
             let complete = pixels.size().into_iter().all(|n| n < preview);
             return Ok(CanvasImageLevel {
@@ -325,8 +308,8 @@ impl CanvasAssets {
                 decoded_source: true,
             });
         }
-        if side <= CanvasRaster::PREVIEW_SIDE
-            && let Ok(raster) = CanvasRaster::read_preview(&self.preview_path(digest)?, side)
+        if side <= CanvasPyramid::DETAIL_SIDE
+            && let Ok(raster) = CanvasPyramid::read(&self.preview_path(digest)?, side)
         {
             return Ok(CanvasImageLevel {
                 side,
@@ -335,15 +318,28 @@ impl CanvasAssets {
             });
         }
         let (image, _) = CanvasRaster::decode(&self.read(digest)?)?;
-        if side <= CanvasRaster::PREVIEW_SIDE {
+        let pixels = if side <= CanvasRaster::PREVIEW_SIDE
+            || (side == CanvasPyramid::DETAIL_SIDE && image.size().into_iter().any(|n| n > side))
+        {
+            // Missing, truncated or older pyramids heal from the verified
+            // original only when the absent level is actually requested.
+            let pyramid = CanvasPyramid::new(&image);
             fs::create_dir_all(self.directory.join("mip-v1"))?;
-            image.write_preview(&self.preview_path(digest)?)?;
+            pyramid.write(&self.preview_path(digest)?)?;
+            if side == CanvasPyramid::DETAIL_SIDE {
+                pyramid
+                    .detail
+                    .ok_or_else(|| eyre!("Missing canvas detail level"))?
+            } else {
+                pyramid.preview.downsample(side)
+            }
         } else {
             self.prepare_preview(digest, &image)?;
-        }
+            image.downsample(side)
+        };
         Ok(CanvasImageLevel {
             side,
-            pixels: image.downsample(side),
+            pixels,
             decoded_source: true,
         })
     }
@@ -431,7 +427,7 @@ mod tests {
             assert_eq!(preview.pixels.size(), first);
             assert_eq!(preview.side, if w.max(h) < 512 { 1024 } else { 512 });
             for side in [512, 256, 128, 64, 32] {
-                let image = CanvasRaster::read_preview(&assets.preview_path(&digest)?, side)?;
+                let image = CanvasPyramid::read(&assets.preview_path(&digest)?, side)?;
                 assert_eq!(image.size(), CanvasRaster::dimensions(first, side));
                 assert!(image.bytes().as_chunks::<4>().0.iter().all(|p| *p == color));
             }
@@ -440,8 +436,66 @@ mod tests {
                 assets.raster(&digest, false, 64)?.pixels.size(),
                 CanvasRaster::dimensions([w, h], 64)
             );
-            CanvasRaster::read_preview(&assets.preview_path(&digest)?, 32)?;
+            CanvasPyramid::read(&assets.preview_path(&digest)?, 32)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn provisional_preview_samples_the_whole_image_without_bleeding_transparent_colors()
+    -> Result<()> {
+        let mut bytes = [255, 0, 0, 0].repeat(3840);
+        bytes[..1920 * 4].copy_from_slice(&[8, 112, 216, 255].repeat(1920));
+        let pixels = CanvasRaster::from_rgba(3840, 1, bytes)?;
+        let preview = pixels.paste_preview();
+        assert_eq!(preview.size(), [256, 1]);
+        let row = preview.bytes().as_chunks::<4>().0;
+        assert!(row[..128].iter().all(|v| *v == [8, 112, 216, 255]));
+        assert!(row[128..].iter().all(|v| *v == [0; 4]));
+        let tall =
+            CanvasRaster::from_rgba(1, 2160, [28, 90, 82, 100].repeat(2160))?.paste_preview();
+        assert_eq!(tall.size(), [1, 256]);
+        assert!(
+            tall.bytes()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|v| *v == [28, 90, 82, 100])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cached_detail_reads_preserve_originals_and_older_pyramids_upgrade_on_demand() -> Result<()> {
+        use crate::CanvasImage;
+        let dir = tempfile::tempdir()?;
+        let assets = CanvasStore::new(dir.path().to_owned()).assets();
+        let mut bytes = [16, 75, 91, 255].repeat(1920 * 1080);
+        bytes[..1920 * 4].fill(0);
+        let image = CanvasRaster::from_rgba(1920, 1080, bytes)?;
+        let stored = CanvasImage::paste(&assets, &image)?;
+        let digest = stored.digest();
+        let original = assets.read(digest)?;
+        let preview = assets.first_raster(digest, false, 1024)?;
+        assert_eq!(preview.pixels.size(), [512, 288]);
+        assert!(!preview.decoded_source);
+        let detail = assets.raster(digest, false, 1024)?;
+        assert!(!detail.decoded_source);
+        assert_eq!(detail.pixels.size(), [1024, 576]);
+        assert_eq!(detail.pixels.bytes(), image.shrink(1024).bytes());
+        let path = assets.preview_path(digest)?;
+        let legacy = CanvasPyramid {
+            preview: preview.pixels,
+            detail: None,
+        };
+        legacy.write(&path)?;
+        assert!(!assets.raster(digest, false, 128)?.decoded_source);
+        assert!(assets.raster(digest, false, 1024)?.decoded_source);
+        let repaired = assets.raster(digest, false, 1024)?;
+        assert!(!repaired.decoded_source);
+        assert_eq!(detail.pixels.bytes(), repaired.pixels.bytes());
+        assert_eq!(assets.read(digest)?, original);
+        assert_eq!(CanvasRaster::decode(&original)?.0.bytes(), image.bytes());
         Ok(())
     }
 

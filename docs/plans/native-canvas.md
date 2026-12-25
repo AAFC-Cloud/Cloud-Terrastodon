@@ -98,6 +98,25 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Point edits, dragging, resizing, copying and deletion keep supported connections in sync. Ctrl when finishing a path keeps the endpoints free. The semantic CLI opts in with `"bind": true`. Existing JSON Canvas edges retain node routing. Live and committed paths share arrowhead geometry. Selection uses the same screen-spaced handles for drawing and picking at any vertex count.
 - All 77 regular core checks and 15 focused desktop checks passed. The headless test compares drag previews and committed geometry, detaches and reattaches, reopens the drawing and undoes the attachment. It picks actual painted handles in a 201-point line at 100% and 250%. The CLI fixture moved the endpoint of a curved connector on an independent copy, verified its bend stayed fixed and inspected both ends of the relationship in a portable export. Seven isolated drawings passed.
 
+### Image navigation and high-DPI measurements
+
+- Reproduce with `./tools/review-canvas.ps1 -ImageBenchmark -Sizes 1640x900` after building the debug executable. A fresh, create-only temporary profile keeps the measured drawings. CT's background window then opens each drawing and fits it to the real editor area via `ct excalidraw edit`. Verified all four window captures including the 8 × 8 grid at 3.5%.
+- The headless render surface is 1536 × 864 logical points. The 64 distinct synthetic desktops at 3840 × 2160 cost 2025 MiB as RGBA. Their lossless originals occupied 56.75 MiB on disk and derived levels another 66.51 MiB. The saved scene opened in 16.64 ms. Times below include egui tessellation and measuring texture submissions, excluding GPU presentation and OS clipboard access. Cold means an empty texture cache and prebuilt on-disk levels, with OS file caching uncontrolled.
+
+| Screenshots | Zoom | Display scale | Visible | Ready ms | Original decodes | Resident MiB | Warm p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 100% | 1× | 1 | 587 | 1 | 31.64 | 0.127 |
+| 16 | 8.51% | 1× | 16 | 61 | 0 | 9 | 0.177 |
+| 16 | 8.51% | 2× | 16 | 321 | 0 | 36 | 0.196 |
+| 64 | 100% | 1× | 1 | 478 | 1 | 31.64 | 0.086 |
+| 64 | 25% | 1× | 4 | 107 | 0 | 9 | 0.104 |
+| 64 | 4.23% | 1× | 64 | 43 | 0 | 9 | 0.371 |
+| 64 | 4.23% | 2× | 64 | 148 | 0 | 36 | 0.375 |
+
+- A compressed 1024-pixel detail level cut the 16-image high-DPI load from 2.71 seconds to 321 ms. Older pyramids still work and gain detail on demand. Full-resolution rendering and export retain the original. One full 4K texture can still submit 31.64 MiB in a frame. The 128 MiB bound covers resident textures. Worker buffers, paste pixels, uploads awaiting presentation and scene metadata cost extra.
+- Three concurrent readers can prepare small levels ahead of the next frame. The editor defers upgrades during movement until the camera has been still for 100 ms. Four pinch sweeps across the 64-image drawing previously triggered 26 more reads, ten source decodes, 81.14 MiB of uploads and 623 ms to settle. Repeating the same 116 movement frames used zero extra reads, decodes or uploads, with no missing previews, immediate settling and 0.518 ms CPU p95.
+- The preview shown while the original is encoding samples nine alpha-weighted points per output pixel. The final mip uses coverage from the full image. On 64 individual pastes the provisional preview took 8.27 ms median and saving took 737 ms median. For 12 concurrent 4K paste gestures the first preview appeared after 49 ms and all twelve revisions were durable in 4.84 seconds. Enqueue time was 0.54 ms and CPU p95 was 1.68 ms over 303 panning frames, with a 22.31 ms maximum. Regular checks passed for 79 core tests and 16 focused desktop tests.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

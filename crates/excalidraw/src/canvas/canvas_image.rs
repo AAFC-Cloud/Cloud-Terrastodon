@@ -45,25 +45,18 @@ impl CanvasImage {
 
     /// Clipboard RGBA is encoded once. Reduced levels come from those pixels.
     pub fn paste(assets: &CanvasAssets, pixels: &CanvasRaster) -> Result<Self> {
-        Self::paste_with_preview(assets, pixels, |_| {})
+        Self::save(assets, pixels, &pixels.png()?, "image/png")
     }
 
     /// Supply an early, bounded preview on the worker before PNG encoding.
-    /// The generated level also becomes the first mip on disk.
+    /// The durable pyramid always comes from the original pixels.
     pub fn paste_with_preview(
         assets: &CanvasAssets,
         pixels: &CanvasRaster,
         preview: impl FnOnce(&CanvasRaster),
     ) -> Result<Self> {
-        let reduced = pixels.shrink(CanvasRaster::PREVIEW_SIDE);
-        preview(&reduced);
-        let digest = assets.store(&pixels.png()?)?;
-        assets.prepare_preview(&digest, &reduced)?;
-        Ok(Self {
-            digest,
-            mime: "image/png",
-            size: pixels.size(),
-        })
+        preview(&pixels.paste_preview());
+        Self::paste(assets, pixels)
     }
 
     pub(super) fn vector(assets: &CanvasAssets, svg: &str) -> Result<Self> {

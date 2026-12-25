@@ -1,28 +1,30 @@
+use super::canvas_motion::CanvasMotion;
+use super::canvas_painter::CanvasPainter;
 use super::canvas_texture::CanvasTexture;
-use crate::background_load;
+use super::canvas_texture_request::CanvasTextureRequest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasDocument;
-use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use eframe::egui::Context;
+use eframe::egui::Id;
 use eframe::egui::TextureHandle;
 use eframe::egui::TextureId;
 use eframe::egui::TextureOptions;
-use eyre::Result;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
-type Pending = (String, Option<Receiver<Result<CanvasTexture>>>);
 type Resident = (u32, u64, TextureHandle);
 
 /// One shared texture per distinct source across tabs and Overview. At most
-/// three jobs can own decoded buffers in addition to the resident textures.
+/// three workers decode images, with a frame of read-ahead for small mips.
 /// All file reads, downsampling and color conversion run on blocking workers.
 #[derive(Default)]
 pub(super) struct CanvasTextures {
     loaded: HashMap<String, Resident>,
-    pending: Vec<Pending>,
+    pending: HashMap<String, CanvasTextureRequest>,
+    motion: HashMap<Id, CanvasMotion>,
+    deferred: bool,
     failed: HashMap<String, String>,
     pub bytes: usize,
     pub uploads: u64,
@@ -34,7 +36,7 @@ pub(super) struct CanvasTextures {
 
 impl CanvasTextures {
     pub const BUDGET: usize = 128 * 1024 * 1024;
-    const IN_FLIGHT: usize = 3;
+
     const PER_FRAME: usize = 8 * 1024 * 1024;
 
     pub fn get(&self, digest: &str) -> Option<TextureId> {
@@ -101,82 +103,111 @@ impl CanvasTextures {
 
     pub fn prepare(
         &mut self,
-        ctx: &Context,
+        surface: &CanvasPainter,
         assets: &CanvasAssets,
         doc: &CanvasDocument,
-        view: CanvasViewport,
     ) {
+        let ctx = surface.paint.ctx();
         let tick = ctx.cumulative_pass_nr();
         if self.tick != tick {
+            // Wait a complete layout pass before discarding an unseen job.
+            // Another pane can still be using the same source in this frame.
+            self.pending.retain(|_, job| job.seen == self.tick);
+            self.motion.retain(|_, camera| camera.seen == self.tick);
             self.tick = tick;
             self.upload_bytes = 0;
+            self.deferred = false;
         }
+        let delay = CanvasMotion::delay(&mut self.motion, surface);
         let plan = Self::plan(
             doc,
-            view,
+            surface.view,
             ctx.pixels_per_point(),
             ctx.input(|i| i.max_texture_side),
         );
-        for &key in plan.keys() {
+        for (&key, &(side, _)) in &plan {
+            let mut covered = false;
             if let Some(entry) = self.loaded.get_mut(key) {
                 entry.1 = tick;
+                covered = entry.0 >= side;
+            }
+            if let Some(job) = self.pending.get_mut(key)
+                && (!covered || job.side <= side)
+            {
+                job.seen = tick;
             }
         }
         self.receive(ctx);
-        // Prefer filling visible gaps before sharpening items that already
-        // have a usable preview. No extra read when the source is uncached.
+        let mut reserved: usize = self
+            .pending
+            .values()
+            .map(|job| CanvasTextureRequest::reservation(job.side))
+            .sum();
+        // Fill gaps first. A frame of small mips can be read ahead, but
+        // full-resolution requests cannot flood the worker or upload queue.
         for first in [true, false] {
             for (&key, &(side, svg)) in &plan {
-                if self.pending.len() >= Self::IN_FLIGHT {
-                    return;
-                }
-                if self.loaded.contains_key(key) == first
+                if self.loaded.get(key).is_some_and(|entry| entry.0 != 0) == first
                     || self.failed.contains_key(key)
-                    || self.pending.iter().any(|(k, _)| k == key)
+                    || self.pending.contains_key(key)
                 {
                     continue;
                 }
-                if let Some((loaded, _, texture)) = self.loaded.get(key)
-                    && *loaded >= side
-                    && (*loaded == side
-                        || self.bytes < Self::BUDGET * 3 / 4
-                        || texture.size().iter().all(|&n| n <= side as usize))
+                if let Some((loaded, _, texture)) = self.loaded.get(key) {
+                    if *loaded >= side
+                        && (*loaded == side
+                            || self.bytes < Self::BUDGET * 3 / 4
+                            || texture.size().iter().all(|&n| n <= side as usize))
+                    {
+                        continue;
+                    }
+                    if *loaded != 0 && *loaded < side && !delay.is_zero() {
+                        self.deferred = true;
+                        ctx.request_repaint_after(delay);
+                        continue;
+                    }
+                }
+                let cost = CanvasTextureRequest::reservation(side);
+                if self.pending.len() >= CanvasTextureRequest::PARALLEL
+                    && reserved + cost > Self::PER_FRAME
                 {
                     continue;
                 }
-                let digest = key.to_owned();
-                let source = assets.clone();
+                reserved += cost;
                 self.requests += 1;
-                let work = background_load::launch_context(ctx, move || {
-                    let level = if first {
-                        source.first_raster(&digest, svg, side)?
-                    } else {
-                        source.raster(&digest, svg, side)?
-                    };
-                    Ok(CanvasTexture::from(level))
-                });
-                self.pending.push((key.to_owned(), Some(work)));
+                let job = CanvasTextureRequest::start(ctx, assets, key, side, svg, first);
+                self.pending.insert(key.to_owned(), job);
             }
         }
     }
 
     #[cfg(test)]
     pub fn settled(&self) -> bool {
-        self.pending.is_empty()
+        self.pending.is_empty() && !self.deferred
     }
 
     fn receive(&mut self, ctx: &Context) {
-        let mut index = 0;
-        while index < self.pending.len() {
+        let mut ready = Vec::new();
+        self.pending.retain(|key, job| {
+            if job.seen != self.tick {
+                // One more pass drops obsolete results without a GPU upload.
+                ctx.request_repaint_after(Duration::from_millis(24));
+                return true;
+            }
             if self.upload_bytes >= Self::PER_FRAME {
                 ctx.request_repaint();
-                return;
+                return true;
             }
-            let Some(result) = background_load::receive(&mut self.pending[index].1) else {
-                index += 1;
-                continue;
+            let Some(result) = job.poll() else {
+                return true;
             };
-            let (key, _) = self.pending.swap_remove(index);
+            if let Ok(texture) = &result {
+                self.upload_bytes += texture.pixels.pixels.len() * 4;
+            }
+            ready.push((key.clone(), result));
+            false
+        });
+        for (key, result) in ready {
             let CanvasTexture {
                 pixels,
                 side,
@@ -197,18 +228,17 @@ impl CanvasTextures {
                 pixels,
                 TextureOptions::LINEAR,
             );
-            self.upload_bytes += handle.byte_size();
             self.uploads += 1;
             self.retain_texture(key, side, handle);
         }
     }
 
     pub fn accept_preview(&mut self, key: &str, texture: TextureHandle) {
-        let side = CanvasRaster::PREVIEW_SIDE;
-        if self.loaded.get(key).is_some_and(|entry| entry.0 >= side) {
-            return;
+        // Zero marks the sampled paste preview. Keep it visible until a
+        // normal, filtered level is available, even if the camera is moving.
+        if !self.loaded.contains_key(key) {
+            self.retain_texture(key.to_owned(), 0, texture);
         }
-        self.retain_texture(key.to_owned(), side, texture);
     }
 
     fn retain_texture(&mut self, key: String, side: u32, handle: TextureHandle) {

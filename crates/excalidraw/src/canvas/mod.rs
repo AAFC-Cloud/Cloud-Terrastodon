@@ -23,6 +23,7 @@ mod canvas_image;
 mod canvas_image_level;
 mod canvas_inspection;
 mod canvas_paint;
+mod canvas_pyramid;
 mod canvas_raster;
 mod canvas_rect;
 mod canvas_render;

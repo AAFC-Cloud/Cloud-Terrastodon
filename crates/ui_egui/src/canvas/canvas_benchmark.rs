@@ -135,8 +135,10 @@ async fn measure(
     doc: &CanvasDocument,
     mut view: CanvasViewport,
     label: &str,
+    scale: f32,
 ) -> Result<(u64, u64, usize)> {
     let ctx = Context::default();
+    ctx.set_pixels_per_point(scale);
     let mut textures = CanvasTextures::default();
     let visible: HashSet<_> = doc
         .drawing()
@@ -176,6 +178,7 @@ async fn measure(
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let cold = start.elapsed().as_secs_f64() * 1000.;
+    assert_eq!(ctx.pixels_per_point(), scale);
     let requests = textures.requests;
     let mut samples = Vec::new();
     let center = view.center;
@@ -201,7 +204,7 @@ async fn measure(
     let p95 = percentile(&mut samples, 95);
     let cold95 = percentile(&mut cold_frames, 95);
     println!(
-        "CTCANVAS count={} view={label} zoom={:.3}% visible={} reads={requests} decodes={} submitted_mib={:.3} resident_mib={:.3} largest_frame_mib={:.3} preview_ms={first:.2} ready_ms={cold:.2} cold_p95_ms={cold95:.3} warm_p50_ms={p50:.3} warm_p95_ms={p95:.3}",
+        "CTCANVAS count={} view={label} ppp={scale} zoom={:.3}% visible={} reads={requests} decodes={} submitted_mib={:.3} resident_mib={:.3} largest_frame_mib={:.3} preview_ms={first:.2} ready_ms={cold:.2} cold_p95_ms={cold95:.3} warm_p50_ms={p50:.3} warm_p95_ms={p95:.3}",
         doc.drawing().elements.len(),
         view.zoom * 100.,
         visible.len(),
@@ -229,7 +232,7 @@ async fn visible_copies_share_one_upload_and_reuse_it_while_panning() -> Result<
     doc = image.place(&doc, [110., 0.], Some(200.))?;
     doc = hidden.place(&doc, [3500., 0.], Some(200.))?;
     let (reads, decodes, bytes) =
-        measure(&assets, &doc, CanvasViewport::default(), "copies").await?;
+        measure(&assets, &doc, CanvasViewport::default(), "copies", 1.).await?;
     assert_eq!((reads, decodes), (1, 0));
     assert_eq!(bytes, 256 * 144 * 4);
     Ok(())
@@ -270,10 +273,174 @@ async fn switching_between_overview_and_detail_reuses_resident_source() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zoom_sharpens_after_a_pause_and_ignores_an_obsolete_background_read() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let assets = CanvasStore::new(root.path().to_owned()).assets();
+    let image = CanvasImage::paste(
+        &assets,
+        &CanvasRaster::from_rgba(1280, 720, [52, 96, 182, 255].repeat(1280 * 720))?,
+    )?;
+    let doc = image.place(
+        &CanvasDocument::open(CanvasScene::blank()?)?,
+        [0., 0.],
+        Some(1280.),
+    )?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let mut view = CanvasViewport {
+        zoom: 0.12,
+        ..CanvasViewport::default()
+    };
+    frame(&ctx, &mut textures, &assets, &doc, view);
+    assert_eq!(textures.requests, 1);
+    view.center = [40_000., 40_000.];
+    // A loaded result waiting on the render thread must not cause an
+    // upload if no pane needs those pixels anymore.
+    for _ in 0..2 {
+        frame(&ctx, &mut textures, &assets, &doc, view);
+    }
+    assert!(textures.settled());
+    assert_eq!(textures.uploads, 0);
+    view.center = [0., 0.];
+    let wait = async |textures: &mut CanvasTextures, view| -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                frame(&ctx, textures, &assets, &doc, view);
+                if textures.settled() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(4)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    };
+    wait(&mut textures, view).await?;
+    let preview = textures.get(image.digest()).unwrap();
+    let reads = textures.requests;
+    for zoom in [0.25, 0.45, 0.8, 1.] {
+        view.zoom = zoom;
+        frame(&ctx, &mut textures, &assets, &doc, view);
+        assert_eq!(textures.get(image.digest()), Some(preview));
+        assert_eq!(textures.requests, reads);
+    }
+    wait(&mut textures, view).await?;
+    assert_eq!(textures.bytes, 1280 * 720 * 4);
+    assert_eq!(textures.source_decodes, 1);
+    assert_ne!(textures.get(image.digest()), Some(preview));
+    Ok(())
+}
+
+/// Sweep from a fitted 8×8 contact sheet into several distant screenshots
+/// and back without pausing over them. A fully loaded thumbnail must stay
+/// drawable while a higher resolution is on its way.
+async fn measure_transitions(
+    assets: &CanvasAssets,
+    doc: &CanvasDocument,
+    fitted: CanvasViewport,
+) -> Result<()> {
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let timeout = Instant::now() + Duration::from_secs(90);
+    loop {
+        frame(&ctx, &mut textures, assets, doc, fitted);
+        if textures.settled() {
+            break;
+        }
+        ensure!(Instant::now() < timeout, "Initial image load stalled");
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    let initial = textures.requests;
+    let mut frames = Vec::new();
+    let mut missing = 0;
+    let mut bytes = 0;
+    let mut max_upload = 0;
+    let mut peak = textures.bytes;
+    let mut draw = |textures: &mut CanvasTextures, view: CanvasViewport| {
+        let (duration, submitted) = frame(&ctx, textures, assets, doc, view);
+        bytes += submitted;
+        max_upload = max_upload.max(submitted);
+        peak = peak.max(textures.bytes);
+        frames.push(duration);
+        let visible = view.bounds();
+        if doc
+            .drawing()
+            .elements
+            .iter()
+            .filter(|item| item.visible_bounds().intersects(visible))
+            .filter_map(|item| doc.scene().asset(item.file_id.as_deref()?)?.digest())
+            .any(|key| textures.get(key).is_none())
+        {
+            missing += 1;
+        }
+    };
+    for [cx, cy] in [
+        [0., 0.],
+        [27552., 15792.],
+        [11808., 11280.],
+        [23616., 2256.],
+    ] {
+        for i in 0..=28 {
+            let t = f64::from(14 - i32::abs(i - 14)) / 14.;
+            // Simulate a pinch centered on a different cell each time.
+            let zoom = fitted.zoom.powf(1. - t);
+            let mut view = fitted;
+            view.zoom_at(fitted.screen([cx, cy]), zoom / fitted.zoom);
+            draw(&mut textures, view);
+            tokio::time::sleep(Duration::from_millis(7)).await;
+        }
+    }
+    let settle = Instant::now();
+    while !textures.settled() {
+        ensure!(
+            Instant::now() < timeout,
+            "Image queue stalled after zooming"
+        );
+        tokio::time::sleep(Duration::from_millis(4)).await;
+        draw(&mut textures, fitted);
+    }
+    let settle_ms = settle.elapsed().as_secs_f64() * 1000.;
+    let p95 = percentile(&mut frames, 95);
+    let max = percentile(&mut frames, 100);
+    println!(
+        "CTCANVAS transition_frames={} reads={} decodes={} submitted_mib={:.3} largest_frame_mib={:.3} peak_resident_mib={:.3} missing_frames={missing} settle_ms={settle_ms:.2} frame_p95_ms={p95:.3} frame_max_ms={max:.3}",
+        frames.len(),
+        textures.requests - initial,
+        textures.source_decodes,
+        bytes as f64 / MIB,
+        max_upload as f64 / MIB,
+        peak as f64 / MIB
+    );
+    assert!(
+        doc.drawing()
+            .elements
+            .iter()
+            .filter_map(|item| doc.scene().asset(item.file_id.as_deref()?)?.digest())
+            .all(|key| textures.error(key).is_none())
+    );
+    assert_eq!(missing, 0, "A visible preview was evicted during a gesture");
+    assert_eq!(
+        textures.requests, initial,
+        "Rapid zoom scheduled obsolete reads"
+    );
+    assert_eq!(bytes, 0, "Rapid zoom uploaded obsolete detail");
+    assert!(peak <= CanvasTextures::BUDGET);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Synthetic 4K paste and draw benchmark. See docs/native-canvas.md."]
 async fn distinct_4k_screenshots() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = CanvasStore::new(dir.path().to_owned());
+    // An explicit, create-only review directory makes the identical test
+    // drawings available to the real desktop CLI after the benchmark exits.
+    let store = if let Some(root) = std::env::var_os("CT_CANVAS_BENCHMARK_PROFILE") {
+        let root = std::path::PathBuf::from(root);
+        std::fs::create_dir(&root)?;
+        CanvasStore::new(root.join("config").join("canvases"))
+    } else {
+        CanvasStore::new(dir.path().to_owned())
+    };
     let assets = store.assets();
     let mut images = Vec::new();
     let mut compressed = 0;
@@ -303,40 +470,60 @@ async fn distinct_4k_screenshots() -> Result<()> {
             size: [1536., 864.],
             zoom: 1.,
         };
-        let base = store.create(format!("{count} screenshots"), None, CanvasScene::blank()?)?;
+        let title = if count == 1 {
+            "1 screenshot".to_owned()
+        } else {
+            format!("{count} screenshots")
+        };
+        let base = store.create(title, None, CanvasScene::blank()?)?;
         let mut doc = base.document.clone();
         let columns = count.isqrt();
         for (i, image) in images.iter().enumerate() {
             let location = [(i % columns) as f64 * 3936., (i / columns) as f64 * 2256.];
             doc = image.place(&doc, location, Some(WIDTH as f64))?;
         }
+        doc.viewport = view;
+        doc.viewport.fit(doc.drawing().bounds().unwrap(), false);
+        doc.selection.clear();
         store.commit(&base, doc, "Paste fixture")?;
+        println!("CTCANVAS drawing={} count={count}", base.summary.id);
         let start = Instant::now();
         let doc = store.open(base.summary.id)?.document;
         let open = start.elapsed().as_secs_f64() * 1000.;
         let raw = count * WIDTH * HEIGHT * 4;
+        let mut cache = 0;
+        for file in std::fs::read_dir(assets.directory.join("mip-v1"))? {
+            cache += file?.metadata()?.len();
+        }
         let display50 = percentile(&mut display_ms, 50);
         let display95 = percentile(&mut display_ms, 95);
         let paste50 = percentile(&mut paste_ms, 50);
         let paste95 = percentile(&mut paste_ms, 95);
         println!(
-            "CTCANVAS count={count} raw_mib={:.2} png_mib={:.2} preview_p50_ms={display50:.2} preview_p95_ms={display95:.2} paste_p50_ms={paste50:.2} paste_p95_ms={paste95:.2} open_ms={open:.2}",
+            "CTCANVAS count={count} raw_mib={:.2} png_mib={:.2} mip_mib={:.2} preview_p50_ms={display50:.2} preview_p95_ms={display95:.2} paste_p50_ms={paste50:.2} paste_p95_ms={paste95:.2} open_ms={open:.2}",
             raw as f64 / MIB,
-            compressed as f64 / MIB
+            compressed as f64 / MIB,
+            cache as f64 / MIB
         );
-        let (reads, decodes, _) = measure(&assets, &doc, view, "detail").await?;
+        let (reads, decodes, _) = measure(&assets, &doc, view, "detail", 1.).await?;
         assert_eq!((reads, decodes), (2, 1));
         view.zoom = 0.25;
-        let (reads, _, _) = measure(&assets, &doc, view, "quarter").await?;
+        let (reads, decodes, _) = measure(&assets, &doc, view, "quarter", 1.).await?;
+        assert_eq!(decodes, 0, "25% should use the cached 1024-pixel level");
         assert_eq!(reads, if count == 1 { 2 } else { 8 });
         view.fit(doc.drawing().bounds().unwrap(), false);
-        let (reads, decodes, _) = measure(&assets, &doc, view, "fit").await?;
+        let (reads, decodes, _) = measure(&assets, &doc, view, "fit", 1.).await?;
         assert_eq!(reads, if count == 1 { 2 } else { count as u64 });
         if count > 1 {
             assert_eq!(
                 decodes, 0,
                 "Full canvas should only need cached preview levels"
             );
+            let (_, at_double_scale, _) = measure(&assets, &doc, view, "fit", 2.).await?;
+            assert_eq!(at_double_scale, 0);
+            if count == 64 {
+                measure_transitions(&assets, &doc, view).await?;
+            }
         }
     }
     Ok(())

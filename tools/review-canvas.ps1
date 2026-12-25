@@ -4,7 +4,8 @@
 param(
     [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-review-" + [guid]::NewGuid())),
-    [string[]] $Sizes = @('1280x800','900x610')
+    [string[]] $Sizes = @('1280x800','900x610'),
+    [switch] $ImageBenchmark
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
@@ -44,6 +45,12 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
+            if ($ImageBenchmark -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+                # Fit using the viewport the live editor just recorded. The
+                # visible library polls for CLI changes every three seconds.
+                $null = Invoke-ReviewCanvasCommand edit $Matches[1] --actions '[{"op":"fit"}]'
+                Start-Sleep -Milliseconds 3900
+            }
             $path = Join-Path $root "CT-Excalidraw-$($entry.Key)-$Size.png"
             $null = & $Executable agent window capture $path --pid $process.Id
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $path)) {throw "Capture failed for $($entry.Key)"}
@@ -61,6 +68,31 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
 }
 
 try {
+    if ($ImageBenchmark) {
+        $previousBenchmarkProfile = $env:CT_CANVAS_BENCHMARK_PROFILE
+        Push-Location (Join-Path $PSScriptRoot '..')
+        try {
+            $env:CT_CANVAS_BENCHMARK_PROFILE = $env:CLOUD_TERRASTODON_PROFILE
+            cargo test --quiet --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::distinct_4k_screenshots --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE -ne 0) {throw '4K canvas benchmark failed.'}
+        } finally {
+            Pop-Location
+            $env:CT_CANVAS_BENCHMARK_PROFILE = $previousBenchmarkProfile
+        }
+        $drawings = @(Invoke-ReviewCanvasCommand list)
+        $pages = [ordered]@{}
+        foreach ($count in 64,16,1) {
+            $drawing = @($drawings | Where-Object { $_.elements -eq $count })
+            if ($drawing.Count -ne 1) {throw "Expected one drawing containing $count screenshots"}
+            $pages["4K-$count"] = "excalidraw/$($drawing[0].id)"
+        }
+        $pages['4K-Overview'] = 'excalidraw'
+        foreach ($size in $Sizes) {
+            Save-ReviewCanvasLayouts $size $pages
+        }
+        [pscustomobject]@{Root=$root; Drawings=$drawings.Count}
+        return
+    }
     $fixtures = (Resolve-Path (Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures')).Path
     $null = Invoke-ReviewCanvasCommand add-folder $fixtures
     $null = Invoke-ReviewCanvasCommand import (Join-Path $fixtures 'jsoncanvas/sample.canvas')
