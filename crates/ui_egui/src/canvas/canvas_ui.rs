@@ -321,7 +321,7 @@ impl CanvasEditor {
             self.gesture.as_ref(),
         );
         for paste in &mut self.pastes {
-            paste.paint(&surface);
+            paste.paint(&surface, textures);
         }
         self.overlay(&surface, ui.input(|i| i.pointer.hover_pos()));
         ui.painter().rect_stroke(

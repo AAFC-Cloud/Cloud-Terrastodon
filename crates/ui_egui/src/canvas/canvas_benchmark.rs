@@ -21,6 +21,8 @@ use std::hint::black_box;
 use std::time::Duration;
 use std::time::Instant;
 
+mod uploads;
+
 const WIDTH: usize = 3840;
 const HEIGHT: usize = 2160;
 const MIB: f64 = 1024. * 1024.;
@@ -110,7 +112,16 @@ fn frame(
             painter.scene(doc, assets, textures, None);
         },
     );
-    let uploaded = output
+    let uploaded = upload_bytes(&output);
+    assert!(uploaded <= CanvasTextures::PER_FRAME);
+    assert!(textures.bytes <= CanvasTextures::BUDGET);
+    output.textures_delta.clear();
+    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+    (start.elapsed().as_secs_f64() * 1000., uploaded)
+}
+
+fn upload_bytes(output: &eframe::egui::FullOutput) -> usize {
+    output
         .textures_delta
         .set
         .iter()
@@ -120,10 +131,7 @@ fn frame(
             let [w, h] = delta.image.size();
             w * h * delta.image.bytes_per_pixel()
         })
-        .sum();
-    output.textures_delta.clear();
-    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
-    (start.elapsed().as_secs_f64() * 1000., uploaded)
+        .sum()
 }
 
 fn percentile(samples: &mut [f64], percent: usize) -> f64 {
@@ -209,12 +217,12 @@ async fn measure(
         doc.drawing().elements.len(),
         view.zoom * 100.,
         visible.len(),
-        textures.source_decodes,
+        textures.source_decodes(),
         uploaded as f64 / MIB,
         textures.bytes as f64 / MIB,
         max_upload as f64 / MIB
     );
-    Ok((requests, textures.source_decodes, uploaded))
+    Ok((requests, textures.source_decodes(), uploaded))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -268,7 +276,7 @@ async fn switching_between_overview_and_detail_reuses_resident_source() -> Resul
         assert!(textures.get(image.digest()).is_some());
     }
     assert_eq!(textures.requests, 2);
-    assert_eq!(textures.source_decodes, 1);
+    assert_eq!(textures.source_decodes(), 1);
     assert_eq!(textures.bytes, 1280 * 720 * 4);
     Ok(())
 }
@@ -327,7 +335,7 @@ async fn zoom_sharpens_after_a_pause_and_ignores_an_obsolete_background_read() -
     }
     wait(&mut textures, view).await?;
     assert_eq!(textures.bytes, 1280 * 720 * 4);
-    assert_eq!(textures.source_decodes, 1);
+    assert_eq!(textures.source_decodes(), 1);
     assert_ne!(textures.get(image.digest()), Some(preview));
     Ok(())
 }
@@ -407,7 +415,7 @@ async fn measure_transitions(
         "CTCANVAS transition_frames={} reads={} decodes={} submitted_mib={:.3} largest_frame_mib={:.3} peak_resident_mib={:.3} missing_frames={missing} settle_ms={settle_ms:.2} frame_p95_ms={p95:.3} frame_max_ms={max:.3}",
         frames.len(),
         textures.requests - initial,
-        textures.source_decodes,
+        textures.source_decodes(),
         bytes as f64 / MIB,
         max_upload as f64 / MIB,
         peak as f64 / MIB

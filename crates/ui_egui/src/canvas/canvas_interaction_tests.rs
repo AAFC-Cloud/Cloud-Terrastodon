@@ -211,6 +211,7 @@ async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
         samples.push(start.elapsed().as_secs_f64() * 1000.);
         submitted += bytes;
         maximum = maximum.max(bytes);
+        assert!(bytes <= CanvasTextures::PER_FRAME);
         frames += 1;
         if canvas.editor.pastes.iter().any(|paste| paste.visible())
             || !canvas.editor.doc.drawing().elements.is_empty()
@@ -226,7 +227,7 @@ async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
     canvas.drain().await?;
     assert_eq!(canvas.editor.doc.drawing().elements.len(), 12);
     assert_eq!(canvas.editor.summary.revision.number, 12);
-    assert_eq!(canvas.textures.source_decodes, 0);
+    assert_eq!(canvas.textures.source_decodes(), 0);
     let saved = canvas.worker.store.open(canvas.editor.summary.id)?;
     assert_eq!(saved.document.drawing().elements.len(), 12);
     samples.sort_by(f64::total_cmp);

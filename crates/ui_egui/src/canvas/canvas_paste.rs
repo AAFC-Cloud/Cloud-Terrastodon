@@ -1,7 +1,7 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
-use super::canvas_painter::ACCENT;
 use super::canvas_painter::CanvasPainter;
+use super::canvas_paste_preview::CanvasPastePreview;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_worker::CanvasWorker;
 use arboard::Clipboard;
@@ -9,17 +9,7 @@ use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasImage;
 use cloud_terrastodon_excalidraw::CanvasImageInput;
 use cloud_terrastodon_excalidraw::CanvasRaster;
-use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasViewport;
-use eframe::egui::Color32;
-use eframe::egui::ColorImage;
-use eframe::egui::Pos2;
-use eframe::egui::Rect;
-use eframe::egui::Stroke;
-use eframe::egui::StrokeKind;
-use eframe::egui::TextureHandle;
-use eframe::egui::TextureOptions;
-use eframe::egui::pos2;
 use eyre::Context;
 use eyre::Result;
 use eyre::eyre;
@@ -39,44 +29,30 @@ static CLIPBOARD: Mutex<()> = Mutex::new(());
 /// A live preview is independent of the durable undo stack. Once its change
 /// commits, the regular texture cache can take ownership without a flash.
 pub(super) struct CanvasPaste {
-    received: mpsc::Receiver<(CanvasRect, ColorImage)>,
-    preview: Option<(CanvasRect, TextureHandle)>,
+    received: mpsc::Receiver<CanvasPastePreview>,
+    preview: Option<CanvasPastePreview>,
     digest: Arc<OnceLock<CanvasAssetDigest>>,
 }
 
 impl CanvasPaste {
     #[cfg(test)]
     pub fn visible(&self) -> bool {
-        self.preview.is_some()
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| preview.texture.is_some())
     }
 
-    pub fn paint(&mut self, surface: &CanvasPainter) {
-        if self.preview.is_none()
-            && let Ok((bounds, pixels)) = self.received.try_recv()
-        {
-            let texture =
-                surface
-                    .paint
-                    .ctx()
-                    .load_texture("canvas-paste", pixels, TextureOptions::LINEAR);
-            self.preview = Some((bounds, texture));
+    pub fn paint(&mut self, surface: &CanvasPainter, textures: &mut CanvasTextures) {
+        if self.preview.is_none() {
+            self.preview = self.received.try_recv().ok();
         }
-        if let Some((bounds, texture)) = &self.preview {
-            let area = surface.rect(*bounds);
-            surface.paint.image(
-                texture.id(),
-                area,
-                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                Color32::WHITE,
-            );
-            surface
-                .paint
-                .rect_stroke(area, 2, Stroke::new(1., ACCENT), StrokeKind::Outside);
+        if let Some(preview) = &mut self.preview {
+            preview.paint(surface, textures);
         }
     }
 
     pub fn handoff(self, textures: &mut CanvasTextures) {
-        if let Some((_, texture)) = self.preview
+        if let Some(texture) = self.preview.and_then(|preview| preview.texture)
             && let Some(key) = self.digest.get()
         {
             textures.accept_preview(key, texture);
@@ -210,11 +186,9 @@ impl CanvasEditor {
                 let raw = capture()?;
                 let bounds = CanvasImage::placement(raw.size(), view, at, None)?;
                 let image = raw.save_with_preview(&assets, |pixels| {
-                    let color = ColorImage::from_rgba_unmultiplied(
-                        pixels.size().map(|n| n as usize),
-                        pixels.bytes(),
-                    );
-                    if preview.send((bounds, color)).is_ok() {
+                    if let Some(sample) = CanvasPastePreview::prepare(bounds, pixels)
+                        && preview.send(sample).is_ok()
+                    {
                         ctx.request_repaint();
                     }
                 })?;

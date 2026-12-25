@@ -10,7 +10,6 @@ use cloud_terrastodon_excalidraw::canvas_rgba;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
 use eframe::egui::FontId;
-use eframe::egui::Mesh;
 use eframe::egui::Painter;
 use eframe::egui::Pos2;
 use eframe::egui::Rect;
@@ -20,7 +19,6 @@ use eframe::egui::StrokeKind;
 use eframe::egui::Vec2;
 use eframe::egui::emath::Rot2;
 use eframe::egui::epaint::TextShape;
-use eframe::egui::pos2;
 use eframe::egui::vec2;
 
 pub(super) const ACCENT: Color32 = Color32::from_rgb(88, 78, 210);
@@ -150,19 +148,8 @@ impl CanvasPainter {
                     .as_deref()
                     .and_then(|id| doc.scene().asset(id))
                     .and_then(|a| a.digest());
-                if let Some(texture) = key.and_then(|key| textures.get(key)) {
-                    let [[u, v], [r, t]] = item.uv;
-                    let uv = Rect::from_min_max(pos2(u as f32, v as f32), pos2(r as f32, t as f32));
-                    let mut mesh = Mesh::with_texture(texture);
-                    mesh.add_rect_with_uv(
-                        rect,
-                        uv,
-                        Color32::from_white_alpha((item.opacity * 255.) as u8),
-                    );
-                    if item.angle != 0. {
-                        mesh.rotate(Rot2::from_angle(item.angle as f32), rect.center());
-                    }
-                    self.paint.add(Shape::mesh(mesh));
+                if let Some(level) = key.and_then(|key| textures.resident(key)) {
+                    level.paint(&self.paint, rect, item.uv, item.angle, item.opacity);
                 } else {
                     let error = key.is_none() || key.and_then(|key| textures.error(key)).is_some();
                     self.paint.rect_filled(

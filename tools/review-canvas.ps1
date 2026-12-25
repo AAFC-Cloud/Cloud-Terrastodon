@@ -54,10 +54,18 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
             if ($ImageBenchmark -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
-                # Fit using the viewport the live editor just recorded. The
-                # visible library polls for CLI changes every three seconds.
-                $null = Invoke-ReviewCanvasCommand edit $Matches[1] --actions '[{"op":"fit"}]'
-                Start-Sleep -Milliseconds 3900
+                # Use the viewport the editor just recorded. Put the first
+                # upload boundary through the middle of the detail capture.
+                $id = $Matches[1]
+                $action = '[{"op":"fit"}]'
+                if ($entry.Key -eq '4K-Detail') {
+                    $view = (Invoke-ReviewCanvasCommand show $id).summary.viewport
+                    $view.center = @(-1424,-536)
+                    $view.zoom = 1.0
+                    $action = ConvertTo-Json -Depth 4 -Compress -InputObject @(@{op='view'; viewport=$view})
+                }
+                $null = Invoke-ReviewCanvasCommand edit $id --actions $action
+                Start-Sleep -Milliseconds 4200
             }
             $path = Join-Path $root "CT-Excalidraw-$($entry.Key)-$Size.png"
             $null = & $Executable agent window capture $path --pid $process.Id
@@ -97,6 +105,7 @@ try {
             $pages["4K-$count"] = "excalidraw/$($drawing[0].id)"
         }
         $pages['4K-Overview'] = 'excalidraw'
+        $pages['4K-Detail'] = $pages['4K-1']
         foreach ($size in $Sizes) {
             Save-ReviewCanvasLayouts $size $pages
         }
