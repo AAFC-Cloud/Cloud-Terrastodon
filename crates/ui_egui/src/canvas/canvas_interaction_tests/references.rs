@@ -1,6 +1,62 @@
 use super::*;
 use crate::canvas::canvas_dialog::CanvasDialog;
 
+#[test]
+fn portal_card_text_fits_its_world_layout_at_multiple_zooms() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasDocument;
+    use cloud_terrastodon_excalidraw::CanvasViewport;
+    use eframe::egui::Shape;
+
+    let address = r#"ct excalidraw icons "kubernetes service""#;
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[CanvasAction::Reference {
+        at: [0., 0.],
+        address: address.parse()?,
+    }])?;
+    let bounds = doc.selected().unwrap().bounds;
+    let mut textures = CanvasTextures::default();
+    let ctx = Context::default();
+    cloud_terrastodon_ui_shell::portal_typography::install(&ctx);
+    for density in [1., 2.] {
+        ctx.set_pixels_per_point(density);
+        for zoom in [1., 0.56, 0.91, 2.] {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(960., 460.));
+            let view = CanvasViewport {
+                center: bounds.center(),
+                zoom,
+                size: [960., 460.],
+            };
+            let mut right = 0.;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let painter = CanvasPainter::new(ui.id(), ui.painter(), screen, view);
+                    right = painter.rect(bounds).right();
+                    let issues = painter.scene(&doc, &mut textures, None);
+                    assert!(issues.is_empty());
+                },
+            );
+            output.textures_delta.clear();
+            let text = output
+                .shapes
+                .iter()
+                .find_map(|paint| match &paint.shape {
+                    Shape::Text(text) if text.galley.text() == address => Some(text),
+                    _ => None,
+                })
+                .expect("the complete address fits on a single line");
+            let padding = (right - text.pos.x - text.galley.size().x) / zoom as f32;
+            assert!(
+                padding >= 12.,
+                "Only {padding} units of right padding at {density}x, zoom {zoom}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn reference_edits_are_drafts_until_confirmed_and_keep_one_undo_step() -> Result<()> {
     CancellationToken::new()

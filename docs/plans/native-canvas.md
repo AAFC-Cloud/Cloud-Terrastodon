@@ -457,6 +457,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Verified another Neon finding with a failing transport-level test. A nonbreaking space around a null token could cause retained data to be treated as absent. A separate test reproduced a padded `true` token ignoring an element lock. These use exact retained JSON values and do not assume the file decoder accepts malformed JSON.
 - Recognize only the four whitespace characters in RFC 8259 when comparing tokens, consistently for the borrowed file map, retained fields, lock, fixed text width and resource markers. Keep the original bytes in storage. Both regressions and all 155 regular core tests passed with scoped Clippy.
 
+### Match native text layout to the measured document face
+
+- CT uses Allo for portal controls. Measuring addresses in Ubuntu Light and painting them in Allo left only 2.40625 units of a 14-unit right inset on a real card. Reproduced with CT's installed typography in headless egui.
+- Keep the portal theme and its fallback faces. Drawing content uses the same built-in primary face as the world layout and PNG glyphs. Resolve the family lazily once per surface containing visible text. The original failing example fits at 56%, 91%, 100% and 200% on 1× and 2× displays.
+- Rebuilt the debug executable. Visually verified the corrected spacing in the 1420 × 860, 980 × 650 and 760 × 550 CT background windows. All 80 active headless canvas tests, 27 shell and typography tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

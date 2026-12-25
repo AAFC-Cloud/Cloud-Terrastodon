@@ -8,8 +8,10 @@ use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use cloud_terrastodon_excalidraw::canvas_rgba;
+use cloud_terrastodon_ui_shell::portal_typography::canvas_font_family;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
+use eframe::egui::FontFamily;
 use eframe::egui::FontId;
 use eframe::egui::Id;
 use eframe::egui::Painter;
@@ -22,6 +24,7 @@ use eframe::egui::Vec2;
 use eframe::egui::emath::Rot2;
 use eframe::egui::epaint::TextShape;
 use eframe::egui::vec2;
+use std::cell::OnceCell;
 
 pub(super) const ACCENT: Color32 = Color32::from_rgb(88, 78, 210);
 pub(super) const INK: Color32 = Color32::from_rgb(31, 32, 39);
@@ -31,6 +34,7 @@ pub(super) struct CanvasPainter {
     pub paint: Painter,
     pub area: Rect,
     pub view: CanvasViewport,
+    document_family: OnceCell<FontFamily>,
 }
 
 impl CanvasPainter {
@@ -38,9 +42,27 @@ impl CanvasPainter {
         Self {
             id,
             paint: painter.with_clip_rect(area),
+            document_family: OnceCell::new(),
             area,
             view,
         }
+    }
+
+    fn document_font(&self, size: f32) -> FontId {
+        // Query at most once per surface, only if it contains visible text.
+        // A plain egui host already uses the canvas face as its default.
+        let family = self.document_family.get_or_init(|| {
+            let name = canvas_font_family();
+            if self
+                .paint
+                .fonts(|fonts| fonts.definitions().families.contains_key(&name))
+            {
+                name
+            } else {
+                FontFamily::Proportional
+            }
+        });
+        FontId::new(size.clamp(2., 256.), family.clone())
     }
 
     /// Letterbox a world frame so its crop and aspect ratio match the source.
@@ -237,7 +259,7 @@ impl CanvasPainter {
                     continue;
                 }
                 let angle = item.angle as f32;
-                let font = FontId::proportional(size.clamp(2., 256.));
+                let font = self.document_font(size);
                 if let Some(align) = item.text_align() {
                     let row = size * item.line_height as f32;
                     let rotate = Rot2::from_angle(angle);
@@ -324,7 +346,7 @@ impl CanvasPainter {
                 at,
                 align,
                 &line.text,
-                FontId::proportional(size.min(256.)),
+                self.document_font(size),
                 color(line.color),
             );
         }

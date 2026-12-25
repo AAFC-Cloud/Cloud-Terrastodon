@@ -65,11 +65,26 @@ fn applied_theme_fonts_cache_id() -> Id {
     Id::new("portal-typography-theme-fonts-v1")
 }
 
+/// Named family for drawing content. Canvas layout and static exports both
+/// measure the Ubuntu Light face bundled with egui, independently of the UI theme.
+#[must_use]
+pub fn canvas_font_family() -> FontFamily {
+    static FAMILY: OnceLock<FontFamily> = OnceLock::new();
+    FAMILY
+        .get_or_init(|| FontFamily::Name(Arc::from("ct-canvas")))
+        .clone()
+}
+
 /// Build the portal [`FontDefinitions`] with bundled Allo Variable, verified host
 /// IPA fallbacks, and egui's default emoji/icon fallbacks.
 #[must_use]
 pub fn build_font_definitions() -> FontDefinitions {
     let mut definitions = FontDefinitions::default();
+    let mut canvas_faces = definitions
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
     definitions.font_data.insert(
         "Allo Variable".to_owned(),
         Arc::new(
@@ -120,6 +135,14 @@ pub fn build_font_definitions() -> FontDefinitions {
         insert_before_emoji_fallback(&mut definitions, name, data);
     }
 
+    if let Some(faces) = definitions.families.get(&FontFamily::Proportional) {
+        for face in faces {
+            push_unique_face(&mut canvas_faces, face);
+        }
+    }
+    definitions
+        .families
+        .insert(canvas_font_family(), canvas_faces);
     seed_theme_font_families(&mut definitions);
 
     definitions
@@ -872,6 +895,11 @@ mod tests {
     #[test]
     fn font_chains_keep_primary_faces_and_cover_full_phonetic_xeus_ipa_inventory() {
         let definitions = build_font_definitions();
+        let canvas = &definitions.families[&canvas_font_family()];
+        assert_eq!(canvas.first().map(String::as_str), Some("Ubuntu-Light"));
+        for face in &definitions.families[&FontFamily::Proportional] {
+            assert_eq!(canvas.iter().filter(|entry| *entry == face).count(), 1);
+        }
         assert_eq!(
             definitions
                 .families
