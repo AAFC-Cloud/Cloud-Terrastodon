@@ -1,3 +1,4 @@
+use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasIcon;
@@ -37,7 +38,12 @@ impl CanvasChange {
 
     /// A pending image waits asynchronously for its turn. Never block one
     /// worker thread waiting for another to run on the same pool.
-    pub async fn commit(self, store: CanvasStore, base: CanvasSnapshot) -> Result<CanvasSnapshot> {
+    pub async fn commit(
+        self,
+        store: CanvasStore,
+        base: CanvasSnapshot,
+        scope: &CancellationScope,
+    ) -> Result<CanvasSnapshot> {
         let apply: Box<dyn FnOnce() -> Result<CanvasSnapshot> + Send> = match self {
             Self::View(doc) => Box::new(move || store.save_editor_view(&base, doc)),
             Self::Save(doc, label) => Box::new(move || store.commit(&base, doc, label)),
@@ -69,6 +75,12 @@ impl CanvasChange {
                 image.insert(&store, &base, Some(x), Some(y), None)
             }),
         };
-        tokio::task::spawn_blocking(apply).await?
+        // Protect this one dispatched mutation. Waiting for a prepared
+        // image or starting the next queued action remains cancellable.
+        scope
+            .deferred("Publishing one canvas action", async move |_| {
+                tokio::task::spawn_blocking(apply).await?
+            })
+            .await
     }
 }

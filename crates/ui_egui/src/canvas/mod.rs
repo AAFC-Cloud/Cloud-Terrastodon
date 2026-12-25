@@ -43,6 +43,7 @@ mod canvas_toolbar;
 mod canvas_ui;
 mod canvas_view;
 mod canvas_worker;
+mod canvas_write_guard;
 mod canvas_writer;
 pub use canvas_address::CanvasAddress;
 pub(crate) use canvas_close::guard_window_close;

@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use cloud_terrastodon_command::CancellationErrorExt;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_excalidraw::CanvasStore;
@@ -28,19 +29,6 @@ impl CanvasWorker {
         }
     }
 
-    pub fn spawn(
-        &self,
-        label: &'static str,
-        work: impl Future<Output = Result<()>> + Send + 'static,
-    ) -> Result<()> {
-        self.tracker.spawn(
-            &self.scope,
-            &Handle::current(),
-            label.into(),
-            async move |child| child.deferred(label, async move |_| work.await).await,
-        )
-    }
-
     pub fn launch<T: Send + 'static>(
         &self,
         label: &'static str,
@@ -61,12 +49,28 @@ impl CanvasWorker {
                 tokio::task::spawn_blocking(move || {
                     span.in_scope(|| {
                         let result = child.with_scope(|job| task(&store, &job));
-                        let _ = tx.send(result);
+                        let cancellation = result
+                            .as_ref()
+                            .err()
+                            .and_then(CancellationErrorExt::as_cancellation)
+                            .cloned();
+                        let delivery = tx.send(result);
                         ctx.request_repaint();
+                        // File errors delivered to a live editor are handled
+                        // there. An undelivered failure belongs to the tracker.
+                        if let Err(undelivered) = delivery {
+                            if let Err(error) = &undelivered.0 {
+                                tracing::warn!(%label, ?error, "Canvas job lost its receiver");
+                            }
+                            return undelivered.0.map(drop);
+                        }
+                        if let Some(reason) = cancellation {
+                            return Err(reason.into());
+                        }
+                        Ok(())
                     })
                 })
-                .await?;
-                Ok(())
+                .await?
             },
         )?;
         Ok(rx)

@@ -189,6 +189,191 @@ async fn close_keeps_late_failures_visible_without_treating_whitespace_as_a_draf
         .await
 }
 
+async fn drain_tracked_work(worker: &CanvasWorker) -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            worker.tracker.prune()?;
+            if worker.tracker.is_empty()? {
+                return eyre::Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelling_a_save_before_first_poll_leaves_a_recoverable_draft() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let Drawing {
+                worker, mut editor, ..
+            } = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            let id = editor.summary.id;
+            let original = worker.store.open(id)?;
+            editor.act(CanvasAction::Text {
+                at: [1., 2.],
+                text: "Keep my edit".into(),
+            });
+            editor.finish(&worker);
+            assert!(editor.pending_save());
+            let tasks = worker.tracker.active_work()?;
+            let save = tasks
+                .iter()
+                .find(|row| row.description == "Saving canvas")
+                .unwrap();
+            // A current-thread runtime guarantees the worker has not started.
+            assert!(worker.tracker.cancel(save.work_id, "Stop before polling")?);
+            drain_tracked_work(&worker).await?;
+            let mut library = CanvasLibrary::new(worker.store.clone());
+            library.editors.insert(id, editor);
+            assert_eq!(library.prepare_close(&worker), CanvasClose::Review(id));
+            let editor = &library.editors[&id];
+            assert!(!editor.pending_save());
+            assert!(editor.conflict.is_some());
+            assert!(editor.has_draft());
+            assert_eq!(original.summary, worker.store.open(id)?.summary);
+            let recovered = worker.store.save_copy("Recovered".into(), &editor.doc)?;
+            assert_eq!(recovered.document.drawing().elements.len(), 1);
+            assert_eq!(
+                recovered.document.drawing().elements[0].text.as_deref(),
+                Some("Keep my edit")
+            );
+            assert_eq!(original.summary, worker.store.open(id)?.summary);
+            worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelling_while_waiting_for_image_preparation_releases_the_queue() -> Result<()> {
+    use crate::canvas::canvas_change::CanvasChange;
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let mut drawing = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            drawing.editor.flush_view(&drawing.worker);
+            drawing.drain().await?;
+            let (prepared, wait) = tokio::sync::oneshot::channel();
+            drawing.editor.special(CanvasChange::Paste(wait));
+            drawing.editor.finish(&drawing.worker);
+            tokio::task::yield_now().await;
+            let tasks = drawing.worker.tracker.active_work()?;
+            let save = tasks
+                .iter()
+                .find(|row| row.description == "Saving canvas")
+                .unwrap();
+            assert!(
+                drawing
+                    .worker
+                    .tracker
+                    .cancel(save.work_id, "Stop waiting on the image")?
+            );
+            drain_tracked_work(&drawing.worker).await?;
+            assert!(prepared.is_closed());
+            drawing
+                .editor
+                .poll(&drawing.worker.ctx, &mut drawing.textures);
+            assert!(!drawing.editor.pending_save());
+            assert!(drawing.editor.conflict.is_none());
+            assert!(drawing.editor.error.take().unwrap().contains("stopped"));
+            assert!(drawing.editor.doc.drawing().elements.is_empty());
+            drawing.editor.paste_from(&drawing.worker, [0., 0.], || {
+                CanvasRaster::from_rgba(2, 2, [255, 255, 0, 255].repeat(4))
+            });
+            drawing.editor.finish(&drawing.worker);
+            drawing.drain().await?;
+            assert_eq!(drawing.editor.summary.elements, 1);
+            drawing.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn cancelling_during_cut_completes_the_cut_without_starting_the_next_change() -> Result<()> {
+    use crate::canvas::canvas_change::CanvasChange;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let mut drawing = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            drawing.editor.act(CanvasAction::Text {
+                at: [50., 50.],
+                text: "Cut this".into(),
+            });
+            let (ready, wait) = tokio::sync::oneshot::channel();
+            let (resume, block) = std::sync::mpsc::sync_channel(1);
+            drawing.editor.special(CanvasChange::CopySelection {
+                cut: true,
+                deliver: Box::new(move |text| {
+                    assert!(text.contains("Cut this"));
+                    ready.send(()).unwrap();
+                    block.recv_timeout(Duration::from_secs(8))?;
+                    Ok(())
+                }),
+            });
+            drawing.editor.special(CanvasChange::PasteSelection(
+                "Do not paste".into(),
+                [7., 8.],
+            ));
+            drawing.editor.finish(&drawing.worker);
+            timeout(Duration::from_secs(5), wait).await??;
+            let tasks = drawing.worker.tracker.active_work()?;
+            let save = tasks
+                .iter()
+                .find(|row| row.description == "Saving canvas")
+                .unwrap();
+            assert!(
+                drawing
+                    .worker
+                    .tracker
+                    .cancel(save.work_id, "Stop after the cut")?
+            );
+            resume.send(())?;
+            drain_tracked_work(&drawing.worker).await?;
+            drawing
+                .editor
+                .poll(&drawing.worker.ctx, &mut drawing.textures);
+            assert!(!drawing.editor.pending_save());
+            assert!(drawing.editor.conflict.is_none());
+            assert!(drawing.editor.error.take().unwrap().contains("stopped"));
+            assert_eq!(drawing.editor.summary.revision.number, 2);
+            assert!(drawing.editor.doc.drawing().elements.is_empty());
+            let stored = drawing.worker.store.open(drawing.editor.summary.id)?;
+            assert_eq!(stored.summary, drawing.editor.summary);
+            drawing.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn failure_after_the_canvas_receiver_is_dropped_reaches_the_tracker() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let Drawing { worker, .. } =
+                Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            let (ready, wait) = tokio::sync::oneshot::channel();
+            let (resume, block) = std::sync::mpsc::sync_channel(1);
+            let result = worker.launch::<()>("Synthetic dropped result", move |_, _| {
+                ready.send(()).unwrap();
+                block.recv_timeout(Duration::from_secs(8))?;
+                Err(eyre::eyre!("Fixture failure with no receiver"))
+            })?;
+            timeout(Duration::from_secs(5), wait).await??;
+            drop(result);
+            resume.send(())?;
+            drain_tracked_work(&worker).await?;
+            let error = worker.tracker.finish(&scope).await.unwrap_err();
+            assert!(format!("{error:#}").contains("Fixture failure with no receiver"));
+            Ok(())
+        })
+        .await
+}
+
 #[tokio::test]
 async fn cancelling_one_import_before_publication_keeps_the_window_available_for_retry()
 -> Result<()> {

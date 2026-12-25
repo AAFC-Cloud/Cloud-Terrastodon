@@ -1,5 +1,7 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_worker::CanvasWorker;
+use super::canvas_write_guard::CanvasWriteGuard;
+use cloud_terrastodon_command::CancellationErrorExt;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasWriteFailure;
@@ -9,6 +11,7 @@ use eyre::eyre;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
+use tokio::runtime::Handle;
 
 /// Serialize edit gestures without waiting for sync_all on the UI thread.
 /// The queue survives tab changes and drains under the CT shutdown tracker.
@@ -40,6 +43,30 @@ impl CanvasWriter {
         }))
     }
 
+    fn stop(&mut self) {
+        self.active = false;
+        self.exclusive = 0;
+        self.pastes = 0;
+        self.queue.clear();
+    }
+
+    pub(super) fn interrupt(&mut self, publishing_edit: bool) {
+        if publishing_edit
+            || self
+                .queue
+                .iter()
+                .any(|c| matches!(c, CanvasChange::Save(..)))
+        {
+            self.conflict =
+                Some("Saving stopped with unpublished edits. Your drawing is still open.".into());
+        } else {
+            self.notices.push(
+                "Saving stopped. Check the drawing before retrying the interrupted action.".into(),
+            );
+        }
+        self.stop();
+    }
+
     pub fn submit(
         shared: &Arc<Mutex<Self>>,
         worker: &CanvasWorker,
@@ -68,81 +95,90 @@ impl CanvasWriter {
         if writer.active {
             return Ok(());
         }
+        let mut guard = CanvasWriteGuard::begin(shared, &worker.ctx);
         let shared = Arc::clone(shared);
         let store = worker.store.clone();
         let ctx = worker.ctx.clone();
         writer.active = true;
-        if let Err(e) = worker.spawn("Saving canvas", async move {
-            loop {
-                let (base, change) = {
-                    let mut state = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
-                    let Some(change) = state.queue.pop_front() else {
-                        state.active = false;
-                        drop(state);
-                        ctx.request_repaint();
-                        return Ok(());
+        // Admission can fail synchronously and drop the guard on this thread.
+        drop(writer);
+        worker.tracker.spawn(
+            &worker.scope,
+            &Handle::current(),
+            "Saving canvas".into(),
+            async move |scope| {
+                loop {
+                    let (base, change) = {
+                        let mut state =
+                            shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
+                        let Some(change) = state.queue.pop_front() else {
+                            state.active = false;
+                            guard.complete();
+                            drop(state);
+                            ctx.request_repaint();
+                            return Ok(());
+                        };
+                        (state.head.clone(), change)
                     };
-                    (state.head.clone(), change)
-                };
-                let command = change.queued_command();
-                let replacing = change.replaces_document();
-                let pasting = matches!(change, CanvasChange::Paste(..));
-                let result = change.commit(store.clone(), base).await;
-                let mut state = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
-                if command {
-                    state.exclusive -= 1;
-                }
-                if pasting {
-                    state.pastes -= 1;
-                }
-                match result {
-                    Ok(snapshot) => {
-                        state.head = snapshot;
-                        state.replace |= replacing;
+                    let command = change.queued_command();
+                    let replacing = change.replaces_document();
+                    let pasting = matches!(change, CanvasChange::Paste(..));
+                    guard.publishing_edit = matches!(change, CanvasChange::Save(..));
+                    let result = change.commit(store.clone(), base, &scope).await;
+                    if let Err(error) = &result
+                        && error.is_cancellation()
+                        && scope.is_cancelled()
+                    {
+                        return result.map(drop);
                     }
-                    // A transfer can fail before there is anything to save.
-                    // Continue with the other files in that case. The store
-                    // tags failures after the edit is ready for publication.
-                    Err(e) if command && e.downcast_ref::<CanvasWriteFailure>().is_none() => {
-                        state.notices.push(format!("{e:#}"));
+                    guard.publishing_edit = false;
+                    let mut state = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
+                    if command {
+                        state.exclusive -= 1;
                     }
-                    Err(e) => {
-                        if replacing {
-                            state.recovery = e
-                                .downcast_ref::<CanvasWriteFailure>()
-                                .and_then(CanvasWriteFailure::proposed)
-                                .cloned();
+                    if pasting {
+                        state.pastes -= 1;
+                    }
+                    match result {
+                        Ok(snapshot) => {
+                            state.head = snapshot;
+                            state.replace |= replacing;
                         }
-                        let mut message = format!("{e:#}");
-                        let skipped = state.queue.len();
-                        if skipped > 0 {
-                            let noun = if skipped == 1 {
-                                "operation"
-                            } else {
-                                "operations"
-                            };
-                            message.push_str(&format!(" Stopped {skipped} queued {noun}."));
+                        // A transfer can fail before there is anything to save.
+                        // Continue with the other files in that case. The store
+                        // tags failures after the edit is ready for publication.
+                        Err(e) if command && e.downcast_ref::<CanvasWriteFailure>().is_none() => {
+                            state.notices.push(format!("{e:#}"));
                         }
-                        state.conflict = Some(message);
-                        state.active = false;
-                        state.exclusive = 0;
-                        state.pastes = 0;
-                        state.queue.clear();
-                        drop(state);
-                        ctx.request_repaint();
-                        return Ok(());
+                        Err(e) => {
+                            if replacing {
+                                state.recovery = e
+                                    .downcast_ref::<CanvasWriteFailure>()
+                                    .and_then(CanvasWriteFailure::proposed)
+                                    .cloned();
+                            }
+                            let mut message = format!("{e:#}");
+                            let skipped = state.queue.len();
+                            if skipped > 0 {
+                                let noun = if skipped == 1 {
+                                    "operation"
+                                } else {
+                                    "operations"
+                                };
+                                message.push_str(&format!(" Stopped {skipped} queued {noun}."));
+                            }
+                            state.conflict = Some(message);
+                            state.stop();
+                            guard.complete();
+                            drop(state);
+                            ctx.request_repaint();
+                            return Ok(());
+                        }
                     }
+                    drop(state);
+                    ctx.request_repaint();
                 }
-                drop(state);
-                ctx.request_repaint();
-            }
-        }) {
-            writer.active = false;
-            writer.exclusive = 0;
-            writer.pastes = 0;
-            writer.queue.clear();
-            return Err(e);
-        }
-        Ok(())
+            },
+        )
     }
 }
