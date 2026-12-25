@@ -52,12 +52,43 @@ fn preview_workers_budget_actual_source_pixels_and_reuse_verified_levels() -> Re
 }
 
 #[test]
+fn indexed_preview_distinguishes_bad_chunks_from_a_short_probe() -> Result<()> {
+    use png::Encoder;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut bytes = Vec::new();
+    let mut encoder = Encoder::new(&mut bytes, 128, 96);
+    encoder.set_color(ColorType::Indexed);
+    encoder.set_depth(BitDepth::Eight);
+    encoder.set_palette([160, 23, 42].as_slice());
+    encoder.add_text_chunk("description".to_owned(), "test".repeat(8192))?;
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&vec![0; 128 * 96])?;
+    writer.finish()?;
+    let cost = bytes.len() + 128 * 96 * 4;
+    let digest = assets.store(&bytes)?;
+    // The 8 KiB prefix doesn't reach image data. Leave it for an ordinary
+    // worker, which must be able to complete the decode.
+    assert!(assets.preview_with_budget(&digest, 32, cost)?.is_none());
+    let level = assets.first_raster(&digest, false, 32)?;
+    assert_eq!(&level.pixels.bytes()[..4], &[160, 23, 42, 255]);
+
+    let index = bytes.windows(4).position(|chunk| chunk == b"PLTE").unwrap();
+    bytes[index + 4] ^= 1;
+    let damaged = assets.store(&bytes)?;
+    assert!(assets.preview_with_budget(&damaged, 32, cost).is_err());
+    assert!(assets.first_raster(&damaged, false, 32).is_err());
+    Ok(())
+}
+
+#[test]
 fn first_indexed_preview_fits_one_rgba_buffer_and_the_encoded_source() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
     let image = CanvasRaster::from_rgba(1536, 64, [42, 75, 210, 188].repeat(1536 * 64))?;
     let png = image.png()?;
-    assert!(CanvasPngPalette::decode(&png)?.is_some());
+    assert!(CanvasPngPalette::decode(&png, image::Limits::default())?.is_some());
     let digest = assets.store(&png)?;
     let cost = image.bytes().len() + png.len();
     assert!(assets.preview_with_budget(&digest, 64, cost - 1)?.is_none());

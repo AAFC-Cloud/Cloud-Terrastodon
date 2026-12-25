@@ -546,6 +546,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Verified Neon's observation about the strict dot product against `packages/element/src/shape.ts` and its tests at 82d5847e5. Smooth tiny numerical drift, suppress an isolated subpixel jog between two longer legs in the same direction, and eliminate duplicate sample positions. Short U-turns and runs of short corners stay visible. None of these paint changes edit the imported points.
 - The movement and jog tests both failed before the change and passed afterward. The tool-switch concern in the same review does not reproduce. The existing switch guard returns before changing tools when a gesture is active.
 
+### Distinguish PNG probe limits from damaged palette data
+
+- Verified Neon's PNG findings with a valid 32 KiB text chunk that exceeds the preview prefix, a damaged palette and two generated alpha cases. The fast path previously returned the same result for the short probe and a bad palette CRC. The regular worker already reported the corruption, so it was a delayed diagnostic. The prefix decoder uses a memory cursor and the underlying buffered file read already propagates I/O errors.
+- Retry on a regular worker for a short prefix only if the file has more data. Surface palette errors immediately. Both decoders now use the same image allocation limits. Read the first pixel fallibly, omit a redundant transparency chunk for opaque images and write only up to the last nonopaque alpha. The two regressions failed before the change and now pass, including checks on decoded pixels and the PNG header.
+- Verification across this change and the elbow fix passed with 172 active core tests, 88 active editor and navigation tests and scoped Clippy over four packages. The same two pre-existing Cargo metadata warnings remain for the UI dependencies on HCL and zombies.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

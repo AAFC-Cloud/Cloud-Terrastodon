@@ -7,6 +7,10 @@ use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use png::BitDepth;
+use png::ColorType;
+use png::Decoder;
+use png::DecodingError;
 use std::fs;
 use std::fs::File;
 use std::io::BufRead;
@@ -208,7 +212,9 @@ impl CanvasAssets {
         // Peek at the PNG header in the buffer that will serve this read.
         // A short read or unsupported format goes to the regular decoder.
         let mut reader = BufReader::new(file);
-        let mut decoder = png::Decoder::new(Cursor::new(reader.fill_buf()?));
+        let prefix = reader.fill_buf()?;
+        let more = (prefix.len() as u64) < len;
+        let mut decoder = Decoder::new(Cursor::new(prefix));
         let Ok(header) = decoder.read_header_info() else {
             return Ok(None);
         };
@@ -217,22 +223,27 @@ impl CanvasAssets {
         // Check palette eligibility in the existing prefix before admitting
         // the smaller reservation. Never assume it from the color type.
         let per_pixel = match (header.color_type, header.bit_depth) {
-            (_, png::BitDepth::Sixteen) => 12,
-            (png::ColorType::Rgba, png::BitDepth::Eight) => 4,
-            (png::ColorType::Indexed, png::BitDepth::Eight) => {
+            (_, BitDepth::Sixteen) => 12,
+            (ColorType::Rgba, BitDepth::Eight) => 4,
+            (ColorType::Indexed, BitDepth::Eight) => {
                 if pixels.saturating_mul(4) > allowance as u64 - len {
                     return Ok(None);
                 }
                 decoder.set_ignore_text_chunk(true);
                 decoder.set_ignore_iccp_chunk(true);
-                if decoder
-                    .read_info()
-                    .ok()
-                    .is_some_and(|r| CanvasPngPalette::read(r.info()).is_some())
-                {
-                    4
-                } else {
-                    8
+                match decoder.read_info() {
+                    Ok(r) if CanvasPngPalette::read(r.info()).is_some() => 4,
+                    Ok(_) => 8,
+                    // An ancillary chunk can push the first IDAT outside
+                    // the probe. Only that case warrants a full retry.
+                    Err(DecodingError::IoError(e))
+                        if more && e.kind() == ErrorKind::UnexpectedEof =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(e) => {
+                        return Err(e).wrap_err_with(|| format!("Invalid indexed PNG {digest}"));
+                    }
                 }
             }
             _ => 8,

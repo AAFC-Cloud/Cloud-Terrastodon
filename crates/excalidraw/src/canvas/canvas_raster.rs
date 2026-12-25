@@ -8,6 +8,7 @@ use eyre::eyre;
 use image::ExtendedColorType;
 use image::ImageEncoder;
 use image::ImageReader;
+use image::Limits;
 use image::RgbaImage;
 use image::codecs::png::CompressionType;
 use image::codecs::png::FilterType;
@@ -79,10 +80,12 @@ impl CanvasRaster {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<(Self, CanvasImageMime)> {
-        if let Some(image) = CanvasPngPalette::decode(bytes)? {
+        let limits = Limits::default();
+        if let Some(image) = CanvasPngPalette::decode(bytes, limits.clone())? {
             return Ok((image, CanvasImageMime::Png));
         }
-        let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        reader.limits(limits);
         let format = reader.format().ok_or_else(|| {
             eyre!(
                 "Unrecognized canvas image. Expected {} data.",

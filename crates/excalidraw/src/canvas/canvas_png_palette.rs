@@ -62,7 +62,7 @@ impl CanvasPngPalette {
         }
         let mut indices = vec![0; pixels.len()];
         let width = image.size()[0] as usize;
-        let mut previous = pixels[0];
+        let mut previous = *pixels.first()?;
         let mut value = index(previous)?;
         for (y, row) in pixels.chunks_exact(width).enumerate() {
             let offset = y * width;
@@ -98,7 +98,10 @@ impl CanvasPngPalette {
         encoder.set_color(ColorType::Indexed);
         encoder.set_depth(BitDepth::Eight);
         encoder.set_palette(rgb);
-        encoder.set_trns(alpha);
+        if let Some(last) = alpha.iter().rposition(|&a| a != 255) {
+            alpha.truncate(last + 1);
+            encoder.set_trns(alpha);
+        }
         encoder.set_compression(png::Compression::Fast);
         encoder.set_filter(png::Filter::Sub);
         let mut writer = encoder.write_header()?;
@@ -161,7 +164,7 @@ impl CanvasPngPalette {
         Ok(())
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Option<CanvasRaster>> {
+    pub fn decode(bytes: &[u8], mut limits: Limits) -> Result<Option<CanvasRaster>> {
         // This is just a fast dispatch check. The PNG decoder still validates
         // the complete file, including its header and palette.
         if !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
@@ -178,7 +181,7 @@ impl CanvasPngPalette {
             return Ok(None);
         };
         let (width, height) = (info.width, info.height);
-        Limits::default().reserve_buffer(width, height, image::ColorType::Rgba8)?;
+        limits.reserve_buffer(width, height, image::ColorType::Rgba8)?;
         let stride = width as usize * 4;
         let mut output = vec![0; stride * height as usize];
         for row in output.chunks_exact_mut(stride) {
@@ -209,7 +212,7 @@ mod tests {
             let image = CanvasRaster::from_rgba(3072, 4, raw.clone())?;
             let bytes = image.png()?;
             assert_eq!(bytes, image.png()?);
-            let indexed = CanvasPngPalette::decode(&bytes)?.is_some();
+            let indexed = CanvasPngPalette::decode(&bytes, Limits::default())?.is_some();
             assert_eq!(indexed, !extra);
             let (decoded, _) = CanvasRaster::decode(&bytes)?;
             assert!(decoded.bytes() == raw);
@@ -217,6 +220,22 @@ mod tests {
                 image::load_from_memory_with_format(&bytes, ImageFormat::Png)?.into_rgba8();
             assert!(standard.as_raw() == &raw);
             assert!(CanvasRaster::decode(&bytes[..bytes.len() / 2]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn generated_png_omits_opaque_alpha_entries() -> Result<()> {
+        for alpha in [255, 81] {
+            let rgba = [[7, 22, 112, alpha], [65, 80, 144, 255]]
+                .concat()
+                .repeat(1024);
+            let image = CanvasRaster::from_rgba(2048, 1, rgba.clone())?;
+            let bytes = image.png()?;
+            let reader = Decoder::new(Cursor::new(&bytes)).read_info()?;
+            let expected = if alpha == 255 { None } else { Some(&[81][..]) };
+            assert_eq!(reader.info().trns.as_deref(), expected);
+            assert_eq!(CanvasRaster::decode(&bytes)?.0.bytes(), rgba);
         }
         Ok(())
     }
