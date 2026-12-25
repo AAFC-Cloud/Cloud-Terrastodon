@@ -274,10 +274,13 @@ try {
     if ($reference.card.kind -ne 'resource' -or $reference.reference -cne 'ct excalidraw list') {
         throw 'Missing CT reference card'
     }
-    foreach ($bad in @('[{"op":"set_reference","address":123}]', '[{"op":"set_reference","address":"two\nlines"}]')) {
-        $failure = & $Executable --output-format json excalidraw edit $links --actions $bad 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Expected an array of canvas actions')) {
-            throw "Malformed address escaped argument validation. $failure"
+    foreach ($bad in @(
+        @{Action='[{"op":"set_reference","address":123}]'; Expected='A CT address must be a string'},
+        @{Action='[{"op":"set_reference","address":"two\nlines"}]'; Expected='single-line CT address'}
+    )) {
+        $failure = & $Executable --output-format json excalidraw edit $links --actions $bad.Action 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Expected an array of canvas actions') -or !$failure.Contains($bad.Expected)) {
+            throw "Expected '$($bad.Expected)' when rejecting a malformed address. $failure"
         }
     }
     $address = "ct excalidraw show $id --revision 1"

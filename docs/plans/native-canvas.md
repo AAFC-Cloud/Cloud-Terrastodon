@@ -468,6 +468,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Neon review `89101385` flagged two ways a stale JSON Canvas marker could turn writing into a card. Both failed before correction. Editing a marked multiline node into ordinary prose and intentionally exporting conflicting visible text now strip the active marker. An untouched multiline record and unrecognized strings, objects, false flags or unrelated metadata survive.
 - A third failing example showed that an imported 32-unit-high address formatted like a Markdown list link received the Markdown preview. Short native and imported references now show literal text. Verified repeated internal spaces, preserved address and disabled free-text editing. All 157 active core tests and scoped Clippy passed.
 
+### Keep inspected reference state consistent and surface edit errors
+
+- Moved the file, URL and CT target fields into one validated Facet value. Consumers can only get a CT address from the verified projection. The flattened inspection JSON still round trips mixed reference types. Invalid combinations fail during decoding.
+- The executable showed only the generic action-array error for invalid addresses. Figue displays the outer message. Include the field diagnostic there while retaining its original cause. The smoke test now checks the specific string-type and single-line errors and the unchanged revision.
+- All 158 active core tests, 80 headless canvas tests and scoped Clippy passed. Rebuilt CT and ran `tools/verify-canvas.ps1` with a synthetic profile. Verified both address errors, 11 readable drawings and one separately reported broken head.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

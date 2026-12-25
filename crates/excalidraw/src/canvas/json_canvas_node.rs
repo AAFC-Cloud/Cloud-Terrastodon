@@ -64,7 +64,8 @@ impl JsonCanvasNode {
     ) -> Result<()> {
         if item.resource_address().is_none() {
             let marked = token(original, Self::RESOURCE_MARKER) == Some("true");
-            if item.reference.is_some() || (marked && CanvasResourceAddress::valid(text)) {
+            if item.reference.as_deref().is_some() || (marked && CanvasResourceAddress::valid(text))
+            {
                 ensure!(
                     allow_change,
                     "Conflicting reference text on {}. Keep the Excalidraw source or allow lossy export of the visible text.",

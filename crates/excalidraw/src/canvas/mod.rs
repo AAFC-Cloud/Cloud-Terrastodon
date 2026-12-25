@@ -53,6 +53,7 @@ mod canvas_publish;
 mod canvas_pyramid;
 mod canvas_raster;
 mod canvas_rect;
+mod canvas_reference;
 mod canvas_render;
 mod canvas_resource_address;
 #[cfg(test)]
@@ -121,6 +122,7 @@ pub use canvas_label::*;
 pub use canvas_paint::*;
 pub use canvas_raster::*;
 pub use canvas_rect::*;
+pub use canvas_reference::*;
 pub use canvas_resource_address::*;
 pub use canvas_revision::*;
 pub use canvas_scene::*;

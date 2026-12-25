@@ -249,7 +249,7 @@ fn node_cards_and_side_aware_edges_preserve_the_official_sample() -> Result<()> 
     );
     let file = drawing.element(&sample.nodes[2].id).unwrap();
     assert!(file.card.as_ref().unwrap().badge.is_some());
-    assert_eq!(file.reference.as_ref(), sample.nodes[2].file.as_ref());
+    assert_eq!(file.reference.as_deref(), sample.nodes[2].file.as_deref());
     let links = drawing.element(&sample.nodes[3].id).unwrap();
     let card = links.card.as_ref().unwrap();
     assert_eq!(card.kind, CanvasCardKind::Text);

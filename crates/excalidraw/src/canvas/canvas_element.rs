@@ -5,7 +5,7 @@ use super::CanvasEdgeCaption;
 use super::CanvasElementKind;
 use super::CanvasLabel;
 use super::CanvasRect;
-use super::CanvasResourceAddress;
+use super::CanvasReference;
 use super::JsonCanvasEdge;
 use super::JsonCanvasNode;
 use super::JsonCanvasNodeKind;
@@ -58,10 +58,8 @@ pub struct CanvasElement {
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub edge_caption: Option<Box<CanvasEdgeCaption>>,
     pub locked: bool,
-    pub reference: Option<String>,
-    /// A consistent inert CT address, distinct from imported file and URL nodes.
-    #[facet(default)]
-    pub is_resource_reference: bool,
+    #[facet(flatten)]
+    pub reference: CanvasReference,
 }
 
 impl CanvasElement {
@@ -131,8 +129,7 @@ impl CanvasElement {
             kind,
             bounds,
             points,
-            reference,
-            is_resource_reference: false,
+            reference: CanvasReference::default(),
             bindings: if kind == CanvasElementKind::Arrow {
                 BINDING_KEYS.map(|key| CanvasBinding::read(fields, key))
             } else {
@@ -209,7 +206,7 @@ impl CanvasElement {
                 item.id.0
             );
             item.json_node = Some(node.kind);
-            resource_allowed = if let Some(address) = &item.reference
+            resource_allowed = if let Some(address) = &reference
                 && node.kind == JsonCanvasNodeKind::Text
             {
                 let original: SceneFields = facet_json::from_str(raw)?;
@@ -218,21 +215,15 @@ impl CanvasElement {
                 false
             };
         }
-        if item.kind == CanvasElementKind::Text
-            && item.label.is_none()
-            && resource_allowed
-            && let (Some(address), Some(display)) = (&item.reference, &item.text)
-        {
-            item.is_resource_reference =
-                CanvasResourceAddress::matches_text(address, &custom, fields, display);
-        }
+        let candidate = item.text.as_deref().filter(|_| {
+            item.kind == CanvasElementKind::Text && item.label.is_none() && resource_allowed
+        });
+        item.reference = CanvasReference::read(reference, &custom, fields, candidate);
         Ok(item)
     }
 
     pub fn resource_address(&self) -> Option<&str> {
-        self.reference
-            .as_deref()
-            .filter(|_| self.is_resource_reference)
+        self.reference.resource_address()
     }
 
     pub fn can_edit_reference(&self) -> bool {

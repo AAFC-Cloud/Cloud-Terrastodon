@@ -132,7 +132,7 @@ async fn companion_import_is_a_distinct_opt_in_from_overview_and_discovery() -> 
                         .unwrap();
                     assert_eq!(asset.digest(), Some(source.digest()));
                 } else {
-                    assert!(item.reference.is_some());
+                    assert!(item.reference.as_deref().is_some());
                     assert!(!target.assets().directory.exists());
                 }
                 worker.tracker.finish(&scope).await?;

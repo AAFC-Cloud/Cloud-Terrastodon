@@ -296,7 +296,7 @@ impl CanvasPainter {
                 self.paint.add(Shape::Text(
                     TextShape::new(pos, galley, stroke.color).with_angle(angle),
                 ));
-                if item.reference.is_some() {
+                if item.reference.as_deref().is_some() {
                     self.paint.line_segment(
                         [rect.left_bottom(), rect.right_bottom()],
                         Stroke::new(1., ACCENT.gamma_multiply(0.65)),

@@ -1,5 +1,4 @@
 use cloud_terrastodon_excalidraw::CanvasAction;
-use eyre::Context;
 use eyre::Report;
 use eyre::Result;
 use eyre::ensure;
@@ -34,8 +33,13 @@ impl TryFrom<String> for ExcalidrawEditActionsArgument {
     type Error = Report;
 
     fn try_from(source: String) -> Result<Self> {
-        let actions: Vec<CanvasAction> = facet_json::from_str(&source)
-            .wrap_err("Expected an array of canvas actions. See docs/native-canvas.md.")?;
+        let actions: Vec<CanvasAction> = facet_json::from_str(&source).map_err(|error| {
+            // Figue renders the top-level Display message for a failed proxy.
+            // Include the field diagnostic here and retain the cause for callers.
+            let message =
+                format!("Expected an array of canvas actions. {error} See docs/native-canvas.md.");
+            Report::new(error).wrap_err(message)
+        })?;
         ensure!(!actions.is_empty(), "Provide at least one edit");
         Ok(Self { source, actions })
     }

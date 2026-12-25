@@ -58,8 +58,14 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
         .open(dir.path().join(exported.nodes[5].file.as_ref().unwrap()))?;
     let id = exported.nodes[5].id.clone();
     assert_eq!(
-        plain.document.drawing().element(&id).unwrap().reference,
-        exported.nodes[5].file
+        plain
+            .document
+            .drawing()
+            .element(&id)
+            .unwrap()
+            .reference
+            .as_deref(),
+        exported.nodes[5].file.as_deref()
     );
     CancellationToken::new().with_scope(|scope| {
         let restored = target.import_with_assets(&path, &scope)?;
@@ -73,7 +79,7 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
             let element = view.element(&node.id).unwrap();
             assert_eq!(element.kind, CanvasElementKind::Image);
             assert_eq!(element.bounds, node.bounds());
-            assert!(element.reference.is_none());
+            assert!(element.reference.as_deref().is_none());
         }
         let left = view.element(&id).unwrap();
         let right = view.element(&exported.nodes[6].id).unwrap();
@@ -86,8 +92,11 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
         assert_eq!(target.assets().read(icon.digest())?, key.svg()?.as_bytes());
         // These ordinary relative paths are still cards, even in this mode.
         assert_eq!(
-            view.element(&exported.nodes[2].id).unwrap().reference,
-            exported.nodes[2].file
+            view.element(&exported.nodes[2].id)
+                .unwrap()
+                .reference
+                .as_deref(),
+            exported.nodes[2].file.as_deref()
         );
         let portable = dir.path().join("transfer.excalidraw");
         CancellationToken::new().with_scope(|scope| {

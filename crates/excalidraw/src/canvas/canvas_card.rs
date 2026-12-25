@@ -275,7 +275,7 @@ impl CanvasElement {
     pub fn can_edit_text(&self) -> bool {
         self.has_json_caption()
             || self.kind == CanvasElementKind::Text
-                && self.reference.is_none()
+                && self.reference.as_deref().is_none()
                 && self
                     .json_node
                     .is_none_or(|kind| kind == JsonCanvasNodeKind::Text)

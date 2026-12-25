@@ -213,7 +213,7 @@ impl JsonCanvas {
                 match item.kind {
                     CanvasElementKind::Text => {
                         set(&mut node, "type", &"text")?;
-                        if item.is_resource_reference {
+                        if item.resource_address().is_some() {
                             set(&mut node, JsonCanvasNode::RESOURCE_MARKER, &true)?;
                         }
                     }

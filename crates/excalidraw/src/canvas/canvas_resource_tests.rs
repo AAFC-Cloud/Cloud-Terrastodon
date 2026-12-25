@@ -208,6 +208,32 @@ fn retained_boolean_padding_keeps_locks_and_fixed_widths() -> Result<()> {
 }
 
 #[test]
+fn inspection_distinguishes_verified_addresses_from_opaque_reference_text() -> Result<()> {
+    use super::CanvasDrawing;
+
+    let json = r#"{"nodes":[
+        {"type":"file","id":"a","x":1,"y":2,"width":300,"height":100,"file":"a.md"},
+        {"type":"text","id":"c","x":1,"y":2,"width":300,"height":100,"text":"Plain"}
+    ],"edges":[]}"#;
+    let doc = CanvasDocument::open(JsonCanvas::import(json)?)?.apply(&[insert()?])?;
+    let wire = facet_json::to_string(doc.drawing())?;
+    assert!(
+        wire.contains(r#""reference":"ct excalidraw list""#),
+        "{wire}"
+    );
+    assert!(wire.contains(r#""reference":"a.md""#), "{wire}");
+    let received: CanvasDrawing = facet_json::from_str(&wire)?;
+    assert_eq!(received.elements[0].reference.as_deref(), Some("a.md"));
+    assert!(received.elements[0].resource_address().is_none());
+    assert!(received.elements[1].reference.as_deref().is_none());
+    assert!(received.elements[2].can_edit_reference());
+    let invalid = wire.replace(r#""reference":"ct excalidraw list""#, r#""reference":null"#);
+    assert_ne!(wire, invalid);
+    assert!(facet_json::from_str::<CanvasDrawing>(&invalid).is_err());
+    Ok(())
+}
+
+#[test]
 fn marked_json_text_preserves_the_whole_address_through_edits() -> Result<()> {
     let long = format!("ct excalidraw icons {}", "labels".repeat(42));
     let native =
