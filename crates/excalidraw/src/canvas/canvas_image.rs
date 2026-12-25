@@ -4,6 +4,7 @@ use super::CanvasRaster;
 use super::CanvasRect;
 use super::CanvasSnapshot;
 use super::CanvasStore;
+use super::CanvasViewport;
 use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
@@ -44,7 +45,25 @@ impl CanvasImage {
 
     /// Clipboard RGBA is encoded once. Reduced levels come from those pixels.
     pub fn paste(assets: &CanvasAssets, pixels: &CanvasRaster) -> Result<Self> {
-        Self::save(assets, pixels, &pixels.png()?, "image/png")
+        Self::paste_with_preview(assets, pixels, |_| {})
+    }
+
+    /// Supply an early, bounded preview on the worker before PNG encoding.
+    /// The generated level also becomes the first mip on disk.
+    pub fn paste_with_preview(
+        assets: &CanvasAssets,
+        pixels: &CanvasRaster,
+        preview: impl FnOnce(&CanvasRaster),
+    ) -> Result<Self> {
+        let reduced = pixels.shrink(CanvasRaster::PREVIEW_SIDE);
+        preview(&reduced);
+        let digest = assets.store(&pixels.png()?)?;
+        assets.prepare_preview(&digest, &reduced)?;
+        Ok(Self {
+            digest,
+            mime: "image/png",
+            size: pixels.size(),
+        })
     }
 
     pub(super) fn vector(assets: &CanvasAssets, svg: &str) -> Result<Self> {
@@ -70,14 +89,23 @@ impl CanvasImage {
         center: [f64; 2],
         width: Option<f64>,
     ) -> Result<CanvasDocument> {
-        let [w, h] = self.size.map(f64::from);
-        let view = doc.viewport;
-        let width = width.unwrap_or_else(|| {
-            if self.mime == "image/svg+xml" {
-                return 80.;
-            }
-            w.min(0.7 * view.size[0].min(view.size[1] * w / h) / view.zoom)
-        });
+        let width = width.or_else(|| (self.mime == "image/svg+xml").then_some(80.));
+        let bounds = Self::placement(self.size, doc.viewport, center, width)?;
+        doc.place_image(self.digest.clone(), self.mime, bounds)
+    }
+
+    /// Both the live preview and the final insertion use the view at paste time.
+    pub fn placement(
+        size: [u32; 2],
+        view: CanvasViewport,
+        center: [f64; 2],
+        width: Option<f64>,
+    ) -> Result<CanvasRect> {
+        ensure!(!size.contains(&0), "Invalid source image size");
+        view.validate()?;
+        let [w, h] = size.map(f64::from);
+        let width = width
+            .unwrap_or_else(|| w.min(0.7 * view.size[0].min(view.size[1] * w / h) / view.zoom));
         ensure!(
             width.is_finite() && width > 0.,
             "Choose a positive image width"
@@ -89,7 +117,8 @@ impl CanvasImage {
             width,
             height,
         };
-        doc.place_image(self.digest.clone(), self.mime, bounds)
+        bounds.validate()?;
+        Ok(bounds)
     }
 
     pub fn insert(

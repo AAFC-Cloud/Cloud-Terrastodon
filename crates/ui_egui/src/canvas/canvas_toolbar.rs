@@ -1,9 +1,9 @@
-use super::canvas_change::CanvasChange;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::ink;
 use super::canvas_tool::CanvasTool;
+use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
@@ -25,7 +25,7 @@ use eframe::egui::Vec2;
 use eframe::egui::vec2;
 
 impl CanvasEditor {
-    pub fn toolbar(&mut self, ui: &mut Ui) {
+    pub fn toolbar(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
         let available = ui.available_width();
         let width = if available > 765. {
             36.
@@ -89,7 +89,7 @@ impl CanvasEditor {
                     }
                     ui.menu_button("More", |ui| {
                         if ui.button("Paste image    Ctrl+V").clicked() {
-                            self.special(CanvasChange::Paste(self.doc.viewport.center));
+                            self.paste(worker, self.doc.viewport.center);
                             ui.close();
                         }
                         if ui.button("Insert image file    9").clicked() {
@@ -195,7 +195,9 @@ impl CanvasEditor {
             }
             if ui.available_width() > 135. {
                 ui.add_space(6.);
-                let hint = if self.busy {
+                let hint = if !self.pastes.is_empty() {
+                    format!("Pasting {}…", self.pastes.len())
+                } else if self.busy {
                     "Processing…".to_owned()
                 } else if !self.path.is_empty() {
                     "Click to bend · Enter to finish".to_owned()

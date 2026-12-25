@@ -234,7 +234,7 @@ impl CanvasLibrary {
         self.editors.retain(|_, editor| {
             if editor.saving {
                 let previous = editor.summary.revision.number;
-                editor.poll(&worker.ctx);
+                editor.poll(&worker.ctx, &mut self.textures);
                 changed |= previous != editor.summary.revision.number || !editor.saving;
             }
             editor.finish(worker);

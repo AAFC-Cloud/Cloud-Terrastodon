@@ -2,6 +2,8 @@ use super::canvas_change::CanvasChange;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_export_form::CanvasExportForm;
 use super::canvas_gesture::CanvasGesture;
+use super::canvas_paste::CanvasPaste;
+use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use super::canvas_writer::CanvasWriter;
@@ -14,6 +16,7 @@ use cloud_terrastodon_excalidraw::CanvasSummary;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use eframe::egui::Context;
 use eyre::Result;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
@@ -44,6 +47,7 @@ pub(super) struct CanvasEditor {
     pub history_rx: Option<Receiver<Result<Vec<CanvasRevision>>>>,
     pub export: CanvasExportForm,
     pub marking_paste: bool,
+    pub pastes: VecDeque<CanvasPaste>,
 }
 
 impl CanvasEditor {
@@ -70,6 +74,7 @@ impl CanvasEditor {
             history_rx: None,
             export: CanvasExportForm::default(),
             marking_paste: false,
+            pastes: VecDeque::new(),
         }
     }
 
@@ -164,6 +169,7 @@ impl CanvasEditor {
         for change in self.changes.drain(..) {
             if let Err(e) = CanvasWriter::submit(&self.writer, worker, change) {
                 self.conflict = Some(format!("{e:#}"));
+                self.pastes.clear();
                 self.busy = false;
                 break;
             }
@@ -171,7 +177,7 @@ impl CanvasEditor {
         }
     }
 
-    pub fn poll(&mut self, ctx: &Context) {
+    pub fn poll(&mut self, ctx: &Context, textures: &mut CanvasTextures) {
         if !self.saving {
             return;
         }
@@ -183,6 +189,11 @@ impl CanvasEditor {
         };
         self.saving = writer.active;
         self.busy = writer.exclusive > 0;
+        while self.pastes.len() > writer.pastes
+            && let Some(preview) = self.pastes.pop_front()
+        {
+            preview.handoff(textures);
+        }
         if self.summary.revision != writer.head.summary.revision {
             self.history = None;
             self.history_rx = None;

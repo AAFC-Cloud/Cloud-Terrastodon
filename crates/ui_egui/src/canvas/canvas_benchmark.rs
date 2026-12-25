@@ -26,7 +26,7 @@ const MIB: f64 = 1024. * 1024.;
 
 /// Distinct synthetic desktop screenshots, drawn from rectangles in memory.
 /// No external services, clipboard contents or production screenshots.
-fn screenshot(index: usize) -> Result<CanvasRaster> {
+pub(super) fn screenshot(index: usize) -> Result<CanvasRaster> {
     let mut pixels = [245, 247, 252, 255].repeat(WIDTH * HEIGHT);
     let mut bar = |x: usize, y: usize, w: usize, h: usize, rgb: [u8; 3]| {
         let row = [rgb[0], rgb[1], rgb[2], 255].repeat(w);
@@ -236,6 +236,40 @@ async fn visible_copies_share_one_upload_and_reuse_it_while_panning() -> Result<
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_between_overview_and_detail_reuses_resident_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let raw = CanvasRaster::from_rgba(1280, 720, [170, 190, 220, 255].repeat(1280 * 720))?;
+    let image = CanvasImage::paste(&assets, &raw)?;
+    let doc = image.place(
+        &CanvasDocument::open(CanvasScene::blank()?)?,
+        [0., 0.],
+        Some(1280.),
+    )?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let mut view = CanvasViewport::default();
+    for zoom in [0.1, 1., 0.1, 1., 0.1, 1.] {
+        view.zoom = zoom;
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                frame(&ctx, &mut textures, &assets, &doc, view);
+                if textures.settled() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+        })
+        .await?;
+        assert!(textures.get(image.digest()).is_some());
+    }
+    assert_eq!(textures.requests, 2);
+    assert_eq!(textures.source_decodes, 1);
+    assert_eq!(textures.bytes, 1280 * 720 * 4);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Synthetic 4K paste and draw benchmark. See docs/native-canvas.md."]
 async fn distinct_4k_screenshots() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -244,11 +278,19 @@ async fn distinct_4k_screenshots() -> Result<()> {
     let mut images = Vec::new();
     let mut compressed = 0;
     let mut paste_ms = Vec::new();
+    let mut display_ms = Vec::new();
     for count in [1usize, 16, 64] {
         while images.len() < count {
             let raw = screenshot(images.len())?;
             let start = Instant::now();
-            let image = CanvasImage::paste(&assets, &raw)?;
+            let image = CanvasImage::paste_with_preview(&assets, &raw, |pixels| {
+                let preview = eframe::egui::ColorImage::from_rgba_unmultiplied(
+                    pixels.size().map(|n| n as usize),
+                    pixels.bytes(),
+                );
+                black_box(preview);
+                display_ms.push(start.elapsed().as_secs_f64() * 1000.);
+            })?;
             paste_ms.push(start.elapsed().as_secs_f64() * 1000.);
             compressed += assets.read(image.digest())?.len();
             images.push(image);
@@ -273,10 +315,12 @@ async fn distinct_4k_screenshots() -> Result<()> {
         let doc = store.open(base.summary.id)?.document;
         let open = start.elapsed().as_secs_f64() * 1000.;
         let raw = count * WIDTH * HEIGHT * 4;
+        let display50 = percentile(&mut display_ms, 50);
+        let display95 = percentile(&mut display_ms, 95);
         let paste50 = percentile(&mut paste_ms, 50);
         let paste95 = percentile(&mut paste_ms, 95);
         println!(
-            "CTCANVAS count={count} raw_mib={:.2} png_mib={:.2} paste_p50_ms={paste50:.2} paste_p95_ms={paste95:.2} open_ms={open:.2}",
+            "CTCANVAS count={count} raw_mib={:.2} png_mib={:.2} preview_p50_ms={display50:.2} preview_p95_ms={display95:.2} paste_p50_ms={paste50:.2} paste_p95_ms={paste95:.2} open_ms={open:.2}",
             raw as f64 / MIB,
             compressed as f64 / MIB
         );

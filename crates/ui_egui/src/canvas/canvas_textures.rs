@@ -2,6 +2,7 @@ use super::canvas_texture::CanvasTexture;
 use crate::background_load;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasDocument;
+use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use eframe::egui::Context;
 use eframe::egui::TextureHandle;
@@ -190,35 +191,47 @@ impl CanvasTextures {
                     continue;
                 }
             };
-            if let Some((_, _, texture)) = self.loaded.remove(&key) {
-                self.bytes -= texture.byte_size();
-            }
             self.source_decodes += u64::from(decoded);
-            let required = pixels.pixels.len() * 4;
-            while self.bytes + required > Self::BUDGET {
-                let Some(oldest) = self
-                    .loaded
-                    .iter()
-                    .min_by_key(|(_, (_, when, texture))| {
-                        (*when, std::cmp::Reverse(texture.byte_size()))
-                    })
-                    .map(|(k, _)| k.clone())
-                else {
-                    break;
-                };
-                if let Some((_, _, texture)) = self.loaded.remove(&oldest) {
-                    self.bytes -= texture.byte_size();
-                }
-            }
             let handle = ctx.load_texture(
                 format!("canvas-{key}-{side}"),
                 pixels,
                 TextureOptions::LINEAR,
             );
-            self.bytes += handle.byte_size();
-            self.upload_bytes += required;
+            self.upload_bytes += handle.byte_size();
             self.uploads += 1;
-            self.loaded.insert(key, (side, self.tick, handle));
+            self.retain_texture(key, side, handle);
         }
+    }
+
+    pub fn accept_preview(&mut self, key: &str, texture: TextureHandle) {
+        let side = CanvasRaster::PREVIEW_SIDE;
+        if self.loaded.get(key).is_some_and(|entry| entry.0 >= side) {
+            return;
+        }
+        self.retain_texture(key.to_owned(), side, texture);
+    }
+
+    fn retain_texture(&mut self, key: String, side: u32, handle: TextureHandle) {
+        let required = handle.byte_size();
+        if let Some((_, _, texture)) = self.loaded.remove(&key) {
+            self.bytes -= texture.byte_size();
+        }
+        while self.bytes + required > Self::BUDGET {
+            let Some(oldest) = self
+                .loaded
+                .iter()
+                .min_by_key(|(_, (_, when, texture))| {
+                    (*when, std::cmp::Reverse(texture.byte_size()))
+                })
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, _, texture)) = self.loaded.remove(&oldest) {
+                self.bytes -= texture.byte_size();
+            }
+        }
+        self.bytes += required;
+        self.loaded.insert(key, (side, self.tick, handle));
     }
 }

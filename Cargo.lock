@@ -1990,6 +1990,7 @@ version = "0.38.0"
 dependencies = [
  "arboard",
  "async-trait",
+ "clipboard-win",
  "cloud_terrastodon_app",
  "cloud_terrastodon_auth",
  "cloud_terrastodon_auth_cli",

@@ -1,8 +1,6 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_worker::CanvasWorker;
-use crate::background_load;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
-use cloud_terrastodon_excalidraw::CanvasStore;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -19,6 +17,7 @@ pub(super) struct CanvasWriter {
     pub active: bool,
     pub replace: bool,
     pub exclusive: usize,
+    pub pastes: usize,
     pub conflict: Option<String>,
     pub notice: Option<String>,
 }
@@ -31,6 +30,7 @@ impl CanvasWriter {
             active: false,
             replace: false,
             exclusive: 0,
+            pastes: 0,
             conflict: None,
             notice: None,
         }))
@@ -58,6 +58,7 @@ impl CanvasWriter {
             }
         } else {
             writer.exclusive += 1;
+            writer.pastes += usize::from(matches!(change, CanvasChange::Paste(..)));
         }
         writer.queue.push_back(change);
         if writer.active {
@@ -67,71 +68,55 @@ impl CanvasWriter {
         let store = worker.store.clone();
         let ctx = worker.ctx.clone();
         writer.active = true;
-        if let Err(e) = background_load::spawn_read(
-            &worker.tracker,
-            &worker.scope,
-            "Saving canvas",
-            move || {
-                while let Ok(mut state) = shared.lock() {
+        if let Err(e) = worker.spawn("Saving canvas", async move {
+            loop {
+                let (base, change) = {
+                    let mut state = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
                     let Some(change) = state.queue.pop_front() else {
                         state.active = false;
                         drop(state);
                         ctx.request_repaint();
-                        break;
+                        return Ok(());
                     };
-                    let base = state.head.clone();
-                    drop(state);
-                    let result = Self::perform(&store, &base, &change);
-                    let Ok(mut state) = shared.lock() else {
-                        break;
-                    };
-                    let replacing = !matches!(change, CanvasChange::Save(..));
-                    if replacing {
-                        state.exclusive -= 1;
-                    }
-                    match result {
-                        Ok(snapshot) => {
-                            state.head = snapshot;
-                            state.replace |= replacing;
-                        }
-                        Err(e) if replacing => state.notice = Some(format!("{e:#}")),
-                        Err(e) => {
-                            state.conflict = Some(format!("{e:#}"));
-                            state.active = false;
-                            state.exclusive = 0;
-                            state.queue.clear();
-                            drop(state);
-                            ctx.request_repaint();
-                            break;
-                        }
-                    }
-                    drop(state);
-                    ctx.request_repaint();
+                    (state.head.clone(), change)
+                };
+                let replacing = !matches!(change, CanvasChange::Save(..));
+                let pasting = matches!(change, CanvasChange::Paste(..));
+                let result = change.commit(store.clone(), base).await;
+                let mut state = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
+                if replacing {
+                    state.exclusive -= 1;
                 }
-            },
-        ) {
+                if pasting {
+                    state.pastes -= 1;
+                }
+                match result {
+                    Ok(snapshot) => {
+                        state.head = snapshot;
+                        state.replace |= replacing;
+                    }
+                    Err(e) if replacing => state.notice = Some(format!("{e:#}")),
+                    Err(e) => {
+                        state.conflict = Some(format!("{e:#}"));
+                        state.active = false;
+                        state.exclusive = 0;
+                        state.pastes = 0;
+                        state.queue.clear();
+                        drop(state);
+                        ctx.request_repaint();
+                        return Ok(());
+                    }
+                }
+                drop(state);
+                ctx.request_repaint();
+            }
+        }) {
             writer.active = false;
             writer.exclusive = 0;
+            writer.pastes = 0;
             writer.queue.clear();
             return Err(e);
         }
         Ok(())
-    }
-
-    fn perform(
-        store: &CanvasStore,
-        base: &CanvasSnapshot,
-        change: &CanvasChange,
-    ) -> Result<CanvasSnapshot> {
-        match change {
-            CanvasChange::Save(doc, label) => store.commit(base, doc.clone(), label),
-            CanvasChange::History(action) => store.change_history(base, *action),
-            _ => {
-                let (image, [x, y]) = change
-                    .image(&store.assets())?
-                    .ok_or_else(|| eyre!("Missing image data"))?;
-                image.insert(store, base, Some(x), Some(y), None)
-            }
-        }
     }
 }

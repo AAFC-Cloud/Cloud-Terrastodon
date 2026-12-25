@@ -237,7 +237,7 @@ impl CanvasEditor {
         worker: &CanvasWorker,
         textures: &mut CanvasTextures,
     ) -> Rect {
-        self.toolbar(ui);
+        self.toolbar(ui, worker);
         let available = ui.available_size();
         let (_, area) = ui.allocate_space(vec2(available.x.max(1.), (available.y - 32.).max(1.)));
         let response = ui.interact(
@@ -253,7 +253,7 @@ impl CanvasEditor {
             response.request_focus();
             self.focus = false;
         }
-        self.keys(ui, &response, &surface);
+        self.keys(ui, &response, &surface, worker);
         self.pointer(ui, &response, &surface);
         surface.view = self.doc.viewport;
         surface.scene(
@@ -262,6 +262,9 @@ impl CanvasEditor {
             textures,
             self.gesture.as_ref(),
         );
+        for paste in &mut self.pastes {
+            paste.paint(&surface);
+        }
         self.overlay(&surface, ui.input(|i| i.pointer.hover_pos()));
         ui.painter().rect_stroke(
             area,

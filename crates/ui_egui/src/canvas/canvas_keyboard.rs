@@ -1,7 +1,7 @@
-use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_tool::CanvasTool;
+use super::canvas_worker::CanvasWorker;
 use crate::agent_chat::AgentChatAttachment;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
@@ -13,7 +13,13 @@ use eframe::egui::Response;
 use eframe::egui::Ui;
 
 impl CanvasEditor {
-    pub fn keys(&mut self, ui: &Ui, response: &Response, surface: &CanvasPainter) {
+    pub fn keys(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        surface: &CanvasPainter,
+        worker: &CanvasWorker,
+    ) {
         if !response.has_focus() || self.dialog.is_some() {
             return;
         }
@@ -21,13 +27,17 @@ impl CanvasEditor {
             .input(|i| i.pointer.hover_pos())
             .filter(|&p| surface.area.contains(p))
             .map_or(surface.view.center, |p| surface.world(p));
-        let mut text_paste = false;
-        for event in ui.input(|i| i.events.clone()) {
+        let events = ui.input(|i| i.events.clone());
+        // Some integrations deliver the command key and the resolved text in
+        // the same frame, in either order. In that case never read the clipboard.
+        let text_paste = events
+            .iter()
+            .any(|e| matches!(e, Event::Paste(text) if !text.trim().is_empty()));
+        for event in events {
             match event {
                 Event::Paste(text) if !text.trim().is_empty() => {
                     self.act(CanvasAction::Text { at: target, text });
                     self.marking_paste = true;
-                    text_paste = true;
                 }
                 Event::Key {
                     key,
@@ -49,9 +59,13 @@ impl CanvasEditor {
                         )
                     {
                         if key == Key::V {
+                            if text_paste && (modifiers.command || modifiers.ctrl) {
+                                ui.input_mut(|i| i.consume_key(modifiers, key));
+                                continue;
+                            }
                             self.marking_paste = false;
                         }
-                        if self.key(key, modifiers, target) {
+                        if self.key(key, modifiers, target, worker) {
                             ui.input_mut(|i| i.consume_key(modifiers, key));
                         }
                     }
@@ -67,13 +81,13 @@ impl CanvasEditor {
         // unmatched V release is routed here for an image-only clipboard.
         if AgentChatAttachment::take_paste_shortcut(ui, response.id) {
             if !self.marking_paste && !text_paste {
-                self.special(CanvasChange::Paste(target));
+                self.paste(worker, target);
             }
             self.marking_paste = false;
         }
     }
 
-    fn key(&mut self, key: Key, m: Modifiers, at: [f64; 2]) -> bool {
+    fn key(&mut self, key: Key, m: Modifiers, at: [f64; 2], worker: &CanvasWorker) -> bool {
         let cmd = m.command || m.ctrl;
         let step = if m.shift { 10. } else { 1. };
         match key {
@@ -87,7 +101,7 @@ impl CanvasEditor {
                 self.act(CanvasAction::Duplicate { delta: [16., 16.] })
             }
             Key::V if cmd => {
-                self.special(CanvasChange::Paste(at));
+                self.paste(worker, at);
                 self.marking_paste = true;
             }
             Key::Equals | Key::Plus if cmd || m.shift => self.zoom(1.2, None),

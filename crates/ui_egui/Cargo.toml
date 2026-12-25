@@ -64,6 +64,7 @@ teamy-cancellation.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win = "5.4.3"
 raw-window-handle = "0.6.2"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",

@@ -66,6 +66,18 @@ No additional image reads or texture submissions occurred during any of the warm
 
 The first 64-image run took 1,084 ms median per 4K paste including PNG encoding, persisted source and preview generation. The coverage-weighted reducer reduced a separate 512-pixel preview comparison from 574 to 95 ms. The next full run measured 890 ms median and 1,136 ms p95 per paste. This is background work. The 100% view previously waited 473 ms for an original. Prioritizing an existing small image cut time to first display to 20 ms on that view. These are measurements of debug binaries on the owner's machine, with other builds possible. Timings will vary.
 
+### Progressive paste and zoom transitions
+
+The encoder now produces its 512-pixel preview before encoding the lossless PNG. The editor paints that preview while the ordered undo queue waits. Each paste remembers its original coordinates, viewport and scale. Three encoders can prepare work concurrently. A later paste may appear first on screen, but save and undo order still follow the gestures. A Windows clipboard sequence change before capture finishes reports a retry instead of pasting a different screenshot. Text from egui also suppresses an accompanying paste shortcut. Incoming pixels stay off the UI thread.
+
+```powershell
+cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_interaction_tests::burst_pastes --ignored --nocapture --test-threads=1
+```
+
+- Twelve synthetic 4K gestures entered the real editor queue in 0.51 ms. First paint took 126 ms, including fixture generation. All twelve persisted in 4.01 s. During 254 headless frames with panning, CPU p50 / p95 / max were 1.07 / 1.65 / 25.89 ms. Preview textures used 6.75 MiB and the largest single frame submitted 1.12 MiB. This is a generated RGBA input test. It never reads the system clipboard.
+- A repeat of the 64-image run measured 92 / 119 ms p50 / p95 to prepare a preview, and 649 / 781 ms to finish each image including storage. Reopening took 17.65 ms. All 64 images fit in 9 MiB in 339 ms at 4.23%, with 0.338 / 0.368 ms warm frame p50 / p95. The 100% and 25% views showed their previews in 21 and 32 ms, respectively. Results depend on machine load.
+- A regression holds the first encoder, allows the second preview to appear, zooms the viewport, then checks persistence, colors, placement and undo. A separate zoom test alternates a 1280 × 720 image between 10% and 100% six times and requires one original decode.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

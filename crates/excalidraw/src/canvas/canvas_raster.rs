@@ -206,7 +206,7 @@ impl CanvasRaster {
         Self { pixels: image }
     }
 
-    fn shrink(&self, side: u32) -> Self {
+    pub(super) fn shrink(&self, side: u32) -> Self {
         self.reduce(Self::dimensions(self.size(), side))
     }
 

@@ -68,7 +68,7 @@ impl Drawing {
         };
         let ctx = &self.worker.ctx;
         AgentChatAttachment::note_paste_shortcut(ctx, &raw);
-        self.editor.poll(ctx);
+        self.editor.poll(ctx, &mut self.textures);
         let mut output = ctx.run_ui(raw, |ui| {
             self.area = self.editor.draw(ui, &self.worker, &mut self.textures);
         });
@@ -119,7 +119,7 @@ impl Drawing {
         timeout(Duration::from_secs(12), async {
             loop {
                 self.worker.tracker.prune()?;
-                self.editor.poll(&self.worker.ctx);
+                self.editor.poll(&self.worker.ctx, &mut self.textures);
                 if !self.editor.saving && self.worker.tracker.is_empty()? {
                     break;
                 }
@@ -132,6 +132,150 @@ impl Drawing {
         assert!(self.editor.error.is_none(), "{:?}", self.editor.error);
         Ok(())
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Real editor queue and headless frames while preparing twelve 4K images."]
+async fn burst_pastes_keep_the_surface_interactive() -> Result<()> {
+    use super::canvas_benchmark::screenshot;
+    use std::hint::black_box;
+    use std::time::Instant;
+    CancellationToken::new().with_async_scope(async |scope| {
+        let temp=tempfile::tempdir()?;
+        let mut canvas=Drawing::new(&scope,CanvasStore::new(temp.path().to_owned()))?;
+        let clock=Instant::now();
+        let mut samples=Vec::new();
+        let mut first=None;
+        let mut submitted=0;
+        let mut maximum=0;
+        let mut frames=0;
+        for i in 0..12 {
+            let center=[(i%4) as f64*808.,(i/4) as f64*460.];
+            canvas.editor.paste_from(&canvas.worker,center,move ||screenshot(i));
+            canvas.editor.finish(&canvas.worker);
+        }
+        let enqueue=clock.elapsed();
+        canvas.editor.zoom(0.25,None);
+        loop {
+            let ms=clock.elapsed().as_millis();
+            eyre::ensure!(ms<120_000,"Image queue stalled");
+            let mut view=canvas.editor.doc.viewport;
+            view.center=[1212.+(ms as f64/280.).sin()*180.,460.];
+            canvas.editor.view(view);
+            let start=Instant::now();
+            let mut output=canvas.worker.ctx.run_ui(RawInput {
+                screen_rect:Some(Rect::from_min_size(Pos2::ZERO,canvas.size)),
+                max_texture_side:Some(4096),
+                ..Default::default()
+            },|ui| {
+                canvas.editor.poll(&canvas.worker.ctx,&mut canvas.textures);
+                canvas.editor.draw(ui,&canvas.worker,&mut canvas.textures);
+            });
+            let bytes:usize=output.textures_delta.set.iter()
+                .filter(|(id,_)|**id!=eframe::egui::TextureId::default())
+                .flat_map(|(_,deltas)|deltas)
+                .map(|delta|delta.image.size().into_iter().product::<usize>()*delta.image.bytes_per_pixel())
+                .sum();
+            output.textures_delta.clear();
+            black_box(canvas.worker.ctx.tessellate(output.shapes,output.pixels_per_point));
+            samples.push(start.elapsed().as_secs_f64()*1000.);
+            submitted+=bytes;
+            maximum=maximum.max(bytes);
+            frames+=1;
+            if canvas.editor.pastes.iter().any(|paste|paste.visible()) || !canvas.editor.doc.drawing().elements.is_empty(){
+                first.get_or_insert(clock.elapsed());
+            }
+            if !canvas.editor.busy && !canvas.editor.saving && canvas.textures.settled(){break;}
+            tokio::time::sleep(Duration::from_millis(12)).await;
+        }
+        let total=clock.elapsed();
+        canvas.drain().await?;
+        assert_eq!(canvas.editor.doc.drawing().elements.len(),12);
+        assert_eq!(canvas.editor.summary.revision.number,12);
+        assert_eq!(canvas.textures.source_decodes,0);
+        let saved=canvas.worker.store.open(canvas.editor.summary.id)?;
+        assert_eq!(saved.document.drawing().elements.len(),12);
+        samples.sort_by(f64::total_cmp);
+        println!("CTCANVAS burst=12 enqueue_ms={:.2} first_visible_ms={:.2} elapsed_s={:.2} frames={frames} p50_ms={:.3} p95_ms={:.3} max_ms={:.3} submitted_mib={:.2} max_frame_mib={:.2} resident_mib={:.2}",
+            enqueue.as_secs_f64()*1000.,first.unwrap().as_secs_f64()*1000.,total.as_secs_f64(),
+            samples[frames/2],samples[frames*95/100],samples[frames-1],
+            submitted as f64/1048576.,maximum as f64/1048576.,canvas.textures.bytes as f64/1048576.);
+        canvas.worker.tracker.finish(&scope).await
+    }).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_image_preparation_preserves_paste_order_and_the_original_view() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+    use cloud_terrastodon_excalidraw::CanvasImage;
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+    use std::sync::mpsc;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let original = canvas.editor.doc.viewport;
+            let at = [[-100., -30.], [100., 20.]];
+            let (release, wait) = mpsc::sync_channel(1);
+            let colors = [[70, 129, 238, 255], [188, 85, 56, 255]];
+            canvas.editor.paste_from(&canvas.worker, at[0], move || {
+                wait.recv_timeout(Duration::from_secs(12))?;
+                CanvasRaster::from_rgba(1280, 720, colors[0].repeat(1280 * 720))
+            });
+            canvas.editor.paste_from(&canvas.worker, at[1], move || {
+                CanvasRaster::from_rgba(1280, 720, colors[1].repeat(1280 * 720))
+            });
+            canvas.editor.finish(&canvas.worker);
+            canvas.editor.zoom(2., None);
+            // The first capture is held back. The second can already be drawn
+            // while the writer waits to commit in gesture order.
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    canvas.frame(vec![]);
+                    if canvas.editor.pastes.get(1).is_some_and(|p| p.visible()) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(4)).await;
+                }
+            })
+            .await?;
+            assert!(canvas.editor.doc.drawing().elements.is_empty());
+            assert_eq!(canvas.editor.doc.viewport.zoom, 2.);
+            release.send(())?;
+            canvas.drain().await?;
+            assert!(canvas.editor.pastes.is_empty());
+            assert_eq!(canvas.editor.doc.viewport.zoom, 2.);
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 2);
+            assert_eq!(canvas.editor.summary.revision.number, 2);
+            for (index, item) in canvas.editor.doc.drawing().elements.iter().enumerate() {
+                let expected = CanvasImage::placement([1280, 720], original, at[index], None)?;
+                assert_eq!(item.bounds, expected);
+                let digest = canvas
+                    .editor
+                    .doc
+                    .scene()
+                    .asset(item.file_id.as_ref().unwrap())
+                    .unwrap()
+                    .digest()
+                    .unwrap();
+                let bytes = canvas.worker.store.assets().read(digest)?;
+                let (pixels, _) = CanvasRaster::decode(&bytes)?;
+                assert_eq!(&pixels.bytes()[..4], &colors[index]);
+                if index == 1 {
+                    assert!(canvas.textures.get(digest).is_some());
+                }
+            }
+            canvas.editor.history_action(CanvasHistoryAction::Undo);
+            canvas.editor.finish(&canvas.worker);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 1);
+            assert_eq!(
+                canvas.editor.doc.drawing().elements[0].bounds.center(),
+                at[0]
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
 }
 
 #[tokio::test]
@@ -340,7 +484,17 @@ async fn pan_zoom_preview_and_paste_focus_are_independent_of_geometry() -> Resul
             canvas.key(Key::V, Modifiers::NONE);
             assert_eq!(canvas.editor.tool, CanvasTool::Select);
             assert!(!canvas.editor.busy);
-            canvas.frame(vec![Event::Paste("Fixture text".to_owned())]);
+            canvas.frame(vec![
+                Event::Key {
+                    key: Key::V,
+                    physical_key: Some(Key::V),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+                Event::Paste("Fixture text".to_owned()),
+            ]);
+            assert!(canvas.editor.pastes.is_empty());
             assert_eq!(
                 canvas.editor.doc.selected().unwrap().kind,
                 CanvasElementKind::Text

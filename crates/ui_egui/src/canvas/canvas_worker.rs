@@ -7,6 +7,7 @@ use eframe::egui::Context;
 use eyre::Result;
 use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
+use tokio::runtime::Handle;
 
 /// Captures the active profile for a single job. Disk mutations participate
 /// in the app's normal deferred-cancellation and shutdown accounting.
@@ -26,6 +27,19 @@ impl CanvasWorker {
             tracker: app.work_tracker.clone(),
             scope: app.executor.cancellation().clone(),
         }
+    }
+
+    pub fn spawn(
+        &self,
+        label: &'static str,
+        work: impl Future<Output = Result<()>> + Send + 'static,
+    ) -> Result<()> {
+        self.tracker.spawn(
+            &self.scope,
+            &Handle::current(),
+            label.into(),
+            async move |child| child.deferred(label, async move |_| work.await).await,
+        )
     }
 
     pub fn launch<T: Send + 'static>(

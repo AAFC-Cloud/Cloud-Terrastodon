@@ -12,6 +12,7 @@ mod canvas_library;
 mod canvas_overlay;
 mod canvas_overview;
 mod canvas_painter;
+mod canvas_paste;
 mod canvas_pointer;
 mod canvas_result;
 mod canvas_tab_drop;
