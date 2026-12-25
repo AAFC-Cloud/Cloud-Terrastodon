@@ -1,3 +1,4 @@
+use super::CanvasCoordinate;
 use super::CanvasRect;
 use eyre::Result;
 use eyre::ensure;
@@ -41,10 +42,9 @@ impl CanvasViewport {
     }
 
     pub(super) fn validate_point(point: [f64; 2]) -> Result<()> {
-        ensure!(
-            point.into_iter().all(f64::is_finite),
-            "Canvas coordinates must be finite"
-        );
+        for coordinate in point {
+            CanvasCoordinate::try_from(coordinate)?;
+        }
         Ok(())
     }
 

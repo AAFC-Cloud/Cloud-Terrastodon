@@ -248,7 +248,7 @@ impl CanvasEditor {
                         scroll.show_rows(ui, row, items.len(), |ui, range| {
                             for index in range {
                                 let icon = &items[index];
-                                let svg = match CanvasIcon::svg(&icon.key) {
+                                let svg = match icon.key.svg() {
                                     Ok(svg) => svg,
                                     Err(error) => {
                                         let label = format!("{} · Preview unavailable", icon.name);
@@ -323,7 +323,7 @@ impl CanvasEditor {
                 ..
             } => {
                 if let Some(icon) = items.get(selected) {
-                    self.special(CanvasChange::Icon(icon.key.clone(), at));
+                    self.special(CanvasChange::Icon(icon.key, at));
                 }
             }
         }

@@ -1,5 +1,6 @@
 use super::canvas_operation::register_canvas_operation;
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_excalidraw::CanvasCoordinate;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use cloud_terrastodon_excalidraw::CanvasSummary;
@@ -19,16 +20,19 @@ pub struct ExcalidrawPasteElementsArgs {
     pub path: PathBuf,
     /// Center X in world coordinates. Defaults to the viewport center.
     #[facet(figue::named)]
-    pub x: Option<f64>,
+    pub x: Option<CanvasCoordinate>,
     /// Center Y in world coordinates. Defaults to the viewport center.
     #[facet(figue::named)]
-    pub y: Option<f64>,
+    pub y: Option<CanvasCoordinate>,
 }
 
 impl ExcalidrawPasteElementsArgs {
     fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
-        let at = base.document.viewport.insertion_point(self.x, self.y)?;
+        let at = base.document.viewport.insertion_point(
+            self.x.map(CanvasCoordinate::get),
+            self.y.map(CanvasCoordinate::get),
+        )?;
         scope.bail_if_cancelled()?;
         let text = fs::read_to_string(&self.path)
             .wrap_err_with(|| format!("Reading {}", self.path.display()))?;

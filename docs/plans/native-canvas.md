@@ -398,6 +398,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Reproduced a false unrecognized-binding warning by constructing an arrow whose retained JSON values include whitespace around `null`. Normal parsing can already remove this surrounding whitespace. The regression exercises the raw transport boundary directly.
 - Share the token check between owned fields and borrowed image maps. Cover optional bindings, groups, labels, background, crop and mirror settings without normalizing the original data. The duplicate and clipboard test verifies all four explicit null relationship fields survive without warnings. Scoped Clippy and all 141 regular core tests passed.
 
+### Reject invalid icon and placement arguments before opening a drawing
+
+- On a nonexistent drawing, a missing head file used to hide an unknown icon, nonpositive image widths and non-finite coordinates. Validate those CLI fields through the same Facet proxies as offline JSON. Exact keys come only from the linked constructor and artwork registry. Fuzzy queries remain separate.
+- Four entrypoint tests, 144 regular document tests and 76 headless editor tests passed, including negative and fractional coordinates through the registered Figue parser. Scoped Clippy passed. The rebuilt executable returned placement or key errors for all five originally misleading commands. `tools/verify-canvas.ps1` passed against a fresh nine-drawing profile, rejecting the same invalid arguments with both existing and missing IDs and preserving the asset directory and revision number.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

@@ -153,7 +153,7 @@ Paste a screenshot with `Ctrl+V` over the editor or choose **More → Paste imag
 
 `images` checks the original sources for a drawing. It returns the element IDs that use each source, its format and size or the reason it could not be read. Add `--current-view` to check the saved viewport, `--revision N` to check an earlier version, or both. This can take longer than loading a thumbnail. The check reads each distinct original once and leaves the preview cache unchanged.
 
-Both image and icon insertion use the center of the current viewport unless you pass a center position. Width is in world units. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
+Use `icons` for fuzzy search and pass the exact returned key to `icon`. Image and icon widths must be positive and finite, in world units. The optional `--x` and `--y` coordinates can be negative. Each omitted coordinate defaults to that axis of the saved viewport center. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
 
 If an image fails to load, open the **image issues** menu at the bottom of Editor. **Preview only** means CT could show a reduced image while the original failed to load. The menu identifies each affected element and explains the problem. After correcting the source, choose **Retry visible images**. A preview cannot replace a missing original during export.
 

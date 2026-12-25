@@ -2,6 +2,7 @@ use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasIcon;
+use cloud_terrastodon_excalidraw::CanvasIconKey;
 use cloud_terrastodon_excalidraw::CanvasImage;
 use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
@@ -22,7 +23,7 @@ pub(super) enum CanvasChange {
     },
     PasteSelection(String, [f64; 2]),
     Paste(PreparedPaste),
-    Icon(String, [f64; 2]),
+    Icon(CanvasIconKey, [f64; 2]),
 }
 
 impl CanvasChange {
@@ -70,7 +71,7 @@ impl CanvasChange {
                 Box::new(move || image.insert_at(&store, &base, bounds))
             }
             Self::Icon(key, center) => {
-                Box::new(move || CanvasIcon::insert(&store, &base, &key, center, None))
+                Box::new(move || CanvasIcon::insert(&store, &base, key, center, None))
             }
         };
         // Protect this one dispatched mutation. Waiting for a prepared

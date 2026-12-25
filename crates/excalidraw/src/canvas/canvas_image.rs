@@ -3,6 +3,7 @@ use super::CanvasAssets;
 use super::CanvasDocument;
 use super::CanvasImageInput;
 use super::CanvasImageMime;
+use super::CanvasImageWidth;
 use super::CanvasRaster;
 use super::CanvasRect;
 use super::CanvasSnapshot;
@@ -105,10 +106,7 @@ impl CanvasImage {
         let [w, h] = size.map(f64::from);
         let width = width
             .unwrap_or_else(|| w.min(0.7 * view.size[0].min(view.size[1] * w / h) / view.zoom));
-        ensure!(
-            width.is_finite() && width > 0.,
-            "Choose a positive image width"
-        );
+        let width = CanvasImageWidth::try_from(width)?.get();
         let height = width * h / w;
         let bounds = CanvasRect {
             x: center[0] - width / 2.,

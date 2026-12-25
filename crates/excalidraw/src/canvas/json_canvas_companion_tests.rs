@@ -24,7 +24,7 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
     let base = source.import(&sample)?;
     let raster = CanvasRaster::from_rgba(16, 8, [8, 100, 140, 95].repeat(128))?;
     let photo = CanvasImage::paste(&source.assets(), &raster)?;
-    let key = &CanvasIcon::search("strg acct")?[0].key;
+    let key = CanvasIcon::search("strg acct")?[0].key;
     let icon = CanvasIcon::prepare(&source.assets(), key)?;
     let doc = photo.place(&base.document, [360., 175.], Some(160.))?;
     let doc = photo.place(&doc, [560., 175.], Some(160.))?;
@@ -72,10 +72,7 @@ fn verified_companions_restore_shared_images_and_move_with_the_next_export() -> 
             target.assets().read(original_photo.digest().unwrap())?,
             raster.png()?
         );
-        assert_eq!(
-            target.assets().read(icon.digest())?,
-            CanvasIcon::svg(key)?.as_bytes()
-        );
+        assert_eq!(target.assets().read(icon.digest())?, key.svg()?.as_bytes());
         // These ordinary relative paths are still cards, even in this mode.
         assert_eq!(
             view.element(&exported.nodes[2].id).unwrap().reference,

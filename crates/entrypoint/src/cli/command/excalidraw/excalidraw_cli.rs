@@ -161,6 +161,55 @@ mod tests {
     use figue::ToArgs;
 
     #[test]
+    fn icon_arguments_validate_early_and_round_trip_through_the_registered_cli() -> Result<()> {
+        let app = App::new("cloud_terrastodon", "test");
+        let id = CanvasId::new();
+        let icon = "AzureStorageAccountIcon";
+        let command = ExcalidrawArgs {
+            command: ExcalidrawCommand::Icon(ExcalidrawIconArgs {
+                id,
+                key: icon.parse()?,
+                x: Some((-43.5).try_into()?),
+                y: Some(0.0.try_into()?),
+                width: Some(0.5.try_into()?),
+            }),
+        };
+        let args = command.to_args()?;
+        let parsed = app
+            .parse_registered_from::<Cli>(std::iter::once("excalidraw".into()).chain(args))?
+            .into_result()
+            .map_err(|error| eyre::eyre!("Failed to parse icon arguments: {error:?}"))?
+            .get();
+        let Some(CloudTerrastodonCommand::Excalidraw(ExcalidrawArgs {
+            command: ExcalidrawCommand::Icon(parsed),
+        })) = parsed.host.command
+        else {
+            panic!("Expected an icon command")
+        };
+        assert_eq!(parsed.id, id);
+        assert_eq!(parsed.key.to_string(), icon);
+        assert_eq!(parsed.x.unwrap().get(), -43.5);
+        assert_eq!(parsed.y.unwrap().get(), 0.);
+        assert_eq!(parsed.width.unwrap().get(), 0.5);
+        let id = id.to_string();
+        for [key, argument, value] in [
+            ["MissingSyntheticIcon", "--x", "32"],
+            [icon, "--width", "0"],
+            [icon, "--x", "NaN"],
+            [icon, "--y", "inf"],
+        ] {
+            let args = ["excalidraw", "icon", &id, key, argument, value];
+            assert!(
+                app.parse_registered_from::<Cli>(args)?
+                    .into_result()
+                    .is_err(),
+                "{args:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn canvas_addresses_use_the_registered_cli_and_keep_export_choices() -> Result<()> {
         let app = App::new("cloud_terrastodon", "test");
         let id = CanvasId::new();

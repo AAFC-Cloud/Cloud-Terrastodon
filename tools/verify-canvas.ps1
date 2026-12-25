@@ -94,18 +94,22 @@ try {
     } | ConvertTo-Json -Depth 7 -Compress | Set-Content -LiteralPath $invalid -Encoding utf8
     $assets = Join-Path $env:CLOUD_TERRASTODON_PROFILE 'config/canvases/assets'
     $head = (Invoke-CanvasFixture show $id).summary.revision.number
-    foreach ($placement in @(
-        @('paste-elements', $id, $invalid, '--x', 'NaN'),
-        @('image', $id, $source, '--width', '0'),
-        @('icon', $id, $hits[0].key, '--width', '0'),
-        @('image', $id, $source, '--y', 'inf')
-    )) {
-        $failure = & $Executable --output-format json excalidraw @placement 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0 -or $failure -notmatch 'positive image width|coordinates must be finite') {
-            throw "Expected a placement error for $($placement[0]). $failure"
-        }
-        if ((Test-Path -LiteralPath $assets) -and @(Get-ChildItem -LiteralPath $assets -File -Recurse).Count) {
-            throw "Rejected $($placement[0]) wrote image data"
+    # Bad arguments must fail even when the target drawing cannot be opened.
+    foreach ($target in @($id, [guid]::NewGuid().ToString())) {
+        foreach ($placement in @(
+            @('paste-elements', $target, $invalid, '--x', 'NaN'),
+            @('image', $target, $source, '--width', '0'),
+            @('icon', $target, $hits[0].key, '--width', '0'),
+            @('image', $target, $source, '--y', 'inf'),
+            @('icon', $target, 'MissingSyntheticIcon')
+        )) {
+            $failure = & $Executable --output-format json excalidraw @placement 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0 -or $failure -notmatch 'positive image width|coordinates must be finite|Unknown canvas icon') {
+                throw "Expected a placement error for $($placement[0]). $failure"
+            }
+            if ((Test-Path -LiteralPath $assets) -and @(Get-ChildItem -LiteralPath $assets -File -Recurse).Count) {
+                throw "Rejected $($placement[0]) wrote image data"
+            }
         }
     }
     if ((Invoke-CanvasFixture show $id).summary.revision.number -ne $head) {throw 'Invalid placement advanced the revision'}

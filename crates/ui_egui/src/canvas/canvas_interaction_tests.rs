@@ -388,6 +388,7 @@ async fn connections_follow_live_drags_and_ctrl_releases_an_endpoint() -> Result
 async fn icon_shortcut_scrolls_the_virtual_list_and_inserts_the_fuzzy_result() -> Result<()> {
     use super::canvas_dialog::CanvasDialog;
     use cloud_terrastodon_excalidraw::CanvasIcon;
+    use cloud_terrastodon_excalidraw::CanvasIconKey;
     use eframe::egui::Shape;
     CancellationToken::new().with_async_scope(async |scope| {
         let temp = tempfile::tempdir()?;
@@ -416,7 +417,7 @@ async fn icon_shortcut_scrolls_the_virtual_list_and_inserts_the_fuzzy_result() -
         let item = canvas.editor.doc.selected().unwrap();
         let asset = canvas.editor.doc.scene().asset(item.file_id.as_ref().unwrap()).unwrap();
         let bytes = canvas.worker.store.assets().read(asset.digest().unwrap())?;
-        assert_eq!(bytes, CanvasIcon::svg("AzureStorageAccountIcon")?.as_bytes());
+        assert_eq!(bytes, "AzureStorageAccountIcon".parse::<CanvasIconKey>()?.svg()?.as_bytes());
         canvas.worker.tracker.finish(&scope).await
     }).await
 }
