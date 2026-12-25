@@ -65,6 +65,10 @@ impl CanvasTextures {
     pub fn error(&self, digest: &CanvasAssetDigest) -> Option<&str> {
         self.failed.get(digest).map(String::as_str)
     }
+    pub fn retry_image(&mut self, key: &CanvasAssetDigest) {
+        self.failed.remove(key);
+    }
+
     pub fn retry(&mut self) {
         self.failed.clear();
     }

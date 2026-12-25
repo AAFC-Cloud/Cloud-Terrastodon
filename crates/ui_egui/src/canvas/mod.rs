@@ -11,6 +11,7 @@ mod canvas_file_drop;
 mod canvas_file_drop_tests;
 mod canvas_gesture;
 mod canvas_history_hint;
+mod canvas_image_issue;
 mod canvas_image_source;
 #[cfg(test)]
 mod canvas_interaction_tests;

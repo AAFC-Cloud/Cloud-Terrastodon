@@ -367,7 +367,7 @@ impl CanvasEditor {
             self.gesture_surface = self.gesture.as_ref().map(|_| response.id);
             surface.view = self.doc.viewport;
         }
-        surface.scene(&self.doc, textures, self.gesture.as_ref());
+        let issues = surface.scene(&self.doc, textures, self.gesture.as_ref());
         for paste in &mut self.pastes {
             paste.paint(&surface, textures);
         }
@@ -381,7 +381,7 @@ impl CanvasEditor {
             Stroke::new(1., Color32::from_black_alpha(32)),
             StrokeKind::Inside,
         );
-        ui.add_enabled_ui(editable, |ui| self.footer(ui));
+        ui.add_enabled_ui(editable, |ui| self.footer(ui, &issues, textures));
         if interactive {
             self.dialog_ui(ui, worker);
             self.finish(worker);

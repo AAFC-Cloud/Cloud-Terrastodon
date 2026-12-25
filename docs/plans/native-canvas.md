@@ -214,6 +214,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Overview enumerates managed drawing summaries. Folders reads the list of configured roots. Scanning inside those roots still requires an explicit request. The editor, history and export views each check only the open drawing's summary while clean. Per-resource asynchronous slots share a three-second refresh interval and discard outstanding reads on writes.
 - Scoped Clippy and 50 selected desktop tests passed. A healthy drawing opened alongside a damaged sibling and a broken folder configuration. Overview reported the one unreadable drawing and Folders reported its own error. A pending dialog survived a simultaneous external update. After the initial read, 120 consecutive editor refresh calls issued no further requests. Changes in viewport size alone still leave the live editor open.
 
+### Keep image failures visible
+
+- The Editor footer lists visible image problems with the element ID and the worker's reason, even when a cached preview could be painted. Retry clears only the failed sources in that view. An unsupported embedded representation has no worker to retry and does not cause a network or filesystem lookup.
+- Scoped Clippy and 51 selected desktop tests passed. A synthetic 1280 × 720 original was damaged after preview creation. The surface continued showing the same preview and made no further requests for 40 frames. The test opened the footer menu, verified the integrity diagnostic, repaired the test image, clicked **Retry visible images** and observed one request, a new texture and no remaining warning.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

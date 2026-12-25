@@ -1,7 +1,9 @@
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::ink;
+use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
@@ -174,7 +176,12 @@ impl CanvasEditor {
             });
     }
 
-    pub fn footer(&mut self, ui: &mut Ui) {
+    pub fn footer(
+        &mut self,
+        ui: &mut Ui,
+        issues: &[CanvasImageIssue],
+        textures: &mut CanvasTextures,
+    ) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             if ui
@@ -234,6 +241,9 @@ impl CanvasEditor {
                 .clicked()
             {
                 self.history_action(CanvasHistoryAction::Redo);
+            }
+            if CanvasImageIssue::menu(ui, issues, textures) {
+                self.focus = true;
             }
             if !self.busy && !self.doc.selection.is_empty() && ui.available_width() > 70. {
                 ui.menu_button("Style", |ui| self.style_menu(ui));

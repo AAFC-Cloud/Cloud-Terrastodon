@@ -1,4 +1,5 @@
 use super::canvas_gesture::CanvasGesture;
+use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
@@ -125,7 +126,8 @@ impl CanvasPainter {
         doc: &CanvasDocument,
         textures: &mut CanvasTextures,
         gesture: Option<&CanvasGesture>,
-    ) {
+    ) -> Vec<CanvasImageIssue> {
+        let mut issues = Vec::new();
         let drawing = doc.drawing();
         let bounds = self.view.bounds();
         self.paint
@@ -149,10 +151,16 @@ impl CanvasPainter {
                     .as_deref()
                     .and_then(|id| doc.scene().asset(id))
                     .and_then(|a| a.digest());
+                let error = key.is_none_or(|key| textures.error(key).is_some());
+                if error {
+                    issues.push(CanvasImageIssue {
+                        element: item.id.clone(),
+                        digest: key.copied(),
+                    });
+                }
                 if let Some(level) = key.and_then(|key| textures.resident(key)) {
                     level.paint(&self.paint, rect, item.uv, item.angle, item.opacity);
                 } else {
-                    let error = key.is_none() || key.and_then(|key| textures.error(key)).is_some();
                     self.paint.rect_filled(
                         rect,
                         3,
@@ -261,6 +269,7 @@ impl CanvasPainter {
                 }
             }
         }
+        issues
     }
 
     fn line(&self, item: &CanvasElement, path: &[[f64; 2]], stroke: Stroke) {

@@ -216,3 +216,93 @@ async fn a_menu_text_paste_does_not_eat_the_next_screenshot() -> Result<()> {
         })
         .await
 }
+
+#[tokio::test]
+async fn a_failed_original_keeps_its_preview_and_waits_for_an_explicit_retry() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasImage;
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+    use eframe::egui::Shape;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let store = CanvasStore::new(dir.path().to_owned());
+            let assets = store.assets();
+            let mut drawing = Drawing::new(&scope, store.clone())?;
+            drawing.editor.flush_view(&drawing.worker);
+            drawing.drain().await?;
+            let pixels = CanvasRaster::from_rgba(1280, 720, [42, 81, 90, 255].repeat(1280 * 720))?;
+            let image = CanvasImage::paste(&assets, &pixels)?;
+            let key = image.digest();
+            let original = assets.read(key)?;
+            let path = assets.directory.join(key.to_string());
+            std::fs::write(&path, b"synthetic damage")?;
+            let doc = image.place(&drawing.editor.doc, [0., 0.], Some(1280.))?;
+            let snapshot = store.save_copy("Detail failure".into(), &doc)?;
+            drawing.editor = CanvasEditor::new(snapshot);
+            let labels = |drawing: &mut Drawing| {
+                drawing
+                    .frame(vec![])
+                    .shapes
+                    .into_iter()
+                    .filter_map(|clipped| {
+                        if let Shape::Text(text) = clipped.shape {
+                            let pos = text.pos + vec2(3., 3.);
+                            if clipped.clip_rect.contains(pos) {
+                                return Some((text.galley.text().to_owned(), pos));
+                            }
+                        }
+                        None
+                    })
+                    .collect::<Vec<_>>()
+            };
+            timeout(Duration::from_secs(8), async {
+                while drawing.textures.error(key).is_none() {
+                    drawing.frame(vec![]);
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await?;
+            assert!(
+                drawing
+                    .textures
+                    .error(key)
+                    .unwrap()
+                    .contains("integrity verification")
+            );
+            let preview = drawing.textures.get(key).unwrap();
+            let requests = drawing.textures.requests();
+            for _ in 0..40 {
+                drawing.frame(vec![]);
+                assert_eq!(drawing.textures.requests(), requests);
+                assert_eq!(drawing.textures.get(key), Some(preview));
+            }
+            let find = |values: &[(String, Pos2)], name: &str| {
+                values
+                    .iter()
+                    .find(|(label, _)| label.contains(name))
+                    .map(|(_, pos)| *pos)
+            };
+            let menu = find(&labels(&mut drawing), "1 image issue").unwrap();
+            drawing.click(menu);
+            let visible = labels(&mut drawing);
+            assert!(find(&visible, "Preview only").is_some(), "{visible:?}");
+            assert!(find(&visible, "integrity verification").is_some());
+            let retry = find(&visible, "Retry visible images").unwrap();
+            std::fs::write(&path, original)?;
+            drawing.click(retry);
+            timeout(Duration::from_secs(8), async {
+                while drawing.textures.get(key) == Some(preview) {
+                    drawing.frame(vec![]);
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await?;
+            assert!(drawing.textures.get(key).is_some());
+            assert_eq!(drawing.textures.requests(), requests + 1);
+            assert!(drawing.textures.error(key).is_none());
+            assert!(find(&labels(&mut drawing), "image issue").is_none());
+            drawing.drain().await?;
+            drawing.worker.tracker.finish(&scope).await
+        })
+        .await
+}
