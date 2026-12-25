@@ -1,6 +1,10 @@
 use super::CanvasAsset;
 use super::canvas_data_url_span::CanvasDataUrlSpan;
+use super::canvas_source_bytes::READ_SIZE;
+use super::canvas_source_bytes::read_text;
+use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::SceneFieldViews;
+use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::file_map;
 use eyre::Context;
 use eyre::Result;
@@ -38,7 +42,11 @@ impl<'a> CanvasPortableJson<'a> {
         &self.json
     }
 
-    pub fn data_url<'s>(&self, raw: &'s str) -> Result<Cow<'s, str>> {
+    pub fn data_url<'s>(
+        &self,
+        raw: &'s str,
+        scope: Option<&CancellationScope>,
+    ) -> Result<Cow<'s, str>> {
         if let Some(span) = self
             .json
             .substr_range(raw)
@@ -48,32 +56,87 @@ impl<'a> CanvasPortableJson<'a> {
                 .source
                 .as_ref()
                 .ok_or_else(|| eyre!("Missing original drawing"))?;
-            return span.read(file).map(Cow::Owned);
+            return span.read(file, scope).map(Cow::Owned);
         }
         facet_json::from_str_borrowed(raw).wrap_err("Reading image dataURL")
     }
 }
 
 impl CanvasPortableJson<'static> {
-    // Small images already fit in a read buffer. Leave those inline to
-    // avoid seeking back for every icon or tiny clipboard attachment.
-    const BUFFER: usize = 64 * 1024;
-
     pub fn open(path: &Path, scope: Option<&CancellationScope>) -> Result<Self> {
-        let mut input = BufReader::with_capacity(Self::BUFFER, File::open(path)?);
-        let mut json = Vec::new();
+        let mut input = BufReader::with_capacity(READ_SIZE, File::open(path)?);
         let mut images = HashMap::new();
+        let mut json = Self::compact(&mut input, scope, |start, original, url| {
+            images.insert(start, CanvasDataUrlSpan::new(original, url));
+        })?;
+        let mut source = input.into_inner();
+        if images.is_empty() {
+            return Ok(Self::memory(json));
+        }
+        if !Self::only_file_images(&json, &images) {
+            // A large data URL in opaque metadata (or even a JSON key)
+            // belongs to its owner. Preserve the complete document.
+            drop(json);
+            source.rewind()?;
+            return Ok(Self::memory(read_text(source, scope)?));
+        }
+        json.shrink_to_fit();
+        Ok(Self {
+            json: Cow::Owned(json),
+            source: Some(source),
+            images,
+        })
+    }
+
+    /// Folder discovery only needs the discriminator and visible element
+    /// count. A data URL can be neither a relevant key nor a boolean flag.
+    /// Never publish the compact text or use it as an import here.
+    pub fn visible_count(path: &Path, scope: &CancellationScope) -> Result<Option<usize>> {
+        let input = BufReader::with_capacity(READ_SIZE, File::open(path)?);
+        let json = Self::compact(input, Some(scope), |_, _, _| {})?;
+        let view = if path
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("json"))
+        {
+            let json = json.trim_start_matches('\u{feff}').trim_start();
+            if !json.starts_with('{') {
+                return Ok(None);
+            }
+            let Some(view) = ExcalidrawSceneView::if_scene(json)? else {
+                return Ok(None);
+            };
+            view
+        } else {
+            ExcalidrawSceneView::read(&json)?
+        };
+        Ok(Some(view.elements.iter().filter(|e| !deleted(e)).count()))
+    }
+
+    fn compact(
+        mut input: impl BufRead,
+        scope: Option<&CancellationScope>,
+        mut record: impl FnMut(usize, u64, &str),
+    ) -> Result<String> {
+        let mut json = Vec::new();
         let mut position = 0_u64;
         let mut opening = None;
         loop {
             if let Some(scope) = scope {
                 scope.bail_if_cancelled()?;
             }
-            let read = input.read_until(b'"', &mut json)?;
-            if read == 0 || json.last() != Some(&b'"') {
+            // A single string can exceed the entire rest of the scene.
+            // Return to the cancellation checkpoint on long token reads.
+            let read = input
+                .by_ref()
+                .take(READ_SIZE as u64)
+                .read_until(b'"', &mut json)?;
+            if read == 0 {
                 break;
             }
             position += read as u64;
+            if json.last() != Some(&b'"') {
+                continue;
+            }
             let quote = json.len() - 1;
             // Only locate string boundaries. Facet validates the strings
             // and parses the object, including escaped field names.
@@ -92,7 +155,7 @@ impl CanvasPortableJson<'static> {
                 continue;
             };
             if let Some((prefix, url)) = Self::inline_image(&json[start..]) {
-                images.insert(start, CanvasDataUrlSpan::new(original, url));
+                record(start, original, url);
                 // Keep both quotes, the entire MIME prefix and comma. An
                 // unmatched placeholder can never decode as a valid image.
                 let keep = start + prefix.len() + 2;
@@ -100,31 +163,14 @@ impl CanvasPortableJson<'static> {
                 json.push(b'"');
             }
         }
-        let mut source = input.into_inner();
-        let json = String::from_utf8(json)?;
-        if images.is_empty() {
-            return Ok(Self::memory(json));
-        }
-        if !Self::only_file_images(&json, &images) {
-            // A large data URL in opaque metadata (or even a JSON key)
-            // belongs to its owner. Preserve the complete document.
-            drop(json);
-            source.rewind()?;
-            let mut original = String::new();
-            source.read_to_string(&mut original)?;
-            return Ok(Self::memory(original));
-        }
-        Ok(Self {
-            json: Cow::Owned(json),
-            source: Some(source),
-            images,
-        })
+        Ok(String::from_utf8(json)?)
     }
 
+    // Small images fit in one read buffer. Leave those inline to
+    // avoid seeking back for every icon or tiny clipboard attachment.
     fn inline_image(raw: &[u8]) -> Option<(&str, &str)> {
         let scheme = b"data:image/";
-        if raw.len() <= Self::BUFFER || !raw.get(1..1 + scheme.len())?.eq_ignore_ascii_case(scheme)
-        {
+        if raw.len() <= READ_SIZE || !raw.get(1..1 + scheme.len())?.eq_ignore_ascii_case(scheme) {
             return None;
         }
         let text = std::str::from_utf8(raw).ok()?;

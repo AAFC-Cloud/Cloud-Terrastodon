@@ -73,6 +73,7 @@ mod canvas_revision;
 mod canvas_scene;
 mod canvas_snapshot;
 mod canvas_source;
+mod canvas_source_bytes;
 mod canvas_store;
 mod canvas_summary;
 mod canvas_text_align;

@@ -92,7 +92,7 @@ impl CanvasAsset {
                 payload: None,
             });
         };
-        let url = input.data_url(raw.as_str())?;
+        let url = input.data_url(raw.as_str(), scope)?;
         let (prefix, payload) = url
             .split_once(',')
             .map_or((url.as_ref(), None), |(p, data)| (p, Some(data)));

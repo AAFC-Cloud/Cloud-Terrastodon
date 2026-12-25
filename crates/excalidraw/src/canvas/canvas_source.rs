@@ -8,6 +8,7 @@ use super::EmbeddedScene;
 use super::JsonCanvas;
 use super::canvas_portable_json::CanvasPortableJson;
 use super::canvas_publish::publish_when_ready;
+use super::canvas_source_bytes::read_text;
 use super::json_canvas_companions::JsonCanvasCompanions;
 use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::deleted;
@@ -33,15 +34,16 @@ impl CanvasSource {
         scope: Option<&CancellationScope>,
     ) -> Result<Option<Self>> {
         let json = match format {
-            CanvasFormat::Png => EmbeddedScene::from_png(BufReader::new(File::open(path)?))?,
-            CanvasFormat::Svg => EmbeddedScene::from_svg(&fs::read_to_string(path)?)?,
+            CanvasFormat::Png => EmbeddedScene::read_png(BufReader::new(File::open(path)?), scope)?,
+            CanvasFormat::Svg => {
+                EmbeddedScene::read_svg(&read_text(File::open(path)?, scope)?, scope)?
+            }
             CanvasFormat::Excalidraw => {
                 return Ok(Some(Self::Drawing(CanvasPortableJson::open(path, scope)?)));
             }
             CanvasFormat::JsonCanvas => {
-                return Ok(Some(Self::JsonCanvas(JsonCanvas::import(
-                    &fs::read_to_string(path)?,
-                )?)));
+                let text = read_text(File::open(path)?, scope)?;
+                return Ok(Some(Self::JsonCanvas(JsonCanvas::import(&text)?)));
             }
         };
         Ok(json.map(|text| Self::Drawing(CanvasPortableJson::memory(text))))
@@ -52,34 +54,25 @@ impl CanvasSource {
         format: CanvasFormat,
         scope: &CancellationScope,
     ) -> Result<Option<CanvasFile>> {
-        let Some(source) = Self::read(path, format, Some(scope))? else {
-            return Ok(None);
-        };
-        let elements = match source {
-            Self::Drawing(input) => {
-                let json = input.as_str();
-                if path
-                    .extension()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("json"))
-                {
-                    let json = json.trim_start_matches('\u{feff}').trim_start();
-                    if !json.starts_with('{') {
-                        return Ok(None);
-                    }
-                    let Some(view) = ExcalidrawSceneView::if_scene(json)? else {
-                        return Ok(None);
-                    };
-                    view.elements
-                } else {
-                    ExcalidrawSceneView::read(json)?.elements
-                }
-            }
-            Self::JsonCanvas(scene) => scene.elements,
+        let elements = if format == CanvasFormat::Excalidraw {
+            let Some(count) = CanvasPortableJson::visible_count(path, scope)? else {
+                return Ok(None);
+            };
+            count
+        } else {
+            let Some(source) = Self::read(path, format, Some(scope))? else {
+                return Ok(None);
+            };
+            let elements = match source {
+                Self::Drawing(input) => ExcalidrawSceneView::read(input.as_str())?.elements,
+                Self::JsonCanvas(scene) => scene.elements,
+            };
+            elements.iter().filter(|e| !deleted(e)).count()
         };
         Ok(Some(CanvasFile {
             path: path.to_owned(),
             format,
-            elements: elements.iter().filter(|e| !deleted(e)).count(),
+            elements,
         }))
     }
 }

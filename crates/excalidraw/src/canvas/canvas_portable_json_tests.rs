@@ -57,7 +57,7 @@ fn file_backed_images_keep_the_right_bytes_across_discovery_import_and_export() 
     fs::write(&path, &original)?;
     let input = CanvasPortableJson::open(&path, None)?;
     assert_eq!(input.images.len(), 3);
-    assert!(input.as_str().len() < CanvasPortableJson::BUFFER);
+    assert!(input.as_str().len() < READ_SIZE);
     let from_file = CanvasScene::read_excalidraw(&input, &store.assets(), None)?;
     assert_eq!(
         from_file,
@@ -119,7 +119,7 @@ fn lookalikes_in_future_fields_or_keys_do_not_become_file_references() -> Result
     let id = doc.drawing().elements[0].file_id.as_ref().unwrap();
     let record = doc.scene().asset(id).unwrap().portable(&assets)?;
     let asset = string(&record, "dataURL").unwrap();
-    assert!(asset.len() > CanvasPortableJson::BUFFER);
+    assert!(asset.len() > READ_SIZE);
     let path = dir.path().join("metadata.excalidraw");
     for (key, value) in [("future", asset.as_str()), (asset.as_str(), "other")] {
         let mut scene = doc.scene().clone();
@@ -131,7 +131,21 @@ fn lookalikes_in_future_fields_or_keys_do_not_become_file_references() -> Result
         assert_eq!(input.as_str(), json);
         let read = CanvasScene::read_excalidraw(&input, &assets, None)?;
         assert_eq!(string(&read.header, key).as_deref(), Some(value));
+        CancellationToken::new().with_scope(|scope| {
+            assert_eq!(CanvasPortableJson::visible_count(&path, &scope)?, Some(4));
+            eyre::Ok(())
+        })?;
     }
+
+    // A future representation that does not use the files object must
+    // reach the ordinary scene parser with all its bytes intact.
+    let mut header = doc.scene().header.clone();
+    set(&mut header, "files", &[asset])?;
+    let json = facet_json::to_string(&header)?;
+    fs::write(&path, &json)?;
+    let input = CanvasPortableJson::open(&path, None)?;
+    assert!(input.images.is_empty());
+    assert_eq!(input.as_str(), json);
     Ok(())
 }
 
@@ -157,6 +171,75 @@ fn escaped_payloads_and_broken_images_follow_the_normal_decoder() -> Result<()> 
     assert!(format!("{error:#}").contains("Invalid base64 image"));
     assert!(store.list()?.documents.is_empty());
     assert_eq!(fs::read_to_string(&path)?, broken);
+    Ok(())
+}
+
+/// Request cancellation from the read itself. The next chunk must never
+/// be requested even though the first chunk had no closing quote or EOF.
+struct CancelAfterChunk<'a> {
+    source: &'a [u8],
+    scope: &'a CancellationScope,
+}
+
+impl Read for CancelAfterChunk<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        assert!(
+            self.source.len() > READ_SIZE,
+            "Read continued after cancellation"
+        );
+        let read = self.source.read(out)?;
+        if self.source.len() <= READ_SIZE {
+            self.scope.request_cancel("Cancel during a long string");
+        }
+        Ok(read)
+    }
+}
+
+#[test]
+fn scanning_and_preserving_opaque_metadata_stop_during_long_reads() -> Result<()> {
+    let bytes = vec![b'a'; READ_SIZE * 2];
+    for scan in [true, false] {
+        CancellationToken::new().with_scope(|scope| {
+            let input = CancelAfterChunk {
+                source: &bytes,
+                scope: &scope,
+            };
+            let error = if scan {
+                let input = BufReader::with_capacity(READ_SIZE, input);
+                CanvasPortableJson::compact(input, Some(&scope), |_, _, _| {}).unwrap_err()
+            } else {
+                read_text(input, Some(&scope)).unwrap_err()
+            };
+            assert!(
+                error.downcast_ref::<CancellationError>().is_some(),
+                "{error:#}"
+            );
+            eyre::Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn escaped_quotes_on_a_read_boundary_keep_the_following_file_offsets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().join("source")).assets();
+    let mut scene = drawing(&assets)?.scene().clone();
+    let escaped = format!("{}\"{}", "x".repeat(READ_SIZE - 1), "雪".repeat(READ_SIZE));
+    set(&mut scene.header, "future", &escaped)?;
+    let json = scene.excalidraw_json(&assets)?;
+    let path = dir.path().join("boundary.excalidraw");
+    fs::write(&path, &json)?;
+    let input = CanvasPortableJson::open(&path, None)?;
+    assert_eq!(input.images.len(), 3);
+    let restored = CanvasScene::read_excalidraw(&input, &assets, None)?;
+    assert_eq!(restored.excalidraw_json(&assets)?, json);
+
+    // Truncation between indexing and extraction must fail, even if the
+    // in-memory scene and all three image records remain syntactically valid.
+    File::options().write(true).open(&path)?.set_len(0)?;
+    let error = CanvasScene::read_excalidraw(&input, &assets, None).unwrap_err();
+    assert!(format!("{error:#}").contains("Reading the original image data URL"));
     Ok(())
 }
 

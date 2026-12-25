@@ -623,6 +623,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Imported opacity already passes through the finite, clamped display metric. The issue was rounding fractions into a different preset. Read selection opacity directly as the normalized display value, keep whole-percent edits validated by CanvasOpacity, and preserve imported data. New tests cover 42.5%, values outside the display range and an empty selection. Image progress uses singular and plural wording. A headless mesh check compares the native whole-image path to the band projection for clipping, UVs and tint, including a culled copy.
 - Windows debug verification passed 195 core and 95 editor tests, four-package Clippy and the real CLI suite. A batch containing 101% is rejected with the specific range diagnostic and no partial edit. The valid 43% round-trip and undo still work.
 
+### Cancellable file reads and lightweight discovery
+
+- Separate folder counts from import. Discovery validates the Excalidraw discriminator and visible elements, skipping file-map indexing, integrity hashes and opaque-field rereads. Only import and paste retain ranges tied to the original file. Release spare capacity after indexing. Unknown keys and fields still fall back to the complete JSON during import.
+- Long reads return to the cancellation scope between 64 KiB chunks, including quote-free input, opaque-field fallback, original URL extraction, JSON Canvas and SVG text, PNG metadata and zlib inflation. Decoding or parsing one complete value can still take time. Tests cancel at an exact read boundary, split an escape across it, truncate a test file between passes, preserve unfamiliar image maps and inflate multibyte PNG and SVG scenes over multiple reads.
+- Windows debug verification passed 197 core tests, core Clippy and `tools/verify-canvas.ps1`. Three fresh CLI processes per build scanned the same four synthetic files with 1, 16, 64 and 256 full-color 4K images. Median wall time changed from 2739 to 2415 ms, median CPU from 2734 to 2344 ms and maximum working set from 69.55 to 69.29 MiB. Importing the largest file into a fresh library took 9645 ms at 69.92 MiB peak. A 5386 ms export matched all 790,199,252 input bytes.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

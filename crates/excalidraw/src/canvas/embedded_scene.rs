@@ -1,3 +1,5 @@
+use super::canvas_source_bytes::read_bytes;
+use super::canvas_source_bytes::read_text;
 use crate::interactive_scene_fields::SceneFields;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -14,6 +16,7 @@ use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
+use teamy_cancellation::CancellationScope;
 
 const MIME: &str = "application/vnd.excalidraw+json";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -51,13 +54,16 @@ impl EmbeddedScene {
         bytes(&facet_json::to_string(&envelope)?)
     }
 
-    fn decode(text: String) -> Result<String> {
+    fn decode(text: String, scope: Option<&CancellationScope>) -> Result<String> {
         let fields: SceneFields =
             facet_json::from_str(&text).wrap_err("Reading embedded scene envelope")?;
         if !fields.contains_key("encoded") {
             // Legacy files carry JSON directly. The scene reader still checks
             // the discriminator and elements before accepting a document.
             return Ok(text);
+        }
+        if let Some(scope) = scope {
+            scope.bail_if_cancelled()?;
         }
         let data: Self = facet_json::from_str(&text)?;
         ensure!(
@@ -72,11 +78,11 @@ impl EmbeddedScene {
         if !data.compressed {
             return Ok(String::from_utf8(payload)?);
         }
-        let mut scene = String::new();
-        ZlibDecoder::new(payload.as_slice())
-            .take(INFLATE_BUDGET + 1)
-            .read_to_string(&mut scene)
-            .wrap_err("Inflating Excalidraw scene")?;
+        let scene = read_text(
+            ZlibDecoder::new(payload.as_slice()).take(INFLATE_BUDGET + 1),
+            scope,
+        )
+        .wrap_err("Inflating Excalidraw scene")?;
         ensure!(
             scene.len() as u64 <= INFLATE_BUDGET,
             "Embedded scene exceeds the decompression safety budget"
@@ -86,7 +92,14 @@ impl EmbeddedScene {
 
     /// Skip image data in place. In particular discovery never needs to decode
     /// pixels or allocate a chunk based on an unchecked length from the file.
-    pub fn from_png(mut reader: impl Read + Seek) -> Result<Option<String>> {
+    pub fn from_png(reader: impl Read + Seek) -> Result<Option<String>> {
+        Self::read_png(reader, None)
+    }
+
+    pub(super) fn read_png(
+        mut reader: impl Read + Seek,
+        scope: Option<&CancellationScope>,
+    ) -> Result<Option<String>> {
         let mut signature = [0_u8; 8];
         reader.read_exact(&mut signature)?;
         ensure!(signature == PNG_SIGNATURE, "Invalid PNG signature");
@@ -95,6 +108,9 @@ impl EmbeddedScene {
         let mut first = true;
         let mut scene = None;
         loop {
+            if let Some(scope) = scope {
+                scope.bail_if_cancelled()?;
+            }
             let mut header = [0_u8; 8];
             reader
                 .read_exact(&mut header)
@@ -120,11 +136,8 @@ impl EmbeddedScene {
                 reader.read_exact(&mut keyword)?;
                 if keyword.starts_with(MIME.as_bytes()) && keyword[MIME.len()] == 0 {
                     ensure!(scene.is_none(), "Ambiguous PNG contains multiple drawings");
-                    let mut payload = Vec::new();
-                    reader
-                        .by_ref()
-                        .take(length - keyword.len() as u64)
-                        .read_to_end(&mut payload)?;
+                    let payload =
+                        read_bytes(reader.by_ref().take(length - keyword.len() as u64), scope)?;
                     let mut checksum = [0; 4];
                     reader.read_exact(&mut checksum)?;
                     let mut crc = crc32fast::Hasher::new();
@@ -135,7 +148,7 @@ impl EmbeddedScene {
                         crc.finalize() == u32::from_be_bytes(checksum),
                         "Damaged Excalidraw metadata"
                     );
-                    scene = Some(Self::decode(latin1(&payload))?);
+                    scene = Some(Self::decode(latin1(&payload), scope)?);
                 }
             }
             reader.seek(SeekFrom::Start(next))?;
@@ -167,6 +180,10 @@ impl EmbeddedScene {
     }
 
     pub fn from_svg(svg: &str) -> Result<Option<String>> {
+        Self::read_svg(svg, None)
+    }
+
+    pub(super) fn read_svg(svg: &str, scope: Option<&CancellationScope>) -> Result<Option<String>> {
         if !svg.contains(&format!("payload-type:{MIME}")) {
             return Ok(None);
         }
@@ -184,6 +201,9 @@ impl EmbeddedScene {
             !tail.contains("<!-- payload-start -->"),
             "Ambiguous SVG contains multiple drawings"
         );
+        if let Some(scope) = scope {
+            scope.bail_if_cancelled()?;
+        }
         let raw = STANDARD
             .decode(payload.trim())
             .wrap_err("Invalid SVG scene payload")?;
@@ -198,7 +218,7 @@ impl EmbeddedScene {
                 bail!("Unsupported SVG scene version");
             }
         };
-        Self::decode(text).map(Some)
+        Self::decode(text, scope).map(Some)
     }
 
     pub fn svg_metadata(scene: &str) -> Result<String> {
@@ -259,8 +279,11 @@ mod tests {
         assert!(EmbeddedScene::from_png(Cursor::new(&PLAIN[..30])).is_err());
         let mut png = PLAIN.to_vec();
         let mut document = ExcalidrawInteractiveDocument::demo()?;
-        crate::interactive_scene_fields::set(&mut document.elements_mut()[0], "text", &"Écran 🚀")?;
+        // Force multiple inflate reads with a multibyte label.
+        let label = "Écran 🚀".repeat(16_384);
+        crate::interactive_scene_fields::set(&mut document.elements_mut()[0], "text", &label)?;
         let json = document.to_json()?;
+        assert!(json.len() > 2 * super::super::canvas_source_bytes::READ_SIZE);
         EmbeddedScene::attach_png(&mut png, &json)?;
         assert_eq!(
             EmbeddedScene::from_png(Cursor::new(&png))?.as_deref(),

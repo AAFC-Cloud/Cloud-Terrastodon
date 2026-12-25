@@ -169,6 +169,7 @@ impl CanvasStore {
                 }
             }
         }
+        scope.bail_if_cancelled()?;
         result.files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(result)
     }
