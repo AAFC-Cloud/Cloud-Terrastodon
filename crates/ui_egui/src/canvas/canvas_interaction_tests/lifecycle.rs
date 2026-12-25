@@ -477,6 +477,50 @@ async fn closing_after_a_failed_library_operation_waits_for_the_error_to_be_show
         .await
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_capture_releases_the_next_pending_paste() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let mut drawing = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            let worker = &drawing.worker;
+            let editor = &mut drawing.editor;
+            editor.paste_from(worker, [1., 2.], || panic!("Cancelled before capture"));
+            let tasks = worker.tracker.active_work()?;
+            let first = tasks
+                .iter()
+                .find(|row| row.description == "Preparing canvas image")
+                .unwrap();
+            editor.paste_from(worker, [3., 4.], || {
+                CanvasRaster::from_rgba(2, 1, [44, 55, 66, 255].repeat(2))
+            });
+            editor.finish(worker);
+            assert!(
+                worker
+                    .tracker
+                    .cancel(first.work_id, "Skip the first capture")?
+            );
+            drain_tracked_work(worker).await?;
+            editor.poll(&worker.ctx, &mut drawing.textures);
+            assert!(!editor.busy);
+            assert!(!editor.saving);
+            assert!(editor.pastes.is_empty());
+            assert!(
+                editor
+                    .error
+                    .take()
+                    .unwrap()
+                    .contains("Image processing stopped")
+            );
+            assert_eq!(editor.summary.elements, 1);
+            assert_eq!(editor.doc.selected().unwrap().bounds.center(), [3., 4.]);
+            drawing.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
 #[tokio::test]
 async fn pending_images_allow_fit_and_text_paste_then_drain_rapid_undo_redo() -> Result<()> {
     use cloud_terrastodon_excalidraw::CanvasRaster;

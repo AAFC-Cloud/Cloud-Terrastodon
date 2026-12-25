@@ -21,10 +21,10 @@ impl CanvasImageSource {
     pub async fn prepare<T: Send + 'static>(
         self,
         scope: &CancellationScope,
-        requested: impl Fn() -> bool,
+        on_slot: impl FnMut() -> bool,
         save: impl FnOnce(CanvasImageInput) -> Result<T> + Send + 'static,
     ) -> Result<Option<T>> {
-        self.with_slots(scope, &ENCODERS, &CAPTURE_AHEAD, requested, save)
+        self.with_slots(scope, &ENCODERS, &CAPTURE_AHEAD, on_slot, save)
             .await
     }
 
@@ -35,18 +35,22 @@ impl CanvasImageSource {
         scope: &CancellationScope,
         encoders: &Semaphore,
         capture_ahead: &Semaphore,
-        requested: impl Fn() -> bool,
+        mut on_slot: impl FnMut() -> bool,
         save: impl FnOnce(CanvasImageInput) -> Result<T> + Send + 'static,
     ) -> Result<Option<T>> {
+        // Keep the original FIFO wait alive during an early capture. If it
+        // rejoins at the back, one paste can block all later durable edits.
+        let encoder = encoders.acquire();
+        tokio::pin!(encoder);
         let (_permit, source) = match self {
             Self::Clipboard(capture) => tokio::select! {
                 // A slow capture can still own the extra buffer after an
                 // encoder frees up. Take whichever slot becomes available.
                 biased;
-                slot = encoders.acquire() => (slot?, Self::Clipboard(capture)),
+                slot = &mut encoder => (slot?, Self::Clipboard(capture)),
                 ahead = capture_ahead.acquire() => {
                     let _ahead = ahead?;
-                    if !requested() {
+                    if !on_slot() {
                         return Ok(None);
                     }
                     let raw = scope
@@ -57,12 +61,12 @@ impl CanvasImageSource {
                     let Some(raw) = raw else {
                         return Ok(None);
                     };
-                    (encoders.acquire().await?, Self::Captured(raw))
+                    (encoder.await?, Self::Captured(raw))
                 }
             },
-            source => (encoders.acquire().await?, source),
+            source => (encoder.await?, source),
         };
-        if !requested() {
+        if !on_slot() {
             return Ok(None);
         }
         scope
@@ -119,6 +123,50 @@ mod tests {
                 drop(busy);
                 assert_eq!(save.await?, Some([8, 5]));
                 assert_eq!(ahead.available_permits(), 1);
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn capturing_ahead_keeps_the_encoder_queue_position_for_ordered_saves() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let encoders = Semaphore::new(1);
+                let busy = encoders.acquire().await?;
+                let ahead = Semaphore::new(1);
+                let (entered, wait) = oneshot::channel();
+                let (resume, block) = std::sync::mpsc::sync_channel(1);
+                let source = CanvasImageSource::Clipboard(Box::new(move || {
+                    entered.send(()).unwrap();
+                    block.recv_timeout(Duration::from_secs(5))?;
+                    CanvasRaster::from_rgba(2, 1, vec![33; 8]).map(Some)
+                }));
+                let early = source.with_slots(&scope, &encoders, &ahead, || true, |input| Ok(input.size()));
+                tokio::pin!(early);
+                tokio::select! {
+                    done = &mut early => panic!("Capture did not wait: {done:?}"),
+                    ready = timeout(Duration::from_secs(5), wait) => ready??,
+                }
+                // A later paste reaches the same encoder while the earlier
+                // capture owns the one extra RGBA buffer.
+                let later = encoders.acquire();
+                tokio::pin!(later);
+                tokio::select! {
+                    biased;
+                    _ = &mut later => panic!("No encoder should be available yet"),
+                    _ = tokio::task::yield_now() => {}
+                }
+                resume.send(())?;
+                drop(busy);
+                tokio::select! {
+                    biased;
+                    _ = &mut later => panic!("A later image overtook the pending capture"),
+                    saved = timeout(Duration::from_secs(5), &mut early) => assert_eq!(saved??, Some([2, 1])),
+                }
+                drop(timeout(Duration::from_secs(5), later).await??);
+                assert_eq!(ahead.available_permits(), 1);
+                assert_eq!(encoders.available_permits(), 1);
                 Ok(())
             })
             .await

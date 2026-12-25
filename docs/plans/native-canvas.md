@@ -360,6 +360,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Resolve optional coordinates against the saved center and reject nonfinite points before CLI source reads. Validate the full placement before saving images and registry SVGs. Prepared pastes now commit the exact original preview bounds without reconstructing the center and aspect ratio. The clipboard rejects nonfinite placement before extracting originals. A disk or conflict failure after a valid placement can still leave an unreferenced original.
 - Passed 137 core and 68 desktop tests, scoped Clippy including the entrypoint, and `./tools/verify-canvas.ps1` in a new local profile. The tests cover partial coordinates, overflow, a zero-height result after floating point underflow and successful retry after rejected clipboard coordinates.
 
+### Keep progress steady during a 64-image paste burst
+
+- Previously the first 32 saves could take 22.12–23.01 s of the 22.52–23.43 s burst. Reproduced a later image overtaking the pending capture. Keep a queued encoder's position when preview capture wins. A per-drawing handoff admits the next preparation once its predecessor owns a slot, including cancellation before the worker starts. Three encoders and one extra preview capture remain available.
+- Scoped Clippy and all 70 regular desktop canvas tests passed. Fresh headless processes ran `-PasteBurst -Counts 1,16,16,16,64` with distinct 3840 × 2160 sources, motion, tessellation, matching textures, durable revisions and reopen checks. At 100% the single paste appeared in 54 ms and saved in 0.97 s. At 25% the 16-image runs saved half by 3.06–3.21 s and all by 5.57–5.85 s, with p95 CPU frame time 1.46–1.60 ms.
+- At 12.5% the 64-image run queued in 1.32 ms and first showed an image in 61 ms. Half saved in 11.12 s, all in 21.83 s. Across 1,370 frames p50/p95/p99 were 1.22/1.90/2.86 ms, one frame took 31.55 ms. Submitted 11.25 MiB overall, at most 0.42 MiB per frame. Peak texture residency was 2.36 MiB and peak process working set 168.86 MiB. This excludes clipboard capture and GPU presentation.
+- The separate debug CLI transfer check passed for 1, 16 and 64 images. All six PNG and SVG hashes matched the earlier export run, including the 64-image PNG in 51.90 s.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

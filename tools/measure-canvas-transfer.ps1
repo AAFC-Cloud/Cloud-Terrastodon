@@ -1,26 +1,30 @@
 # Compare portable transfer with reopening managed scenes in real CT processes.
-# First create a synthetic review profile with review-canvas.ps1 -ImageBenchmark.
-[CmdletBinding()]
+# For file tests first create a synthetic profile with review-canvas.ps1 -ImageBenchmark.
+# Use -PasteBurst for a separate headless editor run with synthetic capture callbacks.
+[CmdletBinding(DefaultParameterSetName='Files')]
 param(
-    [Parameter(Mandatory)] [string] $ReviewRoot,
-    [switch] $StaticExports,
-    [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
+    [Parameter(Mandatory, ParameterSetName='Files')] [string] $ReviewRoot,
+    [Parameter(ParameterSetName='Files')] [switch] $StaticExports,
+    [Parameter(ParameterSetName='Files')] [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
+    [Parameter(Mandatory, ParameterSetName='Paste')] [switch] $PasteBurst,
+    [Parameter(ParameterSetName='Paste')] [ValidateRange(1, [int]::MaxValue)] [int[]] $Counts = @(1,16,64),
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-transfer-" + [guid]::NewGuid()))
 )
 
 $ErrorActionPreference = 'Stop'
-$Executable = (Resolve-Path -LiteralPath $Executable).Path
-$source = (Resolve-Path -LiteralPath (Join-Path $ReviewRoot 'profile')).Path
+if (!$PasteBurst) {
+    $Executable = (Resolve-Path -LiteralPath $Executable).Path
+    $source = (Resolve-Path -LiteralPath (Join-Path $ReviewRoot 'profile')).Path
+}
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
 $root = (New-Item -ItemType Directory -Path $FixtureRoot).FullName
 $profilePath = Join-Path $root 'profile'
-$inputs = (New-Item -ItemType Directory -Path (Join-Path $root 'inputs')).FullName
 $measurements = [Collections.Generic.List[object]]::new()
 $staticFiles = [Collections.Generic.List[object]]::new()
 
-function Invoke-CanvasTransfer {
-    param([string] $ProfilePath, [int] $Images, [string] $Operation, [string[]] $Arguments)
-    $info = [Diagnostics.ProcessStartInfo]::new($Executable)
+function Measure-CanvasProcess {
+    param([string] $Program, [string] $ProfilePath, [int] $Images, [string] $Operation, [string[]] $Arguments)
+    $info = [Diagnostics.ProcessStartInfo]::new($Program)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.WindowStyle = 'Hidden'
@@ -28,7 +32,8 @@ function Invoke-CanvasTransfer {
     $info.RedirectStandardError = $true
     $info.Environment['CLOUD_TERRASTODON_PROFILE'] = $ProfilePath
     $info.Environment['CTMP_HOME'] = Join-Path $root 'mods'
-    foreach ($arg in (@('--output-format', 'json', 'excalidraw') + $Arguments)) {
+    if ($PasteBurst) { $info.Environment['CT_CANVAS_BURST_COUNT'] = "$Images" }
+    foreach ($arg in $Arguments) {
         $info.ArgumentList.Add($arg)
     }
     $peak = 0L
@@ -61,13 +66,53 @@ function Invoke-CanvasTransfer {
         }
         $measurements.Add($row)
         Write-Verbose ($row | ConvertTo-Json -Compress)
-        $stdout | ConvertFrom-Json
+        $stdout
     } finally {
         $process.Dispose()
     }
 }
 
+function Invoke-CanvasTransfer {
+    param([string] $ProfilePath, [int] $Images, [string] $Operation, [string[]] $Arguments)
+    $argsForCT = @('--output-format', 'json', 'excalidraw') + $Arguments
+    Measure-CanvasProcess $Executable $ProfilePath $Images $Operation $argsForCT | ConvertFrom-Json
+}
+
 Write-Host "Synthetic transfer directory $root"
+if ($PasteBurst) {
+    # Use Cargo's artifact record to run only this exact test. Starting a fresh
+    # test process per count excludes compilation and earlier allocator peaks.
+    Push-Location (Join-Path $PSScriptRoot '..')
+    try {
+        $artifacts = @(cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib --no-run --message-format=json-render-diagnostics |
+            ForEach-Object { $_ | ConvertFrom-Json -Depth 32 } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'cloud_terrastodon_ui_egui' -and $_.executable -and $_.profile.test })
+        if ($LASTEXITCODE -ne 0 -or $artifacts.Count -ne 1) {throw 'Could not identify the CT editor test executable.'}
+        $test = 'canvas::canvas_interaction_tests::burst_pastes_keep_the_surface_interactive'
+        $arguments = @('--ignored', '--exact', $test, '--nocapture', '--test-threads=1')
+        foreach ($count in $Counts) {
+            $output = Measure-CanvasProcess $artifacts[0].executable $profilePath $count 'paste-burst' $arguments
+            $run = [regex]::Match($output, 'CTCANVAS (burst=[^\r\n]+)')
+            if (!$run.Success -or $output -notmatch '1 passed; 0 failed') {
+                throw "Missing editor measurement. $output"
+            }
+            $fields = $run.Groups[1].Value
+            $row = $measurements[-1]
+            foreach ($field in ($fields -split ' ')) {
+                $key, $value = $field -split '=', 2
+                $row | Add-Member -NotePropertyName $key -NotePropertyValue $value
+            }
+            if ([int]$row.burst -ne $count) { throw 'Unexpected image count' }
+            Write-Host "CTCANVAS $fields"
+        }
+    } finally {
+        Pop-Location
+    }
+    $measurements | Export-Csv -LiteralPath (Join-Path $root 'measurements.csv') -NoTypeInformation -NoClobber
+    $measurements
+    return
+}
+$inputs = (New-Item -ItemType Directory -Path (Join-Path $root 'inputs')).FullName
 $catalog = Invoke-CanvasTransfer $source 0 'list' @('list')
 if ($catalog.errors.Count -or $catalog.documents.Count -ne 3) {throw 'Use a clean 4K review fixture.'}
 foreach ($count in 1,16,64) {

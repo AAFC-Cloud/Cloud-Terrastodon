@@ -24,6 +24,7 @@ pub(super) struct CanvasPaste {
     received: mpsc::Receiver<CanvasPastePreview>,
     preview: Option<CanvasPastePreview>,
     digest: Arc<OnceLock<CanvasAssetDigest>>,
+    next: Option<oneshot::Sender<()>>,
 }
 
 impl CanvasPaste {
@@ -163,11 +164,24 @@ impl CanvasEditor {
         let (complete, result) = oneshot::channel();
         let digest = Arc::new(OnceLock::new());
         let key = Arc::clone(&digest);
+        // Tokio may start later tasks first. Admit this drawing's requests
+        // in gesture order, then let the image workers proceed concurrently.
+        let previous = self.pastes.back_mut().and_then(|paste| paste.next.take());
+        let (next, gate) = oneshot::channel();
         let task = async move |scope| {
+            if let Some(mut previous) = previous {
+                previous.closed().await;
+            }
+            let mut gate = Some(gate);
             let output = source
                 .prepare(
                     &scope,
-                    || !complete.is_closed(),
+                    || {
+                        // Wake the next request on the first capture or
+                        // encoder slot. Cancellation also drops this gate.
+                        drop(gate.take());
+                        !complete.is_closed()
+                    },
                     move |raw| {
                         let bounds = CanvasImage::placement(raw.size(), view, at, None)?;
                         let image = raw.save_with_preview(&assets, |pixels| {
@@ -199,6 +213,7 @@ impl CanvasEditor {
             received,
             preview: None,
             digest,
+            next: Some(next),
         });
         self.special(CanvasChange::Paste(result));
     }

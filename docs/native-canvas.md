@@ -61,6 +61,8 @@ To measure the real CLI with those fixtures, run `./tools/measure-canvas-transfe
 
 For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script checks dimensions and writes sizes and SHA-256 hashes to `exports.csv`. Compare those receipts across builds using the same review directory. Full-size exports can take a minute or longer on a debug build.
 
+Use `./tools/measure-canvas-transfer.ps1 -PasteBurst` for concurrent paste and save timing. Optionally supply `-Counts 1,16,16,16,64` to include repeat runs. Each count runs the headless desktop test in a fresh process with distinct synthetic 4K images. `measurements.csv` includes first visible image, halfway and final save times, frame percentiles and memory. CPU frame time includes egui tessellation. Clipboard capture and GPU presentation are excluded.
+
 ## Start a drawing
 
 ```powershell

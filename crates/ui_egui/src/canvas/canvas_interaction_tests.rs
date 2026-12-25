@@ -148,7 +148,7 @@ impl Drawing {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "Real editor queue and headless frames while preparing twelve 4K images."]
+#[ignore = "Real editor queue and headless frames while preparing a burst of 4K images."]
 async fn burst_pastes_keep_the_surface_interactive() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| run_image_burst(&scope).await)
@@ -157,32 +157,56 @@ async fn burst_pastes_keep_the_surface_interactive() -> Result<()> {
 
 async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
     use super::canvas_benchmark::screenshot;
+    use std::collections::HashSet;
+    use std::env;
+    use std::env::VarError;
     use std::hint::black_box;
     use std::time::Instant;
 
     let temp = tempfile::tempdir()?;
     let mut canvas = Drawing::new(scope, CanvasStore::new(temp.path().to_owned()))?;
+    let count = match env::var("CT_CANVAS_BURST_COUNT") {
+        Ok(count) => count.parse::<usize>()?,
+        Err(VarError::NotPresent) => 12,
+        Err(e) => return Err(e.into()),
+    };
+    eyre::ensure!(count > 0, "Expected a positive image count");
+    let columns = (count as f64).sqrt().ceil() as usize;
+    let rows = count.div_ceil(columns);
+    let zoom = 1. / columns as f64;
+    let deadline = Duration::from_secs((count as u64).saturating_mul(10).max(120));
+    let mut peak_resident = 0;
+    let mut half = None;
+    let mut durable = None;
     let clock = Instant::now();
     let mut samples = Vec::new();
     let mut first = None;
     let mut submitted = 0;
     let mut maximum = 0;
     let mut frames = 0;
-    for i in 0..12 {
-        let center = [(i % 4) as f64 * 808., (i / 4) as f64 * 460.];
+    for i in 0..count {
+        let center = [(i % columns) as f64 * 808., (i / columns) as f64 * 460.];
         canvas
             .editor
             .paste_from(&canvas.worker, center, move || screenshot(i));
         canvas.editor.finish(&canvas.worker);
     }
     let enqueue = clock.elapsed();
-    canvas.editor.zoom(0.25, None);
+    canvas.editor.zoom(zoom, None);
     loop {
-        let ms = clock.elapsed().as_millis();
-        eyre::ensure!(ms < 120_000, "Image queue stalled");
-        let mut view = canvas.editor.doc.viewport;
-        view.center = [1212. + (ms as f64 / 280.).sin() * 180., 460.];
-        canvas.editor.view(view);
+        let elapsed = clock.elapsed();
+        eyre::ensure!(elapsed < deadline, "Image queue stalled");
+        // Pan under load, then let a stationary view request its final
+        // detail. A camera moving forever intentionally defers that work.
+        if durable.is_none() {
+            let mut view = canvas.editor.doc.viewport;
+            let offset = (elapsed.as_secs_f64() / 0.280).sin() * 45. / zoom;
+            view.center = [
+                (columns - 1) as f64 * 404. + offset,
+                (rows - 1) as f64 * 230.,
+            ];
+            canvas.editor.view(view);
+        }
         let start = Instant::now();
         let mut output = canvas.worker.ctx.run_ui(
             RawInput {
@@ -221,35 +245,70 @@ async fn run_image_burst(scope: &CancellationScope) -> Result<()> {
         submitted += bytes;
         maximum = maximum.max(bytes);
         assert!(bytes <= CanvasTextures::PER_FRAME);
+        peak_resident = peak_resident.max(canvas.textures.bytes());
+        assert!(peak_resident <= CanvasTextures::BUDGET);
+        if canvas.editor.summary.elements >= count.div_ceil(2) {
+            half.get_or_insert(clock.elapsed());
+        }
         frames += 1;
         if canvas.editor.pastes.iter().any(|paste| paste.visible())
             || !canvas.editor.doc.drawing().elements.is_empty()
         {
             first.get_or_insert(clock.elapsed());
         }
-        if !canvas.editor.busy && !canvas.editor.saving && canvas.textures.settled() {
-            break;
+        if !canvas.editor.busy && !canvas.editor.saving {
+            durable.get_or_insert(clock.elapsed());
+            if canvas.textures.settled() {
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_millis(12)).await;
     }
     let total = clock.elapsed();
     canvas.drain().await?;
-    assert_eq!(canvas.editor.doc.drawing().elements.len(), 12);
-    assert_eq!(canvas.editor.summary.revision.number, 12);
+    assert_eq!(canvas.editor.doc.drawing().elements.len(), count);
+    assert_eq!(canvas.editor.summary.revision.number, count as u64);
     assert_eq!(canvas.textures.source_decodes(), 0);
     let saved = canvas.worker.store.open(canvas.editor.summary.id)?;
-    assert_eq!(saved.document.drawing().elements.len(), 12);
+    assert_eq!(saved.document.drawing().elements.len(), count);
+    let assets = saved
+        .document
+        .drawing()
+        .elements
+        .iter()
+        .map(|element| {
+            saved
+                .document
+                .scene()
+                .asset(element.file_id.as_ref().unwrap())
+                .unwrap()
+                .digest()
+                .unwrap()
+        })
+        .collect::<HashSet<_>>();
+    assert_eq!(assets.len(), count);
+    for digest in assets {
+        assert!(
+            canvas.textures.get(digest).is_some(),
+            "No resident texture for {digest}"
+        );
+    }
     samples.sort_by(f64::total_cmp);
     println!(
-        "CTCANVAS burst=12 enqueue_ms={:.2} first_visible_ms={:.2} elapsed_s={:.2} frames={frames} p50_ms={:.3} p95_ms={:.3} max_ms={:.3} submitted_mib={:.2} max_frame_mib={:.2} resident_mib={:.2}",
+        "CTCANVAS burst={count} zoom={zoom:.4} enqueue_ms={:.2} first_visible_ms={:.2} half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2}",
         enqueue.as_secs_f64() * 1000.,
         first.unwrap().as_secs_f64() * 1000.,
+        half.unwrap().as_secs_f64(),
+        durable.unwrap().as_secs_f64(),
         total.as_secs_f64(),
         samples[frames / 2],
         samples[frames * 95 / 100],
+        samples[frames * 99 / 100],
         samples[frames - 1],
+        samples.iter().filter(|&&ms| ms > 1000. / 60.).count(),
         submitted as f64 / 1048576.,
         maximum as f64 / 1048576.,
+        peak_resident as f64 / 1048576.,
         canvas.textures.bytes() as f64 / 1048576.
     );
     canvas.worker.tracker.finish(scope).await
