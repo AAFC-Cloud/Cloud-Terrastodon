@@ -4,22 +4,20 @@ use super::canvas_export_form::CanvasExportForm;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_paste::CanvasPaste;
 use super::canvas_textures::CanvasTextures;
+use super::canvas_timeline::CanvasTimeline;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use super::canvas_writer::CanvasWriter;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
-use cloud_terrastodon_excalidraw::CanvasRevision;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasSummary;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use eframe::egui::Context;
-use eyre::Result;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -43,8 +41,7 @@ pub(super) struct CanvasEditor {
     pub conflict: Option<String>,
     pub error: Option<String>,
     pub last_visible: Instant,
-    pub history: Option<Vec<CanvasRevision>>,
-    pub history_rx: Option<Receiver<Result<Vec<CanvasRevision>>>>,
+    pub timeline: CanvasTimeline,
     pub export: CanvasExportForm,
     pub marking_paste: bool,
     pub pastes: VecDeque<CanvasPaste>,
@@ -70,8 +67,7 @@ impl CanvasEditor {
             conflict: None,
             error: None,
             last_visible: Instant::now(),
-            history: None,
-            history_rx: None,
+            timeline: CanvasTimeline::default(),
             export: CanvasExportForm::default(),
             marking_paste: false,
             pastes: VecDeque::new(),
@@ -195,8 +191,7 @@ impl CanvasEditor {
             preview.handoff(textures);
         }
         if self.summary.revision != writer.head.summary.revision {
-            self.history = None;
-            self.history_rx = None;
+            self.timeline = CanvasTimeline::default();
         }
         self.summary = writer.head.summary.clone();
         if writer.replace {

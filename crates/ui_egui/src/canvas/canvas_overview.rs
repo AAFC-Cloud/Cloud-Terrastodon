@@ -20,8 +20,6 @@ use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
-use eframe::egui::Stroke;
-use eframe::egui::StrokeKind;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use eframe::egui::vec2;
@@ -232,21 +230,13 @@ impl CanvasLibrary {
             }
             return;
         };
-        let view = editor
-            .doc
-            .viewport
-            .preview([f64::from(frame.width()), f64::from(frame.height())]);
-        let area = Rect::from_center_size(
-            frame.center(),
-            vec2(view.size[0] as f32, view.size[1] as f32),
-        );
-        let surface = CanvasPainter::new(ui.painter(), area, view);
-        surface.scene(&editor.doc, &self.store.assets(), &mut self.textures, None);
-        ui.painter().rect_stroke(
-            area,
-            3,
-            Stroke::new(1., Color32::from_black_alpha(42)),
-            StrokeKind::Outside,
+        CanvasPainter::preview(
+            ui.painter(),
+            frame,
+            editor.doc.viewport,
+            &editor.doc,
+            &self.store.assets(),
+            &mut self.textures,
         );
     }
 

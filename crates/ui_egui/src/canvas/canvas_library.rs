@@ -76,12 +76,7 @@ impl CanvasLibrary {
     }
 
     pub(crate) fn demo(account: CloudTerrastodonAccountId) -> Self {
-        Self::new(CanvasStore::new(
-            CanvasStore::app_home()
-                .directory
-                .join("demo")
-                .join(account.to_string()),
-        ))
+        Self::new(CanvasStore::app_home().for_account(Some(account)))
     }
 
     pub(crate) fn title(&self, id: CanvasId) -> Option<&str> {

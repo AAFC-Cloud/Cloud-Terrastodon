@@ -41,6 +41,33 @@ impl CanvasPainter {
         }
     }
 
+    /// Letterbox a world frame so its crop and aspect ratio match the source.
+    /// Overview, export and history all share the normal drawing and image cache.
+    pub fn preview(
+        painter: &Painter,
+        frame: Rect,
+        viewport: CanvasViewport,
+        doc: &CanvasDocument,
+        assets: &CanvasAssets,
+        textures: &mut CanvasTextures,
+    ) {
+        if !frame.is_positive() || !painter.clip_rect().intersects(frame) {
+            return;
+        }
+        let view = viewport.preview([f64::from(frame.width()), f64::from(frame.height())]);
+        let area = Rect::from_center_size(
+            frame.center(),
+            vec2(view.size[0] as f32, view.size[1] as f32),
+        );
+        Self::new(painter, area, view).scene(doc, assets, textures, None);
+        painter.rect_stroke(
+            area,
+            3,
+            Stroke::new(1., Color32::from_black_alpha(42)),
+            StrokeKind::Outside,
+        );
+    }
+
     pub fn pos(&self, world: [f64; 2]) -> Pos2 {
         let [x, y] = self.view.screen(world);
         self.area.min + vec2(x as f32, y as f32)

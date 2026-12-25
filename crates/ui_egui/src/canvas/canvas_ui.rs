@@ -6,12 +6,10 @@ use super::canvas_textures::CanvasTextures;
 use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
 use crate::app::MyApp;
-use crate::background_load;
 use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::scope_navigation::navigation_tile;
-use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use eframe::egui::CentralPanel;
@@ -19,7 +17,6 @@ use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
 use eframe::egui::Rect;
-use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
 use eframe::egui::Stroke;
@@ -203,27 +200,64 @@ impl CanvasLibrary {
         }
         match view {
             CanvasView::Editor => Some(editor.draw(ui, worker, &mut self.textures)),
-            CanvasView::Export => {
+            CanvasView::Export | CanvasView::History => {
                 let ready = self.job.is_none() && editor.clean();
+                let head = CanvasSnapshot {
+                    document: editor.doc.clone(),
+                    summary: editor.summary.clone(),
+                };
+                editor.timeline.poll(ui, worker, id);
+                if !ready {
+                    if editor.dialog.is_some()
+                        || editor.gesture.is_some()
+                        || !editor.path.is_empty()
+                    {
+                        ui.label("Finish or cancel the current gesture in Editor first.");
+                    } else if editor.conflict.is_none() && self.job.is_none() {
+                        ui.label("Finishing the latest changes…");
+                    }
+                }
+                if view == CanvasView::History {
+                    if let Some(action) =
+                        editor
+                            .timeline
+                            .show(ui, worker, &head, &mut self.textures, ready)
+                    {
+                        editor.history_action(action);
+                        editor.finish(worker);
+                    }
+                    return None;
+                }
                 let export = ScrollArea::vertical()
-                    .show(ui, |ui| editor.export.show(ui, ready))
+                    .show(ui, |ui| {
+                        ui.heading("Export drawing");
+                        ui.label("Create a new local file. Existing files are never replaced.");
+                        ui.add_space(12.);
+                        editor.timeline.picker(ui, worker, &head);
+                        if let Some(source) = editor.timeline.source(&head) {
+                            editor
+                                .export
+                                .show(
+                                    ui,
+                                    ready,
+                                    source,
+                                    &worker.store.assets(),
+                                    &mut self.textures,
+                                )
+                                .map(|(path, options)| (path, options, source.clone()))
+                        } else {
+                            ui.spinner();
+                            None
+                        }
+                    })
                     .inner;
-                if let Some((path, options)) = export {
-                    let snapshot = CanvasSnapshot {
-                        document: editor.doc.clone(),
-                        summary: editor.summary.clone(),
-                    };
+                if let Some((path, options, snapshot)) = export {
                     self.submit(worker, "Exporting canvas", move |store| {
                         store
                             .export_with(&snapshot, &path, options)
                             .map(CanvasResult::Exported)
                     });
                 }
-                None
-            }
-            CanvasView::History => {
-                editor.history_ui(ui, worker);
-                editor.finish(worker);
                 None
             }
         }
@@ -276,51 +310,5 @@ impl CanvasEditor {
         self.dialog_ui(ui);
         self.finish(worker);
         area
-    }
-
-    fn history_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
-        ui.label(RichText::new("Revision history").strong().size(22.));
-        ui.label("Restoring a revision creates another undoable step. Original assets and previous versions are kept.");
-        ui.add_space(14.);
-        if self.history.is_none() && self.history_rx.is_none() {
-            let id = self.summary.id;
-            let store = worker.store.clone();
-            self.history_rx = Some(background_load::launch(ui, move || store.history(id)));
-        }
-        if let Some(result) = background_load::receive(&mut self.history_rx) {
-            match result {
-                Ok(rows) => self.history = Some(rows),
-                Err(e) => {
-                    self.history = Some(Vec::new());
-                    self.error = Some(format!("{e:#}"));
-                }
-            }
-        }
-        let Some(rows) = &self.history else {
-            ui.spinner();
-            return;
-        };
-        let mut restore = None;
-        ScrollArea::vertical().show_rows(ui, 46., rows.len(), |ui, range| {
-            for row in &rows[range] {
-                ui.horizontal(|ui| {
-                    if row.number == self.summary.revision.number {
-                        ui.strong("Current");
-                    } else if ui
-                        .add_enabled(!self.busy, eframe::egui::Button::new("Restore"))
-                        .clicked()
-                    {
-                        restore = Some(row.number);
-                    }
-                    ui.vertical(|ui| {
-                        ui.strong(format!("r{}  ·  {}", row.number, row.change));
-                        ui.weak(crate::format_timestamp::format_timestamp(row.saved_at));
-                    });
-                });
-            }
-        });
-        if let Some(n) = restore {
-            self.history_action(CanvasHistoryAction::Restore(n));
-        }
     }
 }

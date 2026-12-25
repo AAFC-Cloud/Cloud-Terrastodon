@@ -279,6 +279,131 @@ async fn independent_image_preparation_preserves_paste_order_and_the_original_vi
 }
 
 #[tokio::test]
+async fn history_preview_and_export_follow_the_selected_revision_without_a_write() -> Result<()> {
+    use super::canvas_export_form::CanvasExportForm;
+    use super::canvas_timeline::CanvasTimeline;
+    use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+    use eframe::egui::Shape;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let store = CanvasStore::new(temp.path().to_owned());
+            let blank = store.create("Past".into(), None, CanvasScene::blank()?)?;
+            let one = store.apply(
+                &blank,
+                &[CanvasAction::Text {
+                    at: [0., 0.],
+                    text: "First".into(),
+                }],
+            )?;
+            let head = store.apply(&one, &[CanvasAction::Duplicate { delta: [0., 72.] }])?;
+            for width in [820., 456.] {
+                let worker = CanvasWorker {
+                    ctx: Context::default(),
+                    store: store.clone(),
+                    tracker: AppWorkTracker::new(),
+                    scope: scope.clone(),
+                };
+                worker.ctx.options_mut(|o| o.warn_on_id_clash = true);
+                let mut timeline = CanvasTimeline::default();
+                let mut textures = CanvasTextures::default();
+                let mut form = CanvasExportForm::default();
+                let mut draw = |events, export| {
+                    let mut action = None;
+                    let mut result = worker.ctx.run_ui(
+                        RawInput {
+                            events,
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 540.))),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            timeline.poll(ui, &worker, head.summary.id);
+                            if export {
+                                timeline.picker(ui, &worker, &head);
+                                if let Some(source) = timeline.source(&head) {
+                                    assert!(
+                                        form.show(ui, true, source, &store.assets(), &mut textures)
+                                            .is_none()
+                                    );
+                                }
+                            } else {
+                                action = timeline.show(ui, &worker, &head, &mut textures, true);
+                            }
+                        },
+                    );
+                    result.textures_delta.clear();
+                    let mut labels = Vec::new();
+                    for clipped in result.shapes {
+                        if let Shape::Text(text) = clipped.shape {
+                            let label = text.galley.text();
+                            assert!(!label.contains("use of widget ID"), "{label}");
+                            if clipped.clip_rect.contains(text.pos + vec2(4., 4.)) {
+                                labels.push((label.to_owned(), text.pos + vec2(4., 4.)));
+                            }
+                        }
+                    }
+                    let selected = timeline
+                        .source(&head)
+                        .map(|s| (s.summary.revision.number, s.summary.elements));
+                    (labels, action, selected)
+                };
+                let click = |pos, pressed| {
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]
+                };
+                let pos = timeout(Duration::from_secs(5), async {
+                    loop {
+                        let (labels, _, _) = draw(vec![], false);
+                        if let Some((_, pos)) = labels.iter().find(|(s, _)| s.starts_with("r1    "))
+                        {
+                            break *pos;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await?;
+                draw(click(pos, true), false);
+                let (_, action, selected) = draw(click(pos, false), false);
+                assert_eq!(action, None);
+                assert_ne!(selected, Some((2, 2)));
+                timeout(Duration::from_secs(5), async {
+                    loop {
+                        let (_, action, selected) = draw(vec![], false);
+                        assert_eq!(action, None);
+                        if selected == Some((1, 1)) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(4)).await;
+                    }
+                })
+                .await?;
+                let (labels, _, selected) = draw(vec![], true);
+                assert_eq!(selected, Some((1, 1)));
+                assert!(labels.iter().any(|(s, _)| s == "Export r1"), "{labels:?}");
+                assert_eq!(store.open(head.summary.id)?.summary, head.summary);
+                draw(vec![], false);
+                let (labels, _, _) = draw(vec![], false);
+                let (_, pos) = labels.iter().find(|(s, _)| s == "Restore r1").unwrap();
+                draw(click(*pos, true), false);
+                assert_eq!(
+                    draw(click(*pos, false), false).1,
+                    Some(CanvasHistoryAction::Restore(1))
+                );
+                worker.tracker.finish(&scope).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn overview_rows_are_clickable_without_double_registering_widgets() -> Result<()> {
     use super::canvas_library::CanvasLibrary;
     use super::canvas_view::CanvasView;

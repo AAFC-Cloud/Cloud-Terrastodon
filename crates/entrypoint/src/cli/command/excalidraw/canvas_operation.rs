@@ -43,8 +43,10 @@ macro_rules! register_canvas_operation {
                 fn invoke<'a>(self,executor:CloudTerrastodonExecutor) -> ExecutionFuture<'a,Self::Output>
                 where Self:'a {
                     Box::pin(async move {
+                        let store = CanvasStore::app_home()
+                            .for_account(executor.account_scope().map(|scope| scope.account_id()));
                         let work = move |scope:CancellationScope| async move {
-                            tokio::task::spawn_blocking(move ||self.perform(&CanvasStore::app_home(),&scope)).await?
+                            tokio::task::spawn_blocking(move ||self.perform(&store,&scope)).await?
                         };
                         let scope = executor.cancellation();
                         if EFFECTS.contains(&Effect::Write) {

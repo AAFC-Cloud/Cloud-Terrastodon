@@ -3,6 +3,31 @@ use crate::CanvasElementKind;
 use crate::CanvasRect;
 use crate::CanvasViewport;
 
+#[test]
+fn demo_drawing_history_and_roots_stay_in_the_selected_library() -> Result<()> {
+    use uuid::Uuid;
+    let dir = tempfile::tempdir()?;
+    let base = CanvasStore::new(dir.path().to_owned());
+    let selected = CloudTerrastodonAccountId::new(Uuid::new_v4());
+    let other = CloudTerrastodonAccountId::new(Uuid::new_v4());
+    let demo = base.clone().for_account(Some(selected));
+    let doc = demo.create("Demo only".into(), None, CanvasScene::blank()?)?;
+    demo.apply(&doc, &[box_action()])?;
+    let root = tempfile::tempdir()?;
+    demo.configure_folder(root.path(), true)?;
+    let reopened = base.clone().for_account(Some(selected));
+    assert_eq!(reopened.history(doc.summary.id)?.len(), 2);
+    assert_eq!(reopened.folders()?.len(), 1);
+    for account in [None, Some(other)] {
+        let store = base.clone().for_account(account);
+        assert!(store.list()?.is_empty());
+        assert!(store.open(doc.summary.id).is_err());
+        assert!(store.folders()?.is_empty());
+        assert_ne!(store.assets().directory, demo.assets().directory);
+    }
+    Ok(())
+}
+
 fn box_action() -> CanvasAction {
     CanvasAction::Shape {
         kind: CanvasElementKind::Rectangle,
@@ -56,6 +81,19 @@ fn actions_are_atomic_and_restore_branches_across_reopen() -> Result<()> {
             .change_history(&branch, CanvasHistoryAction::Redo)
             .is_err()
     );
+    let inspection = store.open_at(id, Some(2))?;
+    assert_eq!(inspection.summary.revision, two.summary.revision);
+    assert_eq!(inspection.summary.elements, 2);
+    assert_eq!(inspection.document.viewport, view);
+    assert!(inspection.document.same_content(&two.document));
+    assert!(inspection.document.selection.is_empty());
+    assert!(store.apply(&inspection, &[box_action()]).is_err());
+    assert!(
+        store
+            .open_at(id, Some(branch.summary.revision.number + 1))
+            .is_err()
+    );
+    assert_eq!(store.open(id)?.summary, branch.summary);
     let restored = store.change_history(&branch, CanvasHistoryAction::Restore(2))?;
     assert!(restored.document.same_content(&two.document));
     assert_eq!(store.history(id)?.len(), 10);

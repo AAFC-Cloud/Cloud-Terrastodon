@@ -40,6 +40,12 @@ try {
     if ($inspection.drawing.elements[2].points.Count -ne 3) {throw "Missing curve"}
     $null = Invoke-CanvasFixture undo $id
     if ((Invoke-CanvasFixture show $id).summary.elements -ne 0) {throw "Undo failed"}
+    $old = Invoke-CanvasFixture show $id --revision 1
+    if ($old.summary.elements -ne 5 -or $old.summary.revision.number -ne 1) {throw "Historical inspection failed"}
+    $copy = Join-Path $root 'revision-one.excalidraw'
+    $receipt = Invoke-CanvasFixture export $id $copy --revision 1
+    if ($receipt.revision -ne 1 -or (Invoke-CanvasFixture import $copy).elements -ne 5) {throw "Historical export failed"}
+    if ((Invoke-CanvasFixture show $id).summary.elements -ne 0) {throw "Historical read changed the head"}
     $null = Invoke-CanvasFixture redo $id
     if (@(Invoke-CanvasFixture history $id).Count -ne 4) {throw "Unexpected history"}
     $hits = @(Invoke-CanvasFixture icons 'strg acct')

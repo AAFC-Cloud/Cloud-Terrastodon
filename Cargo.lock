@@ -1501,6 +1501,7 @@ version = "0.38.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "cloud_terrastodon_auth_types",
  "cloud_terrastodon_cache",
  "cloud_terrastodon_execution",
  "cloud_terrastodon_iconography",

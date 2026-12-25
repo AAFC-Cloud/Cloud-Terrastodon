@@ -39,34 +39,13 @@ impl<'a> CanvasRender<'a> {
         assets: &'a CanvasAssets,
         options: CanvasExportOptions,
     ) -> Result<Self> {
-        let bounds = if options.current_view {
-            doc.viewport.bounds()
-        } else {
-            doc.drawing()
-                .bounds()
-                .map(|b| b.expand(16.))
-                .unwrap_or_else(|| doc.viewport.bounds())
-        };
-        bounds.validate()?;
-        let scale = options.scale.unwrap_or(1.)
-            * if options.current_view {
-                doc.viewport.zoom
-            } else {
-                1.
-            };
-        let dimensions = [bounds.width * scale, bounds.height * scale];
-        ensure!(
-            dimensions
-                .iter()
-                .all(|&n| n > 0. && n <= f64::from(i32::MAX)),
-            "Choose a smaller view or a valid positive export scale"
-        );
+        let frame = options.output_view(doc)?;
         Ok(Self {
             assets,
             doc,
-            bounds,
-            size: dimensions.map(|d| d.ceil() as u32),
-            scale,
+            bounds: frame.bounds(),
+            size: frame.size.map(|d| d.ceil() as u32),
+            scale: frame.zoom,
             embed_scene: options.embed_scene,
         })
     }

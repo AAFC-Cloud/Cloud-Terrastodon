@@ -18,6 +18,7 @@ mod canvas_result;
 mod canvas_tab_drop;
 mod canvas_texture;
 mod canvas_textures;
+mod canvas_timeline;
 mod canvas_tool;
 mod canvas_toolbar;
 mod canvas_ui;

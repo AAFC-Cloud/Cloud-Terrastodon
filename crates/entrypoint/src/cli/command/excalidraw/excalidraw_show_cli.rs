@@ -11,11 +11,14 @@ use facet::Facet;
 pub struct ExcalidrawShowArgs {
     #[facet(figue::positional)]
     pub id: CanvasId,
+    /// Read this revision without restoring it. Uses the current saved viewport.
+    #[facet(figue::named)]
+    pub revision: Option<u64>,
 }
 
 impl ExcalidrawShowArgs {
     fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasInspection> {
-        Ok(store.open(self.id)?.into())
+        Ok(store.open_at(self.id, self.revision)?.into())
     }
 }
 

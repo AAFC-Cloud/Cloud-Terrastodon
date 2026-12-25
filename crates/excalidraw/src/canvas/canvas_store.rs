@@ -8,6 +8,7 @@ use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasSummary;
 use super::canvas_assets::publish;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_pathing::AppDir;
 use eyre::Context;
 use eyre::Result;
@@ -38,6 +39,15 @@ impl CanvasStore {
 
     pub fn new(directory: PathBuf) -> Self {
         Self { directory }
+    }
+
+    /// A scoped executor and its desktop workspace must see the same local
+    /// drawings, discovery roots and asset files, isolated from other accounts.
+    pub fn for_account(mut self, demo: Option<CloudTerrastodonAccountId>) -> Self {
+        if let Some(id) = demo {
+            self.directory = self.directory.join("demo").join(id.to_string());
+        }
+        self
     }
 
     pub fn assets(&self) -> CanvasAssets {
@@ -126,19 +136,45 @@ impl CanvasStore {
     }
 
     pub fn open(&self, id: CanvasId) -> Result<CanvasSnapshot> {
-        let summary = self.summary(id)?;
+        self.open_at(id, None)
+    }
+
+    /// Read a committed revision, even on a branch the user undid. The viewport
+    /// belongs to the drawing, independent of its timeline. A prior scene may
+    /// lack selected elements, so a historical inspection starts unselected.
+    pub fn open_at(&self, id: CanvasId, revision: Option<u64>) -> Result<CanvasSnapshot> {
+        let mut summary = self.summary(id)?;
+        let previous = revision.filter(|&n| n != summary.revision.number);
+        if let Some(n) = previous {
+            summary.revision = self.read_revision(&summary, n)?;
+            summary.selection.clear();
+        }
         let mut document =
             CanvasDocument::open(read(&self.scene_path(id, summary.revision.scene))?)?;
         document.viewport = summary.viewport;
         document.selection.clone_from(&summary.selection);
+        if previous.is_some() {
+            summary.elements = document.drawing().elements.len();
+            summary.warnings.clone_from(&document.drawing().warnings);
+        }
         Ok(CanvasSnapshot { summary, document })
+    }
+
+    fn read_revision(&self, head: &CanvasSummary, n: u64) -> Result<CanvasRevision> {
+        ensure!(n <= head.revision.number, "Unknown revision {n}");
+        let revision: CanvasRevision = read(&self.revision_path(head.id, n))?;
+        ensure!(
+            revision.number == n && revision.scene <= n,
+            "Invalid canvas revision r{n}"
+        );
+        Ok(revision)
     }
 
     pub fn history(&self, id: CanvasId) -> Result<Vec<CanvasRevision>> {
         let summary = self.summary(id)?;
         (0..=summary.revision.number)
             .rev()
-            .map(|n| read(&self.revision_path(id, n)))
+            .map(|n| self.read_revision(&summary, n))
             .collect()
     }
 
@@ -212,20 +248,19 @@ impl CanvasStore {
             CanvasHistoryAction::Redo => current.redo.ok_or_else(|| eyre!("Nothing to redo"))?,
             CanvasHistoryAction::Restore(n) => n,
         };
-        ensure!(target <= current.number, "Unknown revision {target}");
-        let prior: CanvasRevision = read(&self.revision_path(summary.id, target))?;
+        let prior = self.read_revision(&summary, target)?;
         let mut document = CanvasDocument::open(read(&self.scene_path(summary.id, prior.scene))?)?;
         document.viewport = base.document.viewport;
-        let (undo, redo) = match action {
-            CanvasHistoryAction::Undo => (prior.undo, Some(current.number)),
-            CanvasHistoryAction::Redo => (Some(current.number), prior.redo),
-            CanvasHistoryAction::Restore(_) => (Some(current.number), None),
+        let (label, undo, redo) = match action {
+            CanvasHistoryAction::Undo => ("Undo", prior.undo, Some(current.number)),
+            CanvasHistoryAction::Redo => ("Redo", Some(current.number), prior.redo),
+            CanvasHistoryAction::Restore(_) => ("Restore", Some(current.number), None),
         };
         let number = next_step(current)?;
         summary.revision = CanvasRevision {
             number,
             saved_at: Timestamp::now(),
-            change: format!("{action:?} to r{target}"),
+            change: format!("{label} to r{target}"),
             scene: prior.scene,
             undo,
             redo,

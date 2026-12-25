@@ -1,10 +1,17 @@
+use super::canvas_painter::CanvasPainter;
+use super::canvas_textures::CanvasTextures;
+use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasExportOptions;
 use cloud_terrastodon_excalidraw::CanvasFormat;
+use cloud_terrastodon_excalidraw::CanvasSnapshot;
+use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::DragValue;
+use eframe::egui::Layout;
 use eframe::egui::RichText;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
+use eframe::egui::vec2;
 use std::path::PathBuf;
 
 pub(super) struct CanvasExportForm {
@@ -30,11 +37,110 @@ impl Default for CanvasExportForm {
 }
 
 impl CanvasExportForm {
-    pub fn show(&mut self, ui: &mut Ui, ready: bool) -> Option<(PathBuf, CanvasExportOptions)> {
-        ui.set_max_width(670.);
-        ui.label(RichText::new("Export drawing").size(22.).strong());
-        ui.label("Create a new local file. Existing files are never replaced.");
-        ui.add_space(16.);
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        ready: bool,
+        source: &CanvasSnapshot,
+        assets: &CanvasAssets,
+        textures: &mut CanvasTextures,
+    ) -> Option<(PathBuf, CanvasExportOptions)> {
+        ui.add_space(14.);
+        let height = ui.available_height().clamp(210., 540.);
+        if ui.available_width() >= 705. {
+            let width = (ui.available_width() * 0.43).clamp(320., 440.);
+            let mut export = None;
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(width, height),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        let options = self.settings(ui);
+                        let valid =
+                            !self.is_image() || options.output_view(&source.document).is_ok();
+                        export = self
+                            .destination(ui, ready && valid, source.summary.revision.number)
+                            .map(|path| (path, options));
+                    },
+                );
+                ui.add_space(12.);
+                ui.vertical(|ui| self.preview(ui, height - 68., source, assets, textures));
+            });
+            export
+        } else {
+            let options = self.settings(ui);
+            let valid = !self.is_image() || options.output_view(&source.document).is_ok();
+            let export = self.destination(ui, ready && valid, source.summary.revision.number);
+            ui.add_space(14.);
+            self.preview(
+                ui,
+                (height * 0.38).clamp(104., 212.),
+                source,
+                assets,
+                textures,
+            );
+            export.map(|path| (path, options))
+        }
+    }
+
+    fn is_image(&self) -> bool {
+        matches!(self.format, CanvasFormat::Png | CanvasFormat::Svg)
+    }
+
+    fn preview(
+        &self,
+        ui: &mut Ui,
+        height: f32,
+        source: &CanvasSnapshot,
+        assets: &CanvasAssets,
+        textures: &mut CanvasTextures,
+    ) {
+        let options = CanvasExportOptions {
+            current_view: self.is_image() && self.current,
+            scale: self.is_image().then_some(self.scale),
+            ..Default::default()
+        };
+        let doc = &source.document;
+        let view = match options.output_view(doc) {
+            Ok(view) => view,
+            Err(e) if self.is_image() => {
+                ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
+                return;
+            }
+            Err(_) => doc.viewport,
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Preview  ·  r{}", source.summary.revision.number));
+            if self.is_image() {
+                let [w, h] = view.size.map(|n| n.ceil() as u32);
+                ui.weak(format!(
+                    "{w} × {h} px  ·  {}",
+                    if self.current {
+                        "Saved viewport"
+                    } else {
+                        "Full drawing"
+                    }
+                ));
+            } else if self.format == CanvasFormat::JsonCanvas {
+                ui.weak("Before JSON Canvas conversion");
+            } else {
+                let n = source.summary.elements;
+                ui.weak(format!(
+                    "{n} {}  ·  Full drawing",
+                    if n == 1 { "element" } else { "elements" }
+                ));
+            }
+        });
+        ui.add_space(6.);
+        let width = ui.available_width().max(1.);
+        let intended = (width - 16.) * (view.size[1] / view.size[0]) as f32 + 16.;
+        let (_, frame) = ui.allocate_space(vec2(width, intended.clamp(68., height)));
+        ui.painter()
+            .rect_filled(frame, 6, ui.visuals().faint_bg_color);
+        CanvasPainter::preview(ui.painter(), frame.shrink(8.), view, doc, assets, textures);
+    }
+
+    fn settings(&mut self, ui: &mut Ui) -> CanvasExportOptions {
         ui.label(RichText::new("File format").strong());
         ui.horizontal_wrapped(|ui| {
             for (format, label) in [
@@ -92,6 +198,10 @@ impl CanvasExportForm {
                 options.scale = Some(self.scale);
             }
         }
+        options
+    }
+
+    fn destination(&mut self, ui: &mut Ui, ready: bool, revision: u64) -> Option<PathBuf> {
         ui.add_space(16.);
         ui.label(RichText::new("Destination").strong());
         let hint = format!("New file path ending in .{}", self.format.extension());
@@ -113,10 +223,10 @@ impl CanvasExportForm {
         }
         ui.add_space(10.);
         if ui
-            .add_enabled(ready && matches, Button::new("Export file"))
+            .add_enabled(ready && matches, Button::new(format!("Export r{revision}")))
             .clicked()
         {
-            return Some((path, options));
+            return Some(path);
         }
         None
     }

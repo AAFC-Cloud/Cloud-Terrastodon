@@ -16,6 +16,9 @@ pub struct ExcalidrawExportArgs {
     /// New .excalidraw, .json, .canvas, .png or .svg destination.
     #[facet(figue::positional)]
     pub path: PathBuf,
+    /// Read this revision without restoring it. Uses the current saved viewport.
+    #[facet(figue::named)]
+    pub revision: Option<u64>,
     /// Allow approximate JSON Canvas shapes, integer geometry and routed edges.
     #[facet(figue::named, default)]
     pub allow_lossy: bool,
@@ -33,7 +36,7 @@ pub struct ExcalidrawExportArgs {
 impl ExcalidrawExportArgs {
     fn perform(self, store: &CanvasStore, _scope: &CancellationScope) -> Result<CanvasExport> {
         store.export_with(
-            &store.open(self.id)?,
+            &store.open_at(self.id, self.revision)?,
             &self.path,
             CanvasExportOptions {
                 allow_lossy: self.allow_lossy,
