@@ -158,3 +158,61 @@ async fn portable_paste_and_failed_cut_use_the_editor_queue_without_os_clipboard
         })
         .await
 }
+
+/// Menu and Shift+Insert text pastes have no matching V release. The
+/// next image-only release must still reach the focused drawing once.
+#[tokio::test]
+async fn a_menu_text_paste_does_not_eat_the_next_screenshot() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasRaster;
+    use eframe::egui::Sense;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let mut drawing = Drawing::new(&scope, CanvasStore::new(dir.path().to_owned()))?;
+            drawing.frame_with(vec![Event::Paste("A note".into())], Modifiers::SHIFT);
+            drawing.frame(Vec::new());
+            let ctx = &drawing.worker.ctx;
+            let id = ctx.memory(|m| m.focused()).unwrap();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, drawing.size)),
+                events: vec![Event::Key {
+                    key: Key::V,
+                    physical_key: Some(Key::V),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            AgentChatAttachment::note_paste_shortcut(ctx, &input);
+            let mut captures = 0;
+            let mut output = ctx.run_ui(input, |ui| {
+                let response = ui.interact(drawing.area, id, Sense::click_and_drag());
+                let surface =
+                    CanvasPainter::new(ui.painter(), drawing.area, drawing.editor.doc.viewport);
+                drawing.editor.keys_with_fallback(
+                    ui,
+                    &response,
+                    &surface,
+                    &drawing.worker,
+                    |editor, worker, at| {
+                        captures += 1;
+                        editor.paste_from(worker, at, || {
+                            CanvasRaster::from_rgba(16, 4, vec![190; 256])
+                        });
+                    },
+                );
+                assert!(!AgentChatAttachment::take_paste_shortcut(ui, id));
+            });
+            output.textures_delta.clear();
+            assert_eq!(captures, 1);
+            drawing.editor.finish(&drawing.worker);
+            drawing.drain().await?;
+            let elements = &drawing.editor.doc.drawing().elements;
+            assert_eq!(elements.len(), 2);
+            assert_eq!(elements[0].text.as_deref(), Some("A note"));
+            assert_eq!(elements[1].kind, CanvasElementKind::Image);
+            drawing.worker.tracker.finish(&scope).await
+        })
+        .await
+}

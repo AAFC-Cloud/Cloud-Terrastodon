@@ -9,6 +9,8 @@ use eyre::Context;
 use eyre::Result;
 use tokio::sync::oneshot;
 
+type PreparedPaste = oneshot::Receiver<Result<Option<(CanvasImage, CanvasRect)>>>;
+
 pub(super) enum CanvasChange {
     Save(CanvasDocument, &'static str),
     View(CanvasDocument),
@@ -18,7 +20,7 @@ pub(super) enum CanvasChange {
         deliver: Box<dyn FnOnce(String) -> Result<()> + Send>,
     },
     PasteSelection(String, [f64; 2]),
-    Paste(oneshot::Receiver<Result<(CanvasImage, CanvasRect)>>),
+    Paste(PreparedPaste),
     Icon(String, [f64; 2]),
 }
 
@@ -53,7 +55,12 @@ impl CanvasChange {
                 Box::new(move || store.change_history(&base, action))
             }
             Self::Paste(incoming) => {
-                let (image, bounds) = incoming.await.wrap_err("Image processing stopped")??;
+                let Some((image, bounds)) =
+                    incoming.await.wrap_err("Image processing stopped")??
+                else {
+                    // egui had already handled a text paste on key-down.
+                    return Ok(base);
+                };
                 let [x, y] = bounds.center();
                 Box::new(move || image.insert(&store, &base, Some(x), Some(y), Some(bounds.width)))
             }

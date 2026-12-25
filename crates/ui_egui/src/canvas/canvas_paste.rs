@@ -1,30 +1,22 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_image_source::CanvasImageSource;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_paste_preview::CanvasPastePreview;
+use super::canvas_system_clipboard::CanvasSystemClipboard;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_worker::CanvasWorker;
-use arboard::Clipboard;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasImage;
-use cloud_terrastodon_excalidraw::CanvasImageInput;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasViewport;
-use eyre::Context;
 use eyre::Result;
-use eyre::eyre;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::mpsc;
-use tokio::sync::Semaphore;
+use tokio::runtime::Handle;
 use tokio::sync::oneshot;
-
-/// Keep PNG encoders off the save queue. Three 4K RGBA inputs total about
-/// 95 MiB. Additional requests wait without allocating decoded pixels.
-static ENCODERS: Semaphore = Semaphore::const_new(3);
-static CLIPBOARD: Mutex<()> = Mutex::new(());
 
 /// A live preview is independent of the durable undo stack. Once its change
 /// commits, the regular texture cache can take ownership without a flash.
@@ -77,58 +69,32 @@ impl CanvasEditor {
         if !self.ready_to_copy() {
             return;
         }
-        #[cfg(windows)]
-        let expected = clipboard_win::seq_num();
+        let clipboard = CanvasSystemClipboard::current();
         self.special(CanvasChange::CopySelection {
             cut,
-            deliver: Box::new(move |text| {
-                let _lock = CLIPBOARD
-                    .lock()
-                    .map_err(|_| eyre!("Clipboard write interrupted"))?;
-                #[cfg(windows)]
-                eyre::ensure!(
-                    expected == clipboard_win::seq_num(),
-                    "Clipboard changed while preparing the selection. Copy again."
-                );
-                Clipboard::new()
-                    .wrap_err("Opening the clipboard")?
-                    .set_text(text)
-                    .wrap_err("Copying the selection")
-            }),
+            deliver: Box::new(move |text| clipboard.write(text)),
         });
     }
 
     pub fn paste(&mut self, worker: &CanvasWorker, at: [f64; 2]) {
-        #[cfg(windows)]
-        let expected = clipboard_win::seq_num();
+        let clipboard = CanvasSystemClipboard::current();
         self.paste_from(worker, at, move || {
-            // A scheduled worker can start after a second copy command.
-            // Never substitute a later screenshot for the requested one.
-            let _lock = CLIPBOARD
-                .lock()
-                .map_err(|_| eyre!("Clipboard read interrupted"))?;
-            #[cfg(windows)]
-            let check = || -> Result<()> {
-                eyre::ensure!(
-                    expected.is_some() && expected == clipboard_win::seq_num(),
-                    "Clipboard changed before capture. Copy the intended image and paste again."
-                );
-                Ok(())
-            };
-            #[cfg(windows)]
-            check()?;
-            let data = Clipboard::new()
-                .wrap_err("Opening the clipboard")?
-                .get_image()
-                .wrap_err("Copy an image first or insert it from a file")?;
-            #[cfg(windows)]
-            check()?;
-            CanvasRaster::from_rgba(
-                data.width.try_into()?,
-                data.height.try_into()?,
-                data.bytes.into_owned(),
-            )
+            clipboard
+                .image(false)?
+                .ok_or_else(|| eyre::eyre!("Copy an image first"))
         });
+    }
+
+    pub(super) fn paste_shortcut(&mut self, worker: &CanvasWorker, at: [f64; 2]) {
+        let Some(clipboard) = CanvasSystemClipboard::unmatched_release() else {
+            return;
+        };
+        self.prepare_image(
+            worker,
+            self.doc.viewport,
+            at,
+            CanvasImageSource::Clipboard(Box::new(move || clipboard.image(true))),
+        );
     }
 
     pub(super) fn paste_from(
@@ -137,9 +103,12 @@ impl CanvasEditor {
         at: [f64; 2],
         capture: impl FnOnce() -> Result<CanvasRaster> + Send + 'static,
     ) {
-        self.prepare_image(worker, self.doc.viewport, at, move || {
-            capture().map(CanvasImageInput::from)
-        });
+        self.prepare_image(
+            worker,
+            self.doc.viewport,
+            at,
+            CanvasImageSource::Clipboard(Box::new(move || capture().map(Some))),
+        );
     }
 
     /// Fit a batch in a grid near the drop point. Each image retains its
@@ -169,7 +138,7 @@ impl CanvasEditor {
             } else {
                 at
             };
-            self.prepare_image(worker, cell, at, move || CanvasImageInput::read(&path));
+            self.prepare_image(worker, cell, at, CanvasImageSource::File(path));
         }
     }
 
@@ -178,7 +147,7 @@ impl CanvasEditor {
         worker: &CanvasWorker,
         view: CanvasViewport,
         at: [f64; 2],
-        capture: impl FnOnce() -> Result<CanvasImageInput> + Send + 'static,
+        source: CanvasImageSource,
     ) {
         if !self.ready_for_transfer() {
             return;
@@ -189,32 +158,35 @@ impl CanvasEditor {
         let (complete, result) = oneshot::channel();
         let digest = Arc::new(OnceLock::new());
         let key = Arc::clone(&digest);
-        let task = async move {
-            let slot = ENCODERS.acquire().await?;
-            if complete.is_closed() {
-                return Ok(());
-            }
-            let output = tokio::task::spawn_blocking(move || {
-                let raw = capture()?;
-                let bounds = CanvasImage::placement(raw.size(), view, at, None)?;
-                let image = raw.save_with_preview(&assets, |pixels| {
-                    if let Some(sample) = CanvasPastePreview::prepare(bounds, pixels)
-                        && preview.send(sample).is_ok()
-                    {
-                        ctx.request_repaint();
-                    }
-                })?;
-                let _ = key.set(*image.digest());
-                eyre::Ok((image, bounds))
-            })
-            .await
-            .map_err(eyre::Report::from)
-            .and_then(|r| r);
-            drop(slot);
+        let task = async move |scope| {
+            let output = source
+                .prepare(
+                    &scope,
+                    || !complete.is_closed(),
+                    move |raw| {
+                        let bounds = CanvasImage::placement(raw.size(), view, at, None)?;
+                        let image = raw.save_with_preview(&assets, |pixels| {
+                            if let Some(sample) = CanvasPastePreview::prepare(bounds, pixels)
+                                && preview.send(sample).is_ok()
+                            {
+                                ctx.request_repaint();
+                            }
+                        })?;
+                        let _ = key.set(*image.digest());
+                        Ok((image, bounds))
+                    },
+                )
+                .await;
             let _ = complete.send(output);
             Ok(())
         };
-        if let Err(error) = worker.spawn("Preparing canvas image", task) {
+        if let Err(error) = worker.tracker.spawn(
+            &worker.scope,
+            &Handle::current(),
+            "Preparing canvas image".into(),
+            task,
+        ) {
+            self.unseen_failure = true;
             self.error = Some(format!("{error:#}"));
             return;
         }

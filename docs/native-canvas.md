@@ -133,7 +133,7 @@ ct excalidraw export $id ./viewport.png --current-view --scale 2
 ct excalidraw export $id ./diagram.svg --embed-scene
 ```
 
-Paste a screenshot with `Ctrl+V` over the editor or choose **More → Paste image**. The image appears as a preview while CT saves its pixels. You can pan, zoom or queue more images while it works. Finish saving before changing a shape. Undo follows the order in which you pasted. If Windows reports that the clipboard changed during capture, copy the intended image and paste it again.
+Paste a screenshot with `Ctrl+V` over the editor or choose **More → Paste image**. The image appears as a preview while CT saves its pixels. You can pan, zoom or queue more images while it works. Finish saving before changing a shape. Undo follows the order in which you pasted. If your clipboard contains both text and an image, choose **More → Paste image** for the picture. CT can encode three images and capture one more at the same time. If Windows reports that the clipboard changed during capture, copy the intended image and paste it again. When the Windows change counter is unavailable, keep the clipboard unchanged until the preview appears.
 
 `image` accepts PNG or JPEG. Both image and icon insertion use the center of the current viewport unless you pass a center position. Width is in world units. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
 

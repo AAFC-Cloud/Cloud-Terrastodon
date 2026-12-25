@@ -11,6 +11,7 @@ mod canvas_file_drop;
 mod canvas_file_drop_tests;
 mod canvas_gesture;
 mod canvas_history_hint;
+mod canvas_image_source;
 #[cfg(test)]
 mod canvas_interaction_tests;
 mod canvas_keyboard;
@@ -24,6 +25,7 @@ mod canvas_paste_preview;
 mod canvas_pointer;
 mod canvas_resident;
 mod canvas_result;
+mod canvas_system_clipboard;
 mod canvas_tab_drop;
 mod canvas_texture;
 mod canvas_texture_band;

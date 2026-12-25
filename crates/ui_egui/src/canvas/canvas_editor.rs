@@ -48,7 +48,6 @@ pub(super) struct CanvasEditor {
     pub last_visible: Instant,
     pub timeline: CanvasTimeline,
     pub export: CanvasExportForm,
-    pub marking_paste: bool,
     pub pastes: VecDeque<CanvasPaste>,
 }
 
@@ -76,7 +75,6 @@ impl CanvasEditor {
             last_visible: Instant::now(),
             timeline: CanvasTimeline::default(),
             export: CanvasExportForm::default(),
-            marking_paste: false,
             pastes: VecDeque::new(),
         }
     }

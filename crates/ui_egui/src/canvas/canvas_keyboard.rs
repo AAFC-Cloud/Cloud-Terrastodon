@@ -20,6 +20,17 @@ impl CanvasEditor {
         surface: &CanvasPainter,
         worker: &CanvasWorker,
     ) {
+        self.keys_with_fallback(ui, response, surface, worker, Self::paste_shortcut);
+    }
+
+    pub(super) fn keys_with_fallback(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        surface: &CanvasPainter,
+        worker: &CanvasWorker,
+        fallback: impl FnOnce(&mut Self, &CanvasWorker, [f64; 2]),
+    ) {
         if !response.has_focus() || self.dialog.is_some() {
             return;
         }
@@ -52,7 +63,6 @@ impl CanvasEditor {
                 Event::Cut => self.copy_selection(true),
                 Event::Paste(text) if !text.trim().is_empty() => {
                     if !self.ready_for_transfer() {
-                        self.marking_paste = true;
                         continue;
                     }
                     if self.busy
@@ -65,7 +75,6 @@ impl CanvasEditor {
                     } else {
                         self.act(CanvasAction::Text { at: target, text });
                     }
-                    self.marking_paste = true;
                 }
                 Event::Key {
                     key,
@@ -86,32 +95,24 @@ impl CanvasEditor {
                                 | Key::Equals
                         )
                     {
-                        if key == Key::V {
-                            if text_paste && (modifiers.command || modifiers.ctrl) {
-                                ui.input_mut(|i| i.consume_key(modifiers, key));
-                                continue;
-                            }
-                            self.marking_paste = false;
+                        if key == Key::V && text_paste && (modifiers.command || modifiers.ctrl) {
+                            ui.input_mut(|i| i.consume_key(modifiers, key));
+                            continue;
                         }
                         if self.key(key, modifiers, target, worker) {
                             ui.input_mut(|i| i.consume_key(modifiers, key));
                         }
                     }
                 }
-                Event::WindowFocused(false) => {
-                    self.gesture = None;
-                    self.marking_paste = false;
-                }
+                Event::WindowFocused(false) => self.gesture = None,
                 _ => {}
             }
         }
-        // egui-winit eats Ctrl+V before it reaches the key handler. Only an
-        // unmatched V release is routed here for an image-only clipboard.
-        if AgentChatAttachment::take_paste_shortcut(ui, response.id) {
-            if !self.marking_paste && !text_paste {
-                self.paste(worker, target);
-            }
-            self.marking_paste = false;
+        // A text event can also originate from a menu or Shift+Insert.
+        // Only consume the release for the focused editor. A later command
+        // must never depend on the state of a previous paste gesture.
+        if AgentChatAttachment::take_paste_shortcut(ui, response.id) && !text_paste {
+            fallback(self, worker, target);
         }
     }
 
@@ -131,10 +132,7 @@ impl CanvasEditor {
             Key::D if cmd && !self.doc.selection.is_empty() => {
                 self.act(CanvasAction::Duplicate { delta: [16., 16.] })
             }
-            Key::V if cmd => {
-                self.paste(worker, at);
-                self.marking_paste = true;
-            }
+            Key::V if cmd => self.paste(worker, at),
             Key::Equals | Key::Plus if cmd || m.shift => self.zoom(1.2, None),
             Key::Minus if cmd || m.shift => self.zoom(1. / 1.2, None),
             Key::Num0 if cmd || m.shift => self.zoom(1. / self.doc.viewport.zoom, None),
