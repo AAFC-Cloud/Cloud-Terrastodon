@@ -195,20 +195,7 @@ impl CanvasStore {
     pub fn apply(&self, base: &CanvasSnapshot, actions: &[CanvasAction]) -> Result<CanvasSnapshot> {
         ensure!(!actions.is_empty(), "Specify at least one canvas action");
         let next = base.document.apply(actions)?;
-        let label = match actions {
-            [CanvasAction::Shape { .. }] => "Draw shape",
-            [CanvasAction::Path { .. }] => "Draw path",
-            [CanvasAction::Text { .. }] => "Add text",
-            [CanvasAction::Reference { .. }] => "Insert reference",
-            [CanvasAction::Style { .. }] => "Change style",
-            [CanvasAction::Move { .. }] => "Move",
-            [CanvasAction::Delete] => "Delete",
-            [CanvasAction::Resize { .. }] => "Resize",
-            [CanvasAction::SetPoint { .. }] => "Edit path",
-            [CanvasAction::SetText { .. }] => "Edit text",
-            [CanvasAction::Duplicate { .. }] => "Duplicate",
-            _ => "Edit canvas",
-        };
+        let label = CanvasAction::label(actions);
         self.commit(base, next, label)
     }
 

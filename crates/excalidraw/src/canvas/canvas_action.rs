@@ -71,4 +71,23 @@ pub enum CanvasAction {
     },
 }
 
+impl CanvasAction {
+    pub fn label(actions: &[Self]) -> &'static str {
+        match actions {
+            [CanvasAction::Shape { .. }] => "Draw shape",
+            [CanvasAction::Path { .. }] => "Draw path",
+            [CanvasAction::Text { .. }] => "Add text",
+            [CanvasAction::Reference { .. }] => "Insert reference",
+            [CanvasAction::Style { .. }] => "Change style",
+            [CanvasAction::Move { .. }] => "Move",
+            [CanvasAction::Delete] => "Delete",
+            [CanvasAction::Resize { .. }] => "Resize",
+            [CanvasAction::SetPoint { .. }] => "Edit path",
+            [CanvasAction::SetText { .. }] => "Edit text",
+            [CanvasAction::Duplicate { .. }] => "Duplicate",
+            _ => "Edit canvas",
+        }
+    }
+}
+
 cloud_terrastodon_registry::register_thing!(CanvasAction);

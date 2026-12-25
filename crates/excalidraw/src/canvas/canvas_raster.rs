@@ -1,4 +1,5 @@
 use super::CanvasAssets;
+use super::CanvasImageLevel;
 use super::canvas_assets::publish;
 use eyre::Context;
 use eyre::Result;
@@ -155,11 +156,58 @@ impl CanvasRaster {
         [scaled(width), scaled(height)]
     }
 
-    fn shrink(&self, side: u32) -> Self {
-        let [width, height] = Self::dimensions(self.size(), side);
-        Self {
-            pixels: image::imageops::thumbnail(&self.pixels, width, height),
+    /// Downsample directly from RGBA rows. Each source pixel contributes
+    /// once. Weight RGB by coverage to keep transparent screenshot edges
+    /// from leaking their hidden colors into opaque neighbors.
+    fn reduce(&self, [width, height]: [u32; 2]) -> Self {
+        if self.size() == [width, height] {
+            return Self {
+                pixels: self.pixels.clone(),
+            };
         }
+        let [w, h] = self.size().map(|n| n as usize);
+        let source = self.bytes().as_chunks::<4>().0;
+        let mut image = RgbaImage::new(width, height);
+        let dest = image.as_flat_samples_mut().samples.as_chunks_mut::<4>().0;
+        let (width, height) = (width as usize, height as usize);
+        // The maximum width of a row is limited by allocation, but the
+        // product of two widths need not fit into usize on 32-bit targets.
+        let edges = |n: usize, size: usize| {
+            (0..=n)
+                .map(|i| ((i as u64 * size as u64) / n as u64) as usize)
+                .collect::<Vec<_>>()
+        };
+        let horizontal = edges(width, w);
+        let vertical = edges(height, h);
+        for (row, y) in dest.chunks_exact_mut(width).zip(vertical.windows(2)) {
+            for (pixel, x) in row.iter_mut().zip(horizontal.windows(2)) {
+                let count = ((y[1] - y[0]) * (x[1] - x[0])) as u64;
+                let (mut red, mut green, mut blue, mut alpha) = (0u64, 0u64, 0u64, 0u64);
+                for sy in y[0]..y[1] {
+                    for &[r, g, b, a] in &source[sy * w + x[0]..sy * w + x[1]] {
+                        let a = u64::from(a);
+                        red += u64::from(r) * a;
+                        green += u64::from(g) * a;
+                        blue += u64::from(b) * a;
+                        alpha += a;
+                    }
+                }
+                if alpha != 0 {
+                    let channel = |total: u64| ((total + alpha / 2) / alpha) as u8;
+                    *pixel = [
+                        channel(red),
+                        channel(green),
+                        channel(blue),
+                        ((alpha + count / 2) / count) as u8,
+                    ];
+                }
+            }
+        }
+        Self { pixels: image }
+    }
+
+    fn shrink(&self, side: u32) -> Self {
+        self.reduce(Self::dimensions(self.size(), side))
     }
 
     pub fn downsample(self, side: u32) -> Self {
@@ -186,9 +234,7 @@ impl CanvasRaster {
                 if level.size() == [w, h] {
                     continue;
                 }
-                level = Self {
-                    pixels: image::imageops::thumbnail(&level.pixels, w, h),
-                };
+                level = level.reduce([w, h]);
                 file.write_all(level.bytes())?;
             }
             Ok(())
@@ -246,20 +292,47 @@ impl CanvasAssets {
         image.write_preview(&path)
     }
 
+    /// First paint of a large screenshot uses the existing 512-pixel level.
+    /// An imported image with no previews takes a single source decode instead.
+    pub fn first_raster(&self, digest: &str, is_svg: bool, side: u32) -> Result<CanvasImageLevel> {
+        let preview = CanvasRaster::PREVIEW_SIDE;
+        if !is_svg
+            && side > preview
+            && side.is_power_of_two()
+            && let Ok(pixels) = CanvasRaster::read_preview(&self.preview_path(digest)?, preview)
+        {
+            let complete = pixels.size().into_iter().all(|n| n < preview);
+            return Ok(CanvasImageLevel {
+                side: if complete { side } else { preview },
+                pixels,
+                decoded_source: false,
+            });
+        }
+        self.raster(digest, is_svg, side)
+    }
+
     /// Called only by background workers. Zoomed-out requests seek directly
     /// to one level without decoding the source or reading other levels.
-    pub fn raster(&self, digest: &str, is_svg: bool, side: u32) -> Result<CanvasRaster> {
+    pub fn raster(&self, digest: &str, is_svg: bool, side: u32) -> Result<CanvasImageLevel> {
         ensure!(
             side > 0 && side.is_power_of_two(),
             "Expected a power-of-two image level"
         );
         if is_svg {
-            return CanvasRaster::svg(&self.read(digest)?, side);
+            return Ok(CanvasImageLevel {
+                side,
+                pixels: CanvasRaster::svg(&self.read(digest)?, side)?,
+                decoded_source: true,
+            });
         }
         if side <= CanvasRaster::PREVIEW_SIDE
             && let Ok(raster) = CanvasRaster::read_preview(&self.preview_path(digest)?, side)
         {
-            return Ok(raster);
+            return Ok(CanvasImageLevel {
+                side,
+                pixels: raster.downsample(side),
+                decoded_source: false,
+            });
         }
         let (image, _) = CanvasRaster::decode(&self.read(digest)?)?;
         if side <= CanvasRaster::PREVIEW_SIDE {
@@ -268,13 +341,78 @@ impl CanvasAssets {
         } else {
             self.prepare_preview(digest, &image)?;
         }
-        Ok(image.downsample(side))
+        Ok(CanvasImageLevel {
+            side,
+            pixels: image.downsample(side),
+            decoded_source: true,
+        })
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::CanvasStore;
+
+    #[test]
+    fn reduction_weights_transparency_and_keeps_partial_edge_blocks() -> Result<()> {
+        let image =
+            CanvasRaster::from_rgba(3, 1, vec![0, 100, 60, 255, 255, 20, 10, 0, 8, 18, 240, 255])?;
+        let small = image.reduce([2, 1]);
+        assert_eq!(small.bytes(), &[0, 100, 60, 255, 8, 18, 240, 128]);
+        assert_eq!(image.reduce([1, 1]).bytes(), &[4, 59, 150, 170]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Measure 4K preview costs and compare CPU image paths."]
+    fn preview_costs() -> Result<()> {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let (w, h) = (3840, 2160);
+        let mut raw = [235, 238, 242, 255].repeat(w * h);
+        for (i, row) in raw.chunks_exact_mut(4 * w).enumerate() {
+            for (j, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if i < 90 || j < 550 {
+                    *pixel = [38, 50, 71, 255];
+                } else if i % 32 < 16 && j % 300 < 150 && (i + j * 5) % 29 < 26 {
+                    *pixel = [i as u8, 80, 96, 255];
+                }
+            }
+        }
+        let image = CanvasRaster::from_rgba(w as u32, h as u32, raw)?;
+        let clock = Instant::now();
+        let ms = || clock.elapsed().as_secs_f64() * 1000.;
+        for side in [512, 1024, 2048] {
+            let [width, height] = CanvasRaster::dimensions(image.size(), side);
+            let start = ms();
+            black_box(image::imageops::thumbnail(&image.pixels, width, height));
+            let reference = ms() - start;
+            let start = ms();
+            black_box(image.shrink(side));
+            let reduced = ms() - start;
+            println!("CTCANVAS side={side} thumbnail_ms={reference:.2} reduced_ms={reduced:.2}");
+        }
+        for filter in [FilterType::Sub, FilterType::Up] {
+            let mut bytes = Vec::new();
+            let start = ms();
+            PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, filter).write_image(
+                image.bytes(),
+                w as u32,
+                h as u32,
+                ExtendedColorType::Rgba8,
+            )?;
+            let encoded = ms() - start;
+            let start = ms();
+            let (decoded, _) = CanvasRaster::decode(&bytes)?;
+            let decoded_ms = ms() - start;
+            assert_eq!(image.bytes(), decoded.bytes());
+            println!(
+                "CTCANVAS filter={filter:?} encode_ms={encoded:.2} decode_ms={decoded_ms:.2} bytes={}",
+                bytes.len()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn mip_levels_keep_aspect_and_skip_decode_after_first_request() -> Result<()> {
@@ -285,8 +423,13 @@ mod tests {
             let pixels = CanvasRaster::from_rgba(w, h, color.repeat((w * h) as usize))?;
             let digest = assets.store(&pixels.png()?)?;
             let large = assets.raster(&digest, false, 1024)?;
-            assert_eq!(large.bytes(), pixels.bytes());
+            assert!(large.decoded_source);
+            assert_eq!(large.pixels.bytes(), pixels.bytes());
             let first = CanvasRaster::dimensions([w, h], 512);
+            let preview = assets.first_raster(&digest, false, 1024)?;
+            assert!(!preview.decoded_source);
+            assert_eq!(preview.pixels.size(), first);
+            assert_eq!(preview.side, if w.max(h) < 512 { 1024 } else { 512 });
             for side in [512, 256, 128, 64, 32] {
                 let image = CanvasRaster::read_preview(&assets.preview_path(&digest)?, side)?;
                 assert_eq!(image.size(), CanvasRaster::dimensions(first, side));
@@ -294,7 +437,7 @@ mod tests {
             }
             fs::write(assets.preview_path(&digest)?, b"truncated")?;
             assert_eq!(
-                assets.raster(&digest, false, 64)?.size(),
+                assets.raster(&digest, false, 64)?.pixels.size(),
                 CanvasRaster::dimensions([w, h], 64)
             );
             CanvasRaster::read_preview(&assets.preview_path(&digest)?, 32)?;
