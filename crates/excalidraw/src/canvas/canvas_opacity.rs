@@ -5,8 +5,8 @@ use eyre::ensure;
 use facet::Facet;
 use std::collections::HashSet;
 
-/// An opacity edit in Excalidraw percentage points. Imported elements
-/// keep their original numeric representation until explicitly restyled.
+/// An edit in whole [Excalidraw opacity](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/element/src/types.ts#L51)
+/// percentage points. Imported values may contain fractional percentages.
 #[derive(Clone, Copy, Debug, Eq, Facet, PartialEq)]
 #[facet(proxy = u8)]
 pub struct CanvasOpacity(u8);
@@ -37,8 +37,9 @@ impl From<&CanvasOpacity> for u8 {
 }
 
 impl CanvasDocument {
-    /// The style menu needs a value only if all selected owners agree.
-    pub fn selected_opacity(&self) -> Option<CanvasOpacity> {
+    /// Shared rendered opacity in 0..=1, including fractional source
+    /// percentages. Return no value for an empty or mixed selection.
+    pub fn selected_opacity(&self) -> Option<f64> {
         let selected = self.selection.iter().collect::<HashSet<_>>();
         let mut values = self
             .drawing()
@@ -47,9 +48,7 @@ impl CanvasDocument {
             .filter(|item| selected.contains(&item.id))
             .map(|item| item.opacity);
         let first = values.next()?;
-        values
-            .all(|v| v == first)
-            .then(|| CanvasOpacity((first * 100.).round() as u8))
+        values.all(|v| v == first).then_some(first)
     }
 }
 
@@ -59,6 +58,29 @@ cloud_terrastodon_registry::register_thing!(CanvasOpacity);
 mod tests {
     use super::*;
     use crate::CanvasAction;
+
+    #[test]
+    fn selection_reports_fractional_and_clamped_source_values_without_rewriting() -> Result<()> {
+        use crate::CanvasElementKind;
+        use crate::CanvasRect;
+        use crate::CanvasScene;
+        use crate::interactive_scene_fields::set;
+
+        let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([0., 0.], [100., 80.]),
+        }])?;
+        for (percent, rendered) in [(42.5, 0.425), (150., 1.), (-20., 0.)] {
+            let mut scene = doc.scene().clone();
+            set(&mut scene.elements[0], "opacity", &percent)?;
+            let imported = CanvasDocument::open(scene.clone())?;
+            assert_eq!(imported.selected_opacity(), None);
+            let selected = imported.apply(&[CanvasAction::SelectAll])?;
+            assert_eq!(selected.selected_opacity(), Some(rendered));
+            assert_eq!(selected.scene(), &scene);
+        }
+        Ok(())
+    }
 
     #[test]
     fn opacity_is_checked_before_an_action_can_enter_the_queue() -> Result<()> {

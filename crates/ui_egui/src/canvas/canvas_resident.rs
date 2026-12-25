@@ -89,3 +89,52 @@ impl CanvasResident {
         }
     }
 }
+
+#[test]
+fn a_whole_image_keeps_the_same_clipped_coordinates_uv_and_alpha_as_its_band() {
+    use eframe::egui::ColorImage;
+    use eframe::egui::Context;
+    use eframe::egui::TextureOptions;
+    use eframe::egui::pos2;
+    use eframe::egui::vec2;
+
+    let ctx = Context::default();
+    let mut image = CanvasResident::new(16, [16, 8], Some([16, 8]));
+    let texture = ctx.load_texture(
+        "whole-image",
+        ColorImage::filled(image.size, Color32::WHITE),
+        TextureOptions::LINEAR,
+    );
+    let id = texture.id();
+    image.push(texture);
+    let rect = Rect::from_min_size(pos2(8.5, 16.25), vec2(160., 80.));
+    let clip = Rect::from_min_size(pos2(20., 24.), vec2(96., 48.));
+    let uv = [[0., 0.], [1., 1.]];
+    let band = CanvasTextureBand::split(image.size).next().unwrap();
+    let (area, samples) = band.project(rect, uv).unwrap();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.painter().with_clip_rect(clip);
+        image.paint(&painter, rect, uv, 0., 0.5);
+        image.paint(&painter, rect.translate(vec2(400., 0.)), uv, 0., 0.5);
+    });
+    output.textures_delta.clear();
+    let parts = output
+        .shapes
+        .iter()
+        .filter_map(|part| match &part.shape {
+            Shape::Mesh(mesh) if mesh.texture_id == id => Some((part.clip_rect, mesh)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(parts.len(), 1);
+    let (region, mesh) = parts[0];
+    assert_eq!(region, clip);
+    assert_eq!(mesh.calc_bounds(), area);
+    assert_eq!(mesh.vertices.len(), 4);
+    for vertex in &mesh.vertices {
+        assert_eq!(vertex.color, Color32::from_white_alpha(127));
+        let corner = area.lerp_inside(vertex.uv.to_vec2());
+        assert_eq!(vertex.pos, corner);
+        assert!(samples.contains(vertex.uv));
+    }
+}

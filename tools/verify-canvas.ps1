@@ -82,6 +82,7 @@ try {
     $beforeStyle = (Invoke-CanvasFixture show $fork.id).summary.revision.number
     $failure = & $Executable --output-format json excalidraw edit $fork.id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":101}]' 2>&1 | Out-String
     if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Expected an array of canvas actions') -or
+            !$failure.Contains('Opacity must be between 0 and 100 percent') -or
             (Invoke-CanvasFixture show $fork.id).summary.revision.number -ne $beforeStyle) {
         throw "Out-of-range opacity must reject the entire batch before editing. $failure"
     }

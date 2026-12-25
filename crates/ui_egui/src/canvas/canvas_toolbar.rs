@@ -36,6 +36,7 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
+use eframe::egui::emath::format_with_decimals_in_range;
 use eframe::egui::vec2;
 
 impl CanvasEditor {
@@ -220,17 +221,16 @@ impl CanvasEditor {
         images: &CanvasVisibleImages,
         textures: &mut CanvasTextures,
     ) {
-        let issues = &images.issues;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             // Reading a diagnostic or retrying a texture never edits the scene.
             if self.conflict.is_some() {
-                CanvasImageIssue::menu(ui, issues, textures);
+                CanvasImageIssue::menu(ui, &images.issues, textures);
                 ui.weak("Resolve the save conflict above.");
                 return;
             }
             let issues_first = ui.available_width() < 420.;
-            if issues_first && CanvasImageIssue::menu(ui, issues, textures) {
+            if issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
                 self.focus = true;
             }
             if ui
@@ -285,7 +285,7 @@ impl CanvasEditor {
             {
                 self.history_action(CanvasHistoryAction::Redo);
             }
-            if !issues_first && CanvasImageIssue::menu(ui, issues, textures) {
+            if !issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
                 self.focus = true;
             }
             if !self.busy && !self.doc.selection.is_empty() && ui.available_width() > 70. {
@@ -405,10 +405,14 @@ impl CanvasEditor {
             }
         });
         let current = self.doc.selected_opacity();
-        let title = current.map_or_else(
-            || "Opacity  ·  Mixed".to_owned(),
-            |p| format!("Opacity  ·  {}%", p.percent()),
-        );
+        let title = match current {
+            Some(ratio) => format!(
+                "Opacity  ·  {}%",
+                format_with_decimals_in_range(ratio * 100., 0..=2)
+            ),
+            None if self.doc.selection.len() > 1 => "Opacity  ·  Mixed".to_owned(),
+            None => "Opacity".to_owned(),
+        };
         ui.menu_button(title, |ui| {
             // Excalidraw's opacity control uses ten-point increments.
             // A choice is one edit even when many elements are selected.
@@ -417,7 +421,7 @@ impl CanvasEditor {
                     for &opacity in row {
                         if ui
                             .selectable_label(
-                                current == Some(opacity),
+                                current == Some(f64::from(opacity.percent()) / 100.),
                                 format!("{}%", opacity.percent()),
                             )
                             .clicked()

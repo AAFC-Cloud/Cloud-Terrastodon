@@ -17,7 +17,8 @@ impl CanvasVisibleImages {
         if !self.issues.is_empty() {
             // A failure can leave a usable preview. Report it separately
             // instead of promising that every placement will appear.
-            return Some(format!("{} still loading", self.waiting));
+            let noun = if self.waiting == 1 { "image" } else { "images" };
+            return Some(format!("{} {noun} still loading", self.waiting));
         }
         if self.shown == 0 && self.waiting == 1 {
             return Some("Loading image…".to_owned());
@@ -28,4 +29,23 @@ impl CanvasVisibleImages {
             self.shown + self.waiting
         ))
     }
+}
+
+#[test]
+fn loading_counts_stay_separate_from_failed_images() {
+    use cloud_terrastodon_excalidraw::ExcalidrawElementId;
+    let mut images = CanvasVisibleImages {
+        waiting: 1,
+        ..Default::default()
+    };
+    assert_eq!(images.progress().as_deref(), Some("Loading image…"));
+    images.issues.push(CanvasImageIssue {
+        element: ExcalidrawElementId("failed".into()),
+        digest: None,
+    });
+    assert_eq!(images.progress().as_deref(), Some("1 image still loading"));
+    images.waiting = 7;
+    assert_eq!(images.progress().as_deref(), Some("7 images still loading"));
+    images.waiting = 0;
+    assert_eq!(images.progress(), None);
 }

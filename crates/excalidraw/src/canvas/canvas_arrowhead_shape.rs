@@ -284,6 +284,27 @@ fn a_straight_edge_split_across_vertices_still_hides_the_shaft() {
     }
 }
 
+#[test]
+fn a_rotated_split_edge_never_changes_which_side_is_inside() {
+    // Collinearity on this edge is exact only before rotation.
+    for degrees in 1..90 {
+        let (s, c) = f64::from(degrees).to_radians().sin_cos();
+        let rotate = |[x, y]: [f64; 2]| [x * c - y * s, x * s + y * c];
+        for direction in [-1., 1.] {
+            let mut outline = [[2., -2.], [3., -2.], [4., -2.], [4., 2.], [2., 2.]];
+            for point in &mut outline {
+                point[1] *= direction;
+            }
+            let outline = outline.map(rotate);
+            let interval = inside_marker(rotate([0., 0.]), rotate([8., 0.]), &outline);
+            let Some((start, end)) = interval else {
+                panic!("Lost the interior at {degrees} degrees, winding {direction}");
+            };
+            assert!((start - 0.25).abs() < 1e-12 && (end - 0.5).abs() < 1e-12);
+        }
+    }
+}
+
 /// Clip one segment against the inward half-planes of a convex marker.
 /// Both winding directions are valid. A point of tangency hides no length.
 fn inside_marker(a: [f64; 2], b: [f64; 2], polygon: &[[f64; 2]]) -> Option<(f64, f64)> {
@@ -291,11 +312,16 @@ fn inside_marker(a: [f64; 2], b: [f64; 2], polygon: &[[f64; 2]]) -> Option<(f64,
         (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
     };
     let (first, rest) = polygon.split_first()?;
-    let orientation = rest
+    // Sum signed areas relative to the first point. A split straight
+    // edge can acquire a tiny turn in either direction after rotation.
+    let area: f64 = rest
         .array_windows::<2>()
         .map(|&[p, q]| side(*first, p, q))
-        .find(|turn| *turn != 0.)?
-        .signum();
+        .sum();
+    if !area.is_finite() || area == 0. {
+        return None;
+    }
+    let orientation = area.signum();
     let (mut enter, mut exit) = (0_f64, 1_f64);
     for (&p, &q) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
         let start = side(p, q, a) * orientation;
