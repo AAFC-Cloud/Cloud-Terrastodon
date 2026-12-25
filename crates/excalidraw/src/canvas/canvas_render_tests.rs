@@ -92,7 +92,7 @@ fn transparent_paper_leaves_hollow_markers_clear_in_png_and_svg() -> Result<()> 
             fill: None,
             weight: None,
             rounded: None,
-            opacity: Some(50),
+            opacity: Some(50u8.try_into()?),
         },
     ])?;
     let mut scene = doc.scene().clone();

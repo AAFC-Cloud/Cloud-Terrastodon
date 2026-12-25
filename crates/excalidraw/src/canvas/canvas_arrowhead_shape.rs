@@ -267,23 +267,39 @@ fn split_stroke(
     }
 }
 
+#[test]
+fn a_straight_edge_split_across_vertices_still_hides_the_shaft() {
+    let mut outline = vec![[2., -2.], [3., -2.], [4., -2.], [4., 2.], [2., 2.]];
+    for _ in 0..2 {
+        let head = CanvasArrowheadShape::Hollow(outline.clone());
+        let mut segments = Vec::new();
+        CanvasArrowheadShape::paint_shaft(&[[0., 0.], [8., 0.]], &[head], |path| {
+            segments.push(path.to_owned());
+        });
+        assert_eq!(
+            segments,
+            [vec![[0., 0.], [2., 0.]], vec![[4., 0.], [8., 0.]]]
+        );
+        outline.reverse();
+    }
+}
+
 /// Clip one segment against the inward half-planes of a convex marker.
 /// Both winding directions are valid. A point of tangency hides no length.
 fn inside_marker(a: [f64; 2], b: [f64; 2], polygon: &[[f64; 2]]) -> Option<(f64, f64)> {
     let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
         (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
     };
-    let [first, second, third, ..] = polygon else {
-        return None;
-    };
-    let orientation = side(*first, *second, *third);
-    if orientation == 0. {
-        return None;
-    }
+    let (first, rest) = polygon.split_first()?;
+    let orientation = rest
+        .array_windows::<2>()
+        .map(|&[p, q]| side(*first, p, q))
+        .find(|turn| *turn != 0.)?
+        .signum();
     let (mut enter, mut exit) = (0_f64, 1_f64);
     for (&p, &q) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
-        let start = side(p, q, a) * orientation.signum();
-        let end = side(p, q, b) * orientation.signum();
+        let start = side(p, q, a) * orientation;
+        let end = side(p, q, b) * orientation;
         if start < 0. && end < 0. {
             return None;
         }

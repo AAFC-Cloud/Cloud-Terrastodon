@@ -1,5 +1,6 @@
 use super::CanvasElementKind;
 use super::CanvasLayerMove;
+use super::CanvasOpacity;
 use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
@@ -88,7 +89,7 @@ pub enum CanvasAction {
         rounded: Option<bool>,
         /// Percentage in the Excalidraw 0..=100 range.
         #[facet(default)]
-        opacity: Option<u8>,
+        opacity: Option<CanvasOpacity>,
     },
     Layer {
         direction: CanvasLayerMove,

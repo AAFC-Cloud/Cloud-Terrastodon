@@ -79,10 +79,16 @@ try {
             $restored[5].bounds.y -ne $labeled[5].bounds.y) {
         throw 'Removing a bend did not restore the curve and attached label'
     }
-    $null = Invoke-CanvasFixture edit $fork.id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":50}]'
+    $beforeStyle = (Invoke-CanvasFixture show $fork.id).summary.revision.number
+    $failure = & $Executable --output-format json excalidraw edit $fork.id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":101}]' 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Expected an array of canvas actions') -or
+            (Invoke-CanvasFixture show $fork.id).summary.revision.number -ne $beforeStyle) {
+        throw "Out-of-range opacity must reject the entire batch before editing. $failure"
+    }
+    $null = Invoke-CanvasFixture edit $fork.id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":43}]'
     $behind = (Invoke-CanvasFixture show $fork.id).drawing.elements
     if ($behind[0].id -ne $arrow.id -or $behind[1].id -ne $restored[5].id -or
-            $behind[0].opacity -ne 0.5 -or $behind[1].opacity -ne 0.5 -or
+            $behind[0].opacity -ne 0.43 -or $behind[1].opacity -ne 0.43 -or
             $behind[0].bindings[1].elementId -ne $arrow.bindings[1].elementId) {
         throw 'Lowering the arrow broke its label or connection'
     }

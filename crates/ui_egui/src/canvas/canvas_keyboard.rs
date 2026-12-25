@@ -156,20 +156,12 @@ impl CanvasEditor {
                     repeat,
                     physical_key,
                 } => {
-                    // Match upstream's physical bracket keys when available.
-                    // Shift may otherwise produce a brace or a layout-specific
-                    // character. Consume only the original logical key.
-                    let binding = match physical_key {
-                        Some(k @ (Key::OpenBracket | Key::CloseBracket))
-                            if modifiers.command || modifiers.ctrl =>
-                        {
-                            k
-                        }
-                        _ => match key {
-                            Key::OpenCurlyBracket => Key::OpenBracket,
-                            Key::CloseCurlyBracket => Key::CloseBracket,
-                            _ => key,
-                        },
+                    // egui-winit supplies the logical key first. On some
+                    // layouts, a physical bracket is a zoom or edit key.
+                    let binding = match key {
+                        Key::OpenCurlyBracket => Key::OpenBracket,
+                        Key::CloseCurlyBracket => Key::CloseBracket,
+                        _ => key,
                     };
                     let repeatable = matches!(
                         binding,
@@ -181,7 +173,21 @@ impl CanvasEditor {
                             | Key::Plus
                             | Key::Equals
                     );
-                    if (!repeat || repeatable) && self.key(binding, modifiers, target, worker) {
+                    if repeat && !repeatable {
+                        continue;
+                    }
+                    let mut handled = self.key(binding, modifiers, target, worker);
+                    if !handled
+                        && !repeat
+                        && (modifiers.command || modifiers.ctrl)
+                        && let Some(bracket @ (Key::OpenBracket | Key::CloseBracket)) = physical_key
+                        && bracket != binding
+                    {
+                        // Retain the upstream physical shortcut only as a
+                        // fallback for an unbound layout-specific symbol.
+                        handled = self.key(bracket, modifiers, target, worker);
+                    }
+                    if handled {
                         ui.input_mut(|i| i.consume_key(modifiers, key));
                     }
                 }

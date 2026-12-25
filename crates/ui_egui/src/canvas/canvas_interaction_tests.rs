@@ -455,6 +455,31 @@ async fn layer_keys_and_menu_preserve_selection_and_undo_the_paint_order() -> Re
                 Modifiers::SHIFT
             };
             let command = Modifiers::COMMAND;
+            // egui-winit delivers both the logical key and its physical
+            // position. A logical zoom command must not reorder a shape.
+            let zoom = canvas.editor.doc.viewport.zoom;
+            for (key, physical, factor) in [
+                (Key::Plus, Key::CloseBracket, 1.2),
+                (Key::Minus, Key::OpenBracket, 1.),
+                (Key::Equals, Key::CloseBracket, 1.2),
+                (Key::Num0, Key::OpenBracket, 1.),
+            ] {
+                canvas.frame_with(
+                    [true, false]
+                        .into_iter()
+                        .map(|pressed| Event::Key {
+                            key,
+                            physical_key: Some(physical),
+                            pressed,
+                            modifiers: command,
+                            repeat: false,
+                        })
+                        .collect(),
+                    command,
+                );
+                assert!((canvas.editor.doc.viewport.zoom - zoom * factor).abs() < 1e-9);
+                assert_eq!(order(&canvas), [r, d, o]);
+            }
             if !cfg!(target_os = "macos") {
                 canvas.key(Key::OpenBracket, Modifiers::CTRL | Modifiers::ALT);
                 assert_eq!(order(&canvas), [r, d, o]);
@@ -579,10 +604,45 @@ async fn arrow_style_menu_distinguishes_uniform_and_mixed_ends() -> Result<()> {
             canvas.click(style);
             canvas.menu_position("Start  ·  None");
             canvas.menu_position("End  ·  Mixed");
+            canvas.menu_position("Opacity  ·  100%");
             let frame = canvas.frame(Vec::new());
             assert!(!frame.shapes.iter().any(|part| matches!(
                 &part.shape, eframe::egui::Shape::Text(text) if text.galley.text() == "Fill"
             )));
+            canvas.click(style);
+            let id = canvas.editor.doc.selection[0].clone();
+            canvas.editor.act(CanvasAction::Select { ids: vec![id] });
+            canvas.editor.act(CanvasAction::Style {
+                stroke: None,
+                fill: None,
+                weight: None,
+                rounded: None,
+                opacity: Some(40u8.try_into()?),
+            });
+            canvas.editor.act(CanvasAction::SelectAll);
+            canvas.frame(vec![]);
+            canvas.drain().await?;
+            let style = canvas.menu_position("Style");
+            canvas.click(style);
+            let opacity = canvas.menu_position("Opacity  ·  Mixed");
+            for _ in 0..6 {
+                canvas.frame(vec![Event::PointerMoved(opacity)]);
+            }
+            let half = canvas.menu_position("50%");
+            canvas.click(half);
+            canvas.drain().await?;
+            let style = canvas.menu_position("Style");
+            canvas.click(style);
+            canvas.menu_position("Opacity  ·  50%");
+            assert!(
+                canvas
+                    .editor
+                    .doc
+                    .drawing()
+                    .elements
+                    .iter()
+                    .all(|e| e.opacity == 0.5)
+            );
             canvas.worker.tracker.finish(&scope).await
         })
         .await

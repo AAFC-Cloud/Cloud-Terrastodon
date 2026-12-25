@@ -653,7 +653,6 @@ impl CanvasDocument {
                     opacity,
                 } => {
                     if let Some(percent) = opacity {
-                        ensure!(*percent <= 100, "Opacity must be between 0 and 100 percent");
                         set(fields, "opacity", percent)?;
                         // Excalidraw changes opacity on the attached text too.
                         // Only the owner should receive other style properties.

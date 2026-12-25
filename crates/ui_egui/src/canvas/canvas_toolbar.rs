@@ -16,6 +16,7 @@ use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+use cloud_terrastodon_excalidraw::CanvasOpacity;
 use cloud_terrastodon_excalidraw::CanvasPathEnd;
 use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
 use eframe::egui::Align2;
@@ -403,19 +404,22 @@ impl CanvasEditor {
                 }
             }
         });
-        let current = self
-            .doc
-            .selected()
-            .map(|item| (item.opacity * 100.).round() as u8);
-        let title = current.map_or_else(|| "Opacity".to_owned(), |p| format!("Opacity  ·  {p}%"));
+        let current = self.doc.selected_opacity();
+        let title = current.map_or_else(
+            || "Opacity  ·  Mixed".to_owned(),
+            |p| format!("Opacity  ·  {}%", p.percent()),
+        );
         ui.menu_button(title, |ui| {
             // Excalidraw's opacity control uses ten-point increments.
             // A choice is one edit even when many elements are selected.
-            for row in (0..=100).step_by(40) {
+            for row in CanvasOpacity::tenths().chunks(4) {
                 ui.horizontal(|ui| {
-                    for percent in (row..=100.min(row + 30)).step_by(10) {
+                    for &opacity in row {
                         if ui
-                            .selectable_label(current == Some(percent), format!("{percent}%"))
+                            .selectable_label(
+                                current == Some(opacity),
+                                format!("{}%", opacity.percent()),
+                            )
                             .clicked()
                         {
                             edit = Some(CanvasAction::Style {
@@ -423,7 +427,7 @@ impl CanvasEditor {
                                 fill: None,
                                 weight: None,
                                 rounded: None,
-                                opacity: Some(percent),
+                                opacity: Some(opacity),
                             });
                         }
                     }

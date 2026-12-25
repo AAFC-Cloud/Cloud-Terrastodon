@@ -190,6 +190,49 @@ fn elbow_jogs_rounding_and_short_turns() {
     }
 }
 
+#[test]
+fn short_elbows_share_the_tilted_midpoint_and_never_reverse() {
+    let route = [
+        [0., -60.],
+        [0., 0.],
+        [10., 0.],
+        [10., 0.5],
+        [20., 0.5],
+        [20., 60.5],
+    ];
+    for transpose in [false, true] {
+        let mut points = route;
+        let mut middle = [10., 0.25];
+        if transpose {
+            for point in &mut points {
+                point.swap(0, 1);
+            }
+            middle.swap(0, 1);
+        }
+        for backwards in [false, true] {
+            if backwards {
+                points.reverse();
+            }
+            let mut path = elbow_path(&points);
+            if backwards {
+                path.reverse();
+            }
+            assert!(
+                path.windows(2)
+                    .all(|p| p[0][0] <= p[1][0] && p[0][1] <= p[1][1]),
+                "Adjacent corners reversed on a short tilted leg"
+            );
+            assert!(path.contains(&middle));
+        }
+    }
+}
+
+#[test]
+fn an_imported_diagonal_elbow_keeps_its_original_vertex() {
+    let points = [[0., 0.], [100., 99.], [199., 199.]];
+    assert_eq!(elbow_path(&points), points);
+}
+
 /// Excalidraw hides a subpixel jog between longer segments travelling in
 /// the same direction. Keep short U-turns and runs of short segments.
 fn elbow_vertices(points: &[[f64; 2]]) -> Cow<'_, [[f64; 2]]> {
@@ -224,20 +267,30 @@ fn elbow_path(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
         let offset = |[u, v]: [f64; 2]| [u - x, v - y];
         let a = offset(triple[0]);
         let b = offset(triple[2]);
-        let before = a[0].hypot(a[1]);
-        let after = b[0].hypot(b[1]);
-        let radius = 16_f64.min(0.5 * before).min(0.5 * after);
-        // Upstream heading.ts and shape.ts use axis-aligned tangents.
-        // Suppressing a short jog can tilt a long leg without changing
-        // the heading at the remaining corner.
+        // A hidden jog can leave a subpixel sideways offset. Larger
+        // diagonals in an imported route have no axis-aligned heading.
+        let span = |[x, y]: [f64; 2]| x.abs().max(y.abs());
+        let diagonal = |[x, y]: [f64; 2]| {
+            x != 0. && y != 0. && (x.abs().min(y.abs()) >= 1. || x.abs().max(y.abs()) < 1.)
+        };
         let horizontal = |[x, y]: [f64; 2]| x.abs() > y.abs();
-        if radius == 0. || horizontal(a) == horizontal(b) {
-            // A straight run or a reversal is not a corner.
+        if diagonal(a) || diagonal(b) || horizontal(a) == horizontal(b) {
+            path.push([x, y]);
+            continue;
+        }
+        const RADIUS: f64 = 16.;
+        let radius = RADIUS.min(0.5 * span(a)).min(0.5 * span(b));
+        if radius == 0. {
             path.push([x, y]);
             continue;
         }
         let tangent = |p: [f64; 2]| {
-            if horizontal(p) {
+            // Two bends can exhaust a short leg. Cut back along the
+            // actual segment so they meet at one midpoint. Longer runs
+            // keep the axis-aligned tangents from upstream shape.ts.
+            if span(p) <= 2. * RADIUS {
+                p.map(|v| v / span(p))
+            } else if horizontal(p) {
                 [p[0].signum(), 0.]
             } else {
                 [0., p[1].signum()]

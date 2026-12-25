@@ -36,10 +36,10 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Keep drawing with the chosen tool | Q |
 | Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize |
 | Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
-| Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. Use 100% to restore full opacity |
+| Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. The menu shows the shared percentage or **Mixed**. Use 100% to restore full opacity |
 | Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |
 | Move backward or forward one layer | Ctrl+[ or Ctrl+] or **More → Layer**. Add Shift to send to the back or bring to the front. On macOS use Command and add Option for the back or front |
-| Pan or zoom | Space+drag, middle drag, H or scroll to pan. Ctrl+scroll zooms at the pointer. Ctrl+0 resets zoom |
+| Pan or zoom | Space+drag, middle drag, H or scroll to pan. Ctrl+scroll zooms at the pointer. Ctrl with + or − zooms in or out. Ctrl+0 resets zoom. These commands take priority if the same key also acts as a bracket on another keyboard layout |
 | Frame content | Shift+1 for the drawing, Shift+2 for the selection or Shift+3 to allow zooming in on the selection |
 | Undo or redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
 

@@ -596,6 +596,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The portable 374.29 MiB document took 6.34 s to import. The first visible preview took another 433 ms, with half of the view filled at 29.34 s and all images visible at 58.24 s. A managed reopen took 198 ms plus 115 ms for all 1,024 previews. The 100% detail view across four neighbors still held 104.20 MiB and submitted up to 7.998 MiB in one frame.
 - Followed up on Neon’s review of the benchmark by validating the PNG signature, IHDR length, chunk tag and color type before counting indexed images. All 93 active canvas UI tests passed. Reran the indexed and full-color fixtures through 64 images after the header change. The hidden CT window captured all 1,024 placements at 1640 × 900 and 980 × 650. The saved Overview thumbnail changed from the fitted grid to the same four-image junction shown in the editor at 100%.
 
+### Correct layout-specific shortcuts, opacity and connector corners
+
+- Reproduced Neon’s review findings before changing the code. Three geometry tests and two headless editor tests failed on the old implementation. A 20-unit tilted leg folded back, an imported diagonal grew a hook, a collinear split let a shaft show through its hollow end, a logical plus on a physical bracket missed zoom and a uniform two-arrow selection hid its opacity.
+- Use the actual midpoint on short tilted legs. Longer runs keep the horizontal or vertical tangents in Excalidraw’s `shape.ts`. Preserve imported diagonal vertices outside the subpixel jog tolerance. Shaft clipping uses the first nonzero turn in a convex outline, including when the first edge contains extra points.
+- The keyboard handler tries bound logical commands before the physical bracket fallback. The style menu shows a common opacity or **Mixed**. The Facet proxy for `CanvasOpacity` accepts only whole percentages in 0–100, keeping imported records unchanged until an explicit style edit.
+- All 186 regular core tests and 93 active canvas editor checks passed, including those five regressions. Scoped Clippy passed. The rebuilt debug executable passed `tools/verify-canvas.ps1` in a fresh profile. An invalid 101% edit rejected the entire layer-and-style batch without advancing the head. A valid 43% applied to both the connector and its attached text, and undo restored both the order and opacity.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
