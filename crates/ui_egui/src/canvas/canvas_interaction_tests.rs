@@ -28,6 +28,7 @@ use std::time::Duration;
 use teamy_cancellation::CancellationToken;
 use tokio::time::timeout;
 
+mod alignment;
 mod bends;
 mod groups;
 mod images;

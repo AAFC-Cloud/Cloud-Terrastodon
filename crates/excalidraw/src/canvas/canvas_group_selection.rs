@@ -1,5 +1,6 @@
 use super::CanvasDocument;
 use super::CanvasDrawing;
+use super::CanvasElement;
 use super::CanvasGroupId;
 use super::CanvasScene;
 use crate::ExcalidrawElementId;
@@ -9,6 +10,7 @@ use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use eyre::Result;
 use eyre::ensure;
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 /// The outermost groups and independent items in an editor selection.
@@ -61,6 +63,54 @@ impl<'a> CanvasGroupSelection<'a> {
             singles,
             complete,
         }
+    }
+
+    pub(super) fn contains(&self, id: &ExcalidrawElementId) -> bool {
+        self.members.contains(id)
+    }
+
+    /// A single selected group exposes its children for alignment. In a
+    /// larger selection each outer group moves as one. See upstream
+    /// [getSelectedElementsByGroup](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/element/src/groups.ts).
+    pub(super) fn alignment_units(
+        &self,
+        drawing: &'a CanvasDrawing,
+    ) -> Vec<Vec<&'a CanvasElement>> {
+        if !self.complete || self.members.len() < 2 {
+            return Vec::new();
+        }
+        let inner = self.groups.len() == 1 && self.singles == 0;
+        let labels = drawing
+            .elements
+            .iter()
+            .filter_map(|item| item.label.as_ref().map(|label| (&label.container_id, item)))
+            .collect::<HashMap<_, _>>();
+        let mut units: Vec<Vec<&CanvasElement>> = Vec::new();
+        let mut slots = HashMap::new();
+        for item in &drawing.elements {
+            // Bound connectors and labels are dependent geometry. Their
+            // owners determine placement, including during Select all.
+            if !self.contains(&item.id)
+                || item.label.is_some()
+                || item.json_edge
+                || item.bindings.iter().any(Option::is_some)
+            {
+                continue;
+            }
+            let group = item.group_ids.iter().rev().nth(usize::from(inner));
+            let slot = match group {
+                Some(id) => *slots.entry(id).or_insert(units.len()),
+                None => units.len(),
+            };
+            if slot == units.len() {
+                units.push(Vec::new());
+            }
+            units[slot].push(item);
+            if let Some(&label) = labels.get(&item.id) {
+                units[slot].push(label);
+            }
+        }
+        units
     }
 
     pub fn can_group(&self) -> bool {

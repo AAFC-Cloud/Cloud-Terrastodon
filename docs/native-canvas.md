@@ -21,6 +21,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Rename a drawing | **More → Rename drawing**, type a new name and press Enter. Escape cancels |
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
 | Group or ungroup | Ctrl+G or Ctrl+Shift+G, also available in **More**. Click a group to select it. Ctrl+click or double-click to choose one member. Ctrl+drag a box to select individual members |
+| Align a selection | Ctrl+Shift+Left, Right, Up or Down aligns the corresponding edge. **More → Align** also offers horizontal and vertical centering |
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Shift for equal sides |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
@@ -55,7 +56,7 @@ ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
 
-For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles.
+For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles. Use `-Groups` to review aligned cards made from shapes, labels and registry icons.
 
 When opening an image-heavy drawing, the editor footer counts how many images in the current view have appeared. A repeated image counts once for each visible placement. A preview stays visible as finer detail loads. The image issues menu lists any failures and lets you retry them.
 
@@ -119,6 +120,8 @@ To bend a straight arrow, select it and apply `{"op":"insert_point","index":1,"a
 
 Use `ct excalidraw edit $id --actions '[{"op":"select_all"},{"op":"group"}]'` to group a drawing. Grouping gathers the selected elements at the highest selected layer. Grouped elements move together when you select them with `select_groups`. Use `select` to edit a single member. Duplicate or paste creates independent group IDs. For grouping, select whole unlocked groups in the same frame. Excalidraw saves nested group membership. JSON Canvas group nodes describe areas and headings. Exporting Excalidraw membership to JSON Canvas requires `--allow-lossy` and drops those memberships.
 
+To line up a row, select two or more shapes or groups and run `ct excalidraw edit $id --actions '[{"op":"align","direction":"vertical_center"}]'`. Each group moves together. If you select just one group, its direct members align while nested groups keep their layout. Labels and connected arrows follow their owners. A fixed or rotated connector that would need rerouting blocks the edit. JSON Canvas nodes snap to the nearest integer position, so centers can differ by half a unit.
+
 Use `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"}]'` to send the current selection behind the other elements. Selecting several items keeps their relative order. Labels travel with the selected shape or arrow. A layer step passes a complete label and owner, group or frame. Select the whole group to move it. Use Excalidraw for layer changes inside an imported frame. JSON Canvas stores nodes and edges separately. Moving an edge behind a node requires loss consent to export as JSON Canvas.
 
 For a faint background, select a screenshot and run `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":30}]'`. The editor changes opacity in steps of 10%. The CLI accepts any whole percentage. At 0% the element remains selectable.
@@ -159,6 +162,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `select` | `ids` | Select specific members, or pass an empty array to clear the selection |
 | `select_groups` | `ids` | Include the other unlocked members of each outermost group |
 | `group`, `ungroup` | — | Group whole items or remove one outer grouping level |
+| `align` | `direction` | Align to `left`, `right`, `top`, `bottom`, `horizontal_center` (shared x) or `vertical_center` (shared y) |
 | `select_all` | — | Select all unlocked elements |
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
 | `layer` | `direction` | Move the selection one step with `backward` or `forward`, or all the way with `back` or `front` |

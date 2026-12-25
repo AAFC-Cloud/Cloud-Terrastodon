@@ -11,14 +11,15 @@ param(
     [switch] $JsonCanvas,
     [switch] $References,
     [switch] $Bends,
-    [switch] $Arrowheads
+    [switch] $Arrowheads,
+    [switch] $Groups
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
 if (($Include256 -or $FullColor) -and !$ImageBenchmark) {throw 'Use -Include256 and -FullColor only with -ImageBenchmark.'}
-if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads | Where-Object { $_ }).Count -gt 1) {
+if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads, $Groups | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
@@ -64,7 +65,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
-            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads -or $Groups) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
                 # Use the viewport the editor just recorded. Put the first
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
@@ -117,6 +118,74 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
 }
 
 try {
+    if ($Groups) {
+        # Each tile has an outline, a labeled area and an independent registry
+        # image. Deliberately stagger the three groups before aligning them.
+        $board = (Invoke-ReviewCanvasCommand new 'Release pipeline').id
+        $tiles = @(
+            @{X=-350; Y=-140; Text='Source code'; Icon='AzureDevOpsReposIcon'; Stroke='#6741d9'; Fill='#f3f0ff'}
+            @{X=0; Y=-52; Text='Container image'; Icon='AzureContainerRegistryIcon'; Stroke='#1971c2'; Fill='#e7f5ff'}
+            @{X=350; Y=-110; Text='Kubernetes'; Icon='AzureKubernetesServiceIcon'; Stroke='#087f5b'; Fill='#e6fcf5'}
+        )
+        $outlines = foreach ($tile in $tiles) {
+            $x = $tile.X
+            $y = $tile.Y
+            $body = ConvertTo-Json -InputObject @(
+                @{op='shape'; kind='rectangle'; bounds=@{x=($x-100); y=$y; width=200; height=192}}
+                @{op='style'; stroke=$tile.Stroke; fill=$tile.Fill; rounded=$true}
+            ) -Depth 5 -Compress
+            $outline = (Invoke-ReviewCanvasCommand edit $board --actions $body).selection[0]
+            $caption = ConvertTo-Json -InputObject @(
+                @{op='shape'; kind='rectangle'; bounds=@{x=($x-94); y=($y+120); width=188; height=48}}
+                @{op='style'; stroke='transparent'; fill='transparent'}
+                @{op='label'; text=$tile.Text}
+            ) -Depth 5 -Compress
+            $label = (Invoke-ReviewCanvasCommand edit $board --actions $caption).selection[0]
+            $icon = (Invoke-ReviewCanvasCommand icon $board $tile.Icon --x $x --y ($y+72) --width 76).selection[0]
+            $group = ConvertTo-Json -InputObject @(
+                @{op='select'; ids=@($outline,$label,$icon)}
+                @{op='group'}
+            ) -Depth 5 -Compress
+            $null = Invoke-ReviewCanvasCommand edit $board --actions $group
+            $outline
+        }
+        $arrows = ConvertTo-Json -Depth 6 -Compress -InputObject @(
+            @{op='select_groups'; ids=$outlines}
+            @{op='align'; direction='vertical_center'}
+            @{op='path'; kind='arrow'; bind=$true; points=@(@(-244,0),@(-106,0))}
+            @{op='style'; stroke='#495057'; weight=2.5}
+            @{op='label'; text='Build'}
+            @{op='path'; kind='arrow'; bind=$true; points=@(@(106,0),@(244,0))}
+            @{op='style'; stroke='#495057'; weight=2.5}
+            @{op='label'; text='Deploy'}
+            @{op='select_groups'; ids=@($outlines[1])}
+            @{op='fit'}
+        )
+        $result = Invoke-ReviewCanvasCommand edit $board --actions $arrows
+        $items = (Invoke-ReviewCanvasCommand show $board).drawing.elements
+        if ($result.selection.Count -ne 3 -or $items.Count -ne 16 -or
+                @($items | Where-Object { $_.id -in $outlines -and $_.bounds.y -eq -96 }).Count -ne 3 -or
+                @($items | Where-Object { $_.kind -eq 'arrow' -and $_.bindings[0] -and $_.bindings[1] }).Count -ne 2) {
+            throw 'The group fixture requires independent aligned tiles and two connected arrows.'
+        }
+        $portable = Join-Path $root 'CT-Groups.excalidraw'
+        $null = Invoke-ReviewCanvasCommand export $board $portable
+        foreach ($extension in 'png','svg') {
+            $null = Invoke-ReviewCanvasCommand export $board (Join-Path $root "CT-Groups.$extension") --embed-scene
+        }
+        $pages = [ordered]@{Groups="excalidraw/$board"; 'Groups-Overview'='excalidraw'}
+        foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
+        foreach ($extension in 'png','svg') {
+            $reopened = Invoke-ReviewCanvasCommand import (Join-Path $root "CT-Groups.$extension")
+            $roundtrip = Join-Path $root "CT-Groups-$extension.excalidraw"
+            $null = Invoke-ReviewCanvasCommand export $reopened.id $roundtrip
+            if ((Get-FileHash -LiteralPath $roundtrip).Hash -ne (Get-FileHash -LiteralPath $portable).Hash) {
+                throw "Reopening the grouped $extension changed the editable scene."
+            }
+        }
+        [pscustomobject]@{Root=$root; Canvas=$board}
+        return
+    }
     if ($Arrowheads) {
         $board = (Invoke-ReviewCanvasCommand new 'Arrowheads').id
         $samples = @(

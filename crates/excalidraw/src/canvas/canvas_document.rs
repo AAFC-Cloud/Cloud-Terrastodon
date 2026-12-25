@@ -343,6 +343,13 @@ impl CanvasDocument {
                     outer,
                 )?;
             }
+            CanvasAction::Align { direction } => {
+                direction.apply(
+                    Arc::make_mut(&mut self.scene),
+                    &self.drawing,
+                    &self.selection,
+                )?;
+            }
             CanvasAction::Layer { direction } => {
                 direction.apply(
                     Arc::make_mut(&mut self.scene),
@@ -365,7 +372,10 @@ impl CanvasDocument {
         }
         if matches!(
             action,
-            CanvasAction::Move { .. } | CanvasAction::Resize { .. } | CanvasAction::Delete
+            CanvasAction::Move { .. }
+                | CanvasAction::Align { .. }
+                | CanvasAction::Resize { .. }
+                | CanvasAction::Delete
         ) {
             super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene), &self.drawing)?;
         }

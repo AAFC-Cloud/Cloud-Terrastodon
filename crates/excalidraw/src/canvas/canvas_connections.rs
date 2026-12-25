@@ -21,6 +21,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 
+const FIXED_ROUTE_MESSAGE: &str = "Cannot reshape a fixed or rotated route. Move the arrow and both targets together, or move the arrow separately to detach it.";
+
 impl CanvasElement {
     /// A constrained route can travel with both attached targets. Its
     /// vertices and fixed segment positions are local to the first point.
@@ -48,48 +50,58 @@ impl CanvasElement {
                     self.detach(fields, |id| selected.contains(id))
                 })?;
             }
-            CanvasAction::Move { .. } | CanvasAction::Resize { .. } => {
+            CanvasAction::Move { delta } => {
+                self.move_connections(fields, drawing, false, |target| {
+                    selected.contains(target.0.as_str()).then_some(*delta)
+                })?;
+            }
+            CanvasAction::Resize { bounds } => {
                 if self.fixed_route || self.angle != 0. {
-                    let moving = |target: &ExcalidrawElementId| {
-                        selected.contains(target.0.as_str())
-                            && match action {
-                                CanvasAction::Move { delta } => *delta != [0., 0.],
-                                CanvasAction::Resize { bounds } => {
-                                    drawing.element(target).is_some_and(|b| b.bounds != *bounds)
-                                }
-                                _ => false,
-                            }
-                    };
-                    if let CanvasAction::Move { delta } = action
-                        && self.carries_route(moving)
-                    {
-                        edit(fields, |fields| translate(fields, *delta))?;
-                        return Ok(());
-                    }
-                    ensure!(
-                        !self
-                            .bindings
-                            .iter()
-                            .flatten()
-                            .any(|b| moving(&b.element_id)),
-                        "Cannot reshape a fixed or rotated route. Move the arrow and both targets together, or move the arrow separately to detach it."
-                    );
-                    return Ok(());
-                }
-                if let Some(arrow) = drawing.follow_targets(self, |target, b| {
-                    if !selected.contains(target.0.as_str()) {
-                        return None;
-                    }
-                    match action {
-                        CanvasAction::Move { delta } => Some(b.translated(*delta)),
-                        CanvasAction::Resize { bounds } => Some(*bounds),
-                        _ => None,
-                    }
+                    let moved = self.bindings.iter().flatten().any(|binding| {
+                        let id = &binding.element_id;
+                        selected.contains(id.0.as_str())
+                            && drawing.element(id).is_some_and(|b| b.bounds != *bounds)
+                    });
+                    ensure!(!moved, "{FIXED_ROUTE_MESSAGE}");
+                } else if let Some(arrow) = drawing.follow_targets(self, |target, _| {
+                    selected.contains(target.0.as_str()).then_some(*bounds)
                 }) {
                     edit(fields, |fields| path_geometry(fields, &arrow.points))?;
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Each end may travel a different distance when aligning its owners.
+    /// Only a common displacement can carry a fixed route intact.
+    pub(super) fn move_connections(
+        &self,
+        fields: &mut SceneFields,
+        drawing: &CanvasDrawing,
+        carry_bends: bool,
+        movement: impl Fn(&ExcalidrawElementId) -> Option<[f64; 2]>,
+    ) -> Result<()> {
+        let [start, end] = self.bindings.each_ref().map(|binding| {
+            binding
+                .as_ref()
+                .and_then(|b| movement(&b.element_id))
+                .unwrap_or([0., 0.])
+        });
+        if start == [0., 0.] && end == [0., 0.] {
+            return Ok(());
+        }
+        let rigid = self.fixed_route || self.angle != 0.;
+        if start == end && (rigid || carry_bends) {
+            edit(fields, |fields| translate(fields, start))?;
+            return Ok(());
+        }
+        ensure!(!rigid, "{FIXED_ROUTE_MESSAGE}");
+        if let Some(arrow) = drawing.follow_targets(self, |target, bounds| {
+            movement(target).map(|delta| bounds.translated(delta))
+        }) {
+            edit(fields, |fields| path_geometry(fields, &arrow.points))?;
         }
         Ok(())
     }

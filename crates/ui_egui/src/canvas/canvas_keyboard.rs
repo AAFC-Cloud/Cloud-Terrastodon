@@ -5,6 +5,7 @@ use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use crate::agent_chat::AgentChatAttachment;
 use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasAlignment;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasLayerMove;
@@ -28,6 +29,27 @@ pub(super) fn group_shortcuts(doc: &CanvasDocument) -> [(CanvasAction, KeyboardS
             KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::G),
             selection.can_ungroup(),
         ),
+    ]
+}
+
+pub(super) fn align_shortcuts() -> [(CanvasAlignment, &'static str, Option<KeyboardShortcut>); 6] {
+    let shortcut = |key| {
+        Some(KeyboardShortcut::new(
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            key,
+        ))
+    };
+    [
+        (CanvasAlignment::Left, "Left", shortcut(Key::ArrowLeft)),
+        (
+            CanvasAlignment::HorizontalCenter,
+            "Center horizontally",
+            None,
+        ),
+        (CanvasAlignment::Right, "Right", shortcut(Key::ArrowRight)),
+        (CanvasAlignment::Top, "Top", shortcut(Key::ArrowUp)),
+        (CanvasAlignment::VerticalCenter, "Center vertically", None),
+        (CanvasAlignment::Bottom, "Bottom", shortcut(Key::ArrowDown)),
     ]
 }
 
@@ -243,6 +265,21 @@ impl CanvasEditor {
             }
             Key::Q if m.alt && !cmd => self.icons(at),
             _ if m.alt => return false,
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+                if cmd && m.shift && self.path.is_empty() && self.doc.can_align() =>
+            {
+                let mods = Modifiers { command: cmd, ..m };
+                let Some((direction, _, _)) =
+                    align_shortcuts().into_iter().find(|(_, _, shortcut)| {
+                        shortcut.is_some_and(|shortcut| {
+                            shortcut.logical_key == key && mods.matches_exact(shortcut.modifiers)
+                        })
+                    })
+                else {
+                    return false;
+                };
+                self.act(CanvasAction::Align { direction });
+            }
             Key::G if cmd && self.path.is_empty() && !self.doc.selection.is_empty() => {
                 let mods = Modifiers { command: cmd, ..m };
                 let Some((action, _, _)) = group_shortcuts(&self.doc)

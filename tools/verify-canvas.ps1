@@ -269,6 +269,24 @@ try {
     if ((Get-FileHash -LiteralPath $ungrouped).Hash -ne (Get-FileHash -LiteralPath $reverted).Hash) {
         throw 'Removing a group changed the JSON Canvas document'
     }
+    $center = ConvertTo-Json -Depth 4 -Compress -InputObject @(
+        @{op='select'; ids=@($original.nodes[0].id, $original.nodes[2].id)}
+        @{op='align'; direction='horizontal_center'}
+    )
+    $aligned = Invoke-CanvasFixture edit $imported.id --actions $center
+    $again = Invoke-CanvasFixture edit $imported.id --actions $center
+    if ($again.revision.number -ne $aligned.revision.number) { throw 'Repeated alignment changed a half-pixel tie' }
+    $alignedFile = Join-Path $root 'aligned.canvas'
+    $null = Invoke-CanvasFixture export $imported.id $alignedFile
+    $alignedDoc = Get-Content -LiteralPath $alignedFile -Raw | ConvertFrom-Json
+    if ($alignedDoc.nodes[2].x -ne -104 -or $alignedDoc.nodes[2].y -ne $original.nodes[2].y -or
+            $alignedDoc.edges[0].fromNode -cne $original.edges[0].fromNode) {
+        throw 'Alignment changed the wrong axis or detached an edge'
+    }
+    $null = Invoke-CanvasFixture undo $imported.id
+    if ((Invoke-CanvasFixture show $imported.id).drawing.elements[2].bounds.x -ne $original.nodes[2].x) {
+        throw 'Alignment undo did not restore the original position'
+    }
     $null = Invoke-CanvasFixture add-folder (Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures')
     $results = Invoke-CanvasFixture discover
     if ($results.files.Count -ne 5) {throw "Expected four embedded scenes and one JSON Canvas"}

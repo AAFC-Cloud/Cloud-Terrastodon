@@ -1,6 +1,7 @@
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_image_issue::CanvasImageIssue;
+use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::group_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
 use super::canvas_painter::ACCENT;
@@ -159,6 +160,23 @@ impl CanvasEditor {
                                             self.focus = true;
                                             ui.close();
                                         }
+                                    }
+                                    if self.doc.can_align() {
+                                        ui.menu_button("Align", |ui| {
+                                            for (direction, name, shortcut) in align_shortcuts() {
+                                                let mut button = Button::new(name);
+                                                if let Some(key) = shortcut {
+                                                    button = button.shortcut_text(
+                                                        ui.ctx().format_shortcut(&key),
+                                                    );
+                                                }
+                                                if ui.add(button).clicked() {
+                                                    self.act(CanvasAction::Align { direction });
+                                                    self.focus = true;
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
                                     }
                                     ui.menu_button("Layer", |ui| {
                                         for (direction, name, shortcut) in layer_shortcuts() {
