@@ -104,7 +104,24 @@ try {
         throw "Expected only selected elements with their two original images"
     }
     if ((Invoke-CanvasFixture show $id).summary.revision.number -ne $sourceHead.revision.number) {throw "Copy changed the source"}
-    $pasted = Invoke-CanvasFixture paste-elements $fork.id $payload --x 600 --y 120
+    # Exercise a wrapped, unpadded data URL on the actual clipboard-file
+    # path. The second copy must contain the original bytes and MIME type.
+    $pngBytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $source).Path)
+    $encoded = [Convert]::ToBase64String($pngBytes)
+    $payloadText = Get-Content -LiteralPath $payload -Raw
+    if (!$payloadText.Contains("data:image/png;base64,$encoded")) {throw "PNG bytes changed on copy"}
+    $wrapped = [Convert]::ToBase64String($pngBytes,[Base64FormattingOptions]::InsertLineBreaks)
+    $wrapped = $wrapped.TrimEnd('=').Replace("`r`n",'\n  ')
+    $transport = Join-Path $root 'request.wrapped.json'
+    Set-Content -LiteralPath $transport -Value $payloadText.Replace($encoded,$wrapped) -Encoding utf8NoBOM
+    $pasted = Invoke-CanvasFixture paste-elements $fork.id $transport --x 600 --y 120
+    $again = Join-Path $root 'round-trip.selection.json'
+    $null = Invoke-CanvasFixture copy-elements $fork.id $again
+    $roundTrip = Get-Content -LiteralPath $again -Raw | ConvertFrom-Json
+    $png = @($roundTrip.files.PSObject.Properties.Value | Where-Object { $_.mimeType -eq 'image/png' })
+    if ($png.Count -ne 1 -or $png[0].dataURL -cne "data:image/png;base64,$encoded") {
+        throw "Wrapped PNG payload did not round-trip"
+    }
     if ($pasted.elements -ne 13) {throw "Selection paste lost elements"}
     $together = (Invoke-CanvasFixture show $fork.id).drawing.elements
     if ($together[10].bindings[0].elementId -ne $together[6].id -or $together[10].bindings[1].elementId -ne $together[8].id) {

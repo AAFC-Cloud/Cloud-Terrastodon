@@ -39,6 +39,7 @@ nucleo.workspace = true
 unicode-segmentation = "1.13.3"
 teamy-cancellation.workspace = true
 tempfile.workspace = true
+tracing.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

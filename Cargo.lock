@@ -1527,6 +1527,7 @@ dependencies = [
  "teamy-facet-json",
  "tempfile",
  "tokio",
+ "tracing",
  "unicode-segmentation",
  "uuid",
 ]

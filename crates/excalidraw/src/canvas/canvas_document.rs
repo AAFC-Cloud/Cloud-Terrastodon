@@ -1,10 +1,12 @@
 use super::CanvasAction;
 use super::CanvasAsset;
+use super::CanvasAssetDigest;
 use super::CanvasAssets;
 use super::CanvasClipboard;
 use super::CanvasDrawing;
 use super::CanvasElement;
 use super::CanvasElementKind;
+use super::CanvasImageMime;
 use super::CanvasRect;
 use super::CanvasScene;
 use super::CanvasViewport;
@@ -86,21 +88,17 @@ impl CanvasDocument {
         &self,
         assets: &CanvasAssets,
         bytes: &[u8],
-        mime: &str,
+        mime: CanvasImageMime,
         bounds: CanvasRect,
     ) -> Result<Self> {
-        ensure!(
-            matches!(mime, "image/png" | "image/jpeg" | "image/svg+xml"),
-            "Unsupported image MIME type"
-        );
         validate_box(bounds)?;
         self.place_image(assets.store(bytes)?, mime, bounds)
     }
 
     pub(super) fn place_image(
         &self,
-        digest: String,
-        mime: &str,
+        digest: CanvasAssetDigest,
+        mime: CanvasImageMime,
         bounds: CanvasRect,
     ) -> Result<Self> {
         validate_box(bounds)?;
@@ -109,7 +107,7 @@ impl CanvasDocument {
         let file_id = scene
             .files
             .iter()
-            .find(|(_, f)| f.digest() == Some(&digest))
+            .find(|(_, f)| f.digest() == Some(&digest) && f.mime_type() == Some(mime))
             .map(|(id, _)| id.clone())
             .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
         if !scene.files.contains_key(&file_id) {

@@ -136,9 +136,9 @@ impl CanvasClipboard {
                     .ok_or_else(|| eyre!("Missing clipboard image {id}"))?;
                 let metadata = facet_json::from_str(file.as_str())
                     .wrap_err_with(|| format!("Reading metadata for clipboard image {id}"))?;
-                clip.scene
-                    .files
-                    .insert(id, CanvasAsset::extract(metadata, assets)?);
+                let file = CanvasAsset::extract(metadata, assets)
+                    .wrap_err_with(|| format!("Importing clipboard image {id}"))?;
+                clip.scene.files.insert(id, file);
             }
         }
         Ok(Some(clip))

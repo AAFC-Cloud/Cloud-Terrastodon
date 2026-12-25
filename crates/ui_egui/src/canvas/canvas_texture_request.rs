@@ -1,4 +1,5 @@
 use super::canvas_texture::CanvasTexture;
+use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use eframe::egui::Context;
 use eyre::Result;
@@ -23,14 +24,14 @@ impl CanvasTextureRequest {
     pub fn start(
         ctx: &Context,
         assets: &CanvasAssets,
-        digest: &str,
+        digest: &CanvasAssetDigest,
         side: u32,
         svg: bool,
         first: bool,
     ) -> Self {
         let (send, result) = oneshot::channel();
         let source = assets.clone();
-        let key = digest.to_owned();
+        let key = *digest;
         let seen = ctx.cumulative_pass_nr();
         let ctx = ctx.clone();
         tokio::spawn(async move {

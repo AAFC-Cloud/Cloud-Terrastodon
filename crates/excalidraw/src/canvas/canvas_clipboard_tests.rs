@@ -3,6 +3,7 @@ use super::CanvasClipboard;
 use super::CanvasDocument;
 use super::CanvasElementKind;
 use super::CanvasHistoryAction;
+use super::CanvasImageMime;
 use super::CanvasRect;
 use super::CanvasScene;
 use super::CanvasStore;
@@ -41,7 +42,7 @@ fn selection_excludes_unrelated_assets_tombstones_and_outgoing_links() -> Result
         .insert_image(
             &assets,
             include_bytes!("../../tests/fixtures/excalidraw/smiley.png"),
-            "image/png",
+            CanvasImageMime::Png,
             CanvasRect::between([800., 800.], [950., 950.]),
         )?
         .apply(&[
@@ -134,12 +135,12 @@ fn portable_images_keep_source_bytes_across_stores_and_colliding_file_ids() -> R
     let png = include_bytes!("../../tests/fixtures/excalidraw/smiley.png");
     let blank = CanvasDocument::open(CanvasScene::blank()?)?;
     let bounds = CanvasRect::between([0., 0.], [100., 60.]);
-    let src = blank.insert_image(&left, png, "image/png", bounds)?;
+    let src = blank.insert_image(&left, png, CanvasImageMime::Png, bounds)?;
     let wire = CanvasClipboard::copy(&src)?.to_text(&left)?;
     let original = src.selected().unwrap().file_id.as_ref().unwrap();
     let mut target = src.scene().clone();
     let replacement = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>";
-    let asset = super::CanvasAsset::new(original, right.store(replacement)?, "image/svg+xml")?;
+    let asset = super::CanvasAsset::new(original, right.store(replacement)?, CanvasImageMime::Svg)?;
     target.files.insert(original.clone(), asset);
     let dest = CanvasDocument::open(target)?;
     let pasted = CanvasClipboard::read(&wire, &right)?

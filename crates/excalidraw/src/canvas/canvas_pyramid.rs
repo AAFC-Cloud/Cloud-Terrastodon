@@ -40,24 +40,28 @@ impl CanvasPyramid {
     /// Retain the existing seekable 512/256/128/64/32 layout. Older readers
     /// can ignore the optional high-DPI PNG at the end. Only a 1024 request
     /// needs to read or decompress it.
-    pub fn write(&self, path: &Path) -> Result<()> {
-        let mut level = self.preview.shrink(CanvasRaster::PREVIEW_SIDE);
-        let first = level.size();
-        publish(path, true, |file| {
+    pub fn write(&self, path: &Path, replace: bool) -> Result<()> {
+        let first = self.preview.size();
+        publish(path, replace, |file| {
             file.write_all(Self::MAGIC)?;
-            for n in level.size() {
+            for n in first {
                 file.write_all(&n.to_le_bytes())?;
             }
-            file.write_all(level.bytes())?;
+            file.write_all(self.preview.bytes())?;
             let mut side = CanvasRaster::PREVIEW_SIDE;
-            while side > 32 && level.size().into_iter().max().unwrap_or_default() > 32 {
-                side /= 2;
-                let [w, h] = CanvasRaster::dimensions(first, side);
-                if level.size() == [w, h] {
-                    continue;
+            let mut reduced = None;
+            while side > 32 {
+                let level = reduced.as_ref().unwrap_or(&self.preview);
+                if level.size().into_iter().all(|n| n <= 32) {
+                    break;
                 }
-                level = level.reduce([w, h]);
-                file.write_all(level.bytes())?;
+                side /= 2;
+                let target = CanvasRaster::dimensions(first, side);
+                if level.size() != target {
+                    let next = level.reduce(target);
+                    file.write_all(next.bytes())?;
+                    reduced = Some(next);
+                }
             }
             if let Some(detail) = &self.detail {
                 file.write_all(&detail.png()?)?;
@@ -84,11 +88,13 @@ impl CanvasPyramid {
         let mut offset = 16;
         let mut size = dimensions;
         let mut level = CanvasRaster::PREVIEW_SIDE;
-        let desired = if side == Self::DETAIL_SIDE {
-            32
-        } else {
-            side.max(32)
-        };
+        // A smaller preview retains every pixel of the original. It has
+        // no appended detail level, including on older library versions.
+        let detail = side == Self::DETAIL_SIDE
+            && dimensions
+                .into_iter()
+                .any(|n| n == CanvasRaster::PREVIEW_SIDE);
+        let desired = if detail { 32 } else { side.max(32) };
         while level > desired && size[0].max(size[1]) > 32 {
             level /= 2;
             let target = CanvasRaster::dimensions(dimensions, level);
@@ -98,7 +104,7 @@ impl CanvasPyramid {
             }
         }
         let [w, h] = size;
-        if side == Self::DETAIL_SIDE {
+        if detail {
             file.seek(SeekFrom::Start(offset + u64::from(w * h * 4)))?;
             let mut reader = ImageReader::with_format(BufReader::new(file), ImageFormat::Png);
             let mut limits = Limits::default();

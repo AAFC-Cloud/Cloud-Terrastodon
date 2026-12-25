@@ -2,6 +2,7 @@ use super::canvas_motion::CanvasMotion;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_texture::CanvasTexture;
 use super::canvas_texture_request::CanvasTextureRequest;
+use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasViewport;
@@ -21,11 +22,11 @@ type Resident = (u32, u64, TextureHandle);
 /// All file reads, downsampling and color conversion run on blocking workers.
 #[derive(Default)]
 pub(super) struct CanvasTextures {
-    loaded: HashMap<String, Resident>,
-    pending: HashMap<String, CanvasTextureRequest>,
+    loaded: HashMap<CanvasAssetDigest, Resident>,
+    pending: HashMap<CanvasAssetDigest, CanvasTextureRequest>,
     motion: HashMap<Id, CanvasMotion>,
     deferred: bool,
-    failed: HashMap<String, String>,
+    failed: HashMap<CanvasAssetDigest, String>,
     pub bytes: usize,
     pub uploads: u64,
     pub requests: u64,
@@ -39,10 +40,10 @@ impl CanvasTextures {
 
     const PER_FRAME: usize = 8 * 1024 * 1024;
 
-    pub fn get(&self, digest: &str) -> Option<TextureId> {
+    pub fn get(&self, digest: &CanvasAssetDigest) -> Option<TextureId> {
         self.loaded.get(digest).map(|entry| entry.2.id())
     }
-    pub fn error(&self, digest: &str) -> Option<&str> {
+    pub fn error(&self, digest: &CanvasAssetDigest) -> Option<&str> {
         self.failed.get(digest).map(String::as_str)
     }
     pub fn retry(&mut self) {
@@ -56,8 +57,8 @@ impl CanvasTextures {
         view: CanvasViewport,
         ppp: f32,
         max_side: usize,
-    ) -> BTreeMap<&str, (u32, bool)> {
-        let mut plan = BTreeMap::<&str, (u32, bool)>::new();
+    ) -> BTreeMap<&CanvasAssetDigest, (u32, bool)> {
+        let mut plan = BTreeMap::<&CanvasAssetDigest, (u32, bool)>::new();
         let visible = view.bounds();
         let ceiling = 1u32 << max_side.clamp(1, 4096).ilog2();
         for item in &doc.drawing().elements {
@@ -176,7 +177,7 @@ impl CanvasTextures {
                 reserved += cost;
                 self.requests += 1;
                 let job = CanvasTextureRequest::start(ctx, assets, key, side, svg, first);
-                self.pending.insert(key.to_owned(), job);
+                self.pending.insert(*key, job);
             }
         }
     }
@@ -204,7 +205,7 @@ impl CanvasTextures {
             if let Ok(texture) = &result {
                 self.upload_bytes += texture.pixels.pixels.len() * 4;
             }
-            ready.push((key.clone(), result));
+            ready.push((*key, result));
             false
         });
         for (key, result) in ready {
@@ -233,15 +234,15 @@ impl CanvasTextures {
         }
     }
 
-    pub fn accept_preview(&mut self, key: &str, texture: TextureHandle) {
+    pub fn accept_preview(&mut self, key: &CanvasAssetDigest, texture: TextureHandle) {
         // Zero marks the sampled paste preview. Keep it visible until a
         // normal, filtered level is available, even if the camera is moving.
         if !self.loaded.contains_key(key) {
-            self.retain_texture(key.to_owned(), 0, texture);
+            self.retain_texture(*key, 0, texture);
         }
     }
 
-    fn retain_texture(&mut self, key: String, side: u32, handle: TextureHandle) {
+    fn retain_texture(&mut self, key: CanvasAssetDigest, side: u32, handle: TextureHandle) {
         let required = handle.byte_size();
         if let Some((_, _, texture)) = self.loaded.remove(&key) {
             self.bytes -= texture.byte_size();
@@ -253,7 +254,7 @@ impl CanvasTextures {
                 .min_by_key(|(_, (_, when, texture))| {
                     (*when, std::cmp::Reverse(texture.byte_size()))
                 })
-                .map(|(k, _)| k.clone())
+                .map(|(k, _)| *k)
             else {
                 break;
             };

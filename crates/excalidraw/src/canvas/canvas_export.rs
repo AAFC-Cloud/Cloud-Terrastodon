@@ -152,15 +152,10 @@ impl CanvasStore {
             let digest = file
                 .digest()
                 .ok_or_else(|| eyre!("Cannot export unsupported local image {id}"))?;
-            let ext = match file.mime_type().as_deref() {
-                Some("image/png") => "png",
-                Some("image/jpeg") => "jpg",
-                Some("image/svg+xml") => "svg",
-                _ => {
-                    bail!("Unsupported JSON Canvas image format for {id}");
-                }
+            let Some(mime) = file.mime_type() else {
+                bail!("Unsupported JSON Canvas image format for {id}");
             };
-            let filename = format!("{}.{ext}", blake3::Hash::from_hex(digest)?.to_hex());
+            let filename = format!("{digest}.{}", mime.extension());
             images.insert(id.clone(), format!("{asset_dir}/{filename}"));
             copies.insert(filename, digest);
         }
@@ -199,6 +194,7 @@ cloud_terrastodon_registry::register_thing!(CanvasExport);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CanvasImageMime;
     use crate::CanvasRect;
     use crate::CanvasScene;
 
@@ -211,7 +207,7 @@ mod tests {
         let document = base.document.insert_image(
             &store.assets(),
             bytes,
-            "image/png",
+            CanvasImageMime::Png,
             CanvasRect::between([0., 0.], [64., 64.]),
         )?;
         let snapshot = store.commit(&base, document, "Image")?;

@@ -66,7 +66,9 @@ impl CanvasScene {
             for (id, record) in records {
                 let metadata = facet_json::from_str(record.as_str())
                     .wrap_err_with(|| format!("Reading metadata for image {id}"))?;
-                files.insert(id, CanvasAsset::extract(metadata, assets)?);
+                let file = CanvasAsset::extract(metadata, assets)
+                    .wrap_err_with(|| format!("Importing image {id}"))?;
+                files.insert(id, file);
             }
         }
         Ok(Self {
@@ -164,9 +166,9 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(&assets.directory)?.count(), 1);
         let digest = restored.asset("../opaque").unwrap().digest().unwrap();
-        std::fs::write(assets.path(digest)?, b"changed")?;
+        std::fs::write(assets.path(digest), b"changed")?;
         assert!(restored.excalidraw_json(&assets).is_err());
-        assert!(assets.read("../../opaque").is_err());
+        assert!("../../opaque".parse::<crate::CanvasAssetDigest>().is_err());
         Ok(())
     }
 }

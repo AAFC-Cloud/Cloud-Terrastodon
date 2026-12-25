@@ -1,6 +1,8 @@
+use super::CanvasAssetDigest;
 use super::CanvasAssets;
 use super::CanvasDocument;
 use super::CanvasImageInput;
+use super::CanvasImageMime;
 use super::CanvasRaster;
 use super::CanvasRect;
 use super::CanvasSnapshot;
@@ -14,8 +16,8 @@ use std::path::Path;
 /// pass this small result back to an editor while the user pans or zooms.
 #[derive(Clone, Debug)]
 pub struct CanvasImage {
-    digest: String,
-    mime: &'static str,
+    digest: CanvasAssetDigest,
+    mime: CanvasImageMime,
     size: [u32; 2],
 }
 
@@ -24,10 +26,10 @@ impl CanvasImage {
         assets: &CanvasAssets,
         pixels: &CanvasRaster,
         bytes: &[u8],
-        mime: &'static str,
+        mime: CanvasImageMime,
     ) -> Result<Self> {
         let digest = assets.store(bytes)?;
-        assets.prepare_preview(&digest, pixels)?;
+        assets.prepare_preview(&digest, pixels);
         Ok(Self {
             digest,
             mime,
@@ -42,19 +44,20 @@ impl CanvasImage {
 
     /// Clipboard RGBA is encoded once. Reduced levels come from those pixels.
     pub fn paste(assets: &CanvasAssets, pixels: &CanvasRaster) -> Result<Self> {
-        Self::save(assets, pixels, &pixels.png()?, "image/png")
+        Self::save(assets, pixels, &pixels.png()?, CanvasImageMime::Png)
     }
 
     pub(super) fn vector(assets: &CanvasAssets, svg: &str) -> Result<Self> {
-        let size = CanvasRaster::svg(svg.as_bytes(), 256)?.size();
+        let tree = CanvasRaster::tree(svg.as_bytes())?;
+        let (size, _) = CanvasRaster::svg_dimensions(&tree, 256);
         Ok(Self {
             digest: assets.store(svg.as_bytes())?,
-            mime: "image/svg+xml",
+            mime: CanvasImageMime::Svg,
             size,
         })
     }
 
-    pub fn digest(&self) -> &str {
+    pub fn digest(&self) -> &CanvasAssetDigest {
         &self.digest
     }
 
@@ -68,9 +71,9 @@ impl CanvasImage {
         center: [f64; 2],
         width: Option<f64>,
     ) -> Result<CanvasDocument> {
-        let width = width.or_else(|| (self.mime == "image/svg+xml").then_some(80.));
+        let width = width.or_else(|| (self.mime == CanvasImageMime::Svg).then_some(80.));
         let bounds = Self::placement(self.size, doc.viewport, center, width)?;
-        doc.place_image(self.digest.clone(), self.mime, bounds)
+        doc.place_image(self.digest, self.mime, bounds)
     }
 
     /// Both the live preview and the final insertion use the view at paste time.
@@ -113,7 +116,7 @@ impl CanvasImage {
         store.commit(
             base,
             next,
-            if self.mime == "image/svg+xml" {
+            if self.mime == CanvasImageMime::Svg {
                 "Insert icon"
             } else {
                 "Insert image"

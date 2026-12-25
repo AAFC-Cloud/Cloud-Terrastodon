@@ -3,6 +3,7 @@ use super::CanvasDocument;
 use super::CanvasElement;
 use super::CanvasElementKind;
 use super::CanvasExportOptions;
+use super::CanvasImageMime;
 use super::CanvasRaster;
 use super::CanvasRect;
 use super::CanvasTextAlign;
@@ -104,15 +105,15 @@ impl<'a> CanvasRender<'a> {
             // Only emit parsed vector content. Never embed scripts, file
             // references or arbitrary markup from an imported SVG.
             (
-                "image/svg+xml",
+                CanvasImageMime::Svg,
                 CanvasRaster::tree(&bytes)?
                     .to_string(&WriteOptions::default())
                     .into_bytes(),
             )
         } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            ("image/png", bytes)
+            (CanvasImageMime::Png, bytes)
         } else if bytes.starts_with(b"\xff\xd8\xff") {
-            ("image/jpeg", bytes)
+            (CanvasImageMime::Jpeg, bytes)
         } else {
             return Err(eyre!("Unsupported image type on {}", item.id.0));
         };

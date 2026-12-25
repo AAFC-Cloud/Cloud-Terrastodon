@@ -1,3 +1,4 @@
+use super::CanvasAssetDigest;
 use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
@@ -16,24 +17,23 @@ pub struct CanvasAssets {
 }
 
 impl CanvasAssets {
-    pub(super) fn path(&self, digest: &str) -> Result<PathBuf> {
-        let digest = blake3::Hash::from_hex(digest).wrap_err("Invalid canvas asset digest")?;
-        Ok(self.directory.join(digest.to_hex().as_str()))
+    pub(super) fn path(&self, digest: &CanvasAssetDigest) -> PathBuf {
+        self.directory.join(digest.to_string())
     }
 
-    pub fn read(&self, digest: &str) -> Result<Vec<u8>> {
-        let bytes = fs::read(self.path(digest)?)
+    pub fn read(&self, digest: &CanvasAssetDigest) -> Result<Vec<u8>> {
+        let bytes = fs::read(self.path(digest))
             .wrap_err_with(|| format!("Missing original image {digest}"))?;
         ensure!(
-            blake3::hash(&bytes).to_hex().as_str() == digest,
+            CanvasAssetDigest::of(&bytes) == *digest,
             "Original canvas image {digest} failed integrity verification"
         );
         Ok(bytes)
     }
 
-    pub(super) fn store(&self, bytes: &[u8]) -> Result<String> {
-        let digest = blake3::hash(bytes).to_hex().to_string();
-        let path = self.path(&digest)?;
+    pub(super) fn store(&self, bytes: &[u8]) -> Result<CanvasAssetDigest> {
+        let digest = CanvasAssetDigest::of(bytes);
+        let path = self.path(&digest);
         fs::create_dir_all(&self.directory)?;
         if path.try_exists()? {
             self.read(&digest)?;

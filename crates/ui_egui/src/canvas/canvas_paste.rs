@@ -5,6 +5,7 @@ use super::canvas_painter::CanvasPainter;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_worker::CanvasWorker;
 use arboard::Clipboard;
+use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasImage;
 use cloud_terrastodon_excalidraw::CanvasImageInput;
 use cloud_terrastodon_excalidraw::CanvasRaster;
@@ -40,7 +41,7 @@ static CLIPBOARD: Mutex<()> = Mutex::new(());
 pub(super) struct CanvasPaste {
     received: mpsc::Receiver<(CanvasRect, ColorImage)>,
     preview: Option<(CanvasRect, TextureHandle)>,
-    digest: Arc<OnceLock<String>>,
+    digest: Arc<OnceLock<CanvasAssetDigest>>,
 }
 
 impl CanvasPaste {
@@ -217,7 +218,7 @@ impl CanvasEditor {
                         ctx.request_repaint();
                     }
                 })?;
-                let _ = key.set(image.digest().to_owned());
+                let _ = key.set(*image.digest());
                 eyre::Ok((image, bounds))
             })
             .await

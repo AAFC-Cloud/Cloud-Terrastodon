@@ -1,5 +1,6 @@
 use super::CanvasAssets;
 use super::CanvasImage;
+use super::CanvasImageMime;
 use super::CanvasRaster;
 use eyre::Context;
 use eyre::Result;
@@ -10,7 +11,7 @@ use std::path::Path;
 /// its exact original bytes. Only clipboard RGBA needs a PNG encoder.
 pub struct CanvasImageInput {
     pixels: CanvasRaster,
-    original: Option<(Vec<u8>, &'static str)>,
+    original: Option<(Vec<u8>, CanvasImageMime)>,
 }
 
 impl From<CanvasRaster> for CanvasImageInput {
