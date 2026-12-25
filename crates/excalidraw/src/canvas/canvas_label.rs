@@ -139,6 +139,15 @@ impl CanvasTextLayout {
 }
 
 impl CanvasElement {
+    /// Only reflow a pasted label if its current lines cannot fit. A
+    /// translated or imported layout can contain intentional custom insets.
+    pub(super) fn label_overflows(&self, owner: &Self) -> bool {
+        let ratio = inset_ratio(owner.kind);
+        owner.kind.is_shape()
+            && (self.bounds.width + 10. > owner.bounds.width * ratio + 1e-6
+                || self.bounds.height + 10. > owner.bounds.height * ratio + 1e-6)
+    }
+
     pub fn can_label(&self) -> bool {
         (self.kind.is_shape() || self.kind == CanvasElementKind::Arrow)
             && !self.json_edge

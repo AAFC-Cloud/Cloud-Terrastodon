@@ -762,6 +762,91 @@ async fn opening_an_old_preview_follows_the_cli_view_and_keeps_real_edits_protec
 }
 
 #[tokio::test]
+async fn portable_paste_and_failed_cut_use_the_editor_queue_without_os_clipboard_access()
+-> Result<()> {
+    use super::canvas_change::CanvasChange;
+    use cloud_terrastodon_excalidraw::CanvasClipboard;
+    use std::sync::mpsc;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(120., 250.), pos2(320., 350.), PointerButton::Primary);
+            canvas.editor.act(CanvasAction::Label {
+                text: "Release".into(),
+            });
+            let source = canvas.editor.doc.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            canvas.editor.special(CanvasChange::CopySelection {
+                cut: false,
+                deliver: Box::new(move |text| {
+                    tx.send(text)
+                        .map_err(|_| eyre::eyre!("Closed test clipboard"))
+                }),
+            });
+            canvas.frame(vec![]);
+            canvas.drain().await?;
+            let text = rx.try_recv()?;
+            let roundtrip = CanvasClipboard::read(&text, &canvas.worker.store.assets())?.unwrap();
+            assert_eq!(roundtrip.to_text(&canvas.worker.store.assets())?, text);
+            assert_eq!(canvas.editor.summary.revision.number, 2);
+            let at = pos2(650., 370.);
+            canvas.frame(vec![Event::PointerMoved(at), Event::Paste(text)]);
+            assert!(canvas.editor.busy);
+            assert!(canvas.editor.pastes.is_empty());
+            canvas.drain().await?;
+            let doc = &canvas.editor.doc;
+            assert_eq!(doc.drawing().elements.len(), 4);
+            let owner = doc.selected().unwrap();
+            assert_ne!(owner.id, source.selected().unwrap().id);
+            let expected = doc.viewport.world([
+                f64::from(at.x - canvas.area.min.x),
+                f64::from(at.y - canvas.area.min.y),
+            ]);
+            assert_eq!(owner.bounds.center(), expected);
+            assert_eq!(
+                doc.drawing().label_for(&owner.id).unwrap().text.as_deref(),
+                Some("Release")
+            );
+            canvas.editor.special(CanvasChange::CopySelection {
+                cut: true,
+                deliver: Box::new(|_| Err(eyre::eyre!("Simulated clipboard failure"))),
+            });
+            canvas.frame(vec![]);
+            timeout(Duration::from_secs(12), async {
+                while canvas.editor.saving {
+                    canvas.editor.poll(&canvas.worker.ctx, &mut canvas.textures);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(
+                canvas
+                    .editor
+                    .error
+                    .take()
+                    .unwrap()
+                    .contains("Simulated clipboard failure")
+            );
+            let reopened = canvas.worker.store.open(canvas.editor.summary.id)?;
+            assert_eq!(reopened.summary.revision.number, 3);
+            assert_eq!(reopened.document.drawing().elements.len(), 4);
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.drawing(), source.drawing());
+            canvas.frame(vec![Event::Paste("{\"state\":\"pending\"}".into())]);
+            canvas.drain().await?;
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().text.as_deref(),
+                Some("{\"state\":\"pending\"}")
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn bound_text_edits_drag_previews_and_arrow_labels_use_the_same_selection() -> Result<()> {
     use super::canvas_dialog::CanvasDialog;
     CancellationToken::new()

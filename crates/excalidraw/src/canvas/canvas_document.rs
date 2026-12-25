@@ -1,6 +1,7 @@
 use super::CanvasAction;
 use super::CanvasAsset;
 use super::CanvasAssets;
+use super::CanvasClipboard;
 use super::CanvasDrawing;
 use super::CanvasElement;
 use super::CanvasElementKind;
@@ -132,6 +133,18 @@ impl CanvasDocument {
         drawing.move_labels(&self.drawing, scene)?;
         reconcile(&self.drawing, &drawing, scene)?;
         self.drawing = Arc::new(drawing);
+        Ok(())
+    }
+
+    pub(super) fn insert_clip(&mut self, clip: CanvasClipboard, delta: [f64; 2]) -> Result<()> {
+        let first = self.drawing.elements.len();
+        clip.append(Arc::make_mut(&mut self.scene), delta)?;
+        self.rebuild()?;
+        self.selection = self.drawing.elements[first..]
+            .iter()
+            .filter(|item| item.label.is_none() && !item.locked)
+            .map(|item| item.id.clone())
+            .collect();
         Ok(())
     }
 
@@ -275,9 +288,11 @@ impl CanvasDocument {
                 let bounds = self.drawing.fit_label(owner, *bounds)?;
                 self.edit_selection(&CanvasAction::Resize { bounds })?;
             }
+            CanvasAction::Duplicate { delta } => {
+                return self.insert_clip(CanvasClipboard::copy(self)?, *delta);
+            }
             CanvasAction::Move { .. }
             | CanvasAction::Delete
-            | CanvasAction::Duplicate { .. }
             | CanvasAction::Style { .. }
             | CanvasAction::SetPoint { .. }
             | CanvasAction::SetText { .. } => self.edit_selection(action)?,
@@ -289,6 +304,43 @@ impl CanvasDocument {
             super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene))?;
         }
         self.rebuild()
+    }
+
+    /// Upstream redraws pasted labels. Limit reflow to overflow, keep the
+    /// original wording, and use the normal edit path for connected arrows.
+    pub(super) fn fit_clipboard(scene: CanvasScene) -> Result<(CanvasScene, [f64; 2])> {
+        let mut incoming = Self::open(scene)?;
+        let owners = incoming
+            .drawing
+            .elements
+            .iter()
+            .filter(|item| item.can_label() && !item.locked)
+            .map(|item| (&item.id, item))
+            .collect::<HashMap<_, _>>();
+        let changes = incoming
+            .drawing
+            .elements
+            .iter()
+            .filter(|item| !item.locked)
+            .filter_map(|item| {
+                let label = item.label.as_ref()?;
+                let owner = owners.get(&label.container_id)?;
+                item.label_overflows(owner)
+                    .then(|| (owner.id.clone(), label.original.clone()))
+            })
+            .collect::<Vec<_>>();
+        for (id, text) in changes {
+            if !text.trim().is_empty() {
+                incoming.selection = vec![id];
+                incoming.apply_one(&CanvasAction::Label { text })?;
+            }
+        }
+        let center = incoming
+            .drawing
+            .bounds()
+            .ok_or_else(|| eyre!("No visible elements on the clipboard"))?
+            .center();
+        Ok((Arc::unwrap_or_clone(incoming.scene), center))
     }
 
     fn change_label(&mut self, value: Option<&str>) -> Result<()> {
@@ -322,11 +374,12 @@ impl CanvasDocument {
             return Ok(());
         };
         let value = text;
-        if existing
-            .as_ref()
-            .and_then(|item| item.label.as_ref())
-            .is_some_and(|label| label.original == value)
-        {
+        if existing.as_ref().is_some_and(|item| {
+            item.label
+                .as_ref()
+                .is_some_and(|label| label.original == value)
+                && !item.label_overflows(&owner)
+        }) {
             return Ok(());
         }
         let (font, line) = existing
@@ -410,10 +463,7 @@ impl CanvasDocument {
             ensure!(self.selection.len() == 1, "Select exactly one element");
         }
         let mut selected: HashSet<_> = self.selection.iter().map(|id| id.0.as_str()).collect();
-        if matches!(
-            action,
-            CanvasAction::Duplicate { .. } | CanvasAction::Delete
-        ) {
+        if matches!(action, CanvasAction::Delete) {
             for item in &self.drawing.elements {
                 if let Some(label) = &item.label
                     && selected.contains(label.container_id.0.as_str())
@@ -423,18 +473,7 @@ impl CanvasDocument {
             }
         }
         let scene = Arc::make_mut(&mut self.scene);
-        let mut copies = Vec::new();
-        let mut copy_ids = Vec::new();
         let mut found = 0;
-        let mut duplicate_ids = HashMap::new();
-        if matches!(action, CanvasAction::Duplicate { .. }) {
-            for id in &selected {
-                duplicate_ids.insert(
-                    *id,
-                    ExcalidrawElementId(Uuid::new_v4().simple().to_string()),
-                );
-            }
-        }
         // The projection and live scene are in the same stacking order.
         for (fields, item) in scene
             .elements
@@ -448,39 +487,6 @@ impl CanvasDocument {
             }
             ensure!(!item.locked, "Cannot edit a locked element");
             found += 1;
-            if let CanvasAction::Duplicate { delta } = action {
-                let mut copy = fields.clone();
-                let id = duplicate_ids
-                    .get(item.id.0.as_str())
-                    .ok_or_else(|| eyre!("Missing copy ID"))?
-                    .clone();
-                set(&mut copy, "id", &id)?;
-                set(&mut copy, "created", &Timestamp::now().as_millisecond())?;
-                set(&mut copy, "version", &1)?;
-                set(&mut copy, "versionNonce", &nonce())?;
-                for key in [
-                    "index",
-                    "containerId",
-                    "boundElements",
-                    "frameId",
-                    "groupIds",
-                ] {
-                    copy.remove(key);
-                }
-                item.copy_bindings(&mut copy, &duplicate_ids)?;
-                if let Some(label) = &item.label {
-                    let target = duplicate_ids
-                        .get(label.container_id.0.as_str())
-                        .ok_or_else(|| eyre!("Copy the label's container too"))?;
-                    set(&mut copy, "containerId", target)?;
-                }
-                translate(&mut copy, *delta)?;
-                copies.push(copy);
-                if item.label.is_none() {
-                    copy_ids.push(id);
-                }
-                continue;
-            }
             edit(fields, |fields| match action {
                 CanvasAction::Move { delta } => {
                     if *delta != [0., 0.] {
@@ -570,10 +576,7 @@ impl CanvasDocument {
             })?;
         }
         ensure!(found == selected.len(), "Selection changed before the edit");
-        if !copies.is_empty() {
-            scene.elements.extend(copies);
-            self.selection = copy_ids;
-        } else if matches!(action, CanvasAction::Delete) {
+        if matches!(action, CanvasAction::Delete) {
             self.selection.clear();
         }
         Ok(())
@@ -589,7 +592,7 @@ fn validate_box(bounds: CanvasRect) -> Result<()> {
     Ok(())
 }
 
-fn nonce() -> u32 {
+pub(super) fn nonce() -> u32 {
     (Uuid::new_v4().as_u128() as u32) & 0x7fff_ffff
 }
 
@@ -632,7 +635,7 @@ pub(super) fn path_geometry(fields: &mut SceneFields, points: &[[f64; 2]]) -> Re
     set(fields, "points", &local)
 }
 
-fn translate(fields: &mut SceneFields, delta: [f64; 2]) -> Result<()> {
+pub(super) fn translate(fields: &mut SceneFields, delta: [f64; 2]) -> Result<()> {
     for (key, offset) in ["x", "y"].into_iter().zip(delta) {
         let value = number(fields, key).ok_or_else(|| eyre!("Missing {key}"))? + offset;
         ensure!(value.is_finite(), "Invalid translation");

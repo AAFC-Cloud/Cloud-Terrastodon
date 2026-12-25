@@ -96,6 +96,22 @@ try {
         $null = Invoke-CanvasFixture export $id $render --scale 1.25 --current-view --embed-scene
         if ((Invoke-CanvasFixture import $render).elements -ne 7) {throw "Embedded $ext failed"}
     }
+    $sourceHead = Invoke-CanvasFixture edit $id --actions '[{"op":"select_all"}]'
+    $payload = Join-Path $root 'request.selection.json'
+    $null = Invoke-CanvasFixture copy-elements $id $payload
+    $bundle = Get-Content -LiteralPath $payload -Raw | ConvertFrom-Json
+    if ($bundle.type -ne 'excalidraw/clipboard' -or $bundle.elements.Count -ne 7 -or @($bundle.files.PSObject.Properties).Count -ne 2) {
+        throw "Expected only selected elements with their two original images"
+    }
+    if ((Invoke-CanvasFixture show $id).summary.revision.number -ne $sourceHead.revision.number) {throw "Copy changed the source"}
+    $pasted = Invoke-CanvasFixture paste-elements $fork.id $payload --x 600 --y 120
+    if ($pasted.elements -ne 13) {throw "Selection paste lost elements"}
+    $together = (Invoke-CanvasFixture show $fork.id).drawing.elements
+    if ($together[10].bindings[0].elementId -ne $together[6].id -or $together[10].bindings[1].elementId -ne $together[8].id) {
+        throw "Pasted arrow attached to the original graph"
+    }
+    $cut = Invoke-CanvasFixture copy-elements $fork.id (Join-Path $root 'cut.json') --cut
+    if ($cut.elements -ne 6 -or (Invoke-CanvasFixture undo $fork.id).elements -ne 13) {throw "Cut was not independently undoable"}
     $sample = Join-Path $PSScriptRoot '../crates/excalidraw/tests/fixtures/jsoncanvas/sample.canvas'
     $imported = Invoke-CanvasFixture import $sample
     $null = Invoke-CanvasFixture export $imported.id (Join-Path $root 'sample.canvas')

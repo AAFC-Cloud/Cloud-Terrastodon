@@ -73,10 +73,14 @@ impl CanvasDrawing {
     }
 
     pub fn selected_bounds(&self, ids: &[ExcalidrawElementId]) -> Option<CanvasRect> {
+        if ids.is_empty() {
+            return None;
+        }
+        let owners = ids.iter().collect::<HashSet<_>>();
         self.elements
             .iter()
-            .filter(|e| ids.contains(&e.id))
-            .map(|e| e.bounds)
+            .filter(|item| owners.contains(item.selection_id()))
+            .map(CanvasElement::visible_bounds)
             .reduce(CanvasRect::union)
     }
 

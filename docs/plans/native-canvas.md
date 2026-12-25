@@ -142,6 +142,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 
 - Repeated the actual CLI and desktop capture sequence in two fresh hidden windows after rebuilding. The 1420 × 860 window showed the routing diagram at 100%, and 980 × 650 showed it at 53%. Both displayed four attached shape labels, two centered curve labels and no false conflict. The script produced twelve layouts and both windows closed cleanly.
 
+### Excalidraw selections
+
+- The pinned upstream `clipboard.ts` recognizes scene, clipboard and API clipboard envelopes. CT accepts their complete element records, including the upstream ellipse test, but does not synthesize missing element geometry from API skeletons. Copy strips the source header, app state, unselected elements, deleted records and unrelated images. Original bytes travel with selected images, including areas outside a crop. Ordinary text and unrelated JSON paste as text.
+- The desktop and registered `copy-elements` and `paste-elements` operations use the same transfer. A cut publishes to the destination before committing deletion. An existing file, failed delivery or stale editor cannot remove elements. Duplicate uses the same link and group remapping directly without reading or encoding any image. JSON Canvas edges require both nodes.
+- Two additional regressions first demonstrated that fitting the pasted selection could crop a wider arrow label and that a malformed CLI file lost its parse error. Fit now measures the visible bounds of owners and their attached labels. Only the desktop's text fallback treats malformed JSON as text.
+- 91 regular core tests passed, plus 22 selected desktop tests, the registered CLI address test and scoped Clippy. The rebuilt offline CLI copied seven elements and two assets to a second drawing in a fresh profile, verified the remapped endpoints and undid the cut. The headless editor used a test delivery channel and simulated a rejected cut. These checks left the user's clipboard alone. The desktop checks and CLI smoke test preceded the last two core fixes, which were verified in the core suite.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

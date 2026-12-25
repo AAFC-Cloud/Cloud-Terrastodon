@@ -13,6 +13,11 @@ pub(super) enum CanvasChange {
     Save(CanvasDocument, &'static str),
     View(CanvasDocument),
     History(CanvasHistoryAction),
+    CopySelection {
+        cut: bool,
+        deliver: Box<dyn FnOnce(String) -> Result<()> + Send>,
+    },
+    PasteSelection(String, [f64; 2]),
     Paste(oneshot::Receiver<Result<(CanvasImage, CanvasRect)>>),
     Icon(String, [f64; 2]),
 }
@@ -28,6 +33,10 @@ impl CanvasChange {
         let apply: Box<dyn FnOnce() -> Result<CanvasSnapshot> + Send> = match self {
             Self::View(doc) => Box::new(move || store.save_editor_view(&base, doc)),
             Self::Save(doc, label) => Box::new(move || store.commit(&base, doc, label)),
+            Self::CopySelection { cut, deliver } => Box::new(move || {
+                store.copy_elements(&base, cut, |clip, assets| deliver(clip.to_text(assets)?))
+            }),
+            Self::PasteSelection(text, at) => Box::new(move || store.paste_text(&base, text, at)),
             Self::History(action) => Box::new(move || store.change_history(&base, action)),
             Self::Paste(incoming) => {
                 let (image, bounds) = incoming.await.wrap_err("Image processing stopped")??;

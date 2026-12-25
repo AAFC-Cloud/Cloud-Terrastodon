@@ -7,7 +7,6 @@ use super::CanvasElement;
 use super::CanvasScene;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::path_geometry;
-use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::edit;
@@ -16,7 +15,6 @@ use crate::interactive_scene_fields::string;
 use eyre::Result;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
 use std::collections::HashSet;
 
 impl CanvasElement {
@@ -63,25 +61,6 @@ impl CanvasElement {
         for (key, binding) in BINDING_KEYS.into_iter().zip(&self.bindings) {
             if binding.as_ref().is_some_and(|b| remove(&b.element_id.0)) {
                 set(fields, key, &Option::<CanvasBinding>::None)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn copy_bindings(
-        &self,
-        fields: &mut SceneFields,
-        copies: &HashMap<&str, ExcalidrawElementId>,
-    ) -> Result<()> {
-        for (key, binding) in BINDING_KEYS.into_iter().zip(&self.bindings) {
-            if let Some(binding) = binding {
-                if let Some(id) = copies.get(binding.element_id.0.as_str()) {
-                    let mut binding = binding.clone();
-                    binding.element_id = id.clone();
-                    binding.write(fields, key)?;
-                } else {
-                    fields.remove(key);
-                }
             }
         }
         Ok(())

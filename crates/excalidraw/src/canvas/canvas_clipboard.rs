@@ -1,0 +1,347 @@
+use super::CanvasAction;
+use super::CanvasAsset;
+use super::CanvasAssets;
+use super::CanvasDocument;
+use super::CanvasScene;
+use super::CanvasSnapshot;
+use super::CanvasStore;
+use super::canvas_assets::publish;
+use super::canvas_binding::BINDING_KEYS;
+use super::canvas_document::nonce;
+use super::canvas_document::translate;
+use crate::ExcalidrawElementId;
+use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::deleted;
+use crate::interactive_scene_fields::set;
+use crate::interactive_scene_fields::string;
+use eyre::Context;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use facet::Facet;
+use jiff::Timestamp;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::Path;
+use uuid::Uuid;
+
+const TYPE: &str = "excalidraw/clipboard";
+
+/// A portable selection. Only visible members and their own image files can
+/// cross this boundary. Internal copies share original bytes by digest.
+#[derive(Debug, Clone, Facet, PartialEq)]
+pub struct CanvasClipboard {
+    scene: CanvasScene,
+}
+
+impl CanvasClipboard {
+    fn empty() -> Result<Self> {
+        let mut header = SceneFields::new();
+        set(&mut header, "type", &TYPE)?;
+        Ok(Self {
+            scene: CanvasScene {
+                header,
+                elements: Vec::new(),
+                files: BTreeMap::new(),
+                had_files: true,
+            },
+        })
+    }
+
+    pub fn copy(doc: &CanvasDocument) -> Result<Self> {
+        let selected = doc.selection.iter().collect::<HashSet<_>>();
+        ensure!(!selected.is_empty(), "Select elements to copy");
+        let mut clip = Self::empty()?;
+        let mut ids = HashMap::new();
+        for (fields, item) in doc
+            .scene()
+            .elements
+            .iter()
+            .filter(|f| !deleted(f))
+            .zip(&doc.drawing().elements)
+        {
+            if !selected.contains(item.selection_id()) {
+                continue;
+            }
+            ensure!(!item.locked, "Cannot copy a locked element");
+            ids.insert(item.id.0.clone(), item.id.clone());
+            if let Some(file_id) = &item.file_id
+                && !clip.scene.files.contains_key(file_id)
+            {
+                let asset = doc
+                    .scene()
+                    .asset(file_id)
+                    .ok_or_else(|| eyre!("Missing image data for {}", item.id.0))?;
+                clip.scene.files.insert(file_id.clone(), asset.clone());
+            }
+            clip.scene.elements.push(fields.clone());
+        }
+        ensure!(
+            selected.iter().all(|id| ids.contains_key(&id.0)),
+            "Drawing selection changed before copying"
+        );
+        // Do not leak references to other elements in the source document.
+        for fields in &mut clip.scene.elements {
+            remap_links(fields, &ids)?;
+        }
+        Ok(clip)
+    }
+
+    /// Recognize only the formats handled by upstream clipboard.ts. Ordinary
+    /// text (including unrelated JSON) remains available to the text tool.
+    pub fn read(text: &str, assets: &CanvasAssets) -> Result<Option<Self>> {
+        let text = text.trim_start_matches('\u{feff}').trim_start();
+        if !text.starts_with('{') {
+            return Ok(None);
+        }
+        let Ok(header) = facet_json::from_str::<SceneFields>(text) else {
+            return Ok(None);
+        };
+        Self::from_header(header, assets)
+    }
+
+    fn from_header(mut header: SceneFields, assets: &CanvasAssets) -> Result<Option<Self>> {
+        if !matches!(
+            string(&header, "type").as_deref(),
+            Some(TYPE | "excalidraw-api/clipboard" | "excalidraw")
+        ) {
+            return Ok(None);
+        }
+        let mut clip = Self::empty()?;
+        let raw = header
+            .remove("elements")
+            .ok_or_else(|| eyre!("Clipboard scene is missing its elements"))?;
+        clip.scene.elements =
+            facet_json::from_str(raw.as_str()).wrap_err("Reading clipboard elements")?;
+        drop(raw);
+        clip.scene.elements.retain(|f| !deleted(f));
+        ensure!(
+            !clip.scene.elements.is_empty(),
+            "No visible elements on the clipboard"
+        );
+        let mut records: SceneFields = header
+            .remove("files")
+            .filter(|raw| raw.as_str() != "null")
+            .map(|raw| facet_json::from_str(raw.as_str()))
+            .transpose()?
+            .unwrap_or_default();
+        for fields in &clip.scene.elements {
+            if let Some(id) = string(fields, "fileId")
+                && !clip.scene.files.contains_key(&id)
+            {
+                let file = records
+                    .remove(&id)
+                    .ok_or_else(|| eyre!("Missing clipboard image {id}"))?;
+                let metadata = facet_json::from_str(file.as_str())
+                    .wrap_err_with(|| format!("Reading metadata for clipboard image {id}"))?;
+                clip.scene
+                    .files
+                    .insert(id, CanvasAsset::extract(metadata, assets)?);
+            }
+        }
+        Ok(Some(clip))
+    }
+
+    pub fn write(&self, out: impl Write, assets: &CanvasAssets) -> Result<()> {
+        self.scene.write_excalidraw(out, assets)
+    }
+
+    pub fn to_text(&self, assets: &CanvasAssets) -> Result<String> {
+        self.scene.excalidraw_json(assets)
+    }
+
+    pub fn paste(self, doc: &CanvasDocument, at: [f64; 2]) -> Result<CanvasDocument> {
+        let (scene, [cx, cy]) = CanvasDocument::fit_clipboard(self.scene)?;
+        let mut next = doc.clone();
+        next.insert_clip(Self { scene }, [at[0] - cx, at[1] - cy])?;
+        Ok(next)
+    }
+
+    pub(super) fn append(self, target: &mut CanvasScene, delta: [f64; 2]) -> Result<()> {
+        let mut ids = HashMap::new();
+        for fields in &self.scene.elements {
+            let id = string(fields, "id").ok_or_else(|| eyre!("An element is missing its ID"))?;
+            ensure!(
+                ids.insert(id, ExcalidrawElementId(fresh())).is_none(),
+                "Duplicate element ID in selection"
+            );
+        }
+        let mut images = HashMap::new();
+        for (id, mut asset) in self.scene.files {
+            if let Some(prior) = target.files.get(&id) {
+                if *prior == asset {
+                    continue;
+                }
+                // The sender can reuse local IDs for unrelated content.
+                let next = fresh();
+                set(&mut asset.metadata, "id", &next)?;
+                target.files.insert(next.clone(), asset);
+                images.insert(id, next);
+            } else {
+                target.files.insert(id, asset);
+            }
+        }
+        let mut groups = HashMap::new();
+        let now = Timestamp::now().as_millisecond();
+        for mut fields in self.scene.elements {
+            let source =
+                string(&fields, "id").ok_or_else(|| eyre!("Missing original element ID"))?;
+            let id = ids
+                .get(&source)
+                .ok_or_else(|| eyre!("Missing target element ID"))?;
+            remap_links(&mut fields, &ids)?;
+            set(&mut fields, "id", id)?;
+            set(&mut fields, "created", &now)?;
+            set(&mut fields, "updated", &now)?;
+            set(&mut fields, "version", &1)?;
+            set(&mut fields, "versionNonce", &nonce())?;
+            fields.remove("index");
+            if let Some(raw) = fields.get("groupIds").filter(|v| v.as_str() != "null") {
+                let mut row: Vec<String> = facet_json::from_str(raw.as_str())?;
+                for old in &mut row {
+                    *old = groups.entry(old.clone()).or_insert_with(fresh).clone();
+                }
+                set(&mut fields, "groupIds", &row)?;
+            }
+            if let Some(file) = string(&fields, "fileId").and_then(|key| images.get(&key)) {
+                set(&mut fields, "fileId", file)?;
+            }
+            if !target.header.contains_key("ctJsonCanvas")
+                && json_data(&fields).is_some_and(|v| v.contains_key("ctJsonEdge"))
+            {
+                set(&mut target.header, "ctJsonCanvas", &SceneFields::new())?;
+            }
+            translate(&mut fields, delta)?;
+            target.elements.push(fields);
+        }
+        Ok(())
+    }
+}
+
+fn fresh() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+fn json_data(fields: &SceneFields) -> Option<SceneFields> {
+    facet_json::from_str(fields.get("customData")?.as_str()).ok()
+}
+
+/// Rewrite both directions of a relation. Opaque data on the links and the
+/// elements stays intact. Never attach to a coincidentally identical ID in
+/// the destination. A JSON Canvas edge needs both of its endpoint nodes.
+fn remap_links(fields: &mut SceneFields, ids: &HashMap<String, ExcalidrawElementId>) -> Result<()> {
+    let id = string(fields, "id")
+        .and_then(|s| ids.get(&s))
+        .ok_or_else(|| eyre!("Missing element ID"))?;
+    for key in ["containerId", "frameId"] {
+        if let Some(parent) = string(fields, key) {
+            set(fields, key, &ids.get(&parent).cloned())?;
+        }
+    }
+    for key in BINDING_KEYS {
+        if let Some(raw) = fields.get(key).filter(|v| v.as_str() != "null") {
+            let mut record: SceneFields = facet_json::from_str(raw.as_str())?;
+            if let Some(target) = string(&record, "elementId").and_then(|s| ids.get(&s)) {
+                set(&mut record, "elementId", target)?;
+                set(fields, key, &record)?;
+            } else {
+                set(fields, key, &Option::<u8>::None)?;
+            }
+        }
+    }
+    if let Some(raw) = fields.get("boundElements").filter(|v| v.as_str() != "null") {
+        let mut records = Vec::new();
+        for mut entry in facet_json::from_str::<Vec<SceneFields>>(raw.as_str())? {
+            if let Some(member) = string(&entry, "id").and_then(|s| ids.get(&s)) {
+                set(&mut entry, "id", member)?;
+                records.push(entry);
+            }
+        }
+        set(fields, "boundElements", &records)?;
+    }
+    if let Some(mut custom) = json_data(fields) {
+        for key in ["ctJsonNode", "ctJsonEdge"] {
+            if let Some(raw) = custom.get(key) {
+                let mut record: SceneFields = facet_json::from_str(raw.as_str())?;
+                set(&mut record, "id", id)?;
+                if key == "ctJsonEdge" {
+                    for endpoint in ["fromNode", "toNode"] {
+                        let node = string(&record, endpoint)
+                            .and_then(|s| ids.get(&s))
+                            .ok_or_else(|| {
+                                eyre!("Select both nodes when copying a JSON Canvas edge")
+                            })?;
+                        set(&mut record, endpoint, node)?;
+                    }
+                }
+                set(&mut custom, key, &record)?;
+                set(fields, "customData", &custom)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl CanvasStore {
+    /// A cut is admitted only after the exact selection reaches its
+    /// destination. A lost race with another editor leaves the source intact.
+    pub fn copy_elements(
+        &self,
+        base: &CanvasSnapshot,
+        cut: bool,
+        deliver: impl FnOnce(&CanvasClipboard, &CanvasAssets) -> Result<()>,
+    ) -> Result<CanvasSnapshot> {
+        let clip = CanvasClipboard::copy(&base.document)?;
+        let removed = cut
+            .then(|| base.document.apply(&[CanvasAction::Delete]))
+            .transpose()?;
+        deliver(&clip, &self.assets())?;
+        match removed {
+            Some(next) => self.commit(base, next, "Cut elements"),
+            None => Ok(base.clone()),
+        }
+    }
+
+    pub fn copy_elements_to(
+        &self,
+        base: &CanvasSnapshot,
+        path: &Path,
+        cut: bool,
+    ) -> Result<CanvasSnapshot> {
+        self.copy_elements(base, cut, |clip, assets| {
+            publish(path, false, |out| clip.write(out, assets))
+        })
+    }
+
+    pub fn paste_text(
+        &self,
+        base: &CanvasSnapshot,
+        text: String,
+        at: [f64; 2],
+    ) -> Result<CanvasSnapshot> {
+        if let Some(clip) = CanvasClipboard::read(&text, &self.assets())? {
+            self.commit(base, clip.paste(&base.document, at)?, "Paste elements")
+        } else {
+            self.apply(base, &[CanvasAction::Text { at, text }])
+        }
+    }
+
+    pub fn paste_elements(
+        &self,
+        base: &CanvasSnapshot,
+        text: &str,
+        at: [f64; 2],
+    ) -> Result<CanvasSnapshot> {
+        // The CLI explicitly named a selection file. Keep the parser's
+        // diagnostics, unlike the editor's ordinary text fallback.
+        let header = facet_json::from_str(text.trim_start_matches('\u{feff}'))
+            .wrap_err("Parsing the selection file")?;
+        let clip = CanvasClipboard::from_header(header, &self.assets())?
+            .ok_or_else(|| eyre!("Expected Excalidraw clipboard data or an Excalidraw scene"))?;
+        self.commit(base, clip.paste(&base.document, at)?, "Paste elements")
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(CanvasClipboard);

@@ -84,6 +84,31 @@ impl CanvasPaste {
 }
 
 impl CanvasEditor {
+    pub fn copy_selection(&mut self, cut: bool) {
+        if self.busy || self.conflict.is_some() || self.doc.selection.is_empty() {
+            return;
+        }
+        #[cfg(windows)]
+        let expected = clipboard_win::seq_num();
+        self.special(CanvasChange::CopySelection {
+            cut,
+            deliver: Box::new(move |text| {
+                let _lock = CLIPBOARD
+                    .lock()
+                    .map_err(|_| eyre!("Clipboard write interrupted"))?;
+                #[cfg(windows)]
+                eyre::ensure!(
+                    expected == clipboard_win::seq_num(),
+                    "Clipboard changed while preparing the selection. Copy again."
+                );
+                Clipboard::new()
+                    .wrap_err("Opening the clipboard")?
+                    .set_text(text)
+                    .wrap_err("Copying the selection")
+            }),
+        });
+    }
+
     pub fn paste(&mut self, worker: &CanvasWorker, at: [f64; 2]) {
         #[cfg(windows)]
         let expected = clipboard_win::seq_num();

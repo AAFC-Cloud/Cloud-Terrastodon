@@ -1,3 +1,4 @@
+use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_tool::CanvasTool;
@@ -26,7 +27,20 @@ impl CanvasEditor {
             .input(|i| i.pointer.hover_pos())
             .filter(|&p| surface.area.contains(p))
             .map_or(surface.view.center, |p| surface.world(p));
-        let events = ui.input(|i| i.events.clone());
+        // A selection can carry many source images. Transfer the clipboard
+        // string to the worker instead of cloning every event in the frame.
+        let events = ui.input_mut(|i| {
+            i.events
+                .iter_mut()
+                .filter_map(|e| match e {
+                    Event::Paste(text) => Some(Event::Paste(std::mem::take(text))),
+                    Event::Copy | Event::Cut | Event::Key { .. } | Event::WindowFocused(false) => {
+                        Some(e.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
         // Some integrations deliver the command key and the resolved text in
         // the same frame, in either order. In that case never read the clipboard.
         let text_paste = events
@@ -34,8 +48,18 @@ impl CanvasEditor {
             .any(|e| matches!(e, Event::Paste(text) if !text.trim().is_empty()));
         for event in events {
             match event {
+                Event::Copy => self.copy_selection(false),
+                Event::Cut => self.copy_selection(true),
                 Event::Paste(text) if !text.trim().is_empty() => {
-                    self.act(CanvasAction::Text { at: target, text });
+                    if text
+                        .trim_start_matches('\u{feff}')
+                        .trim_start()
+                        .starts_with('{')
+                    {
+                        self.special(CanvasChange::PasteSelection(text, target));
+                    } else {
+                        self.act(CanvasAction::Text { at: target, text });
+                    }
                     self.marking_paste = true;
                 }
                 Event::Key {
@@ -95,6 +119,9 @@ impl CanvasEditor {
             Key::Z if cmd && m.shift => self.history_action(CanvasHistoryAction::Redo),
             Key::Z if cmd => self.history_action(CanvasHistoryAction::Undo),
             Key::Y if cmd => self.history_action(CanvasHistoryAction::Redo),
+            Key::C | Key::X if cmd && !m.shift && !self.doc.selection.is_empty() => {
+                self.copy_selection(key == Key::X)
+            }
             Key::A if cmd => self.act(CanvasAction::SelectAll),
             Key::D if cmd && !self.doc.selection.is_empty() => {
                 self.act(CanvasAction::Duplicate { delta: [16., 16.] })

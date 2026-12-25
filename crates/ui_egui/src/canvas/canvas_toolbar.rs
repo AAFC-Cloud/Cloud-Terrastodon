@@ -149,6 +149,14 @@ impl CanvasEditor {
                                 }
                                 ui.separator();
                             }
+                            if ui.button("Copy    Ctrl+C").clicked() {
+                                self.copy_selection(false);
+                                ui.close();
+                            }
+                            if ui.button("Cut    Ctrl+X").clicked() {
+                                self.copy_selection(true);
+                                ui.close();
+                            }
                             if ui.button("Duplicate    Ctrl+D").clicked() {
                                 self.act(CanvasAction::Duplicate { delta: [16., 16.] });
                                 ui.close();

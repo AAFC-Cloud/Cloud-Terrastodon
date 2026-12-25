@@ -1,0 +1,325 @@
+use super::CanvasAction;
+use super::CanvasClipboard;
+use super::CanvasDocument;
+use super::CanvasElementKind;
+use super::CanvasHistoryAction;
+use super::CanvasRect;
+use super::CanvasScene;
+use super::CanvasStore;
+use super::JsonCanvas;
+use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::set;
+use crate::interactive_scene_fields::string;
+use eyre::Result;
+use std::collections::HashMap;
+use std::fs;
+
+fn diagram() -> Result<CanvasDocument> {
+    CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([0., 0.], [160., 88.]),
+        },
+        CanvasAction::Label {
+            text: "Ready?".into(),
+        },
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[166., 44.], [255., -12.], [320., 44.]],
+            curved: true,
+            bind: true,
+        },
+        CanvasAction::Label { text: "Yes".into() },
+    ])
+}
+
+#[test]
+fn selection_excludes_unrelated_assets_tombstones_and_outgoing_links() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let doc = diagram()?
+        .insert_image(
+            &assets,
+            include_bytes!("../../tests/fixtures/excalidraw/smiley.png"),
+            "image/png",
+            CanvasRect::between([800., 800.], [950., 950.]),
+        )?
+        .apply(&[
+            CanvasAction::Text {
+                at: [12., 20.],
+                text: "deleted text".into(),
+            },
+            CanvasAction::Delete,
+        ])?;
+    let owner = doc.drawing().elements[0].id.clone();
+    let arrow = doc.drawing().elements[2].id.clone();
+    let selected = doc.apply(&[CanvasAction::Select {
+        ids: vec![arrow.clone()],
+    }])?;
+    let json = CanvasClipboard::copy(&selected)?.to_text(&assets)?;
+    assert!(json.contains("excalidraw/clipboard"));
+    for private in [
+        &owner.0[..],
+        "Ready?",
+        "deleted text",
+        "data:image/",
+        "appState",
+    ] {
+        assert!(!json.contains(private), "unselected content {private}");
+    }
+    let pasted = CanvasClipboard::read(&json, &assets)?
+        .unwrap()
+        .paste(&doc, [200., 160.])?;
+    assert_eq!(pasted.drawing().elements.len(), 7);
+    let copy = pasted.selected().unwrap();
+    assert_ne!(copy.id, arrow);
+    assert!(copy.bindings[0].is_none());
+    assert_eq!(
+        pasted
+            .drawing()
+            .label_for(&copy.id)
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("Yes")
+    );
+    assert_eq!(
+        pasted.drawing().element(&arrow).unwrap().bindings[0]
+            .as_ref()
+            .unwrap()
+            .element_id,
+        owner
+    );
+    let box_only = doc.apply(&[CanvasAction::Select { ids: vec![owner] }])?;
+    let boxed = CanvasClipboard::copy(&box_only)?.to_text(&assets)?;
+    assert!(!boxed.contains(&arrow.0));
+    assert!(boxed.contains("Ready?"));
+    Ok(())
+}
+
+#[test]
+fn fitting_a_pasted_arrow_includes_its_wider_label() -> Result<()> {
+    let blank = CanvasDocument::open(CanvasScene::blank()?)?;
+    let arrow = blank.apply(&[
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[0., 0.], [30., 0.]],
+            curved: false,
+            bind: false,
+        },
+        CanvasAction::Label {
+            text: "Proceed once all checks have completed".into(),
+        },
+    ])?;
+    let pasted = CanvasClipboard::copy(&arrow)?.paste(&blank, [500., -300.])?;
+    let fitted = pasted.apply(&[CanvasAction::Fit {
+        selection: true,
+        zoom_in: true,
+    }])?;
+    let bounds = fitted.viewport.bounds();
+    let label = fitted
+        .drawing()
+        .label_for(&fitted.selected().unwrap().id)
+        .unwrap();
+    assert!(bounds.contains([label.bounds.x, label.bounds.y]));
+    assert!(bounds.contains(label.bounds.end()));
+    Ok(())
+}
+
+#[test]
+fn portable_images_keep_source_bytes_across_stores_and_colliding_file_ids() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let left = CanvasStore::new(dir.path().join("left")).assets();
+    let right = CanvasStore::new(dir.path().join("right")).assets();
+    let png = include_bytes!("../../tests/fixtures/excalidraw/smiley.png");
+    let blank = CanvasDocument::open(CanvasScene::blank()?)?;
+    let bounds = CanvasRect::between([0., 0.], [100., 60.]);
+    let src = blank.insert_image(&left, png, "image/png", bounds)?;
+    let wire = CanvasClipboard::copy(&src)?.to_text(&left)?;
+    let original = src.selected().unwrap().file_id.as_ref().unwrap();
+    let mut target = src.scene().clone();
+    let replacement = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>";
+    let asset = super::CanvasAsset::new(original, right.store(replacement)?, "image/svg+xml")?;
+    target.files.insert(original.clone(), asset);
+    let dest = CanvasDocument::open(target)?;
+    let pasted = CanvasClipboard::read(&wire, &right)?
+        .unwrap()
+        .paste(&dest, [200., 160.])?;
+    let item = pasted.selected().unwrap();
+    assert_eq!(item.bounds.center(), [200., 160.]);
+    let id = item.file_id.as_ref().unwrap();
+    assert_ne!(id, original);
+    let asset = pasted.scene().asset(id).unwrap();
+    assert_eq!(string(&asset.metadata, "id").as_ref(), Some(id));
+    assert_eq!(right.read(asset.digest().unwrap())?, png);
+    assert_eq!(
+        right.read(pasted.scene().asset(original).unwrap().digest().unwrap())?,
+        replacement
+    );
+    // Native revisions keep the format prefix and digest. Only the exchange
+    // representation may carry the original image bytes inline.
+    assert_eq!(asset.prefix.as_deref(), Some("data:image/png;base64"));
+    assert!(!asset.metadata.contains_key("dataURL"));
+    let native = facet_json::to_string(pasted.scene())?;
+    assert!(!native.contains("data:image/png;base64,"));
+    assert!(
+        pasted
+            .scene()
+            .excalidraw_json(&right)?
+            .contains("data:image/png;base64,")
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_delivery_never_cuts_and_successful_transfer_is_undoable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().join("profile"));
+    let src = store.save_copy("Source".into(), &diagram()?)?;
+    let src = store.apply(&src, &[CanvasAction::SelectAll])?;
+    assert!(
+        store
+            .copy_elements(&src, true, |_, _| Err(eyre::eyre!("Clipboard busy")))
+            .is_err()
+    );
+    let malformed = store.paste_elements(&src, "{", [0., 0.]).unwrap_err();
+    assert!(malformed.chain().count() > 1);
+    assert_eq!(store.open(src.summary.id)?.summary, src.summary);
+    let path = dir.path().join("selection.json");
+    let copied = store.copy_elements_to(&src, &path, false)?;
+    assert_eq!(src.summary, copied.summary);
+    assert!(store.copy_elements_to(&src, &path, true).is_err());
+    assert_eq!(store.open(src.summary.id)?.summary, src.summary);
+    let mut wire = String::new();
+    let cut = store.copy_elements(&src, true, |clip, assets| {
+        wire = clip.to_text(assets)?;
+        Ok(())
+    })?;
+    assert_eq!(wire, fs::read_to_string(path)?);
+    assert_eq!(cut.summary.elements, 0);
+    let restored = store.change_history(&cut, CanvasHistoryAction::Undo)?;
+    assert_eq!(restored.document.drawing(), src.document.drawing());
+    let pasted = store.paste_elements(&restored, &wire, [10., 80.])?;
+    assert_eq!(pasted.document.selection.len(), 2);
+    let items = &pasted.document.drawing().elements;
+    assert_eq!(items.len(), 8);
+    assert_ne!(items[4].id, items[0].id);
+    assert_eq!(items[5].selection_id(), &items[4].id);
+    assert_eq!(
+        items[6].bindings[0].as_ref().unwrap().element_id,
+        items[4].id
+    );
+    assert_eq!(items[7].selection_id(), &items[6].id);
+    assert_eq!(
+        store
+            .change_history(&pasted, CanvasHistoryAction::Undo)?
+            .document
+            .drawing(),
+        src.document.drawing()
+    );
+    Ok(())
+}
+
+#[test]
+fn pasted_json_canvas_graph_reconnects_only_to_its_own_nodes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let scene = JsonCanvas::import(include_str!(
+        "../../tests/fixtures/jsoncanvas/sample.canvas"
+    ))?;
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
+    let edge = doc.drawing().elements.iter().find(|e| e.json_edge).unwrap();
+    let alone = doc.apply(&[CanvasAction::Select {
+        ids: vec![edge.id.clone()],
+    }])?;
+    assert!(CanvasClipboard::copy(&alone).is_err());
+    let copy = doc.apply(&[CanvasAction::Duplicate { delta: [1000., 0.] }])?;
+    let graph: JsonCanvas =
+        facet_json::from_str(&JsonCanvas::export(&copy, &HashMap::new(), false)?)?;
+    assert_eq!(graph.edges.len(), 2);
+    assert_ne!(graph.edges[0].from_node, graph.edges[1].from_node);
+    assert_ne!(graph.edges[0].to_node, graph.edges[1].to_node);
+    let empty = store.create("Graph".into(), None, CanvasScene::blank()?)?;
+    let wire = CanvasClipboard::copy(&doc)?.to_text(&store.assets())?;
+    let head = store.paste_elements(&empty, &wire, [700., 300.])?;
+    let graph: JsonCanvas =
+        facet_json::from_str(&JsonCanvas::export(&head.document, &HashMap::new(), true)?)?;
+    let id = &graph.edges[0].id;
+    let first = head.document.drawing().element(id).unwrap().points[0];
+    let moved = head.document.apply(&[
+        CanvasAction::Select {
+            ids: vec![graph.edges[0].from_node.clone()],
+        },
+        CanvasAction::Move { delta: [30., 5.] },
+    ])?;
+    assert_eq!(
+        moved.drawing().element(id).unwrap().points[0],
+        [first[0] + 30., first[1] + 5.]
+    );
+    Ok(())
+}
+
+#[test]
+fn unrelated_json_is_text_and_unknown_element_fields_survive_a_scene_paste() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    for text in ["wording", "{\"elements\":[]}", "{\"type\":\"something\"}"] {
+        assert!(CanvasClipboard::read(text, &assets)?.is_none());
+    }
+    for name in [
+        "excalidraw",
+        "excalidraw/clipboard",
+        "excalidraw-api/clipboard",
+    ] {
+        let mut scene = diagram()?.scene().clone();
+        set(&mut scene.header, "type", &name)?;
+        for fields in &mut scene.elements {
+            set(fields, "groupIds", &vec!["sample"])?;
+            set(fields, "future", &u64::MAX)?;
+        }
+        let clip = CanvasClipboard::read(&scene.excalidraw_json(&assets)?, &assets)?.unwrap();
+        let pasted = clip.paste(&CanvasDocument::open(CanvasScene::blank()?)?, [0., 0.])?;
+        let groups = |row: &SceneFields| -> Vec<String> {
+            facet_json::from_str(row["groupIds"].as_str()).unwrap()
+        };
+        let group = groups(&pasted.scene().elements[0]);
+        assert_ne!(group, vec!["sample"]);
+        for row in &pasted.scene().elements {
+            assert_eq!(row["future"].as_str(), u64::MAX.to_string());
+            assert_eq!(groups(row), group);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn upstream_clipboard_ellipse_reflows_overflowing_words_without_losing_the_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let input = include_str!("../../tests/fixtures/excalidraw/clipboard-ellipse.json");
+    let clipboard = CanvasClipboard::read(input, &assets)?.unwrap();
+    let doc = clipboard.paste(&CanvasDocument::open(CanvasScene::blank()?)?, [14., 65.])?;
+    let ellipse = doc.selected().unwrap();
+    assert_eq!(ellipse.kind, CanvasElementKind::Ellipse);
+    let label = doc.drawing().label_for(&ellipse.id).unwrap();
+    assert!(!label.label_overflows(ellipse));
+    assert_eq!(ellipse.bounds.width, 166.);
+    assert!(ellipse.bounds.height > 187.02);
+    let original = &label.label.as_ref().unwrap().original;
+    let fields = &doc.scene().elements[1];
+    assert_eq!(fields["baseline"].as_str(), "168");
+    assert_eq!(fields["fontFamily"].as_str(), "1");
+    assert!(input.contains(original));
+    assert_eq!(
+        original.split_whitespace().collect::<Vec<_>>(),
+        label
+            .text
+            .as_ref()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+    );
+    let [x, y] = ellipse.bounds.center();
+    assert!((x - 14.).hypot(y - 65.) < 1e-7);
+    Ok(())
+}

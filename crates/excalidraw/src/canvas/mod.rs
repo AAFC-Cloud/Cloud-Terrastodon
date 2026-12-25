@@ -5,6 +5,9 @@ mod canvas_binding;
 mod canvas_binding_mode;
 #[cfg(test)]
 mod canvas_binding_tests;
+mod canvas_clipboard;
+#[cfg(test)]
+mod canvas_clipboard_tests;
 mod canvas_connections;
 mod canvas_discovery;
 mod canvas_document;
@@ -52,6 +55,7 @@ pub use canvas_asset::*;
 pub use canvas_assets::*;
 pub use canvas_binding::*;
 pub use canvas_binding_mode::*;
+pub use canvas_clipboard::*;
 pub use canvas_discovery::*;
 pub use canvas_document::*;
 pub use canvas_drawing::*;

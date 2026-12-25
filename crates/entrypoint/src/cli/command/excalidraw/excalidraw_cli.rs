@@ -1,5 +1,6 @@
 use super::excalidraw_add_folder_cli::ExcalidrawAddFolderArgs;
 use super::excalidraw_copy_cli::ExcalidrawCopyArgs;
+use super::excalidraw_copy_elements_cli::ExcalidrawCopyElementsArgs;
 use super::excalidraw_discover_cli::ExcalidrawDiscoverArgs;
 use super::excalidraw_edit_cli::ExcalidrawEditArgs;
 use super::excalidraw_export_cli::ExcalidrawExportArgs;
@@ -12,6 +13,7 @@ use super::excalidraw_import_cli::ExcalidrawImportArgs;
 use super::excalidraw_interactive_cli::ExcalidrawInteractiveArgs;
 use super::excalidraw_list_cli::ExcalidrawListArgs;
 use super::excalidraw_new_cli::ExcalidrawNewArgs;
+use super::excalidraw_paste_elements_cli::ExcalidrawPasteElementsArgs;
 use super::excalidraw_redo_cli::ExcalidrawRedoArgs;
 use super::excalidraw_remove_folder_cli::ExcalidrawRemoveFolderArgs;
 use super::excalidraw_restore_cli::ExcalidrawRestoreArgs;
@@ -46,6 +48,10 @@ pub enum ExcalidrawCommand {
     New(ExcalidrawNewArgs),
     /// Copy the current or a previous revision into a new drawing.
     Copy(ExcalidrawCopyArgs),
+    /// Save the selected elements and their images to a new clipboard JSON file.
+    CopyElements(ExcalidrawCopyElementsArgs),
+    /// Paste a clipboard file or Excalidraw scene at a chosen location.
+    PasteElements(ExcalidrawPasteElementsArgs),
     /// Import a local Excalidraw, embedded PNG/SVG or JSON Canvas file without changing it.
     Import(ExcalidrawImportArgs),
     /// Inspect the visible elements, IDs, selection, revision and last viewport.
@@ -116,6 +122,8 @@ impl ExcalidrawArgs {
             ExcalidrawCommand::List(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::New(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Copy(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::CopyElements(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::PasteElements(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Import(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Folders(args) => Box::pin(args.invoke(executor)).await,

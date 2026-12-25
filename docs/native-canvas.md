@@ -27,6 +27,7 @@ The editor saves gestures automatically. Selection and view changes are saved se
 | Insert a CT reference | Drag a tab onto the drawing or use Link. The address is text. The original tab stays open |
 | Keep drawing with the chosen tool | Q |
 | Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize |
+| Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
 | Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |
 | Pan or zoom | Space+drag, middle drag, H or scroll to pan. Ctrl+scroll zooms at the pointer. Ctrl+0 resets zoom |
 | Frame content | Shift+1 for the drawing, Shift+2 for the selection or Shift+3 to allow zooming in on the selection |
@@ -103,6 +104,20 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |
 | `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |
+
+## Move a selection between drawings
+
+Select elements, then press **Ctrl+C** to copy or **Ctrl+X** to cut. In the destination drawing, move the pointer to the desired center and press **Ctrl+V**. CT uses the Excalidraw clipboard JSON format. Ordinary text pastes as text. Pasted IDs are new. Labels, images and connections within the selection travel with it. External arrow endpoints detach. Include both endpoint nodes when copying a JSON Canvas edge.
+
+The CLI can transfer the same selection through a new file. These commands leave the OS clipboard alone.
+
+```powershell
+ct excalidraw edit $id --actions '[{"op":"select_all"}]'
+ct excalidraw copy-elements $id ./selection.json
+ct excalidraw paste-elements $otherId ./selection.json --x 420 --y 180
+```
+
+Use `copy-elements --cut` to remove the selection after the destination accepts it. Cut and paste are undoable. Copying includes original image data, even when the element is cropped. Unlike an entire drawing export, it omits app state, deleted elements and unrelated images. Use `import` to retain document-level metadata.
 
 ## Images and icons
 
