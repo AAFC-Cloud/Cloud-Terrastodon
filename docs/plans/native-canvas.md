@@ -452,6 +452,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The real CLI fixture now checks number and line-break rejection, revision count, undo, redo, node ID, metadata, and reimport. The script passed with eleven readable drawings and one deliberately damaged head. All 153 active core tests and scoped Clippy passed.
 - `./tools/review-canvas.ps1 -References -Sizes 1420x860,980x650,760x550` captured the new reference and icon fixture with its corresponding Overview at 100%, 91% and 56%. The first captures showed two-line text sitting above the badge center. Center the whole text block and use the insertion font size for a horizontal reference card. A regression checks both measurements.
 
+### Preserve the exact JSON token around optional fields
+
+- Verified another Neon finding with a failing transport-level test. A nonbreaking space around a null token could cause retained data to be treated as absent. A separate test reproduced a padded `true` token ignoring an element lock. These use exact retained JSON values and do not assume the file decoder accepts malformed JSON.
+- Recognize only the four whitespace characters in RFC 8259 when comparing tokens, consistently for the borrowed file map, retained fields, lock, fixed text width and resource markers. Keep the original bytes in storage. Both regressions and all 155 regular core tests passed with scoped Clippy.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

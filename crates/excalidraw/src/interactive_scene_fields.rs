@@ -45,7 +45,7 @@ pub(crate) fn retain_fields(fields: SceneFieldViews<'_>) -> SceneFields {
 pub(crate) fn custom_data(fields: &SceneFields) -> Result<Option<SceneFields>> {
     fields
         .get("customData")
-        .filter(|raw| raw.as_str().trim_start().starts_with('{'))
+        .filter(|raw| json_token(raw.as_str()).starts_with('{'))
         .map(|raw| facet_json::from_str(raw.as_str()))
         .transpose()
         .wrap_err("Reading Excalidraw customData")
@@ -64,7 +64,17 @@ pub(crate) fn file_map<'a>(header: &'a SceneFieldViews<'_>) -> Option<&'a str> {
 }
 
 fn non_null_value(value: &str) -> Option<&str> {
-    (value.trim() != "null").then_some(value)
+    (json_token(value) != "null").then_some(value)
+}
+
+/// RFC 8259 allows only these whitespace characters around a token. Use
+/// the unmodified field for storage and pass all other input to the decoder.
+pub(crate) fn json_token(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '\n', '\r'])
+}
+
+pub(crate) fn token<'a>(fields: &'a SceneFields, name: &str) -> Option<&'a str> {
+    Some(json_token(fields.get(name)?.as_str()))
 }
 
 pub(crate) fn string(fields: &SceneFields, name: &str) -> Option<String> {
@@ -149,4 +159,37 @@ pub(crate) fn edit(
     )?;
     *element = updated;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SceneFieldViews;
+    use super::SceneFields;
+    use super::file_map;
+    use super::non_null;
+
+    #[test]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "The transport test must supply exact raw tokens without parser normalization."
+    )]
+    fn only_json_whitespace_can_pad_an_absent_field() {
+        use facet_json::RawJson;
+
+        for (raw, expected) in [
+            ("null", None),
+            ("\t \nnull \r", None),
+            ("\"null\"", Some("\"null\"")),
+            ("\u{00a0}null", Some("\u{00a0}null")),
+            ("null\u{2009}", Some("null\u{2009}")),
+            ("\u{000b}null\u{000b}", Some("\u{000b}null\u{000b}")),
+        ] {
+            let mut head = SceneFieldViews::new();
+            head.insert("files".into(), RawJson::new(raw));
+            assert_eq!(file_map(&head), expected);
+            let mut fields = SceneFields::new();
+            fields.insert("boundElements".into(), RawJson::from_owned(raw.to_owned()));
+            assert_eq!(non_null(&fields, "boundElements"), expected);
+        }
+    }
 }

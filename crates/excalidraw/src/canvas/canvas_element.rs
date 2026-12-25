@@ -17,6 +17,7 @@ use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::string;
+use crate::interactive_scene_fields::token;
 use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
@@ -159,15 +160,11 @@ impl CanvasElement {
             },
             uv: Self::read_uv(fields, kind)?,
             file_id: string(fields, "fileId"),
-            rounded: has("roundness")
-                || fields
-                    .get("strokeSharpness")
-                    .is_some_and(|v| v.as_str() == "\"round\""),
+            rounded: has("roundness") || token(fields, "strokeSharpness") == Some("\"round\""),
             start_arrow: has("startArrowhead"),
             end_arrow: has("endArrowhead")
                 || (kind == CanvasElementKind::Arrow && !fields.contains_key("endArrowhead")),
-            locked: fields.get("locked").is_some_and(|v| v.as_str() == "true")
-                || kind == CanvasElementKind::Unknown,
+            locked: token(fields, "locked") == Some("true") || kind == CanvasElementKind::Unknown,
         };
         if let Some(raw) = non_null(&custom, "ctJsonEdge") {
             let edge: JsonCanvasEdge = facet_json::from_str(raw)

@@ -7,8 +7,8 @@ use super::canvas_document::new_record;
 use super::json_canvas::canvas_color;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
-use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
+use crate::interactive_scene_fields::token;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -43,8 +43,8 @@ impl JsonCanvasNode {
     /// from a URL, a file path, or the wording of an unmarked text node.
     pub(super) fn resource_address<'a>(&'a self, original: &SceneFields) -> Option<&'a str> {
         if self.kind != JsonCanvasNodeKind::Text
-            || non_null(original, Self::RESOURCE_MARKER).map(str::trim) != Some("true")
-            || non_null(original, "text").is_none_or(|raw| !raw.trim_start().starts_with('"'))
+            || token(original, Self::RESOURCE_MARKER) != Some("true")
+            || token(original, "text").is_none_or(|raw| !raw.starts_with('"'))
         {
             return None;
         }

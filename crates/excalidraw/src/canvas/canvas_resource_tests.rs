@@ -172,6 +172,42 @@ fn foreign_text_links_files_and_conflicting_metadata_stay_untouched() -> Result<
 }
 
 #[test]
+#[allow(
+    clippy::disallowed_types,
+    reason = "Preserve padded JSON scalar spellings when simulating retained fields from an import."
+)]
+fn retained_boolean_padding_keeps_locks_and_fixed_widths() -> Result<()> {
+    use facet_json::RawJson;
+
+    let mut scene = CanvasDocument::open(CanvasScene::blank()?)?
+        .apply(&[insert()?])?
+        .scene()
+        .clone();
+    let fields = &mut scene.elements[0];
+    fields.insert("locked".into(), RawJson::new(" \ntrue \t"));
+    fields.insert("autoResize".into(), RawJson::new("\r false \n"));
+    let locked = CanvasDocument::open(scene.clone())?;
+    assert!(locked.drawing().elements[0].locked);
+    assert!(
+        locked
+            .apply(&[CanvasAction::SelectAll, change("ct")?])
+            .is_err()
+    );
+    set(&mut scene.elements[0], "locked", &false)?;
+    let doc = CanvasDocument::open(scene)?;
+    let next = doc.apply(&[CanvasAction::SelectAll, change("ct")?])?;
+    assert_eq!(
+        next.selected().unwrap().bounds,
+        doc.drawing().elements[0].bounds
+    );
+    assert_eq!(
+        next.scene().elements[0]["autoResize"].as_str(),
+        "\r false \n"
+    );
+    Ok(())
+}
+
+#[test]
 fn marked_json_text_preserves_the_whole_address_through_edits() -> Result<()> {
     let long = format!("ct excalidraw icons {}", "labels".repeat(42));
     let native =

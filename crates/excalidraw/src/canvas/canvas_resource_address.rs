@@ -1,6 +1,8 @@
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::json_token;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::string;
+use crate::interactive_scene_fields::token;
 use eyre::Report;
 use eyre::Result;
 use eyre::ensure;
@@ -41,7 +43,7 @@ impl CanvasResourceAddress {
         display: &str,
     ) -> bool {
         let is_text = |record: &SceneFields, name| {
-            non_null(record, name).is_some_and(|raw| raw.trim_start().starts_with('"'))
+            token(record, name).is_some_and(|raw| raw.starts_with('"'))
         };
         if !Self::valid(address) || !is_text(custom, "ctReference") || !is_text(fields, "text") {
             return false;
@@ -97,7 +99,7 @@ impl TryFrom<AddressToken> for CanvasResourceAddress {
     fn try_from(value: AddressToken) -> Result<Self> {
         let raw = value.as_str();
         ensure!(
-            raw.trim_start().starts_with('"'),
+            json_token(raw).starts_with('"'),
             "A CT address must be a string"
         );
         facet_json::from_str::<String>(raw)?.try_into()

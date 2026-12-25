@@ -23,6 +23,7 @@ use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
+use crate::interactive_scene_fields::token;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
@@ -682,10 +683,7 @@ fn set_reference(fields: &mut SceneFields, address: &CanvasResourceAddress) -> R
 /// Keep an ordinary Excalidraw text element readable outside CT. A legacy
 /// auto-sized reference can still grow to fit its new address.
 fn wrap_reference(fields: &mut SceneFields, address: &str) -> Result<()> {
-    if fields
-        .get("autoResize")
-        .is_none_or(|value| value.as_str() != "false")
-    {
+    if token(fields, "autoResize") != Some("false") {
         return text_geometry(fields, address);
     }
     let size = number(fields, "fontSize").unwrap_or(20.);
@@ -702,10 +700,7 @@ fn text_geometry(fields: &mut SceneFields, text: &str) -> Result<()> {
     }
     let size = number(fields, "fontSize").unwrap_or(20.);
     let line_height = number(fields, "lineHeight").unwrap_or(1.25);
-    if fields
-        .get("autoResize")
-        .is_none_or(|v| v.as_str() != "false")
-    {
+    if token(fields, "autoResize") != Some("false") {
         let layout = CanvasTextLayout::measure(text, size, line_height, f64::INFINITY)?;
         set(fields, "width", &layout.width)?;
         set(fields, "height", &layout.height)?;
