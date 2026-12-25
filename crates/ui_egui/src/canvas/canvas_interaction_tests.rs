@@ -30,6 +30,7 @@ use tokio::time::timeout;
 mod images;
 mod library;
 mod lifecycle;
+mod recovery;
 
 struct Drawing {
     editor: CanvasEditor,

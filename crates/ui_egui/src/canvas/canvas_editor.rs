@@ -2,6 +2,7 @@ use super::canvas_change::CanvasChange;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_export_form::CanvasExportForm;
 use super::canvas_gesture::CanvasGesture;
+use super::canvas_history_hint::CanvasHistoryHint;
 use super::canvas_paste::CanvasPaste;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_timeline::CanvasTimeline;
@@ -28,6 +29,7 @@ pub(super) struct CanvasEditor {
     pub summary: CanvasSummary,
     writer: Arc<Mutex<CanvasWriter>>,
     changes: Vec<CanvasChange>,
+    history_hint: Option<CanvasHistoryHint>,
     view_due: Option<Instant>,
     pub tool: CanvasTool,
     pub locked: bool,
@@ -57,6 +59,7 @@ impl CanvasEditor {
             summary: snapshot.summary.clone(),
             writer: CanvasWriter::new(snapshot),
             changes: Vec::new(),
+            history_hint: None,
             view_due: None,
             tool: CanvasTool::Select,
             locked: false,
@@ -114,6 +117,7 @@ impl CanvasEditor {
                         self.mark_view();
                     }
                 } else {
+                    self.history_hint = Some(CanvasHistoryHint::Edited);
                     self.changes.push(CanvasChange::Save(
                         next.clone(),
                         CanvasAction::label(actions),
@@ -151,22 +155,12 @@ impl CanvasEditor {
         {
             return false;
         }
-        if self.busy || action.target(&self.summary.revision).is_ok() {
-            return true;
+        match (action, self.history_hint) {
+            (CanvasHistoryAction::Restore(n), _) => n <= self.summary.revision.number,
+            (CanvasHistoryAction::Redo, Some(CanvasHistoryHint::Edited)) => false,
+            (_, Some(_)) => true,
+            (_, None) => action.target(&self.summary.revision).is_ok(),
         }
-        if action != CanvasHistoryAction::Undo {
-            return false;
-        }
-        // The first local edit is already undoable while its disk write is
-        // pending. An automatic pane-size save alone is never an undo step.
-        self.changes
-            .iter()
-            .any(|change| matches!(change, CanvasChange::Save(..)))
-            || (self.saving
-                && self.writer.lock().is_ok_and(|writer| {
-                    writer.head.summary.revision.undo.is_some()
-                        || !writer.head.document.same_content(&self.doc)
-                }))
     }
 
     pub fn history_action(&mut self, action: CanvasHistoryAction) {
@@ -194,6 +188,14 @@ impl CanvasEditor {
         }
         if !self.busy && self.view_due.take().is_some() {
             self.changes.push(CanvasChange::View(self.doc.clone()));
+        }
+        if change.replaces_document() {
+            self.history_hint = Some(match change {
+                CanvasChange::History(CanvasHistoryAction::Undo | CanvasHistoryAction::Redo) => {
+                    CanvasHistoryHint::Traversing
+                }
+                _ => CanvasHistoryHint::Edited,
+            });
         }
         self.changes.push(change);
         self.busy = true;
@@ -245,6 +247,9 @@ impl CanvasEditor {
         };
         self.saving = writer.active;
         self.busy = writer.exclusive > 0;
+        if !self.saving && self.changes.is_empty() {
+            self.history_hint = None;
+        }
         while self.pastes.len() > writer.pastes
             && let Some(preview) = self.pastes.pop_front()
         {
@@ -254,19 +259,32 @@ impl CanvasEditor {
             self.timeline = CanvasTimeline::default();
         }
         self.summary = writer.head.summary.clone();
-        if writer.replace {
+        if writer.replace || writer.recovery.is_some() {
             let view = self.doc.viewport;
-            self.doc = writer.head.document.clone();
+            self.doc = writer
+                .recovery
+                .take()
+                .unwrap_or_else(|| writer.head.document.clone());
             self.doc.viewport = view;
             writer.replace = false;
-            self.focus = true;
+            if self.dialog.is_none() {
+                self.focus = true;
+            }
         }
         if let Some(conflict) = &writer.conflict {
             self.conflict = Some(conflict.clone());
         }
-        if let Some(notice) = writer.notice.take() {
+        let notices = std::mem::take(&mut writer.notices);
+        drop(writer);
+        if !notices.is_empty() {
             self.unseen_failure = true;
-            self.error = Some(notice);
+            let messages = self.error.get_or_insert_default();
+            for notice in notices {
+                if !messages.is_empty() {
+                    messages.push('\n');
+                }
+                messages.push_str(&notice);
+            }
         }
         if self.saving {
             ctx.request_repaint_after(Duration::from_millis(120));

@@ -23,8 +23,14 @@ pub(super) enum CanvasChange {
 }
 
 impl CanvasChange {
-    pub fn replaces_document(&self) -> bool {
+    /// The editor already holds the next state for local edits. Other
+    /// commands resolve on the worker against the last committed revision.
+    pub fn queued_command(&self) -> bool {
         !matches!(self, Self::Save(..) | Self::View(_))
+    }
+
+    pub fn replaces_document(&self) -> bool {
+        self.queued_command() && !matches!(self, Self::CopySelection { cut: false, .. })
     }
 
     /// A pending image waits asynchronously for its turn. Never block one

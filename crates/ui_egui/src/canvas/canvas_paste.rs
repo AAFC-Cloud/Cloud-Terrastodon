@@ -61,8 +61,20 @@ impl CanvasPaste {
 }
 
 impl CanvasEditor {
+    pub(super) fn ready_to_copy(&mut self) -> bool {
+        if self.conflict.is_some() || self.doc.selection.is_empty() {
+            return false;
+        }
+        if self.busy {
+            self.error =
+                Some("Wait for the pending edit to finish, then copy or cut again.".into());
+            return false;
+        }
+        true
+    }
+
     pub fn copy_selection(&mut self, cut: bool) {
-        if self.busy || self.conflict.is_some() || self.doc.selection.is_empty() {
+        if !self.ready_to_copy() {
             return;
         }
         #[cfg(windows)]

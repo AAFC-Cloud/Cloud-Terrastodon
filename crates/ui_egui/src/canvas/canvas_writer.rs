@@ -1,6 +1,8 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_worker::CanvasWorker;
+use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
+use cloud_terrastodon_excalidraw::CanvasWriteFailure;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -19,7 +21,8 @@ pub(super) struct CanvasWriter {
     pub exclusive: usize,
     pub pastes: usize,
     pub conflict: Option<String>,
-    pub notice: Option<String>,
+    pub notices: Vec<String>,
+    pub recovery: Option<CanvasDocument>,
 }
 
 impl CanvasWriter {
@@ -32,7 +35,8 @@ impl CanvasWriter {
             exclusive: 0,
             pastes: 0,
             conflict: None,
-            notice: None,
+            notices: Vec::new(),
+            recovery: None,
         }))
     }
 
@@ -46,7 +50,7 @@ impl CanvasWriter {
             writer.conflict.is_none(),
             "Resolve the save conflict before making further changes"
         );
-        if !change.replaces_document() {
+        if !change.queued_command() {
             ensure!(
                 writer.exclusive == 0 && !writer.replace,
                 "Finishing the previous canvas action"
@@ -80,11 +84,12 @@ impl CanvasWriter {
                     };
                     (state.head.clone(), change)
                 };
+                let command = change.queued_command();
                 let replacing = change.replaces_document();
                 let pasting = matches!(change, CanvasChange::Paste(..));
                 let result = change.commit(store.clone(), base).await;
                 let mut state = shared.lock().map_err(|_| eyre!("Canvas writer stopped"))?;
-                if replacing {
+                if command {
                     state.exclusive -= 1;
                 }
                 if pasting {
@@ -95,9 +100,30 @@ impl CanvasWriter {
                         state.head = snapshot;
                         state.replace |= replacing;
                     }
-                    Err(e) if replacing => state.notice = Some(format!("{e:#}")),
+                    // A transfer can fail before there is anything to save.
+                    // Continue with the other files in that case. The store
+                    // tags failures after the edit is ready for publication.
+                    Err(e) if command && e.downcast_ref::<CanvasWriteFailure>().is_none() => {
+                        state.notices.push(format!("{e:#}"));
+                    }
                     Err(e) => {
-                        state.conflict = Some(format!("{e:#}"));
+                        if replacing {
+                            state.recovery = e
+                                .downcast_ref::<CanvasWriteFailure>()
+                                .and_then(CanvasWriteFailure::proposed)
+                                .cloned();
+                        }
+                        let mut message = format!("{e:#}");
+                        let skipped = state.queue.len();
+                        if skipped > 0 {
+                            let noun = if skipped == 1 {
+                                "operation"
+                            } else {
+                                "operations"
+                            };
+                            message.push_str(&format!(" Stopped {skipped} queued {noun}."));
+                        }
+                        state.conflict = Some(message);
                         state.active = false;
                         state.exclusive = 0;
                         state.pastes = 0;

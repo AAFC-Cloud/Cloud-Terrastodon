@@ -8,6 +8,7 @@ use super::CanvasRevision;
 use super::CanvasScene;
 use super::CanvasSnapshot;
 use super::CanvasSummary;
+use super::CanvasWriteFailure;
 use super::canvas_assets::publish;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_pathing::AppDir;
@@ -289,6 +290,18 @@ impl CanvasStore {
         label: &str,
     ) -> Result<CanvasSnapshot> {
         document.viewport.validate()?;
+        match self.publish_edit(base, &document, label) {
+            Ok(summary) => Ok(CanvasSnapshot { summary, document }),
+            Err(error) => Err(error.wrap_err(CanvasWriteFailure::edit(document))),
+        }
+    }
+
+    fn publish_edit(
+        &self,
+        base: &CanvasSnapshot,
+        document: &CanvasDocument,
+        label: &str,
+    ) -> Result<CanvasSummary> {
         let _lock = self.lock(&base.summary)?;
         let mut summary = base.summary.clone();
         if !document.same_content(&base.document) {
@@ -304,20 +317,29 @@ impl CanvasStore {
             save(&self.scene_path(summary.id, number), document.scene())?;
             save(&self.revision_path(summary.id, number), &summary.revision)?;
         }
-        self.commit_head(summary, document)
+        self.publish_head(summary, document)
     }
 
     fn commit_head(
         &self,
-        mut summary: CanvasSummary,
+        summary: CanvasSummary,
         document: CanvasDocument,
     ) -> Result<CanvasSnapshot> {
+        let summary = self.publish_head(summary, &document)?;
+        Ok(CanvasSnapshot { summary, document })
+    }
+
+    fn publish_head(
+        &self,
+        mut summary: CanvasSummary,
+        document: &CanvasDocument,
+    ) -> Result<CanvasSummary> {
         summary.viewport = document.viewport;
         summary.selection.clone_from(&document.selection);
         summary.elements = document.drawing().elements.len();
         summary.warnings.clone_from(&document.drawing().warnings);
         save(&self.document_dir(summary.id).join("head.json"), &summary)?;
-        Ok(CanvasSnapshot { summary, document })
+        Ok(summary)
     }
 
     pub fn apply(&self, base: &CanvasSnapshot, actions: &[CanvasAction]) -> Result<CanvasSnapshot> {
@@ -332,10 +354,26 @@ impl CanvasStore {
         base: &CanvasSnapshot,
         action: CanvasHistoryAction,
     ) -> Result<CanvasSnapshot> {
+        let target = action
+            .target(&base.summary.revision)
+            .map_err(|reason| eyre!(reason))?;
+        ensure!(
+            target <= base.summary.revision.number,
+            "Unknown revision {target}"
+        );
+        self.publish_history(base, action, target)
+            .wrap_err(CanvasWriteFailure::history())
+    }
+
+    fn publish_history(
+        &self,
+        base: &CanvasSnapshot,
+        action: CanvasHistoryAction,
+        target: u64,
+    ) -> Result<CanvasSnapshot> {
         let _lock = self.lock(&base.summary)?;
         let mut summary = base.summary.clone();
         let current = &summary.revision;
-        let target = action.target(current).map_err(|reason| eyre!(reason))?;
         let prior = self.read_revision(&summary, target)?;
         let mut document = CanvasDocument::open(read(&self.scene_path(summary.id, prior.scene))?)?;
         document.viewport = base.document.viewport;

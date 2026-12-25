@@ -10,6 +10,7 @@ mod canvas_file_drop;
 #[cfg(test)]
 mod canvas_file_drop_tests;
 mod canvas_gesture;
+mod canvas_history_hint;
 #[cfg(test)]
 mod canvas_interaction_tests;
 mod canvas_keyboard;
