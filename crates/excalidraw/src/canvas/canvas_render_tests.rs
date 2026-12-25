@@ -1,0 +1,312 @@
+use super::*;
+use crate::CanvasAction;
+use crate::CanvasImage;
+use crate::CanvasScene;
+use crate::CanvasStore;
+use crate::CanvasViewport;
+use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::set;
+use resvg::usvg;
+use std::f64::consts::FRAC_PI_2;
+use std::fs;
+use std::io::Cursor;
+
+#[test]
+fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().join("library"));
+    let base = store.create("Exports".into(), None, CanvasScene::blank()?)?;
+    let doc = store.apply(
+        &base,
+        &[
+            CanvasAction::Shape {
+                kind: CanvasElementKind::Rectangle,
+                bounds: CanvasRect::between([8., 8.], [120., 60.]),
+            },
+            CanvasAction::Style {
+                stroke: None,
+                fill: Some("#00ff44".into()),
+                rounded: None,
+                weight: None,
+            },
+            CanvasAction::Text {
+                at: [10., 66.],
+                text: "α <script> & hello".into(),
+            },
+            CanvasAction::Path {
+                kind: CanvasElementKind::Arrow,
+                points: vec![[150., 10.], [190., 99.], [310., 17.]],
+                curved: true,
+                bind: false,
+            },
+            CanvasAction::Text {
+                at: [900., 66.],
+                text: "Outside".into(),
+            },
+            CanvasAction::View {
+                viewport: CanvasViewport {
+                    center: [160., 60.],
+                    size: [320., 120.],
+                    zoom: 1.,
+                },
+            },
+        ],
+    )?;
+    for ext in ["png", "svg"] {
+        for embed in [false, true] {
+            let dest = dir.path().join(format!("view-{embed}.{ext}"));
+            let options = CanvasExportOptions {
+                embed_scene: embed,
+                current_view: true,
+                scale: Some(1.5),
+                ..Default::default()
+            };
+            store.export_with(&doc, &dest, options)?;
+            let bytes = fs::read(&dest)?;
+            let payload = if ext == "png" {
+                let (image, _) = CanvasRaster::decode(&bytes)?;
+                assert_eq!(image.size(), [480, 180]);
+                let pixel = 4 * (30 * 480 + 70);
+                assert_eq!(image.bytes()[pixel..pixel + 4], [0, 255, 68, 255]);
+                assert!(
+                    image.bytes()[100 * 480 * 4..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[0] < 170)
+                );
+                EmbeddedScene::from_png(Cursor::new(&bytes))?
+            } else {
+                let svg = std::str::from_utf8(&bytes)?;
+                assert!(svg.contains("α &lt;script&gt; &amp; hello"));
+                assert!(!svg.contains("<script>") && !svg.contains("Outside"));
+                CanvasRaster::tree(&bytes)?;
+                EmbeddedScene::from_svg(svg)?
+            };
+            assert_eq!(payload.is_some(), embed);
+            if embed {
+                let copy = store.import(&dest)?;
+                assert!(copy.document.same_content(&doc.document));
+            } else {
+                assert!(store.import(&dest).is_err());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cropped_mirrored_image_uses_original_pixels_and_preserves_the_source() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().join("library"));
+    let base = store.create("Image test".into(), None, CanvasScene::blank()?)?;
+    let mut pixels = vec![0; 40 * 10 * 4];
+    for (n, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px.copy_from_slice(&[if n % 40 < 20 { 250 } else { 0 }, 32, 76, 255]);
+    }
+    let source = CanvasRaster::from_rgba(40, 10, pixels)?;
+    let stored = CanvasImage::paste(&store.assets(), &source)?;
+    let mut scene = stored
+        .place(&base.document, [0., 0.], Some(20.))?
+        .scene()
+        .clone();
+    let fields = &mut scene.elements[0];
+    set(fields, "scale", &[-1, 1])?;
+    set(fields, "height", &10)?;
+    set(fields, "y", &-5)?;
+    let mut crop = SceneFields::new();
+    for (key, value) in [
+        ("naturalWidth", 40),
+        ("naturalHeight", 10),
+        ("x", 10),
+        ("y", 0),
+        ("width", 20),
+        ("height", 10),
+    ] {
+        set(&mut crop, key, &value)?;
+    }
+    set(fields, "crop", &crop)?;
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            center: [0., 0.],
+            size: [20., 10.],
+            zoom: 1.,
+        },
+    }])?;
+    let doc = store.commit(&base, doc, "Crop")?;
+    let dest = dir.path().join("crop.png");
+    store.export_with(
+        &doc,
+        &dest,
+        CanvasExportOptions {
+            embed_scene: true,
+            current_view: true,
+            ..Default::default()
+        },
+    )?;
+    let (result, _) = CanvasRaster::decode(&fs::read(&dest)?)?;
+    assert_eq!(result.size(), [20, 10]);
+    assert_eq!(&result.bytes()[0..4], &[0, 32, 76, 255]);
+    assert_eq!(&result.bytes()[76..80], &[250, 32, 76, 255]);
+    let copy = store.import(&dest)?;
+    assert!(copy.document.same_content(&doc.document));
+    assert_eq!(store.assets().read(stored.digest())?, source.png()?);
+    Ok(())
+}
+
+/// Compare PNG output with the actual flattened SVG render. This resolver
+/// accepts the self-contained data URLs emitted by our writer and cannot
+/// resolve paths. Production imports still refuse both kinds of references.
+fn static_views(
+    assets: &CanvasAssets,
+    scene: CanvasScene,
+    size: [f64; 2],
+) -> Result<[CanvasRaster; 2]> {
+    let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
+        viewport: CanvasViewport {
+            size,
+            ..Default::default()
+        },
+    }])?;
+    let renderer = CanvasRender::new(
+        &doc,
+        assets,
+        CanvasExportOptions {
+            current_view: true,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let mut svg = Vec::new();
+    renderer.svg(&mut svg)?;
+    let tree = usvg::Tree::from_str(
+        std::str::from_utf8(&svg)?,
+        &usvg::Options {
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_string: Box::new(|_, _| None),
+                resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            },
+            ..Default::default()
+        },
+    )?;
+    let [w, h] = renderer.size;
+    let mut pixels = Pixmap::new(w, h).unwrap();
+    resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
+    let mut rgba = pixels.take();
+    CanvasRaster::unpremultiply(&mut rgba);
+    let mut png = Vec::new();
+    renderer.png(&mut png)?;
+    Ok([
+        CanvasRaster::decode(&png)?.0,
+        CanvasRaster::from_rgba(w, h, rgba)?,
+    ])
+}
+
+fn striped_vector(assets: &CanvasAssets, bounds: CanvasRect) -> Result<CanvasScene> {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="12000">
+        <rect width="32" height="6000" fill="#ff0000"/>
+        <rect y="6000" width="32" height="6000" fill="#0000ff"/>
+    </svg>"##;
+    let vector = CanvasImage::vector(assets, svg)?;
+    let mut scene = CanvasScene::blank()?;
+    let image = scene.image_record(*vector.digest(), CanvasImageMime::Svg, bounds)?;
+    scene.elements.push(image);
+    Ok(scene)
+}
+
+fn pixel(image: &CanvasRaster, x: usize, y: usize) -> [u8; 4] {
+    let index = y * image.size()[0] as usize + x;
+    image.bytes().as_chunks::<4>().0[index]
+}
+
+#[test]
+fn a_tall_vector_only_needs_the_visible_strip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().join("library")).assets();
+    let scene = striped_vector(&assets, CanvasRect::between([-16., -6000.], [16., 6000.]))?;
+    for image in static_views(&assets, scene, [48., 32.])? {
+        assert_eq!(pixel(&image, 24, 5), [255, 0, 0, 255]);
+        assert_eq!(pixel(&image, 24, 25), [0, 0, 255, 255]);
+        assert_eq!(pixel(&image, 0, 0), [255; 4]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rotated_mirrored_vector_clips_to_an_asymmetric_crop() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().join("library")).assets();
+    let mut scene = striped_vector(&assets, CanvasRect::between([-16., -12.], [16., 12.]))?;
+    let item = &mut scene.elements[0];
+    let mut crop = SceneFields::new();
+    for (key, value) in [
+        ("naturalWidth", 32),
+        ("naturalHeight", 12000),
+        ("x", 0),
+        ("y", 5994),
+        ("width", 32),
+        ("height", 24),
+    ] {
+        set(&mut crop, key, &value)?;
+    }
+    set(item, "crop", &crop)?;
+    set(item, "scale", &[1, -1])?;
+    set(item, "angle", &FRAC_PI_2)?;
+    set(item, "opacity", &50)?;
+    for image in static_views(&assets, scene, [48., 40.])? {
+        // 6 red columns then 18 blue ones. The surrounding white includes
+        // pixels which would contain the original if the crop were ignored.
+        for x in [5, 10, 37, 42] {
+            assert_eq!(pixel(&image, x, 20), [255; 4]);
+        }
+        for x in [13, 16] {
+            assert!(matches!(
+                pixel(&image, x, 20),
+                [255, 126..=129, 126..=129, 255]
+            ));
+        }
+        for x in [19, 34] {
+            assert!(matches!(
+                pixel(&image, x, 20),
+                [126..=129, 126..=129, 255, 255]
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn buffered_svg_reports_a_short_destination() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().join("library")).assets();
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    let renderer = CanvasRender::new(&doc, &assets, CanvasExportOptions::default(), None)?;
+    let mut small = [0u8; 64];
+    assert!(renderer.svg(&mut small[..]).is_err());
+    assert!(small.starts_with(b"<svg"));
+    Ok(())
+}
+
+#[test]
+fn invalid_background_falls_back_to_white_and_translucent_color_survives() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().join("library")).assets();
+    for (color, expected) in [("not-a-color", [255; 4]), ("#ff000080", [255, 0, 0, 128])] {
+        let mut scene = CanvasScene::blank()?;
+        let mut app = SceneFields::new();
+        set(&mut app, "viewBackgroundColor", &color)?;
+        set(&mut scene.header, "appState", &app)?;
+        let projection = CanvasDocument::open(scene.clone())?;
+        assert_eq!(projection.scene().header, scene.header);
+        let warned = projection
+            .drawing()
+            .warnings
+            .iter()
+            .any(|w| w.contains("viewBackgroundColor"));
+        assert_eq!(warned, color == "not-a-color");
+        for image in static_views(&assets, scene, [32., 32.])? {
+            assert_eq!(pixel(&image, 8, 8), expected);
+        }
+    }
+    Ok(())
+}

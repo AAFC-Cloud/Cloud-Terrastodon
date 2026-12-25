@@ -330,6 +330,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Keep 120 MiB for completed images. At most 8 MiB of staging can overlap the specific level being replaced. Only evict nonvisible entries. An unexpected admission failure now releases its partially uploaded bands and uses the normal image retry notice instead of requesting the same frame indefinitely. The existing band splitter already accounts for borders within the frame allowance.
 - Reran `cargo test --quiet --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::pressure:: --ignored --nocapture --test-threads=1`. All five sources were visible in 48 frames (713 ms including 20 idle checks). Resident and peak use were 104.264 MiB and the largest frame submitted 7.992 MiB. Idle reads and uploads were zero. The six-source split case peaked at 123.078 MiB and evicted no visible neighbor. Scoped Clippy and 64 selected desktop tests passed.
 
+### Render only the visible part of SVG images
+
+- The next two validated findings from the Neon review concerned oversized SVG sources and inconsistent backgrounds. A 32 × 12,000 source failed even in a 48 × 32 viewport. A cropped second case failed for the same reason. An unsupported background string gave a dark SVG and a white PNG.
+- Render vectors in the intersection of their rotated crop and the current PNG strip. Apply the clip and group opacity once, with the same center of rotation for both axes. This removes the single-axis cutoff and avoids allocating the uncropped raster. The projection reports an unsupported background and keeps the original header for editable exports.
+- The PNG and a rasterized copy of the actual SVG agree on the red and blue regions of the tall source, asymmetric crop, mirroring, rotation, opacity and surrounding white. The SVG test enables only generated data URLs. Production SVG imports still do not resolve links. A translucent background preserves its alpha. SVG output now buffers writes and reports failed final flushes.
+- Checked the review's additional label alignment concern against `CanvasElement::read` and `text_align`. Only a text element may own alignment metadata. Inline JSON Canvas captions already start from their own bounds. Scoped Clippy and 131 regular document tests passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

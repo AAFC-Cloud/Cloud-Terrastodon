@@ -3,6 +3,7 @@ use super::CanvasElementKind;
 use super::CanvasRect;
 use super::CanvasScene;
 use super::canvas_binding::BINDING_KEYS;
+use super::canvas_rgba;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
@@ -72,9 +73,10 @@ impl CanvasDrawing {
                 if raw.as_str() == "null" {
                     return None;
                 }
-                let color = string(&state, "viewBackgroundColor");
+                let color = string(&state, "viewBackgroundColor")
+                    .filter(|value| canvas_rgba(value).is_some());
                 if color.is_none() {
-                    warnings.push("Invalid viewBackgroundColor. CT kept the original value and used a white background.".into());
+                    warnings.push("Unsupported viewBackgroundColor. CT kept the original value and used a white background.".into());
                 }
                 color
             }).unwrap_or_else(|| "#ffffff".into());
