@@ -90,8 +90,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Ordinary desktop shutdown flushes debounced selection and viewport changes. It waits for a queued image or save to finish before allowing the existing work-item guard to proceed. A failed concurrent save and unfinished text, references or multi-point paths stay available for review. A forced cancellation or process termination cannot provide that guarantee.
 - The regression delays a paste, zooms, requests close, verifies the new viewport on reopen, then creates a conflict with a second writer. A rejected copy with an empty title leaves the draft available. A successful recovery keeps both the newly saved external version and a fresh two-element drawing with its own undo history.
 - Export → Copy in CT and `ct excalidraw copy ID TITLE [--revision N]` use the same local copy operation. The new drawing shares immutable image bytes and retains the selected viewport. A recovery discards its in-memory conflict only after the new drawing has committed.
-
 - The built executable’s CLI check created seven isolated drawings, including a copy of a prior revision. A background 1024 × 720 window closed normally. Opening the saved document through the CLI confirmed the latest 628 × 531 editor viewport, 55% zoom and unchanged revision 6. Workspace switching now checks both directions for pending saves and unfinished drawings.
+
+### Connected drawings
+
+- Read `packages/element/src/{types,binding}.ts` and upstream binding and duplication tests at `82d5847e5`. New arrows use `elementId`, `fixedPoint`, `mode: "orbit"` and reciprocal `boundElements`. Snapping uses the upstream 5-unit gap plus half the stroke width and a zoom-dependent 15 to 30 world-unit threshold. CT uses a simpler shape intersection and keeps bends in world space. It does not implement the upstream elbow router, automatic orbital side changes or new connections to tilted elements.
+- Point edits, dragging, resizing, copying and deletion keep supported connections in sync. Ctrl when finishing a path keeps the endpoints free. The semantic CLI opts in with `"bind": true`. Existing JSON Canvas edges retain node routing. Live and committed paths share arrowhead geometry. Selection uses the same screen-spaced handles for drawing and picking at any vertex count.
+- All 77 regular core checks and 15 focused desktop checks passed. The headless test compares drag previews and committed geometry, detaches and reattaches, reopens the drawing and undoes the attachment. It picks actual painted handles in a 201-point line at 100% and 250%. The CLI fixture moved the endpoint of a curved connector on an independent copy, verified its bend stayed fixed and inspected both ends of the relationship in a portable export. Seven isolated drawings passed.
 
 ## Design notes and sources
 

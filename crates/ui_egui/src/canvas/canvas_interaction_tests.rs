@@ -59,6 +59,11 @@ impl Drawing {
     }
 
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+        self.frame_with(events, Modifiers::NONE)
+    }
+
+    fn frame_with(&mut self, mut events: Vec<Event>, modifiers: Modifiers) -> FullOutput {
+        events.insert(0, Event::ModifiersChanged(modifiers));
         self.time += 0.075;
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -588,6 +593,126 @@ async fn overview_rows_are_clickable_without_double_registering_widgets() -> Res
                 worker.tracker.finish(&scope).await?;
             }
             Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn connections_follow_live_drags_and_ctrl_releases_an_endpoint() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let primary = PointerButton::Primary;
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(130., 250.), pos2(290., 350.), primary);
+            canvas.key(Key::O, Modifiers::NONE);
+            canvas.drag(pos2(640., 250.), pos2(800., 350.), primary);
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.drag(pos2(286., 299.), pos2(641., 300.), primary);
+            let doc = &canvas.editor.doc;
+            let arrow = doc.selected().unwrap();
+            assert_eq!(arrow.kind, CanvasElementKind::Arrow);
+            assert!(arrow.bindings.iter().all(Option::is_some));
+            let start = arrow.points[0];
+            let end = arrow.points[1];
+            let origin = pos2(180., 280.);
+            let moved = origin + vec2(25., 40.);
+            canvas.pointer(origin, primary, true);
+            canvas.frame(vec![Event::PointerMoved(moved)]);
+            let doc = &canvas.editor.doc;
+            let gesture = canvas.editor.gesture.as_ref().unwrap();
+            let predicted = gesture.preview(doc, &doc.drawing().elements[2]).unwrap();
+            assert_eq!(predicted.points[0], [start[0] + 25., start[1] + 40.]);
+            assert_eq!(predicted.points[1], end);
+            canvas.pointer(moved, primary, false);
+            assert_eq!(
+                canvas.editor.doc.drawing().elements[2].points,
+                predicted.points
+            );
+            canvas.click(pos2(475., 320.));
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().kind,
+                CanvasElementKind::Arrow
+            );
+            canvas.pointer(pos2(634., 300.), primary, true);
+            let release = pos2(641., 303.);
+            let mods = Modifiers::CTRL | Modifiers::COMMAND;
+            canvas.frame_with(
+                vec![
+                    Event::PointerMoved(release),
+                    Event::PointerButton {
+                        pos: release,
+                        button: primary,
+                        pressed: false,
+                        modifiers: mods,
+                    },
+                ],
+                mods,
+            );
+            let selected = canvas.editor.doc.selected().unwrap();
+            assert!(selected.bindings[0].is_some());
+            assert!(selected.bindings[1].is_none());
+            canvas.drag(release, pos2(633., 300.), primary);
+            assert!(canvas.editor.doc.selected().unwrap().bindings[1].is_some());
+            canvas.drain().await?;
+            let reopened = canvas.worker.store.open(canvas.editor.summary.id)?;
+            assert_eq!(reopened.document.drawing(), canvas.editor.doc.drawing());
+            assert_eq!(reopened.summary.revision.number, 6);
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert!(canvas.editor.doc.drawing().elements[2].bindings[1].is_none());
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn dense_path_handles_remain_pickable_at_different_zooms() -> Result<()> {
+    use super::canvas_gesture::CanvasGesture;
+    use eframe::egui::Shape;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.act(CanvasAction::Path {
+                kind: CanvasElementKind::Line,
+                points: (0..=200).map(|i| [f64::from(i) - 100., 0.]).collect(),
+                bind: false,
+                curved: false,
+            });
+            for zoom in [1., 2.5] {
+                let mut viewport = canvas.editor.doc.viewport;
+                viewport.zoom = zoom;
+                canvas.editor.view(viewport);
+                let output = canvas.frame(vec![]);
+                let handles: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Circle(c) if c.radius == 4. && canvas.area.contains(c.center) => {
+                            Some(c.center)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let origin = canvas.area.center();
+                let x = 100. * zoom as f32;
+                assert_eq!(handles.first(), Some(&(origin - vec2(x, 0.))));
+                assert_eq!(handles.last(), Some(&(origin + vec2(x, 0.))));
+                assert!(handles.len() > 5 && handles.len() < 100);
+                let p = handles[2];
+                let index = (100. + (p.x - origin.x) / zoom as f32).round() as usize;
+                canvas.pointer(p, PointerButton::Primary, true);
+                let Some(CanvasGesture::Vertex { index: picked, .. }) = canvas.editor.gesture
+                else {
+                    panic!("Handle at {p:?} was not picked at {zoom}x");
+                };
+                assert_eq!(index, picked);
+                canvas.pointer(p, PointerButton::Primary, false);
+            }
+            canvas.drain().await?;
+            canvas.worker.tracker.finish(&scope).await
         })
         .await
 }

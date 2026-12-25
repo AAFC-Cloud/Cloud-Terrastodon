@@ -86,6 +86,40 @@ impl CanvasPainter {
         Rect::from_min_max(self.pos([b.x, b.y]), self.pos(b.end()))
     }
 
+    /// Pick and draw exactly the same visible vertices. At low zoom, leave
+    /// room between handles on dense paths while keeping both endpoints.
+    pub fn vertices<'a>(
+        &'a self,
+        item: &'a CanvasElement,
+    ) -> impl Iterator<Item = (usize, Pos2)> + 'a {
+        let visible = self.area.expand(7.);
+        let mut previous = None::<Pos2>;
+        let last = item.points.last().map(|&p| self.pos(p));
+        let spacing = if item.kind == CanvasElementKind::Freedraw {
+            24.
+        } else {
+            12.
+        };
+        item.points
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, &point)| {
+                let p = self.pos(point);
+                if !visible.contains(p) {
+                    return None;
+                }
+                if index != 0
+                    && index + 1 != item.points.len()
+                    && (previous.is_some_and(|prev| prev.distance(p) < spacing)
+                        || last.is_some_and(|end| end.distance(p) < spacing))
+                {
+                    return None;
+                }
+                previous = Some(p);
+                Some((index, p))
+            })
+    }
+
     pub fn scene(
         &self,
         doc: &CanvasDocument,

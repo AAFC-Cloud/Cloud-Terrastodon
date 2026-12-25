@@ -7,6 +7,8 @@ use super::CanvasElementKind;
 use super::CanvasRect;
 use super::CanvasScene;
 use super::CanvasViewport;
+use super::canvas_binding::BINDING_KEYS;
+use super::canvas_connections::reconcile;
 use crate::ExcalidrawElementBase;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
@@ -20,6 +22,7 @@ use eyre::bail;
 use eyre::ensure;
 use eyre::eyre;
 use jiff::Timestamp;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -123,7 +126,9 @@ impl CanvasDocument {
     }
 
     fn rebuild(&mut self) -> Result<()> {
-        self.drawing = Arc::new(CanvasDrawing::read(&self.scene)?);
+        let drawing = CanvasDrawing::read(&self.scene)?;
+        reconcile(&self.drawing, &drawing, Arc::make_mut(&mut self.scene))?;
+        self.drawing = Arc::new(drawing);
         Ok(())
     }
 
@@ -187,10 +192,24 @@ impl CanvasDocument {
                 kind,
                 points,
                 curved,
+                bind,
             } => {
                 ensure!(kind.is_path(), "Choose arrow, line or freedraw");
                 let mut record = new_record(*kind, CanvasRect::default())?;
-                path_geometry(&mut record, points)?;
+                if *bind && *kind == CanvasElementKind::Arrow {
+                    let mut snapped = points.clone();
+                    let bindings = self
+                        .drawing
+                        .snap_arrow(&mut snapped, self.viewport.zoom, None);
+                    for (key, binding) in BINDING_KEYS.into_iter().zip(bindings) {
+                        if let Some(binding) = binding {
+                            binding.write(&mut record, key)?;
+                        }
+                    }
+                    path_geometry(&mut record, &snapped)?;
+                } else {
+                    path_geometry(&mut record, points)?;
+                }
                 if *kind == CanvasElementKind::Arrow {
                     set(&mut record, "endArrowhead", &"arrow")?;
                     set(&mut record, "elbowed", &false)?;
@@ -262,19 +281,34 @@ impl CanvasDocument {
         let mut copies = Vec::new();
         let mut copy_ids = Vec::new();
         let mut found = 0;
-        for fields in scene.elements.iter_mut().filter(|fields| !deleted(fields)) {
-            let Some(id) = string(fields, "id") else {
-                continue;
-            };
-            if !selected.contains(id.as_str()) {
+        let mut duplicate_ids = HashMap::new();
+        if matches!(action, CanvasAction::Duplicate { .. }) {
+            for id in &selected {
+                duplicate_ids.insert(
+                    *id,
+                    ExcalidrawElementId(Uuid::new_v4().simple().to_string()),
+                );
+            }
+        }
+        // The projection and live scene are in the same stacking order.
+        for (fields, item) in scene
+            .elements
+            .iter_mut()
+            .filter(|fields| !deleted(fields))
+            .zip(&self.drawing.elements)
+        {
+            if !selected.contains(item.id.0.as_str()) {
+                item.adjust_connections(fields, &self.drawing, action, &selected)?;
                 continue;
             }
-            let item = CanvasElement::read(fields)?;
             ensure!(!item.locked, "Cannot edit a locked element");
             found += 1;
             if let CanvasAction::Duplicate { delta } = action {
                 let mut copy = fields.clone();
-                let id = ExcalidrawElementId(Uuid::new_v4().simple().to_string());
+                let id = duplicate_ids
+                    .get(item.id.0.as_str())
+                    .ok_or_else(|| eyre!("Missing copy ID"))?
+                    .clone();
                 set(&mut copy, "id", &id)?;
                 set(&mut copy, "created", &Timestamp::now().as_millisecond())?;
                 set(&mut copy, "version", &1)?;
@@ -283,20 +317,24 @@ impl CanvasDocument {
                     "index",
                     "containerId",
                     "boundElements",
-                    "startBinding",
-                    "endBinding",
                     "frameId",
                     "groupIds",
                 ] {
                     copy.remove(key);
                 }
+                item.copy_bindings(&mut copy, &duplicate_ids)?;
                 translate(&mut copy, *delta)?;
                 copies.push(copy);
                 copy_ids.push(id);
                 continue;
             }
             edit(fields, |fields| match action {
-                CanvasAction::Move { delta } => translate(fields, *delta),
+                CanvasAction::Move { delta } => {
+                    if *delta != [0., 0.] {
+                        item.detach(fields, |target| !selected.contains(target))?;
+                    }
+                    translate(fields, *delta)
+                }
                 CanvasAction::Delete => set(fields, "isDeleted", &true),
                 CanvasAction::Resize { bounds } => {
                     validate_box(*bounds)?;
@@ -310,12 +348,32 @@ impl CanvasDocument {
                     }
                     Ok(())
                 }
-                CanvasAction::SetPoint { index, at } => {
+                CanvasAction::SetPoint { index, at, bind } => {
                     let mut points = item.points.clone();
                     let point = points
                         .get_mut(*index)
                         .ok_or_else(|| eyre!("Unknown path point {index}"))?;
                     *point = *at;
+                    let last = points.len() - 1;
+                    if item.kind == CanvasElementKind::Arrow
+                        && !item.json_edge
+                        && (*index == 0 || *index == last)
+                    {
+                        let side = usize::from(*index != 0);
+                        let key = BINDING_KEYS[side];
+                        let binding = if *bind && item.angle == 0. {
+                            self.drawing
+                                .snap_arrow(&mut points, self.viewport.zoom, Some(*index))[side]
+                                .take()
+                        } else {
+                            None
+                        };
+                        if let Some(binding) = binding {
+                            binding.write(fields, key)?;
+                        } else if item.bindings[side].is_some() {
+                            set(fields, key, &binding)?;
+                        }
+                    }
                     path_geometry(fields, &points)
                 }
                 CanvasAction::SetText { text } => {

@@ -85,7 +85,7 @@ impl CanvasEditor {
                         self.focus = true;
                     }
                     if !self.path.is_empty() && ui.button("Finish").clicked() {
-                        self.end_path();
+                        self.end_path(ui.input(|i| !i.modifiers.command && !i.modifiers.ctrl));
                     }
                     ui.menu_button("More", |ui| {
                         if ui.button("Paste image    Ctrl+V").clicked() {
@@ -108,12 +108,17 @@ impl CanvasEditor {
                             ui.close();
                         }
                         if !self.doc.selection.is_empty() {
-                            if ui.button("Fit selection    Shift+2").clicked() {
-                                self.act(CanvasAction::Fit {
-                                    selection: true,
-                                    zoom_in: true,
-                                });
-                                ui.close();
+                            for (label, zoom_in) in [
+                                ("Fit selection    Shift+2", false),
+                                ("Zoom to selection    Shift+3", true),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    self.act(CanvasAction::Fit {
+                                        selection: true,
+                                        zoom_in,
+                                    });
+                                    ui.close();
+                                }
                             }
                             if ui.button("Duplicate    Ctrl+D").clicked() {
                                 self.act(CanvasAction::Duplicate { delta: [16., 16.] });
@@ -201,6 +206,8 @@ impl CanvasEditor {
                     "Processing…".to_owned()
                 } else if !self.path.is_empty() {
                     "Click to bend · Enter to finish".to_owned()
+                } else if self.tool == CanvasTool::Draw(CanvasElementKind::Arrow) {
+                    "Drag to connect · Ctrl for a free arrow".to_owned()
                 } else if self.saving {
                     "Saving…".to_owned()
                 } else if self.doc.selection.is_empty() {

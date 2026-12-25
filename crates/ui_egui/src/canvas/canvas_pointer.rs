@@ -102,7 +102,12 @@ impl CanvasEditor {
                     }
                 }
                 CanvasGesture::Box { end, .. } => *end = at,
-                CanvasGesture::Vertex { at: point, .. } => *point = at,
+                CanvasGesture::Vertex {
+                    at: point, bind, ..
+                } => {
+                    *point = at;
+                    *bind = !m.command && !m.ctrl;
+                }
                 CanvasGesture::Resize { fixed, corner } => {
                     *corner = at;
                     if let Some(item) = self.doc.selected()
@@ -140,12 +145,17 @@ impl CanvasEditor {
                     && item.angle == 0.
                 {
                     if item.kind.is_path() {
-                        if let Some(index) = item
-                            .points
-                            .iter()
-                            .position(|&p| surface.pos(p).distance(pos) <= 7.)
+                        if let Some((index, _)) = surface
+                            .vertices(item)
+                            .map(|(idx, p)| (idx, p.distance(pos)))
+                            .filter(|(_, d)| *d <= 7.)
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
                         {
-                            self.gesture = Some(CanvasGesture::Vertex { index, at });
+                            self.gesture = Some(CanvasGesture::Vertex {
+                                index,
+                                at,
+                                bind: !m.command && !m.ctrl,
+                            });
                             return;
                         }
                     } else {
@@ -229,7 +239,7 @@ impl CanvasEditor {
                 let drag = moved([start[0] - end[0], start[1] - end[1]]);
                 if kind.is_path() {
                     if self.path.is_empty() && drag {
-                        self.add_path(kind, vec![start, end]);
+                        self.add_path(kind, vec![start, end], !m.command && !m.ctrl);
                     } else if self.path.is_empty() {
                         self.path.push(start);
                     } else {
@@ -238,7 +248,7 @@ impl CanvasEditor {
                             self.path.push(end);
                         }
                         if double || last {
-                            self.end_path();
+                            self.end_path(!m.command && !m.ctrl);
                         }
                     }
                 } else if drag {
@@ -253,7 +263,7 @@ impl CanvasEditor {
                 if points.len() == 1 {
                     points.push([at[0] + 0.1, at[1] + 0.1]);
                 }
-                self.add_path(CanvasElementKind::Freedraw, points);
+                self.add_path(CanvasElementKind::Freedraw, points, false);
             }
             CanvasGesture::Move { delta, copy, .. } => {
                 if moved(delta) {
@@ -299,14 +309,14 @@ impl CanvasEditor {
                     self.act(CanvasAction::Resize { bounds });
                 }
             }
-            CanvasGesture::Vertex { index, at } => {
+            CanvasGesture::Vertex { index, at, bind } => {
                 if self
                     .doc
                     .selected()
                     .and_then(|e| e.points.get(index))
                     .is_some_and(|p| moved([p[0] - at[0], p[1] - at[1]]))
                 {
-                    self.act(CanvasAction::SetPoint { index, at });
+                    self.act(CanvasAction::SetPoint { index, at, bind });
                 }
             }
             CanvasGesture::Erase(ids) => {
@@ -317,22 +327,23 @@ impl CanvasEditor {
         }
     }
 
-    pub fn end_path(&mut self) {
+    pub fn end_path(&mut self, bind: bool) {
         let points = std::mem::take(&mut self.path);
         if let CanvasTool::Draw(kind) = self.tool
             && points.len() >= 2
         {
-            self.add_path(kind, points);
+            self.add_path(kind, points, bind);
         } else {
             self.after_draw();
         }
     }
 
-    fn add_path(&mut self, kind: CanvasElementKind, points: Vec<[f64; 2]>) {
+    fn add_path(&mut self, kind: CanvasElementKind, points: Vec<[f64; 2]>, bind: bool) {
         self.act(CanvasAction::Path {
             kind,
             points,
             curved: self.curved && kind != CanvasElementKind::Freedraw,
+            bind: bind && kind == CanvasElementKind::Arrow,
         });
         self.after_draw();
     }

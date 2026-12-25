@@ -385,6 +385,7 @@ mod tests {
                     kind: CanvasElementKind::Arrow,
                     points: vec![[150., 10.], [190., 99.], [310., 17.]],
                     curved: true,
+                    bind: false,
                 },
                 CanvasAction::Text {
                     at: [900., 66.],

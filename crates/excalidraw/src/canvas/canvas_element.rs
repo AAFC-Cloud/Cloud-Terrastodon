@@ -1,5 +1,7 @@
+use super::CanvasBinding;
 use super::CanvasElementKind;
 use super::CanvasRect;
+use super::canvas_binding::BINDING_KEYS;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::number;
@@ -30,6 +32,8 @@ pub struct CanvasElement {
     pub rounded: bool,
     pub start_arrow: bool,
     pub end_arrow: bool,
+    pub bindings: [Option<CanvasBinding>; 2],
+    pub json_edge: bool,
     pub locked: bool,
     pub reference: Option<String>,
 }
@@ -81,6 +85,14 @@ impl CanvasElement {
             bounds,
             points,
             reference,
+            bindings: if kind == CanvasElementKind::Arrow {
+                BINDING_KEYS.map(|key| CanvasBinding::read(fields, key))
+            } else {
+                [None, None]
+            },
+            json_edge: custom
+                .as_ref()
+                .is_some_and(|data| data.contains_key("ctJsonEdge")),
             angle: number(fields, "angle").unwrap_or_default(),
             stroke: string(fields, "strokeColor").unwrap_or_else(|| "#1e1e1e".into()),
             fill: string(fields, "backgroundColor").unwrap_or_else(|| "transparent".into()),

@@ -3,7 +3,11 @@ use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_painter::INK;
+use super::canvas_tool::CanvasTool;
+use cloud_terrastodon_excalidraw::CanvasBinding;
+use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
+use cloud_terrastodon_excalidraw::canvas_arrowheads;
 use cloud_terrastodon_excalidraw::interpolated_path;
 use eframe::egui::Color32;
 use eframe::egui::Pos2;
@@ -27,7 +31,19 @@ impl CanvasEditor {
                 StrokeKind::Middle,
             );
         };
-        let path = |points: &[[f64; 2]], rounded| {
+        let highlight = |binding: &CanvasBinding| {
+            if let Some(target) = self.doc.drawing().element(&binding.element_id) {
+                surface.shape(
+                    target.kind,
+                    surface.rect(target.bounds).expand(4.),
+                    target.angle as f32,
+                    target.rounded,
+                    ACCENT.gamma_multiply(0.07),
+                    Stroke::new(2., ACCENT.gamma_multiply(0.7)),
+                );
+            }
+        };
+        let path = |points: &[[f64; 2]], rounded, arrow| {
             if points.len() < 2 {
                 return;
             }
@@ -36,6 +52,11 @@ impl CanvasEditor {
                 interpolated.iter().map(|&p| surface.pos(p)).collect(),
                 draw,
             ));
+            if arrow && let Some(bounds) = CanvasRect::enclosing(points) {
+                for head in canvas_arrowheads(&interpolated, 2., bounds, false, true) {
+                    painter.add(Shape::line(head.map(|p| surface.pos(p)).into(), draw));
+                }
+            }
         };
         let mut draft = self.path.clone();
         match &self.gesture {
@@ -53,7 +74,7 @@ impl CanvasEditor {
                 Color32::TRANSPARENT,
                 draw,
             ),
-            Some(CanvasGesture::Pencil(points)) => path(points, false),
+            Some(CanvasGesture::Pencil(points)) => path(points, false, false),
             Some(CanvasGesture::Box { start, end, .. }) => {
                 painter.rect(
                     surface.rect(CanvasRect::between(*start, *end)),
@@ -71,8 +92,22 @@ impl CanvasEditor {
             _ => {}
         }
         if !draft.is_empty() {
-            path(&draft, self.curved);
-            for &p in &self.path {
+            let arrow = self.tool == CanvasTool::Draw(CanvasElementKind::Arrow);
+            if arrow
+                && painter
+                    .ctx()
+                    .input(|i| !i.modifiers.command && !i.modifiers.ctrl)
+            {
+                let bindings = self
+                    .doc
+                    .drawing()
+                    .snap_arrow(&mut draft, surface.view.zoom, None);
+                for binding in bindings.iter().flatten() {
+                    highlight(binding);
+                }
+            }
+            path(&draft, self.curved, arrow);
+            for &p in draft.iter().take(self.path.len()) {
                 painter.circle(surface.pos(p), 3.5, Color32::WHITE, border);
             }
         }
@@ -86,9 +121,21 @@ impl CanvasEditor {
                 .and_then(|g| g.preview(&self.doc, item));
             let item = preview.as_ref().unwrap_or(item);
             if item.kind.is_path() {
-                if item.points.len() < 80 && item.angle == 0. {
-                    for &p in &item.points {
-                        painter.circle(surface.pos(p), 4., Color32::WHITE, border);
+                if item.angle == 0. {
+                    if let Some(CanvasGesture::Vertex { index, .. }) = &self.gesture
+                        && (*index == 0 || *index + 1 == item.points.len())
+                        && let Some(binding) = &item.bindings[usize::from(*index != 0)]
+                    {
+                        highlight(binding);
+                    }
+                    for (index, p) in surface.vertices(item) {
+                        let bound = (index == 0 && item.bindings[0].is_some())
+                            || (index + 1 == item.points.len() && item.bindings[1].is_some());
+                        if bound {
+                            painter.circle(p, 5., ACCENT, Stroke::new(1., Color32::WHITE));
+                        } else {
+                            painter.circle(p, 4., Color32::WHITE, border);
+                        }
                     }
                 } else {
                     painter.rect_stroke(

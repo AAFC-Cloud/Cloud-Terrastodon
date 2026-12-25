@@ -392,6 +392,7 @@ mod tests {
             CanvasAction::SetPoint {
                 index: 0,
                 at: [1., 2.],
+                bind: false,
             },
         ] {
             let changed = colored.apply(&[action])?;
@@ -407,6 +408,7 @@ mod tests {
             kind: CanvasElementKind::Arrow,
             points: vec![[0., 0.], [10., 50.], [200., 200.]],
             curved: true,
+            bind: false,
         }])?;
         assert!(JsonCanvas::export(&doc, &HashMap::new(), false).is_err());
         let exported = JsonCanvas::export(&doc, &HashMap::new(), true)?;

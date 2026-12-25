@@ -26,10 +26,10 @@ try {
   {"op":"shape","kind":"rectangle","bounds":{"x":-360,"y":-40,"width":200,"height":80}},
   {"op":"style","stroke":"#364fc7","fill":"#edf2ff"},
   {"op":"text","at":[-325,-12],"text":"New request"},
-  {"op":"path","kind":"arrow","points":[[-150,0],[-72,-50],[-5,0]],"curved":true},
   {"op":"shape","kind":"rectangle","bounds":{"x":5,"y":-40,"width":190,"height":80}},
   {"op":"style","fill":"#d3f9d8","stroke":"#2b8a3e"},
   {"op":"text","at":[61,-12],"text":"Review"},
+  {"op":"path","kind":"arrow","points":[[-150,0],[-72,-50],[-5,0]],"curved":true,"bind":true},
   {"op":"select","ids":[]},
   {"op":"fit"}
 ]
@@ -37,16 +37,30 @@ try {
     $edited = Invoke-CanvasFixture edit $id --actions $actions
     if ($edited.elements -ne 5 -or $edited.revision.number -ne 1) {throw "Unexpected batch result"}
     $inspection = Invoke-CanvasFixture show $id
-    if ($inspection.drawing.elements[2].points.Count -ne 3) {throw "Missing curve"}
+    $arrow = $inspection.drawing.elements[4]
+    if ($arrow.points.Count -ne 3 -or $arrow.bindings[0].mode -ne 'orbit' -or $arrow.bindings[1].elementId -ne $inspection.drawing.elements[2].id) {
+        throw "Missing connected curve"
+    }
     $null = Invoke-CanvasFixture undo $id
     if ((Invoke-CanvasFixture show $id).summary.elements -ne 0) {throw "Undo failed"}
     $old = Invoke-CanvasFixture show $id --revision 1
     if ($old.summary.elements -ne 5 -or $old.summary.revision.number -ne 1) {throw "Historical inspection failed"}
     $fork = Invoke-CanvasFixture copy $id 'Independent copy' --revision 1
     if ($fork.id -eq $id -or $fork.elements -ne 5 -or $fork.revision.number -ne 0) {throw "Independent drawing copy failed"}
+    $move = ConvertTo-Json -Depth 6 -Compress -InputObject @(
+        @{op='select'; ids=@($inspection.drawing.elements[2].id)}
+        @{op='move'; delta=@(40,20)}
+    )
+    $null = Invoke-CanvasFixture edit $fork.id --actions $move
+    $moved = (Invoke-CanvasFixture show $fork.id).drawing.elements[4]
+    if ($moved.points[2][0] -ne 39 -or $moved.points[2][1] -ne 20 -or $moved.points[1][1] -ne -50) {throw "Connector did not follow its target"}
     $copy = Join-Path $root 'revision-one.excalidraw'
     $receipt = Invoke-CanvasFixture export $id $copy --revision 1
     if ($receipt.revision -ne 1 -or (Invoke-CanvasFixture import $copy).elements -ne 5) {throw "Historical export failed"}
+    $portable = Get-Content -LiteralPath $copy -Raw | ConvertFrom-Json
+    if ($portable.elements[0].boundElements[0].id -ne $arrow.id -or $portable.elements[4].endBinding.fixedPoint[0] -ne 0) {
+        throw "Portable arrow binding failed"
+    }
     if ((Invoke-CanvasFixture show $id).summary.elements -ne 0) {throw "Historical read changed the head"}
     $null = Invoke-CanvasFixture redo $id
     if (@(Invoke-CanvasFixture history $id).Count -ne 4) {throw "Unexpected history"}

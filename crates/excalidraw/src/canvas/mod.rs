@@ -1,6 +1,11 @@
 mod canvas_action;
 mod canvas_asset;
 mod canvas_assets;
+mod canvas_binding;
+mod canvas_binding_mode;
+#[cfg(test)]
+mod canvas_binding_tests;
+mod canvas_connections;
 mod canvas_discovery;
 mod canvas_document;
 mod canvas_drawing;
@@ -38,6 +43,8 @@ mod json_canvas_side;
 pub use canvas_action::*;
 pub use canvas_asset::*;
 pub use canvas_assets::*;
+pub use canvas_binding::*;
+pub use canvas_binding_mode::*;
 pub use canvas_discovery::*;
 pub use canvas_document::*;
 pub use canvas_drawing::*;

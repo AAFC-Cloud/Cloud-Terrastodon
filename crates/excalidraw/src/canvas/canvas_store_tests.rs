@@ -110,6 +110,7 @@ fn reverse_curved_arrow_hit_test_and_edit_survive_export() -> Result<()> {
         kind: CanvasElementKind::Arrow,
         points,
         curved: true,
+        bind: false,
     };
     let wire = facet_json::to_string(&vec![add])?;
     let inserted = original.apply(&facet_json::from_str::<Vec<CanvasAction>>(&wire)?)?;
@@ -123,6 +124,7 @@ fn reverse_curved_arrow_hit_test_and_edit_survive_export() -> Result<()> {
         CanvasAction::SetPoint {
             index: 2,
             at: [4., 22.],
+            bind: false,
         },
     ])?;
     let json = moved.scene().excalidraw_json(&assets)?;

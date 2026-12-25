@@ -34,6 +34,7 @@ pub(super) enum CanvasGesture {
     Vertex {
         index: usize,
         at: [f64; 2],
+        bind: bool,
     },
     Erase(Vec<ExcalidrawElementId>),
 }
@@ -49,7 +50,21 @@ impl CanvasGesture {
             });
         }
         if !doc.selection.contains(&item.id) {
-            return None;
+            if item.kind != CanvasElementKind::Arrow {
+                return None;
+            }
+            return doc.drawing().follow_targets(item, |target, bounds| {
+                if !doc.selection.contains(target) {
+                    return None;
+                }
+                match self {
+                    Self::Move {
+                        delta, copy: false, ..
+                    } => Some(bounds.translated(*delta)),
+                    Self::Resize { fixed, corner } => Some(CanvasRect::between(*fixed, *corner)),
+                    _ => None,
+                }
+            });
         }
         match self {
             Self::Move { delta, .. } => {
@@ -65,9 +80,25 @@ impl CanvasGesture {
                 bounds: CanvasRect::between(*fixed, *corner),
                 ..item.clone()
             }),
-            Self::Vertex { index, at } => {
+            Self::Vertex { index, at, bind } => {
                 let mut preview = item.clone();
                 *preview.points.get_mut(*index)? = *at;
+                if item.kind == CanvasElementKind::Arrow
+                    && !item.json_edge
+                    && (*index == 0 || *index + 1 == preview.points.len())
+                {
+                    let side = usize::from(*index != 0);
+                    preview.bindings[side] = if *bind {
+                        doc.drawing().snap_arrow(
+                            &mut preview.points,
+                            doc.viewport.zoom,
+                            Some(*index),
+                        )[side]
+                            .take()
+                    } else {
+                        None
+                    };
+                }
                 preview.bounds = CanvasRect::enclosing(&preview.points)?;
                 Some(preview)
             }

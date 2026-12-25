@@ -107,6 +107,7 @@ impl CanvasEditor {
             Key::Equals | Key::Plus if cmd || m.shift => self.zoom(1.2, None),
             Key::Minus if cmd || m.shift => self.zoom(1. / 1.2, None),
             Key::Num0 if cmd || m.shift => self.zoom(1. / self.doc.viewport.zoom, None),
+            Key::Enter if !self.path.is_empty() => self.end_path(!cmd),
             _ if cmd => return false,
             Key::Num1 if m.shift => self.act(CanvasAction::Fit {
                 selection: false,
@@ -121,7 +122,7 @@ impl CanvasEditor {
                     return true;
                 }
                 if !self.path.is_empty() {
-                    self.end_path();
+                    self.end_path(true);
                     return true;
                 }
                 if self.tool == CanvasTool::Select {
@@ -129,7 +130,6 @@ impl CanvasEditor {
                 }
                 self.tool = CanvasTool::Select;
             }
-            Key::Enter if !self.path.is_empty() => self.end_path(),
             Key::Enter
                 if self.doc.selected().is_some_and(|item| {
                     item.kind == CanvasElementKind::Text && item.reference.is_none()

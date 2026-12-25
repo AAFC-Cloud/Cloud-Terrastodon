@@ -90,36 +90,51 @@ impl CanvasElement {
         if !(self.start_arrow || self.end_arrow) {
             return Vec::new();
         }
-        let points = self.path();
-        let mut heads = Vec::new();
-        let mut wing = |p: [f64; 2], q: [f64; 2]| {
-            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-            let len = dx.hypot(dy);
-            if len < f64::EPSILON {
-                return;
-            }
-            let s = (10. + self.weight * 2.)
-                .min(self.bounds.width.hypot(self.bounds.height) * 0.35)
-                / len;
-            let (x, y) = (dx * s, dy * s);
-            heads.push([
-                [p[0] + x - y * 0.45, p[1] + y + x * 0.45],
-                p,
-                [p[0] + x + y * 0.45, p[1] + y - x * 0.45],
-            ]);
-        };
-        if let Some(&start) = points.first()
-            && self.start_arrow
-            && let Some(&next) = points.iter().find(|&&p| p != start)
-        {
-            wing(start, next);
-        }
-        if let Some(&end) = points.last()
-            && self.end_arrow
-            && let Some(&prev) = points.iter().rev().find(|&&p| p != end)
-        {
-            wing(end, prev);
-        }
-        heads
+        canvas_arrowheads(
+            &self.path(),
+            self.weight,
+            self.bounds,
+            self.start_arrow,
+            self.end_arrow,
+        )
     }
+}
+
+/// Use the same arrowheads while drawing, when displaying a saved path and
+/// during static export. The input is the interpolated path in world space.
+pub fn canvas_arrowheads(
+    points: &[[f64; 2]],
+    weight: f64,
+    bounds: CanvasRect,
+    start_arrow: bool,
+    end_arrow: bool,
+) -> Vec<[[f64; 2]; 3]> {
+    let mut heads = Vec::new();
+    let mut wing = |p: [f64; 2], q: [f64; 2]| {
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let len = dx.hypot(dy);
+        if len < f64::EPSILON {
+            return;
+        }
+        let s = (10. + weight * 2.).min(bounds.width.hypot(bounds.height) * 0.35) / len;
+        let (x, y) = (dx * s, dy * s);
+        heads.push([
+            [p[0] + x - y * 0.45, p[1] + y + x * 0.45],
+            p,
+            [p[0] + x + y * 0.45, p[1] + y - x * 0.45],
+        ]);
+    };
+    if let Some(&start) = points.first()
+        && start_arrow
+        && let Some(&next) = points.iter().find(|&&p| p != start)
+    {
+        wing(start, next);
+    }
+    if let Some(&end) = points.last()
+        && end_arrow
+        && let Some(&prev) = points.iter().rev().find(|&&p| p != end)
+    {
+        wing(end, prev);
+    }
+    heads
 }

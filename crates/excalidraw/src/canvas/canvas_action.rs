@@ -20,6 +20,8 @@ pub enum CanvasAction {
         points: Vec<[f64; 2]>,
         #[facet(default)]
         curved: bool,
+        #[facet(default)]
+        bind: bool,
     },
     Text {
         at: [f64; 2],
@@ -42,6 +44,8 @@ pub enum CanvasAction {
     SetPoint {
         index: usize,
         at: [f64; 2],
+        #[facet(default)]
+        bind: bool,
     },
     SetText {
         text: String,

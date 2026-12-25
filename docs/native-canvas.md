@@ -13,6 +13,7 @@ The editor saves gestures automatically. Selection and view changes are saved se
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Shift for equal sides |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
+| Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
 | Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
 | Draw freehand or erase | P, X or 7 for freehand and E or 0 to erase |
 | Write or edit text | T or 8 to add text. Double-click a label to edit it |
@@ -48,7 +49,7 @@ $actions = @'
   {"op":"shape","kind":"rectangle","bounds":{"x":0,"y":0,"width":180,"height":80}},
   {"op":"style","stroke":"#364fc7","fill":"#edf2ff"},
   {"op":"text","at":[30,25],"text":"New request"},
-  {"op":"path","kind":"arrow","points":[[185,40],[250,10],[320,40]],"curved":true},
+  {"op":"path","kind":"arrow","points":[[185,40],[250,10],[320,40]],"curved":true,"bind":true},
   {"op":"fit"}
 ]
 '@
@@ -63,6 +64,8 @@ ct excalidraw export $id ./first-pass.excalidraw --revision 1
 ct excalidraw export $id ./request-flow.excalidraw
 ```
 
+Set `"bind":true` on an arrow or moved endpoint to snap to nearby, unlocked, unrotated shapes and images already in the drawing. CLI coordinates stay exact by default. The editor enables snapping by default. Moving a bound shape adjusts the tip and keeps intermediate bends in place. Moving the arrow alone detaches it. Duplicate an arrow with its targets to copy the connections too. Existing JSON Canvas edges retain their original node routing.
+
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
 
 Use **Export → Copy in CT** or `ct excalidraw copy ID TITLE` to make an independent drawing inside the current library. A copy starts at revision zero with the same viewport and original image data. Its edits and history stay separate.
@@ -76,14 +79,14 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `op` | Fields | Result |
 | --- | --- | --- |
 | `shape` | `kind` and `bounds` | Add a rectangle, ellipse or diamond |
-| `path` | `kind`, `points`, optional `curved` | Add an arrow, line or freedraw path using absolute point pairs |
+| `path` | `kind`, `points`, optional `curved`, `bind` | Add an arrow, line or freedraw path using absolute point pairs |
 | `text` | `at`, `text` | Add a multiline label |
 | `reference` | `at`, `address` | Add a non-executing address |
 | `select` | `ids` | Replace selection, or pass an empty array to clear it |
 | `select_all` | — | Select all unlocked elements |
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
 | `resize` | `bounds` | Set the selected shape's position and dimensions |
-| `set_point` | `index`, `at` | Move one path vertex by zero-based index |
+| `set_point` | `index`, `at`, optional `bind` | Move one path vertex by zero-based index |
 | `set_text` | `text` | Change the selected label |
 | `style` | Optional `stroke`, `fill`, `weight`, `rounded` | Set hex colors, stroke width or rounding |
 | `delete` | — | Remove the selection from the visible scene |
