@@ -47,6 +47,9 @@ mod canvas_inventory;
 mod canvas_label;
 #[cfg(test)]
 mod canvas_label_tests;
+mod canvas_layer_move;
+#[cfg(test)]
+mod canvas_layer_tests;
 mod canvas_paint;
 mod canvas_path;
 mod canvas_path_end;
@@ -124,6 +127,7 @@ pub use canvas_image_width::*;
 pub use canvas_inspection::*;
 pub use canvas_inventory::*;
 pub use canvas_label::*;
+pub use canvas_layer_move::*;
 pub use canvas_paint::*;
 pub use canvas_path::interpolated_path;
 pub use canvas_path_end::*;

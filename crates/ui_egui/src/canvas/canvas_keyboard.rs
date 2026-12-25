@@ -6,11 +6,45 @@ use super::canvas_worker::CanvasWorker;
 use crate::agent_chat::AgentChatAttachment;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+use cloud_terrastodon_excalidraw::CanvasLayerMove;
 use eframe::egui::Event;
 use eframe::egui::Key;
+use eframe::egui::KeyboardShortcut;
 use eframe::egui::Modifiers;
 use eframe::egui::Response;
 use eframe::egui::Ui;
+
+pub(super) fn layer_shortcuts() -> [(CanvasLayerMove, &'static str, KeyboardShortcut); 4] {
+    let command = Modifiers::COMMAND;
+    let end = command
+        | if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::SHIFT
+        };
+    [
+        (
+            CanvasLayerMove::Front,
+            "Bring to front",
+            KeyboardShortcut::new(end, Key::CloseBracket),
+        ),
+        (
+            CanvasLayerMove::Forward,
+            "Bring forward",
+            KeyboardShortcut::new(command, Key::CloseBracket),
+        ),
+        (
+            CanvasLayerMove::Backward,
+            "Send backward",
+            KeyboardShortcut::new(command, Key::OpenBracket),
+        ),
+        (
+            CanvasLayerMove::Back,
+            "Send to back",
+            KeyboardShortcut::new(end, Key::OpenBracket),
+        ),
+    ]
+}
 
 /// Some backends send a resolved command and its physical shortcut in either
 /// order. Keep the resolved command and remove only its duplicate key press.
@@ -120,10 +154,25 @@ impl CanvasEditor {
                     pressed: true,
                     modifiers,
                     repeat,
-                    ..
+                    physical_key,
                 } => {
+                    // Match upstream's physical bracket keys when available.
+                    // Shift may otherwise produce a brace or a layout-specific
+                    // character. Consume only the original logical key.
+                    let binding = match physical_key {
+                        Some(k @ (Key::OpenBracket | Key::CloseBracket))
+                            if modifiers.command || modifiers.ctrl =>
+                        {
+                            k
+                        }
+                        _ => match key {
+                            Key::OpenCurlyBracket => Key::OpenBracket,
+                            Key::CloseCurlyBracket => Key::CloseBracket,
+                            _ => key,
+                        },
+                    };
                     let repeatable = matches!(
-                        key,
+                        binding,
                         Key::ArrowLeft
                             | Key::ArrowRight
                             | Key::ArrowUp
@@ -132,7 +181,7 @@ impl CanvasEditor {
                             | Key::Plus
                             | Key::Equals
                     );
-                    if (!repeat || repeatable) && self.key(key, modifiers, target, worker) {
+                    if (!repeat || repeatable) && self.key(binding, modifiers, target, worker) {
                         ui.input_mut(|i| i.consume_key(modifiers, key));
                     }
                 }
@@ -156,6 +205,19 @@ impl CanvasEditor {
         let cmd = m.command || m.ctrl;
         let step = if m.shift { 10. } else { 1. };
         match key {
+            Key::OpenBracket | Key::CloseBracket
+                if cmd && self.path.is_empty() && !self.doc.selection.is_empty() =>
+            {
+                let mods = Modifiers { command: cmd, ..m };
+                let Some((direction, _, _)) =
+                    layer_shortcuts().into_iter().find(|(_, _, shortcut)| {
+                        shortcut.logical_key == key && mods.matches_exact(shortcut.modifiers)
+                    })
+                else {
+                    return false;
+                };
+                self.act(CanvasAction::Layer { direction });
+            }
             Key::Q if m.alt && !cmd => self.icons(at),
             _ if m.alt => return false,
             Key::Z if cmd && m.shift => self.history_action(CanvasHistoryAction::Redo),

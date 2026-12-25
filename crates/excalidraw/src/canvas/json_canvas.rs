@@ -184,6 +184,7 @@ impl JsonCanvas {
             allow_lossy || labels.is_empty(),
             "JSON Canvas maps bound text to node and edge labels. Allow lossy export or use .excalidraw."
         );
+        let mut saw_edge = false;
         for (fields, item) in scene
             .elements
             .iter()
@@ -201,8 +202,13 @@ impl JsonCanvas {
                 "JSON Canvas cannot represent this rotation, opacity or style. Allow lossy export or use .excalidraw."
             );
             if item.kind.is_path() || item.label.is_some() {
+                saw_edge |= item.kind.is_path();
                 continue;
             }
+            ensure!(
+                allow_lossy || !saw_edge,
+                "JSON Canvas stores edges separately from nodes and cannot keep an edge behind a node. Allow lossy export or use .excalidraw."
+            );
             let data = custom_data(fields)?.unwrap_or_default();
             let original = non_null(&data, "ctJsonNode")
                 .map(facet_json::from_str::<SceneFields>)
@@ -469,6 +475,41 @@ mod tests {
     use crate::CanvasStore;
 
     const SAMPLE: &str = include_str!("../../tests/fixtures/jsoncanvas/sample.canvas");
+
+    #[test]
+    fn node_order_survives_but_edges_behind_nodes_need_loss_consent() -> Result<()> {
+        use crate::CanvasLayerMove;
+
+        let mut source: JsonCanvas = facet_json::from_str(SAMPLE)?;
+        let doc = CanvasDocument::open(JsonCanvas::import(SAMPLE)?)?;
+        let reordered = doc.apply(&[
+            CanvasAction::Select {
+                ids: vec![source.nodes[1].id.clone()],
+            },
+            CanvasAction::Layer {
+                direction: CanvasLayerMove::Backward,
+            },
+        ])?;
+        source.nodes.swap(0, 1);
+        let wire = JsonCanvas::export(&reordered, &HashMap::new(), false)?;
+        let round_trip: JsonCanvas = facet_json::from_str(&wire)?;
+        assert_eq!(round_trip, source);
+
+        let behind = reordered.apply(&[
+            CanvasAction::Select {
+                ids: vec![source.edges[0].id.clone()],
+            },
+            CanvasAction::Layer {
+                direction: CanvasLayerMove::Back,
+            },
+        ])?;
+        assert_eq!(behind.drawing().elements[0].id, source.edges[0].id);
+        let error = JsonCanvas::export(&behind, &HashMap::new(), false).unwrap_err();
+        assert!(error.to_string().contains("edge behind a node"));
+        let accepted = JsonCanvas::export(&behind, &HashMap::new(), true)?;
+        assert_eq!(facet_json::from_str::<JsonCanvas>(&accepted)?, source);
+        Ok(())
+    }
 
     #[test]
     fn edited_markers_round_trip_and_special_shapes_need_loss_consent() -> Result<()> {

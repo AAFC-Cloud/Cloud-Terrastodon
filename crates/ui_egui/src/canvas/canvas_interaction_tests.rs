@@ -118,6 +118,24 @@ impl Drawing {
         ]);
     }
 
+    fn menu_position(&mut self, prefix: &str) -> Pos2 {
+        self.frame(Vec::new());
+        let output = self.frame(Vec::new());
+        output
+            .shapes
+            .iter()
+            .find_map(|part| {
+                if let eframe::egui::Shape::Text(t) = &part.shape
+                    && t.galley.text().starts_with(prefix)
+                {
+                    let pos = t.pos + t.galley.size() / 2.;
+                    return part.clip_rect.contains(pos).then_some(pos);
+                }
+                None
+            })
+            .unwrap_or_else(|| panic!("Missing menu button {prefix}"))
+    }
+
     fn click(&mut self, pos: Pos2) {
         self.pointer(pos, PointerButton::Primary, true);
         self.pointer(pos, PointerButton::Primary, false);
@@ -387,27 +405,83 @@ async fn connections_follow_live_drags_and_ctrl_releases_an_endpoint() -> Result
 }
 
 #[tokio::test]
+async fn layer_keys_and_menu_preserve_selection_and_undo_the_paint_order() -> Result<()> {
+    fn order(canvas: &Drawing) -> Vec<CanvasElementKind> {
+        canvas
+            .editor
+            .doc
+            .drawing()
+            .elements
+            .iter()
+            .map(|e| e.kind)
+            .collect()
+    }
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.size = vec2(620., 500.);
+            canvas.frame(Vec::new());
+            for key in [Key::R, Key::D, Key::O] {
+                canvas.key(key, Modifiers::NONE);
+                canvas.drag(pos2(160., 120.), pos2(474., 328.), PointerButton::Primary);
+            }
+            canvas.drain().await?;
+            let r = CanvasElementKind::Rectangle;
+            let d = CanvasElementKind::Diamond;
+            let o = CanvasElementKind::Ellipse;
+            assert_eq!(order(&canvas), [r, d, o]);
+            let chosen = canvas.editor.doc.selection.clone();
+            let end = if cfg!(target_os = "macos") {
+                Modifiers::ALT
+            } else {
+                Modifiers::SHIFT
+            };
+            let command = Modifiers::COMMAND;
+            if !cfg!(target_os = "macos") {
+                canvas.key(Key::OpenBracket, Modifiers::CTRL | Modifiers::ALT);
+                assert_eq!(order(&canvas), [r, d, o]);
+            }
+            canvas.key(Key::OpenBracket, command);
+            assert_eq!(order(&canvas), [r, o, d]);
+            canvas.key(Key::OpenCurlyBracket, command | end);
+            assert_eq!(order(&canvas), [o, r, d]);
+            canvas.key(Key::CloseBracket, command);
+            assert_eq!(order(&canvas), [r, o, d]);
+            canvas.key(Key::CloseCurlyBracket, command | end);
+            assert_eq!(order(&canvas), [r, d, o]);
+            assert_eq!(canvas.editor.doc.selection, chosen);
+            canvas.drain().await?;
+
+            let more = canvas.menu_position("More");
+            canvas.click(more);
+            let layer = canvas.menu_position("Layer");
+            for _ in 0..6 {
+                canvas.frame(vec![Event::PointerMoved(layer)]);
+            }
+            let back = canvas.menu_position("Send to back");
+            canvas.click(back);
+            canvas.drain().await?;
+            assert_eq!(order(&canvas), [o, r, d]);
+            canvas.key(Key::Z, command);
+            canvas.drain().await?;
+            assert_eq!(order(&canvas), [r, d, o]);
+            canvas.key(Key::Z, command | Modifiers::SHIFT);
+            canvas.drain().await?;
+            assert_eq!(order(&canvas), [o, r, d]);
+            let saved = canvas.worker.store.open(canvas.editor.summary.id)?;
+            assert_eq!(saved.document.drawing().elements[2].kind, d);
+            assert_eq!(saved.document.selection, chosen);
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn marker_picker_updates_one_endpoint_and_undo_restores_the_original() -> Result<()> {
     use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
     use eframe::egui::Shape;
-
-    fn button(canvas: &mut Drawing, prefix: &str) -> Pos2 {
-        canvas.frame(Vec::new());
-        let output = canvas.frame(Vec::new());
-        output
-            .shapes
-            .iter()
-            .find_map(|part| {
-                if let Shape::Text(t) = &part.shape
-                    && t.galley.text().starts_with(prefix)
-                {
-                    let pos = t.pos + t.galley.size() / 2.;
-                    return part.clip_rect.contains(pos).then_some(pos);
-                }
-                None
-            })
-            .unwrap_or_else(|| panic!("Missing menu button {prefix}"))
-    }
 
     CancellationToken::new()
         .with_async_scope(async |scope| {
@@ -418,9 +492,9 @@ async fn marker_picker_updates_one_endpoint_and_undo_restores_the_original() -> 
             canvas.key(Key::A, Modifiers::NONE);
             canvas.drag(pos2(100., 195.), pos2(364., 195.), PointerButton::Primary);
             canvas.drain().await?;
-            let style = button(&mut canvas, "Style");
+            let style = canvas.menu_position("Style");
             canvas.click(style);
-            let start = button(&mut canvas, "Start");
+            let start = canvas.menu_position("Start");
             for _ in 0..6 {
                 canvas.frame(vec![Event::PointerMoved(start)]);
             }

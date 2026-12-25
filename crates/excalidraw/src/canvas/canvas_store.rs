@@ -18,8 +18,6 @@ use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -193,24 +191,7 @@ impl CanvasStore {
         // An older CT head can contain a directly selected bound label.
         // Normalize it for editing while retaining the exact stored summary
         // as the concurrency token until the next successful commit.
-        if !summary.selection.is_empty() {
-            let editable = document
-                .drawing()
-                .elements
-                .iter()
-                .filter(|item| !item.locked)
-                .map(|item| (&item.id, item.selection_id()))
-                .collect::<HashMap<_, _>>();
-            let mut seen = HashSet::new();
-            document.selection = summary
-                .selection
-                .iter()
-                .filter_map(|id| {
-                    let &owner = editable.get(id)?;
-                    (editable.contains_key(owner) && seen.insert(owner)).then(|| owner.clone())
-                })
-                .collect();
-        }
+        document.restore_selection(&summary.selection);
         if previous.is_some() {
             summary.elements = document.drawing().elements.len();
             summary.warnings.clone_from(&document.drawing().warnings);
@@ -374,6 +355,9 @@ impl CanvasStore {
         let prior = self.read_revision(&summary, target)?;
         let mut document = CanvasDocument::open(read(&self.scene_path(summary.id, prior.scene))?)?;
         document.viewport = base.document.viewport;
+        if !matches!(action, CanvasHistoryAction::Restore(_)) {
+            document.restore_selection(&base.document.selection);
+        }
         let (label, undo, redo) = match action {
             CanvasHistoryAction::Undo => ("Undo", prior.undo, Some(current.number)),
             CanvasHistoryAction::Redo => ("Redo", Some(current.number), prior.redo),

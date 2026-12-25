@@ -79,6 +79,31 @@ impl CanvasDocument {
         self.drawing.element(id)
     }
 
+    /// Reopening and undo/redo keep the editable subset of the current
+    /// selection. An insertion may have been undone or a previously
+    /// independent label may now belong to a shape.
+    pub(super) fn restore_selection(&mut self, requested: &[ExcalidrawElementId]) {
+        if requested.is_empty() {
+            self.selection.clear();
+            return;
+        }
+        let editable = self
+            .drawing()
+            .elements
+            .iter()
+            .filter(|item| !item.locked)
+            .map(|item| (&item.id, item.selection_id()))
+            .collect::<HashMap<_, _>>();
+        let mut seen = HashSet::new();
+        self.selection = requested
+            .iter()
+            .filter_map(|id| {
+                let &owner = editable.get(id)?;
+                (editable.contains_key(owner) && seen.insert(owner)).then(|| owner.clone())
+            })
+            .collect();
+    }
+
     /// Return a complete new state or leave the old one untouched on failure.
     pub fn apply(&self, actions: &[CanvasAction]) -> Result<Self> {
         let mut next = self.clone();
@@ -133,7 +158,37 @@ impl CanvasDocument {
             .filter(|item| item.label.is_none() && !item.locked)
             .map(|item| item.id.clone())
             .collect();
-        Ok(())
+        self.merge_pasted_nodes(first)
+    }
+
+    /// JSON Canvas stores nodes and edges in distinct arrays. When both
+    /// inputs have that layout, put the new nodes atop the existing nodes
+    /// and preserve the edge order. Never restack a mixed drawing or a
+    /// deliberate interleaving from a previous layer edit.
+    fn merge_pasted_nodes(&mut self, first: usize) -> Result<()> {
+        fn node_count(items: &[CanvasElement]) -> Option<usize> {
+            let count = items.iter().take_while(|e| e.json_node.is_some()).count();
+            items[count..].iter().all(|e| e.json_edge).then_some(count)
+        }
+
+        let (before, pasted) = self.drawing.elements.split_at(first);
+        let Some(edge) = node_count(before).filter(|&n| n < before.len()) else {
+            return Ok(());
+        };
+        let Some(added) = node_count(pasted).filter(|&n| n > 0) else {
+            return Ok(());
+        };
+        let scene = Arc::make_mut(&mut self.scene);
+        let live = scene
+            .elements
+            .iter()
+            .enumerate()
+            .filter_map(|(i, fields)| (!deleted(fields)).then_some(i))
+            .collect::<Vec<_>>();
+        let start = live[edge];
+        let end = live[first + added - 1];
+        scene.elements[start..=end].rotate_left(live[first] - start);
+        self.rebuild()
     }
 
     fn push(&mut self, fields: SceneFields) -> Result<()> {
@@ -266,6 +321,13 @@ impl CanvasDocument {
                     .ok_or_else(|| eyre!("Select exactly one element"))?;
                 let bounds = self.drawing.fit_label(owner, *bounds)?;
                 self.edit_selection(&CanvasAction::Resize { bounds })?;
+            }
+            CanvasAction::Layer { direction } => {
+                direction.apply(
+                    Arc::make_mut(&mut self.scene),
+                    &self.drawing,
+                    &self.selection,
+                )?;
             }
             CanvasAction::Duplicate { delta } => {
                 return self.insert_clip(CanvasClipboard::copy(self)?, *delta);

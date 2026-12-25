@@ -1,4 +1,5 @@
 use super::CanvasElementKind;
+use super::CanvasLayerMove;
 use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
@@ -86,6 +87,9 @@ pub enum CanvasAction {
         #[facet(default)]
         rounded: Option<bool>,
     },
+    Layer {
+        direction: CanvasLayerMove,
+    },
     Duplicate {
         delta: [f64; 2],
     },
@@ -114,6 +118,7 @@ impl CanvasAction {
             [CanvasAction::SetReference { .. }] => "Edit reference",
             [CanvasAction::Style { .. }] => "Change style",
             [CanvasAction::Move { .. }] => "Move",
+            [CanvasAction::Layer { .. }] => "Change layer order",
             [CanvasAction::Delete] => "Delete",
             [CanvasAction::Resize { .. }] => "Resize",
             [CanvasAction::SetPoint { .. }] => "Edit path",

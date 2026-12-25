@@ -79,6 +79,17 @@ try {
             $restored[5].bounds.y -ne $labeled[5].bounds.y) {
         throw 'Removing a bend did not restore the curve and attached label'
     }
+    $null = Invoke-CanvasFixture edit $fork.id --actions '[{"op":"layer","direction":"back"}]'
+    $behind = (Invoke-CanvasFixture show $fork.id).drawing.elements
+    if ($behind[0].id -ne $arrow.id -or $behind[1].id -ne $restored[5].id -or
+            $behind[0].bindings[1].elementId -ne $arrow.bindings[1].elementId) {
+        throw 'Lowering the arrow broke its label or connection'
+    }
+    $null = Invoke-CanvasFixture undo $fork.id
+    $reverted = (Invoke-CanvasFixture show $fork.id).drawing.elements
+    if ($reverted[4].id -ne $arrow.id -or $reverted[5].id -ne $restored[5].id) {
+        throw 'Undo did not restore the original paint order'
+    }
     $converted = Join-Path $root 'flow.canvas'
     $null = Invoke-CanvasFixture export $fork.id $converted --allow-lossy
     $flow = Get-Content -LiteralPath $converted -Raw | ConvertFrom-Json

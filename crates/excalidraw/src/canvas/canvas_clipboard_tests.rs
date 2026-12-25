@@ -268,6 +268,15 @@ fn pasted_json_canvas_graph_reconnects_only_to_its_own_nodes() -> Result<()> {
     }])?;
     assert!(CanvasClipboard::copy(&alone).is_err());
     let copy = doc.apply(&[CanvasAction::Duplicate { delta: [1000., 0.] }])?;
+    let nodes = copy.drawing().elements.len() - 2;
+    assert!(
+        copy.drawing().elements[..nodes]
+            .iter()
+            .all(|n| n.json_node.is_some())
+    );
+    assert_eq!(copy.drawing().elements[nodes].id, edge.id);
+    assert_eq!(copy.selection.len(), doc.selection.len());
+    assert!(copy.selection.iter().all(|id| !doc.selection.contains(id)));
     let graph: JsonCanvas =
         facet_json::from_str(&JsonCanvas::export(&copy, &HashMap::new(), false)?)?;
     assert_eq!(graph.edges.len(), 2);

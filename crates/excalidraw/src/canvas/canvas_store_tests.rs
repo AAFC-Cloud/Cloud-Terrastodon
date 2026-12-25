@@ -209,14 +209,23 @@ fn actions_are_atomic_and_restore_branches_across_reopen() -> Result<()> {
         zoom: 2.,
         size: [300., 200.],
     };
-    let viewed = store.apply(&two, &[CanvasAction::View { viewport: view }])?;
+    let viewed = store.apply(
+        &two,
+        &[
+            CanvasAction::SelectAll,
+            CanvasAction::View { viewport: view },
+        ],
+    )?;
     assert_eq!(viewed.summary.revision, two.summary.revision);
     assert_eq!(store.list()?.documents[0].viewport, view);
     let back = store.change_history(&store.open(id)?, CanvasHistoryAction::Undo)?;
     assert_eq!(back.summary.elements, 1);
     assert_eq!(back.document.viewport, view);
+    assert_eq!(back.document.selection, one.document.selection);
+    assert_eq!(store.open(id)?.document.selection, one.document.selection);
     let start = store.change_history(&back, CanvasHistoryAction::Undo)?;
     assert_eq!(start.summary.elements, 0);
+    assert!(start.document.selection.is_empty());
     store.change_history(&start, CanvasHistoryAction::Redo)?;
     let forward = store.change_history(&store.open(id)?, CanvasHistoryAction::Redo)?;
     assert!(forward.document.same_content(&two.document));

@@ -1,6 +1,7 @@
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_image_issue::CanvasImageIssue;
+use super::canvas_keyboard::layer_shortcuts;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::ink;
 use super::canvas_painter::paint_arrowhead;
@@ -126,6 +127,21 @@ impl CanvasEditor {
                         if !self.doc.selection.is_empty() {
                             if !self.busy {
                                 ui.menu_button("Style", |ui| self.style_menu(ui));
+                                if self.path.is_empty() && !self.editing_gesture() {
+                                    ui.menu_button("Layer", |ui| {
+                                        for (direction, name, shortcut) in layer_shortcuts() {
+                                            let hint = ui.ctx().format_shortcut(&shortcut);
+                                            if ui
+                                                .add(Button::new(name).shortcut_text(hint))
+                                                .clicked()
+                                            {
+                                                self.act(CanvasAction::Layer { direction });
+                                                self.focus = true;
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
                             }
                             for (label, zoom_in) in [
                                 ("Fit selection    Shift+2", false),
