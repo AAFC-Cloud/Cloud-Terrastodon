@@ -73,6 +73,19 @@ For the offscreen CLI review, run `./tools/review-canvas.ps1 -ImageBenchmark -In
 cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::thousand_4k_screenshots --ignored --nocapture --test-threads=1
 ```
 
+### Replay saved grids
+
+Use `-ReplayViews` with the review directory printed by the image benchmark to measure the same drawings again. It checks for the synthetic titles, revisions and image counts before reopening a grid. It leaves the saved view and history in place. This avoids regenerating or importing the portable files. Adjust `-Counts` to the drawing sizes available in that directory.
+
+```powershell
+./tools/measure-canvas-transfer.ps1 -ReplayViews -ReviewRoot $review -Counts 1,16,64,256,1024
+./tools/measure-canvas-transfer.ps1 -ReplayViews -ReviewRoot $review -Counts 64,1024 -CompareThumbnails
+```
+
+Each trial runs in a fresh process with a separate texture cache for each view. The 1536 × 864 surface starts at 100% and 25%, then fits the drawing at one and two pixels per point. The compact view matches the editor area in a 980 × 650 review window at two pixels per point. Counts of 64 and above include a 100% view where four images meet and a separate zoom sweep. The sweep reports missing tiles, reads and uploads in the terminal. Compare mode uses the same four-trial order as the paste test.
+
+Each row in `measurements.csv` describes one view. The process memory and elapsed time on those rows cover the whole trial. Use `ready_ms` for a cold texture cache, `warm_p95_ms` for the 95th percentile of 180 panning frames, `meshes` for the most image meshes in a warm frame, `packed` for visible sources sharing a page, and `max_side` for the longest side of any resident primary in pixels. The OS file cache can stay warm between processes.
+
 ## Measure portable transfers
 
 To measure the real CLI with those fixtures, use PowerShell 7.3 or later to run `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory>`. Supply the directory containing the review's `profile` folder. It reports wall time, CPU time and sampled process memory for each command. It also verifies the original image files, a copy and paste between temporary libraries, undo and redo. The printed transfer directory contains the exports and `measurements.csv`.

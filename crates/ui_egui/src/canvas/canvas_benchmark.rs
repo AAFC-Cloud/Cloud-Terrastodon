@@ -152,7 +152,9 @@ fn frame(
     assets: &CanvasAssets,
     doc: &CanvasDocument,
     view: CanvasViewport,
-) -> (f64, usize) {
+) -> (f64, usize, usize) {
+    use eframe::egui::epaint::Primitive;
+
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(view.size[0] as f32, view.size[1] as f32));
     let start = Instant::now();
     let mut output = ctx.run_ui(
@@ -171,8 +173,17 @@ fn frame(
     assert!(uploaded <= CanvasTextures::PER_FRAME);
     assert!(textures.bytes() <= CanvasTextures::BUDGET);
     output.textures_delta.clear();
-    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
-    (start.elapsed().as_secs_f64() * 1000., uploaded)
+    let primitives = black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+    let meshes = primitives
+        .iter()
+        .filter(|item| {
+            matches!(&item.primitive,
+                Primitive::Mesh(mesh) if mesh.texture_id != TextureId::default()
+            )
+        })
+        .count();
+    drop(primitives);
+    (start.elapsed().as_secs_f64() * 1000., uploaded, meshes)
 }
 
 pub(super) fn upload_bytes(output: &eframe::egui::FullOutput) -> usize {
@@ -201,10 +212,10 @@ async fn measure(
     mut view: CanvasViewport,
     label: &str,
     scale: f32,
+    mut textures: CanvasTextures,
 ) -> Result<(u64, u64, usize)> {
     let ctx = Context::default();
     ctx.set_pixels_per_point(scale);
-    let mut textures = CanvasTextures::default();
     let visible: HashSet<_> = doc
         .drawing()
         .elements
@@ -226,7 +237,7 @@ async fn measure(
             .iter()
             .filter(|key| textures.get(key).is_some())
             .count();
-        let (ms, bytes) = frame(&ctx, &mut textures, assets, doc, view);
+        let (ms, bytes, _) = frame(&ctx, &mut textures, assets, doc, view);
         if bytes != 0 {
             last_upload = Instant::now();
         }
@@ -266,9 +277,11 @@ async fn measure(
     let requests = textures.requests();
     let mut samples = Vec::new();
     let center = view.center;
+    let mut meshes = 0;
     for i in 0..180 {
         view.center[0] = center[0] + (i as f64 * 0.25).sin() * 3. / view.zoom;
-        let (ms, bytes) = frame(&ctx, &mut textures, assets, doc, view);
+        let (ms, bytes, draws) = frame(&ctx, &mut textures, assets, doc, view);
+        meshes = meshes.max(draws);
         assert_eq!(
             bytes, 0,
             "Unexpected upload while panning within the same bounds"
@@ -291,8 +304,11 @@ async fn measure(
     let p50 = percentile(&mut samples, 50);
     let p95 = percentile(&mut samples, 95);
     let cold95 = percentile(&mut cold_frames, 95);
+    let levels = visible.iter().filter_map(|key| textures.resident(key));
+    let packed = levels.clone().filter(|r| r.sheet.is_some()).count();
+    let max_side = levels.flat_map(|r| r.size).max().unwrap_or_default();
     println!(
-        "CTCANVAS count={} view={label} ppp={scale} zoom={:.3}% visible={} reads={requests} decodes={} submitted_mib={:.3} resident_mib={:.3} largest_frame_mib={:.3} first_image_ms={initial:.2} half_ms={half:.2} preview_ms={first:.2} ready_ms={cold:.2} cold_p95_ms={cold95:.3} warm_p50_ms={p50:.3} warm_p95_ms={p95:.3}",
+        "CTCANVAS count={} view={label} ppp={scale} zoom={:.3}% visible={} reads={requests} decodes={} submitted_mib={:.3} resident_mib={:.3} largest_frame_mib={:.3} first_image_ms={initial:.2} half_ms={half:.2} preview_ms={first:.2} ready_ms={cold:.2} cold_p95_ms={cold95:.3} warm_p50_ms={p50:.3} warm_p95_ms={p95:.3} meshes={meshes} packed={packed} max_side={max_side}",
         doc.drawing().elements.len(),
         view.zoom * 100.,
         visible.len(),
@@ -319,8 +335,15 @@ async fn visible_copies_share_one_upload_and_reuse_it_while_panning() -> Result<
     doc = image.place(&doc, [-110., 0.], Some(200.0.try_into()?))?;
     doc = image.place(&doc, [110., 0.], Some(200.0.try_into()?))?;
     doc = hidden.place(&doc, [3500., 0.], Some(200.0.try_into()?))?;
-    let (reads, decodes, bytes) =
-        measure(&assets, &doc, CanvasViewport::default(), "copies", 1.).await?;
+    let (reads, decodes, bytes) = measure(
+        &assets,
+        &doc,
+        CanvasViewport::default(),
+        "copies",
+        1.,
+        CanvasTextures::default(),
+    )
+    .await?;
     assert_eq!((reads, decodes), (1, 0));
     assert_eq!(bytes, 256 * 144 * 4);
     Ok(())
@@ -426,9 +449,9 @@ async fn measure_transitions(
     assets: &CanvasAssets,
     doc: &CanvasDocument,
     fitted: CanvasViewport,
+    mut textures: CanvasTextures,
 ) -> Result<()> {
     let ctx = Context::default();
-    let mut textures = CanvasTextures::default();
     let timeout = Instant::now() + Duration::from_secs(90);
     loop {
         frame(&ctx, &mut textures, assets, doc, fitted);
@@ -445,7 +468,7 @@ async fn measure_transitions(
     let mut max_upload = 0;
     let mut peak = textures.bytes();
     let mut draw = |textures: &mut CanvasTextures, view: CanvasViewport| {
-        let (duration, submitted) = frame(&ctx, textures, assets, doc, view);
+        let (duration, submitted, _) = frame(&ctx, textures, assets, doc, view);
         bytes += submitted;
         max_upload = max_upload.max(submitted);
         peak = peak.max(textures.bytes());
@@ -556,6 +579,122 @@ async fn full_color_4k_contact_sheet() -> Result<()> {
     measure_grids(&[1, 16, 64, 256], full_color_screenshot).await
 }
 
+async fn measure_grid_views(
+    assets: &CanvasAssets,
+    doc: &CanvasDocument,
+    mut view: CanvasViewport,
+    cache: fn() -> CanvasTextures,
+) -> Result<CanvasViewport> {
+    let count = doc.drawing().elements.len();
+    let (reads, decodes, _) = measure(assets, doc, view, "detail", 1., cache()).await?;
+    assert_eq!((reads, decodes), (2, 1));
+    view.zoom = 0.25;
+    let (reads, decodes, _) = measure(assets, doc, view, "quarter", 1., cache()).await?;
+    assert_eq!(decodes, 0, "25% should use the cached 1024-pixel level");
+    assert_eq!(reads, if count == 1 { 2 } else { 8 });
+    view.fit(doc.drawing().bounds().unwrap(), false);
+    let (reads, decodes, _) = measure(assets, doc, view, "fit", 1., cache()).await?;
+    assert_eq!(reads, if count == 1 { 2 } else { count as u64 });
+    if count > 1 {
+        assert_eq!(
+            decodes, 0,
+            "Full canvas should only need cached preview levels"
+        );
+        let (_, at_double_scale, _) = measure(assets, doc, view, "fit", 2., cache()).await?;
+        assert_eq!(at_double_scale, 0);
+        if count >= 64 {
+            measure_transitions(assets, doc, view, cache()).await?;
+            // The intersection of four screenshots would cost over
+            // 126 MiB at native resolution, before staging any upgrades.
+            let junction = CanvasViewport {
+                center: [1968., 1128.],
+                zoom: 1.,
+                ..view
+            };
+            let (reads, decodes, bytes) =
+                measure(assets, doc, junction, "junction", 1., cache()).await?;
+            assert_eq!((reads, decodes), (8, 4));
+            assert!(bytes > 96 * 1024 * 1024 && bytes <= CanvasTextures::BUDGET);
+        }
+    }
+    Ok(view)
+}
+
+/// Reuse a grid created by review-canvas.ps1. One process owns one trial.
+/// No GUI profile defaults, asset imports or document mutations are needed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Replay one checked synthetic 4K grid with tools/measure-canvas-transfer.ps1 -ReplayViews."]
+async fn replay_managed_grid() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasElementKind;
+    use std::env::var;
+    use std::path::PathBuf;
+
+    let root = PathBuf::from(var("CT_CANVAS_GRID_PROFILE")?);
+    ensure!(
+        root.is_absolute() && root.is_dir(),
+        "Expected a benchmark profile"
+    );
+    let store = CanvasStore::new(root.join("config").join("canvases"));
+    let id = var("CT_CANVAS_GRID_ID")?.parse()?;
+    let count: usize = var("CT_CANVAS_GRID_COUNT")?.parse()?;
+    let individual: bool = var("CT_CANVAS_GRID_INDIVIDUAL")?.parse()?;
+    let title = if count == 1 {
+        "1 screenshot".to_owned()
+    } else {
+        format!("{count} screenshots")
+    };
+    let snapshot = store.open(id)?;
+    let summary = &snapshot.summary;
+    let doc = &snapshot.document;
+    ensure!(
+        matches!(count, 1 | 16 | 64 | 256 | 1024)
+            && summary.title.as_str() == title
+            && summary.source.is_none()
+            && summary.revision.number == 1
+            && summary.revision.scene == 1
+            && summary.revision.change == "Paste fixture"
+            && summary.elements == count
+            && doc.drawing().elements.len() == count
+            && doc
+                .drawing()
+                .elements
+                .iter()
+                .all(|e| e.kind == CanvasElementKind::Image
+                    && e.bounds.width == WIDTH as f64
+                    && e.bounds.height == HEIGHT as f64),
+        "Expected a synthetic 4K grid"
+    );
+    let assets = store.assets();
+    let cache = if individual {
+        CanvasTextures::individual
+    } else {
+        CanvasTextures::default
+    };
+    println!("CTCANVAS replay={count} shared={}", u8::from(!individual));
+    let view = CanvasViewport {
+        center: [0., 0.],
+        zoom: 1.,
+        size: [1536., 864.],
+    };
+    measure_grid_views(&assets, doc, view, cache).await?;
+    if count > 1 {
+        // Same available area and DPI as the 980 × 650 CT review window.
+        let mut compact = CanvasViewport {
+            size: [584., 461.],
+            ..view
+        };
+        compact.fit(doc.drawing().bounds().unwrap(), false);
+        let (_, decodes, _) = measure(&assets, doc, compact, "compact", 2., cache()).await?;
+        assert_eq!(decodes, 0);
+    }
+    assert_eq!(
+        store.open(id)?.summary,
+        *summary,
+        "Replaying a grid changed it"
+    );
+    Ok(())
+}
+
 async fn measure_grids(
     counts: &[usize],
     generate: fn(usize) -> Result<CanvasRaster>,
@@ -615,7 +754,7 @@ async fn measure_grids(
                 println!("CTCANVAS prepared={}", images.len());
             }
         }
-        let mut view = CanvasViewport {
+        let view = CanvasViewport {
             center: [0., 0.],
             size: [1536., 864.],
             zoom: 1.,
@@ -659,37 +798,7 @@ async fn measure_grids(
             compressed as f64 / MIB,
             cache as f64 / MIB
         );
-        let (reads, decodes, _) = measure(&assets, &doc, view, "detail", 1.).await?;
-        assert_eq!((reads, decodes), (2, 1));
-        view.zoom = 0.25;
-        let (reads, decodes, _) = measure(&assets, &doc, view, "quarter", 1.).await?;
-        assert_eq!(decodes, 0, "25% should use the cached 1024-pixel level");
-        assert_eq!(reads, if count == 1 { 2 } else { 8 });
-        view.fit(doc.drawing().bounds().unwrap(), false);
-        let (reads, decodes, _) = measure(&assets, &doc, view, "fit", 1.).await?;
-        assert_eq!(reads, if count == 1 { 2 } else { count as u64 });
-        if count > 1 {
-            assert_eq!(
-                decodes, 0,
-                "Full canvas should only need cached preview levels"
-            );
-            let (_, at_double_scale, _) = measure(&assets, &doc, view, "fit", 2.).await?;
-            assert_eq!(at_double_scale, 0);
-            if count >= 64 {
-                measure_transitions(&assets, &doc, view).await?;
-                // The intersection of four screenshots would cost over
-                // 126 MiB at native resolution, before staging any upgrades.
-                let junction = CanvasViewport {
-                    center: [1968., 1128.],
-                    zoom: 1.,
-                    ..view
-                };
-                let (reads, decodes, bytes) =
-                    measure(&assets, &doc, junction, "junction", 1.).await?;
-                assert_eq!((reads, decodes), (8, 4));
-                assert!(bytes > 96 * 1024 * 1024 && bytes <= CanvasTextures::BUDGET);
-            }
-        }
+        let view = measure_grid_views(&assets, &doc, view, CanvasTextures::default).await?;
         // Portable documents do not include a CT preview pyramid. Exercise
         // first paint in an empty destination, then a second open in a new
         // egui context that can use only the newly generated previews.
@@ -729,8 +838,15 @@ async fn measure_grids(
         );
         let destination = other.assets();
         assert!(!destination.preview_directory().exists());
-        let (reads, decodes, _) =
-            measure(&destination, &imported.document, view, "portable-first", 1.).await?;
+        let (reads, decodes, _) = measure(
+            &destination,
+            &imported.document,
+            view,
+            "portable-first",
+            1.,
+            CanvasTextures::default(),
+        )
+        .await?;
         assert_eq!((reads, decodes), (count as u64, count as u64));
         let started = Instant::now();
         let reopened = other.open(imported.summary.id)?;
@@ -744,6 +860,7 @@ async fn measure_grids(
             view,
             "portable-reopen",
             1.,
+            CanvasTextures::default(),
         )
         .await?;
         assert_eq!(

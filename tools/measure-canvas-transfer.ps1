@@ -1,15 +1,21 @@
 #Requires -Version 7.3
 # Compare portable transfer with reopening managed scenes in real CT processes.
 # For file tests first create a synthetic profile with review-canvas.ps1 -ImageBenchmark.
+# Use -ReplayViews to reopen the identical grids and redraw them without a new import.
 # Use -PasteBurst for a separate headless editor run with synthetic capture callbacks.
 [CmdletBinding(DefaultParameterSetName='Files')]
 param(
+    [Parameter(Mandatory, ParameterSetName='Replay')] [switch] $ReplayViews,
+    [Parameter(Mandatory, ParameterSetName='Replay')]
     [Parameter(Mandatory, ParameterSetName='Files')] [string] $ReviewRoot,
     [Parameter(ParameterSetName='Files')] [switch] $StaticExports,
+    [Parameter(ParameterSetName='Replay')]
     [Parameter(ParameterSetName='Files')] [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
     [Parameter(Mandatory, ParameterSetName='Paste')] [switch] $PasteBurst,
     [Parameter(ParameterSetName='Paste')] [switch] $FullColor,
+    [Parameter(ParameterSetName='Replay')]
     [Parameter(ParameterSetName='Paste')] [switch] $CompareThumbnails,
+    [Parameter(ParameterSetName='Replay')]
     [Parameter(ParameterSetName='Paste')] [ValidateRange(1, [int]::MaxValue)] [int[]] $Counts = @(1,16,64),
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-transfer-" + [guid]::NewGuid()))
 )
@@ -38,6 +44,11 @@ function Measure-CanvasProcess {
     if ($PasteBurst) {
         $info.Environment['CT_CANVAS_BURST_COUNT'] = "$Images"
         $info.Environment['CT_CANVAS_BURST_INDIVIDUAL'] = $Individual.ToString().ToLowerInvariant()
+    } elseif ($Operation -eq 'replay-views') {
+        $info.Environment['CT_CANVAS_GRID_PROFILE'] = $ProfilePath
+        $info.Environment['CT_CANVAS_GRID_ID'] = [string]$drawings[$Images].id
+        $info.Environment['CT_CANVAS_GRID_COUNT'] = "$Images"
+        $info.Environment['CT_CANVAS_GRID_INDIVIDUAL'] = $Individual.ToString().ToLowerInvariant()
     }
     foreach ($arg in $Arguments) {
         $info.ArgumentList.Add($arg)
@@ -85,7 +96,36 @@ function Invoke-CanvasTransfer {
 }
 
 Write-Host "Synthetic transfer directory $root"
-if ($PasteBurst) {
+if (!$PasteBurst) {
+    $drawings = @{}
+    $catalog = Invoke-CanvasTransfer $source 0 'list' @('list')
+    if ($catalog.errors.Count) {
+        throw "CT found $($catalog.documents.Count) drawings in an incomplete 4K fixture. Catalog errors ($($catalog.errors.Count))`n$($catalog.errors -join [Environment]::NewLine)"
+    }
+    $sizes = switch ($catalog.documents.Count) {
+        3 { 1,16,64 }
+        4 { 1,16,64,256 }
+        5 { 1,16,64,256,1024 }
+        default { throw "Expected 3, 4 or 5 synthetic 4K drawings. Found $($catalog.documents.Count)." }
+    }
+    foreach ($count in $sizes) {
+        $title = if ($count -eq 1) {'1 screenshot'} else {"$count screenshots"}
+        $rows = @($catalog.documents | Where-Object {
+            $_.elements -eq $count -and $_.title -eq $title -and $_.revision.change -eq 'Paste fixture' -and !$_.source
+        })
+        if ($rows.Count -ne 1) {throw "Missing synthetic drawing $title"}
+        $drawings[$count] = $rows[0]
+    }
+    if ($ReplayViews) {
+        foreach ($count in $Counts) {
+            if (!$drawings.ContainsKey($count)) {throw "Generate a fixture containing $count screenshots first."}
+        }
+        # Keep process metrics for the measured views only.
+        $measurements.Clear()
+    }
+}
+if ($PasteBurst -or $ReplayViews) {
+    $results = [Collections.Generic.List[object]]::new()
     # Use Cargo's artifact record to run only this exact test. Starting a fresh
     # test process per count excludes compilation and earlier allocator peaks.
     Push-Location (Join-Path $PSScriptRoot '..')
@@ -95,12 +135,14 @@ if ($PasteBurst) {
             ForEach-Object { $_ | ConvertFrom-Json -Depth 32 } |
             Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'cloud_terrastodon_ui_egui' -and $_.executable -and $_.profile.test })
         if ($LASTEXITCODE -ne 0 -or $artifacts.Count -ne 1) {throw 'Could not identify the CT editor test executable.'}
-        $test = if ($FullColor) {
+        $test = if ($ReplayViews) {
+            'canvas::canvas_benchmark::replay_managed_grid'
+        } elseif ($FullColor) {
             'canvas::canvas_interaction_tests::full_color_burst_keeps_the_surface_interactive'
         } else {
             'canvas::canvas_interaction_tests::burst_pastes_keep_the_surface_interactive'
         }
-        $operation = if ($FullColor) { 'full-color-burst' } else { 'paste-burst' }
+        $operation = if ($ReplayViews) { 'replay-views' } elseif ($FullColor) { 'full-color-burst' } else { 'paste-burst' }
         $arguments = @('--ignored', '--exact', $test, '--nocapture', '--test-threads=1')
         # Claim the results path even when the first trial takes minutes.
         # Flush each completed row so it stays readable during the next trial.
@@ -116,55 +158,58 @@ if ($PasteBurst) {
         }
         foreach ($trial in $trials) {
             $count = $trial.Count
-            $output = Measure-CanvasProcess $artifacts[0].executable $profilePath $count $operation $arguments $trial.Individual
-            $run = [regex]::Match($output, 'CTCANVAS (burst=[^\r\n]+)')
-            if (!$run.Success -or $output -notmatch '1 passed; 0 failed') {
-                throw "Missing editor measurement. $output"
+            $trialProfile = if ($ReplayViews) { $source } else { $profilePath }
+            $output = Measure-CanvasProcess $artifacts[0].executable $trialProfile $count $operation $arguments $trial.Individual
+            if ($output -notmatch '1 passed; 0 failed') { throw "Missing editor measurement. $output" }
+            $shared = [int](!$trial.Individual)
+            if ($ReplayViews) {
+                if ($output -notmatch "CTCANVAS replay=$count shared=$shared\b") {throw 'Unexpected replay mode'}
+                $runs = [regex]::Matches($output, 'CTCANVAS (count=\d+ view=[^\r\n]+)')
+                $expected = if ($count -eq 1) {3} elseif ($count -eq 16) {5} else {6}
+                if ($runs.Count -ne $expected) { throw "Missing replay views. $output" }
+                $move = [regex]::Match($output,'CTCANVAS transition_frames=[^\r\n]+')
+                if ($count -ge 64 -and !$move.Success) { throw "Missing transition metrics. $output" }
+                if ($move.Success) {Write-Host "$($move.Value) count=$count shared=$shared"}
+            } else {
+                $runs = [regex]::Matches($output, 'CTCANVAS (burst=[^\r\n]+)')
+                if ($runs.Count -ne 1) { throw "Missing burst measurement. $output" }
             }
-            $fields = $run.Groups[1].Value
-            $row = $measurements[-1]
-            foreach ($field in ($fields -split ' ')) {
-                $key, $value = $field -split '=', 2
-                $row | Add-Member -NotePropertyName $key -NotePropertyValue $value
+            foreach ($run in $runs) {
+                $fields = $run.Groups[1].Value
+                $row = $measurements[-1].PSObject.Copy()
+                if ($ReplayViews) { $fields += " shared=$shared" }
+                foreach ($field in ($fields -split ' ')) {
+                    $key, $value = $field -split '=', 2
+                    $row | Add-Member -NotePropertyName $key -NotePropertyValue $value
+                }
+                $observed = if ($ReplayViews) { $row.count } else { $row.burst }
+                if ([int]$observed -ne $count) { throw 'Unexpected image count' }
+                if ([int]$row.shared -ne $shared) { throw 'Unexpected texture mode' }
+                $results.Add($row)
+                $columns, $data = $row | ConvertTo-Csv -NoTypeInformation
+                if ($null -eq $header) {
+                    $header = $columns
+                    $data = $header + [Environment]::NewLine + $data
+                } elseif ($columns -cne $header) {
+                    throw "Inconsistent measurement columns for $count images. $columns"
+                }
+                $bytes = [Text.Encoding]::UTF8.GetBytes($data + [Environment]::NewLine)
+                $stream.Write($bytes, 0, $bytes.Length)
+                $stream.Flush()
+                Write-Host "CTCANVAS $fields"
             }
-            if ([int]$row.burst -ne $count) { throw 'Unexpected image count' }
-            if ([int]$row.shared -ne [int](!$trial.Individual)) { throw 'Unexpected texture mode' }
-            $columns, $data = $row | ConvertTo-Csv -NoTypeInformation
-            if ($null -eq $header) {
-                $header = $columns
-                $data = $header + [Environment]::NewLine + $data
-            } elseif ($columns -cne $header) {
-                throw "Inconsistent measurement columns for $count images. $columns"
-            }
-            $bytes = [Text.Encoding]::UTF8.GetBytes($data + [Environment]::NewLine)
-            $stream.Write($bytes, 0, $bytes.Length)
-            $stream.Flush()
-            Write-Host "CTCANVAS $fields"
         }
     } finally {
         if ($stream) { $stream.Dispose() }
         Pop-Location
     }
-    $measurements
+    $results
     return
 }
 $inputs = (New-Item -ItemType Directory -Path (Join-Path $root 'inputs')).FullName
-$catalog = Invoke-CanvasTransfer $source 0 'list' @('list')
-if ($catalog.errors.Count) {
-    throw "CT found $($catalog.documents.Count) drawings in an incomplete 4K fixture. Catalog errors ($($catalog.errors.Count))`n$($catalog.errors -join [Environment]::NewLine)"
-}
-$sizes = switch ($catalog.documents.Count) {
-    3 { 1,16,64 }
-    4 { 1,16,64,256 }
-    5 { 1,16,64,256,1024 }
-    default { throw "Expected 3, 4 or 5 synthetic 4K drawings. Found $($catalog.documents.Count)." }
-}
 foreach ($count in $sizes) {
-    $title = if ($count -eq 1) {'1 screenshot'} else {"$count screenshots"}
-    $rows = @($catalog.documents | Where-Object {
-        $_.elements -eq $count -and $_.title -eq $title -and $_.revision.change -eq 'Paste fixture' -and !$_.source
-    })
-    if ($rows.Count -ne 1) {throw "Missing synthetic drawing $title"}
+    $rows = @($drawings[$count])
+    $title = $rows[0].title
     if ($StaticExports) {
         $svg = Join-Path $root "$count.svg"
         $png = Join-Path $root "$count.png"
