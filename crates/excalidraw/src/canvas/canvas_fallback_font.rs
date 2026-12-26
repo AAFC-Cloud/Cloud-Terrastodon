@@ -62,12 +62,9 @@ impl CanvasFallbackFont {
 }
 
 fn read_face(path: &Path) -> Result<Vec<u8>> {
-    // Known font directories on Unix often contain package-manager
-    // symlinks. Do not follow Windows reparse points to network locations.
-    #[cfg(unix)]
+    #[cfg(windows)]
+    let path = &resolve_font_link(path)?;
     let info = fs::metadata(path)?;
-    #[cfg(not(unix))]
-    let info = fs::symlink_metadata(path)?;
     ensure!(
         info.is_file() && !online_only(&info),
         "Not a local font file"
@@ -83,18 +80,54 @@ fn read_face(path: &Path) -> Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn system_fonts() -> impl Iterator<Item = PathBuf> {
+fn on_drive(path: &Path) -> bool {
     use std::path::Component;
     use std::path::Prefix;
+    path.is_absolute()
+        && matches!(
+            path.components().next(),
+            Some(Component::Prefix(root)) if matches!(root.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+}
+
+#[cfg(windows)]
+fn resolve_font_link(path: &Path) -> Result<PathBuf> {
+    let info = fs::symlink_metadata(path)?;
+    ensure!(!online_only(&info), "Font is marked for recall");
+    if info.is_symlink() {
+        // Windows can install a font as a link. A direct UNC target would
+        // contact its server even for a metadata probe.
+        let target = path.with_file_name(fs::read_link(path)?);
+        ensure!(on_drive(&target), "Skipping a network or device font link");
+        return Ok(target);
+    }
+    Ok(path.to_owned())
+}
+
+#[cfg(windows)]
+#[test]
+fn local_font_links_can_be_relative_or_verbatim_but_never_explicit_shares() {
+    let entry = Path::new(r"C:\Windows\Fonts\example.ttc");
+    for target in [
+        r"..\local.ttc",
+        r"D:\fonts\local.ttc",
+        r"\\?\D:\fonts\local.ttc",
+    ] {
+        assert!(on_drive(&entry.with_file_name(target)));
+    }
+    for target in [
+        r"\\example.invalid\share\font.ttc",
+        r"\\?\UNC\example.invalid\share\font.ttc",
+    ] {
+        assert!(!on_drive(&entry.with_file_name(target)));
+    }
+}
+
+#[cfg(windows)]
+fn system_fonts() -> impl Iterator<Item = PathBuf> {
     let dir = std::env::var_os("WINDIR")
         .map(PathBuf::from)
-        .filter(|path| {
-            path.is_absolute()
-                && matches!(
-                    path.components().next(),
-                    Some(Component::Prefix(root)) if matches!(root.kind(), Prefix::Disk(_))
-                )
-        })
+        .filter(|path| on_drive(path))
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join("Fonts");
     ["msyh.ttc", "msjh.ttc", "msgothic.ttc", "YuGothM.ttc"]

@@ -2,6 +2,7 @@ use super::canvas_fallback_font::CanvasFallbackFont;
 use epaint_default_fonts::EMOJI_ICON;
 use epaint_default_fonts::NOTO_EMOJI_REGULAR;
 use epaint_default_fonts::UBUNTU_LIGHT;
+use eyre::Context;
 use eyre::Result;
 use eyre::eyre;
 use skrifa::FontRef;
@@ -19,12 +20,14 @@ pub(super) struct CanvasFont {
 }
 
 impl CanvasFont {
-    fn read(bytes: &'static [u8]) -> Result<Self> {
+    fn read(name: &'static str, bytes: &'static [u8]) -> Result<Self> {
         // OnceLock caches parse errors too. Report a failure once even
         // when it is first encountered by the optional UI coverage check.
-        let face = FontRef::from_index(bytes, 0).inspect_err(|error| {
-            tracing::warn!(%error, "Unable to parse a canvas typeface");
-        })?;
+        let face = FontRef::from_index(bytes, 0)
+            .inspect_err(|error| {
+                tracing::warn!(name, %error, "Unable to parse a canvas typeface");
+            })
+            .wrap_err_with(|| format!("Reading canvas typeface {name}"))?;
         Ok(Self {
             characters: face.charmap(),
             face,
@@ -36,9 +39,9 @@ impl CanvasFont {
         BUNDLED
             .get_or_init(|| {
                 Ok([
-                    Self::read(UBUNTU_LIGHT)?,
-                    Self::read(NOTO_EMOJI_REGULAR)?,
-                    Self::read(EMOJI_ICON)?,
+                    Self::read("Ubuntu Light", UBUNTU_LIGHT)?,
+                    Self::read("Noto Emoji", NOTO_EMOJI_REGULAR)?,
+                    Self::read("Emoji Icon", EMOJI_ICON)?,
                 ])
             })
             .as_ref()
@@ -52,7 +55,11 @@ impl CanvasFont {
             return Ok(None);
         }
         CanvasFallbackFont::load()
-            .map(|font| FALLBACK.get_or_init(|| Self::read(font.data())).as_ref())
+            .map(|font| {
+                FALLBACK
+                    .get_or_init(|| Self::read("system fallback", font.data()))
+                    .as_ref()
+            })
             .transpose()
             .map_err(|error| eyre!("Reading the local canvas typeface failed. {error:#}"))
     }
@@ -100,6 +107,14 @@ impl CanvasFont {
 }
 
 #[test]
+fn an_unreadable_face_identifies_the_failing_typeface() {
+    let error = CanvasFont::read("Example face", b"invalid font")
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Example face"));
+}
+
+#[test]
 fn mixed_text_keeps_unbundled_symbols_on_lines_without_han() -> Result<()> {
     use super::canvas_glyphs::CanvasGlyphs;
     use std::cell::OnceCell;
@@ -112,7 +127,7 @@ fn mixed_text_keeps_unbundled_symbols_on_lines_without_han() -> Result<()> {
     let (ink, width) = CanvasGlyphs::line(symbol, 30., &missing)?;
     let can_draw = if CanvasFallbackFont::needed(symbol) {
         CanvasFallbackFont::load()
-            .map(|data| CanvasFont::read(data.data()))
+            .map(|data| CanvasFont::read("system fallback", data.data()))
             .transpose()?
             .is_some_and(|font| {
                 font.characters

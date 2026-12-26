@@ -1287,6 +1287,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Reproduced the review finding by rebuilding just the drawing family and selecting a Hack heading. The heading reverted to Allo Variable. The portal now restores the missing family link and applies the theme in the same update. The painter only adds new faces. The initial regression harness inserted an extra empty frame and lost focus before Undo. Moving synchronization into the normal editor pass preserves the keyboard route and checks both the changed theme and its cached selection.
 - Passed the focused cold-process rerun, five portal typography tests and all 173 active canvas UI tests. The 4K pressure tests also passed. This test uses the actual host update on a headless window and checks the final glyph and heading. It does not independently count secondary-window redraws.
 
+### Handle direct font links and name unreadable fonts
+
+- Windows can link system fonts to other files. Look up the target of a direct file link and accept drive paths, including relative links resolved against the font directory. Skip explicit UNC and device targets and files marked for recall. This checks the immediate target only. The filesystem still controls mapped drives and intermediate directories.
+- Named each bundled font and the system fallback in parsing errors. Verified an invalid face and the Windows path classifications without contacting a server. The local system fonts used for rendering were regular files. No linked-font installation or other operating system was tested.
+- All 277 active model tests, 173 editor tests, five portal typography tests, three pressure tests, six CLI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
