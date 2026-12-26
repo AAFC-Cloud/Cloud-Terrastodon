@@ -33,6 +33,23 @@ The [implementation ledger](plans/native-canvas.md) records the run conditions a
 
 The editor shares image levels between visible panes. It submits at most 8 MiB of canvas pixels per egui frame, including repeated layout passes. Large levels upload a few rows at a time with overlapping source pixels for smooth filtering. A complete preview stays visible while finer pixels arrive. If two levels cannot fit together, CT temporarily uses a smaller cached preview. Other visible images stay resident. The 128 MiB texture budget keeps 120 MiB for complete images and reserves 8 MiB for replacements, even as you switch tabs. Provisional paste previews use up to 8 MiB separately while originals are being saved. Worker memory, driver allocations, source files and the disposable on-disk previews are separate from that budget.
 
+## Measure an interactive crop
+
+```powershell
+cargo test --quiet --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas::canvas_interaction_tests::cropping::measure_4k_crop --ignored --exact --nocapture --test-threads=1
+```
+
+This test creates a full-color 3840 × 2160 image, crops the center to 480 × 240 and waits for the correct level at each zoom. It then drags the right handle for 240 frames, checks the live width and cancels the edit. Each frame includes the cropped image, the faded original around it, the overlay, input and tessellation. After warmup the test fails on any new request, source decode, texture upload or content revision.
+
+| Zoom | Active image level | Total resident textures | Median CPU frame | 95th percentile | Slowest frame |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 12.5% | 512 × 288 | 0.56 MiB | 0.78 ms | 0.98 ms | 1.58 ms |
+| 25% | 1024 × 576 | 2.81 MiB | 0.79 ms | 0.87 ms | 1.22 ms |
+| 100% | 3840 × 2160 | 33.98 MiB | 0.80 ms | 0.89 ms | 1.18 ms |
+| 200% | 3840 × 2160 | 33.98 MiB | 0.79 ms | 0.89 ms | 1.18 ms |
+
+Those values are one Windows debug run at 1360 × 840 logical points. Resident memory includes previously used levels kept for reuse. The measurement excludes the initial image load and the final disk save.
+
 ## Measure zoom, pan and reload
 
 To measure and inspect the exact same synthetic images, run `./tools/review-canvas.ps1 -ImageBenchmark -Sizes 1640x900` after a debug build. This runs the ignored 4K benchmark, keeps its three drawings in a fresh temporary profile, captures each fitted to the actual editor viewport and takes a 100% detail view crossing an upload boundary and a 100% view of four neighboring screenshots. The final Overview capture shows those two details next to the 16-image drawing at its fitted zoom. The script checks the saved centers, sizes and zoom levels again after returning to Overview. The terminal prints the profile location, cold and warm timings, original decodes, bytes submitted and resident textures. Timing is CPU time in headless egui including tessellation. GPU presentation and OS clipboard latency are outside this test.

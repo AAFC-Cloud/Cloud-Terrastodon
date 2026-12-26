@@ -211,3 +211,169 @@ async fn restore_one_mirrored_side_cancel_drag_and_click_outside() -> Result<()>
         })
         .await
 }
+
+#[tokio::test]
+async fn compact_crop_keeps_one_row_and_both_flip_commands() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = screenshot(&scope, CanvasStore::new(temp.path().to_owned())).await?;
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(Vec::new());
+            let top = canvas.area.top();
+            for width in [584., 364.] {
+                canvas.size = vec2(width, 420.);
+                let done = canvas.menu_position("Done");
+                let reset = canvas.menu_position("Reset crop");
+                let flip = canvas.menu_position("Flip");
+                assert_eq!(canvas.area.top(), top, "Wrapped toolbar at width {width}");
+                assert!(flip.x < width && done.x < reset.x && reset.x < flip.x);
+            }
+            let revision = canvas.editor.summary.revision.number;
+            for (label, uv) in [
+                ("Flip horizontal", [[1., 0.], [0., 1.]]),
+                ("Flip vertical", [[1., 1.], [0., 0.]]),
+            ] {
+                let menu = canvas.menu_position("Flip");
+                canvas.click(menu);
+                let command = canvas.menu_position(label);
+                canvas.click(command);
+                canvas.drain().await?;
+                assert_eq!(canvas.editor.doc.selected().unwrap().uv, uv);
+                assert!(canvas.editor.crop.is_some());
+                assert_eq!(canvas.area.top(), top);
+            }
+            assert_eq!(canvas.editor.summary.revision.number, revision + 2);
+            Ok(())
+        })
+        .await
+}
+
+/// The production editor, including the ghosted original, crop handles,
+/// texture scheduler and tessellation. Warm the chosen scale once before
+/// each sweep and fail on any repeated image work inside the gesture.
+#[tokio::test]
+#[ignore = "Measure a live crop at four zoom levels with a full-color 4K original."]
+async fn measure_4k_crop() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| run_crop_benchmark(&scope).await)
+        .await
+}
+
+async fn run_crop_benchmark(scope: &CancellationScope) -> Result<()> {
+    use super::super::canvas_benchmark::full_color_screenshot;
+    use super::super::canvas_benchmark::percentile;
+    use cloud_terrastodon_excalidraw::CanvasImage;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let temp = tempfile::tempdir()?;
+    let store = CanvasStore::new(temp.path().to_owned());
+    let mut canvas = Drawing::new(scope, store.clone())?;
+    canvas.size = vec2(1360., 840.);
+    let image = CanvasImage::paste(&store.assets(), &full_color_screenshot(7)?)?;
+    let drawing = image.insert_at(
+        &store,
+        &store.open(canvas.editor.summary.id)?,
+        CanvasRect::between([-1920., -1080.], [1920., 1080.]),
+    )?;
+    let cropped = store.apply(
+        &drawing,
+        &[CanvasAction::Crop {
+            bounds: CanvasRect::between([1680., 960.], [2160., 1200.]),
+        }],
+    )?;
+    canvas.editor = CanvasEditor::new(cropped.clone());
+    let primary = PointerButton::Primary;
+    for zoom in [0.125, 0.25, 1., 2.] {
+        let mut viewport = canvas.editor.doc.viewport;
+        viewport.zoom = zoom;
+        canvas.editor.view(viewport);
+        assert!(canvas.editor.start_crop());
+        timeout(Duration::from_secs(30), async {
+            loop {
+                canvas.frame(Vec::new());
+                if canvas.editor.crop_dimensions().is_some() && canvas.textures.settled() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(4)).await;
+            }
+        })
+        .await?;
+        assert_eq!(
+            canvas.editor.crop_dimensions().as_deref(),
+            Some("480 × 240 px")
+        );
+        let resident = canvas.textures.resident(image.digest()).unwrap();
+        let [w, h] = resident.size;
+        assert_eq!(resident.original, Some([3840, 2160]));
+        let counts = |textures: &CanvasTextures| {
+            (
+                textures.requests(),
+                textures.source_decodes(),
+                textures.uploads(),
+            )
+        };
+        let before = counts(&canvas.textures);
+        let start = canvas.area.center() + vec2(240. * zoom as f32, 0.);
+        canvas.pointer(start, primary, true);
+        let mut times = Vec::new();
+        let mut smallest = f64::INFINITY;
+        let mut largest = 0.0_f64;
+        for frame in 0..240 {
+            let offset = (frame % 60 - 30_i32) as f32 * zoom as f32 * 2.;
+            let pos = start + vec2(offset, 0.);
+            let clock = Instant::now();
+            let output = canvas.frame(vec![Event::PointerMoved(pos)]);
+            black_box(
+                canvas
+                    .worker
+                    .ctx
+                    .tessellate(output.shapes, output.pixels_per_point),
+            );
+            times.push(clock.elapsed().as_secs_f64() * 1000.);
+            let doc = &canvas.editor.doc;
+            let item = doc.selected().unwrap();
+            let preview = canvas.editor.gesture.as_ref().unwrap().preview(doc, item);
+            // Moving back over the starting handle restores the saved frame.
+            let expected = if offset.abs() > 2. {
+                480. + f64::from(offset) / zoom
+            } else {
+                480.
+            };
+            let width = preview.as_ref().unwrap_or(item).bounds.width;
+            assert!(
+                (width - expected).abs() < 1e-6,
+                "zoom {zoom}, frame {frame}, got {width}, expected {expected}"
+            );
+            smallest = smallest.min(width);
+            largest = largest.max(width);
+            assert_eq!(
+                counts(&canvas.textures),
+                before,
+                "Crop scheduled new image work at {zoom}"
+            );
+            assert_eq!(
+                canvas.editor.summary.revision.number,
+                cropped.summary.revision.number
+            );
+        }
+        assert!(smallest <= 421. && largest >= 537.);
+        canvas.key(Key::Escape, Modifiers::NONE);
+        canvas.pointer(start, primary, false);
+        canvas.key(Key::Enter, Modifiers::NONE);
+        assert!(canvas.editor.crop.is_none());
+        assert!(canvas.editor.doc.same_content(&cropped.document));
+        println!(
+            "crop_4k zoom={zoom} size={w}x{h} frames={} resident_mib={:.3} \
+             requests=0 decodes=0 uploads=0 p50_ms={:.3} p95_ms={:.3} max_ms={:.3}",
+            times.len(),
+            canvas.textures.bytes() as f64 / 1048576.,
+            percentile(&mut times, 50),
+            percentile(&mut times, 95),
+            percentile(&mut times, 100)
+        );
+    }
+    canvas.drain().await?;
+    Ok(())
+}

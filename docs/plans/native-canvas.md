@@ -947,6 +947,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Added `tools/review-canvas.ps1 -Crop`. It builds a fictional dashboard with CT, checks that the PNG is 3840 × 2160, then selects a 3024 × 1614 region. With authentication disabled, six hidden-window captures compared Editor and crop mode at 1420 × 860, 980 × 650 and 760 × 550. Entering crop mode left the revision untouched.
 - The first capture clipped the right handles on the narrowest layout. Centering the full source at 26%, 42% and 75% fixed the fixture. The two narrower captures also showed that the wrapping toolbar needed a separate layout change.
 
+### Measure 4K handle drags and compact crop controls
+
+- Narrow editors group both flip actions in one menu. Measure the remaining space on the live egui row so a hint cannot push the canvas down. The focused test drives both menu entries with a pointer and checks one row at 364 and 584 logical points.
+- All 124 active canvas UI tests and scoped Clippy passed. The [crop benchmark](../native-canvas-benchmarks.md#measure-an-interactive-crop) ran separately. Across 960 measured frames at 12.5%, 25%, 100% and 200% it recorded no additional image requests, source decodes, texture uploads or content revisions. Warm CPU p95 was 0.87–0.98 ms including tessellation. The test also verifies the saved frame comes back within two points of the initial press.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

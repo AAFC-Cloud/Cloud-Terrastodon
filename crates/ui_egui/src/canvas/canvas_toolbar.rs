@@ -590,10 +590,16 @@ impl CanvasEditor {
             self.act(CanvasAction::ResetCrop);
             self.focus = true;
         }
-        self.flip_buttons(ui, false);
-        if ui.available_width() > 176. {
-            ui.separator();
-            ui.weak("Drag the image to reposition");
+        // Keep the canvas origin steady as the live pixel count changes.
+        if ui.available_size_before_wrap().x < 210. {
+            ui.menu_button("Flip", |ui| self.flip_buttons(ui, true));
+        } else {
+            self.flip_buttons(ui, false);
+            if ui.available_size_before_wrap().x > 145. {
+                ui.separator();
+                ui.add(Label::new(RichText::new("Drag to reposition").weak()).truncate())
+                    .on_hover_text("Drag inside the crop to reposition the original image");
+            }
         }
     }
 
