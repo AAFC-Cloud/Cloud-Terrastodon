@@ -7,8 +7,10 @@ use eframe::egui::Button;
 use eframe::egui::Color32;
 use eframe::egui::Event;
 use eframe::egui::EventFilter;
+use eframe::egui::FocusDirection;
 use eframe::egui::Id;
 use eframe::egui::Key;
+use eframe::egui::PointerButton;
 use eframe::egui::Stroke;
 use eframe::egui::StrokeKind;
 use eframe::egui::TextEdit;
@@ -84,6 +86,7 @@ impl CanvasFind {
             )
         });
         if field || button || self.focusing {
+            let mut vertical = false;
             ui.input_mut(|input| {
                 input.events.retain(|event| {
                     let Event::Key {
@@ -101,15 +104,24 @@ impl CanvasFind {
                         }
                         Key::Escape if !m.any() => close = true,
                         // Enter and Space activate a focused button in egui.
-                        Key::Enter if button => return true,
                         Key::Enter if m.shift_only() => step -= 1,
-                        Key::ArrowUp if !m.any() => step -= 1,
-                        Key::Enter | Key::ArrowDown if !m.any() => step += 1,
+                        Key::Enter if button => return true,
+                        Key::ArrowUp | Key::ArrowDown if !m.any() => {
+                            vertical = true;
+                            step += if *key == Key::ArrowUp { -1 } else { 1 };
+                        }
+                        Key::Enter if !m.any() => step += 1,
                         _ => return true,
                     }
                     false
                 })
             });
+            // egui applies the focus filter only after a full frame of
+            // ownership. A vertical key immediately after Tab already
+            // scheduled a focus move before we consumed the event.
+            if vertical {
+                ui.memory_mut(|m| m.move_focus(FocusDirection::None));
+            }
         }
         if self.focusing && !close {
             let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -175,7 +187,10 @@ impl CanvasFind {
                 self.index = (self.index as isize + step).rem_euclid(count as isize) as usize;
                 reveal = true;
                 typing = true;
-                if !field.has_focus() {
+                if !field.has_focus()
+                    && (previous.clicked_by(PointerButton::Primary)
+                        || next.clicked_by(PointerButton::Primary))
+                {
                     field.request_focus();
                 }
             }

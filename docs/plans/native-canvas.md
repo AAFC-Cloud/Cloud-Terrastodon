@@ -858,6 +858,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A moved or unchanged element may already have a validated group list. Reuse that list only when the groupIds field is unchanged. Fresh, empty and invalid group lists follow the original read path. The regression edits an unrelated rectangle after import and verifies the opaque bad field, warning, locked element and valid neighbor all survive.
 - Two same-size reruns lowered median release time for 1,024 grouped placements from 36.27 and 33.18 ms to 28.45 and 28.54 ms. P95 during the 100 warm drag frames was 5.25 and 4.67 ms. Median elapsed time through the save was 100.53 and 102.08 ms. No asset reads or texture uploads during either phase. All 241 active core tests, 114 UI tests and scoped Clippy passed.
 
+### Preserve keyboard focus and pending Find routes
+
+- Neon's scoped read-only review through e694df10 identified two Find problems. Reproduced both before changing production code. An ArrowDown immediately after Tab followed by Enter on Previous left the view at the wrong result. A rejected window route erased the pending valid query for a still-loading drawing.
+- egui 0.36.2 applies its focus filter only after a full frame of ownership. Clear queued vertical focus movement when the bar consumes Up or Down. Keep focus on the keyboard-activated button. Only pointer activation sends it back to the query. Let Shift+Enter go to the previous match on every button. A failed route leaves the prior query in place and leaving the drawing still discards it.
+- The new replay skips the extra idle frame, presses Enter and Space twice on Previous, then exercises Next, Shift+Enter, Close, Ctrl+F and Esc. The two focused failures now pass, along with 114 focused egui tests and scoped Clippy. The route test distinguishes rejecting a request from a successful navigation away.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

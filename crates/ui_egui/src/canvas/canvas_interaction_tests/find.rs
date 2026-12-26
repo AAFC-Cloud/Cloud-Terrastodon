@@ -130,23 +130,43 @@ async fn find_buttons_keep_keyboard_navigation_until_the_user_leaves_the_bar() -
             let field = canvas.worker.ctx.memory(|m| m.focused()).unwrap();
             let tab = |canvas: &mut Drawing| {
                 canvas.key(Key::Tab, Modifiers::NONE);
-                canvas.frame(Vec::new());
-                assert_ne!(canvas.worker.ctx.memory(|m| m.focused()).unwrap(), field);
+                let button = canvas.worker.ctx.memory(|m| m.focused()).unwrap();
+                assert_ne!(button, field);
+                button
             };
-            tab(&mut canvas);
+            let previous = tab(&mut canvas);
             canvas.key(Key::ArrowDown, Modifiers::NONE);
             let hits = before.find_text("data");
             assert_eq!(canvas.editor.doc.viewport.center, hits[1].bounds.center());
-            // Tab reaches Previous. Activating that button must go backwards,
-            // including when Enter would go forwards in the field.
-            for (key, which) in [(Key::Enter, 0), (Key::Space, 2)] {
-                tab(&mut canvas);
+            // Activate Previous repeatedly without returning to the input.
+            for (key, which) in [
+                (Key::Enter, 0),
+                (Key::Enter, 2),
+                (Key::Space, 1),
+                (Key::Space, 0),
+            ] {
                 canvas.key(key, Modifiers::NONE);
                 assert_eq!(
                     canvas.editor.doc.viewport.center,
                     hits[which].bounds.center()
                 );
+                assert_eq!(canvas.worker.ctx.memory(|m| m.focused()), Some(previous));
+                assert_eq!(canvas.editor.find.query, "data");
             }
+            let next = tab(&mut canvas);
+            assert_ne!(previous, next);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(canvas.editor.doc.viewport.center, hits[1].bounds.center());
+            canvas.key(Key::Enter, Modifiers::SHIFT);
+            assert_eq!(canvas.editor.doc.viewport.center, hits[0].bounds.center());
+            assert_eq!(canvas.worker.ctx.memory(|m| m.focused()), Some(next));
+            let close = tab(&mut canvas);
+            assert!(![previous, next].contains(&close));
+            canvas.key(Key::Space, Modifiers::NONE);
+            assert!(!canvas.editor.find.open);
+            canvas.frame(Vec::new());
+            canvas.key(Key::F, command);
+            canvas.frame(Vec::new());
             tab(&mut canvas);
             canvas.key(Key::F, command);
             canvas.frame(vec![Event::Text("alpha".into())]);

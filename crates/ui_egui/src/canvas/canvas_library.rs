@@ -129,8 +129,8 @@ impl CanvasLibrary {
     }
 
     pub(crate) fn window_route(&mut self, route: &str) -> Result<PortalTabTarget> {
-        self.pending_find = None;
         if route == "folders" {
+            self.pending_find = None;
             return Ok(PortalTabTarget::CanvasFolders);
         }
         let (id, section) = route.split_once('/').unwrap_or((route, ""));
@@ -159,6 +159,7 @@ impl CanvasLibrary {
                 bail!("Unknown canvas view {section}");
             }
         };
+        self.pending_find = None;
         Ok(view.target(id))
     }
 
@@ -516,8 +517,6 @@ mod navigation_tests {
         assert_eq!(target, CanvasView::Editor.target(id));
         assert!(!facet_json::to_string(&target)?.contains(query));
         assert_eq!(library.pending_find, Some((id, query.into())));
-        library.window_route("folders")?;
-        assert!(library.pending_find.is_none());
         assert!(library.window_route("../not-a-document").is_err());
         assert!(library.window_route(&format!("{id}/open.exe")).is_err());
         assert!(
@@ -525,6 +524,8 @@ mod navigation_tests {
                 .window_route(&format!("{id}/find/bad\nquery"))
                 .is_err()
         );
+        assert_eq!(library.pending_find, Some((id, query.into())));
+        library.window_route("folders")?;
         assert!(library.pending_find.is_none());
         Ok(())
     }
