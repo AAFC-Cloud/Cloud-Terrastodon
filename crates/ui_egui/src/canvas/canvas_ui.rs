@@ -358,6 +358,7 @@ impl CanvasEditor {
         owns: bool,
     ) -> Rect {
         self.refresh_crop(textures);
+        let crop_layout = self.crop.is_some();
         let editable = self.conflict.is_none();
         ui.add_enabled_ui(editable, |ui| self.toolbar(ui, worker));
         let interactive = owns && editable;
@@ -383,6 +384,11 @@ impl CanvasEditor {
         if interactive {
             self.focus |= dropped;
             self.view(viewport);
+            let reveal = if crop_layout {
+                self.reveal_crop()
+            } else {
+                reveal
+            };
             if let Some(action) = reveal {
                 self.act(action);
                 surface.view = self.doc.viewport;

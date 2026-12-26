@@ -594,14 +594,23 @@ impl CanvasEditor {
         } else {
             self.flip_buttons(ui, false);
         }
-        if ui.available_size_before_wrap().x > 82. {
+        // Reserve the same readout width throughout the gesture so the
+        // hint cannot move or disappear as dimensions change.
+        let remaining = ui.available_size_before_wrap().x;
+        let readout = 128.;
+        if remaining > 82. {
             ui.separator();
             let info = self
                 .crop_dimensions()
                 .unwrap_or_else(|| "Loading image…".to_owned());
-            ui.add(Label::new(RichText::new(info).strong()).truncate());
+            let width = ui.available_size_before_wrap().x.min(readout);
+            ui.add_sized(
+                vec2(width, ui.spacing().interact_size.y),
+                Label::new(RichText::new(&info).strong()).truncate(),
+            )
+            .on_hover_text(info);
         }
-        if !compact && ui.available_size_before_wrap().x > 132. {
+        if !compact && remaining > readout + 148. {
             ui.separator();
             ui.add(Label::new(RichText::new("Drag to reposition").weak()).truncate())
                 .on_hover_text("Drag inside the crop to reposition the original image");

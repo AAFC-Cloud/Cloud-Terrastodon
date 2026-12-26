@@ -22,6 +22,7 @@ pub(super) struct CanvasCropMode {
     pub id: ExcalidrawElementId,
     pub digest: CanvasAssetDigest,
     pub source: Option<[u32; 2]>,
+    reveal_on_layout: bool,
 }
 
 impl CanvasCropMode {
@@ -45,24 +46,32 @@ impl CanvasEditor {
         let Some((item, digest)) = CanvasCropMode::target(&self.doc) else {
             return false;
         };
-        let offscreen = !self.doc.viewport.bounds().intersects(item.visible_bounds());
         self.crop = Some(CanvasCropMode {
             id: item.id.clone(),
             digest,
             source: None,
+            reveal_on_layout: true,
         });
-        // The texture scheduler deliberately ignores offscreen originals.
-        // Reveal a hidden selection once, without changing a visible view.
-        if offscreen {
-            self.act(CanvasAction::Reveal {
-                id: item.id.clone(),
-            });
-        }
         self.tool = CanvasTool::Select;
         self.clear_bend();
         self.find.dismiss();
         self.focus = true;
         true
+    }
+
+    /// The saved viewport may belong to a larger pane. Wait for the first
+    /// measured layout of this crop toolbar, then let the user pan freely.
+    pub fn reveal_crop(&mut self) -> Option<CanvasAction> {
+        let mode = self.crop.as_mut()?;
+        if !std::mem::take(&mut mode.reveal_on_layout) {
+            return None;
+        }
+        let item = self.doc.selected()?;
+        (!self.doc.viewport.bounds().intersects(item.visible_bounds())).then(|| {
+            CanvasAction::Reveal {
+                id: mode.id.clone(),
+            }
+        })
     }
 
     pub fn refresh_crop(&mut self, textures: &CanvasTextures) {
@@ -81,10 +90,11 @@ impl CanvasEditor {
         }
         if let Some(size) = textures.resident(&crop.digest).and_then(|r| r.original) {
             crop.source = Some(size);
-        } else if textures.error(&crop.digest).is_some() {
+        } else if let Some(reason) = textures.error(&crop.digest) {
             self.cancel_crop();
-            self.error =
-                Some("Image unavailable for cropping. Use the image issue menu to retry.".into());
+            self.error = Some(format!(
+                "Image unavailable for cropping. {reason} Use the image issue menu to retry."
+            ));
         }
     }
 

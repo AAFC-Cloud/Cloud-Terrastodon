@@ -991,6 +991,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A single selection lookup or one filtered walk now supplies the pattern menu. Imported unknown strings and malformed stroke styles have distinct warnings. Their original data survives moving and ordinary edits. A deliberate choice of supported stroke replaces the field. An image rejects a stroke pattern change.
 - The core suite passed 263 active tests with scoped Clippy. All 130 active focused UI tests and both style interaction checks passed. Width zero on an imported non-solid stroke intentionally follows the upstream extra half unit. The corner radius formulas agree across the drawing and export paths.
 
+### Reveal a crop after the owning pane takes its first measurement
+
+- Three new checks reproduced the remaining crop feedback. A source visible in a saved 1500-pixel viewport was hidden in a 470-pixel window. The live dimension readout moved its hint by 7.3 points. A missing asset showed a retry instruction without its error.
+- Reveal a hidden selection once, after laying out the crop toolbar in the active pane. Preserve later panning. Give the pixel count a stable column and hover detail. Report the original loading failure alongside the retry instruction.
+- All ten active crop checks passed, including those three, plus 131 active focused UI tests and scoped Clippy. On a warmed 4K crop drag, 240 frames at each of 12.5%, 25%, 100% and 200% zoom made zero new requests, decodes or uploads. CPU p95 ranged from 0.85 to 1.09 ms. This is a headless editor measurement including egui tessellation.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

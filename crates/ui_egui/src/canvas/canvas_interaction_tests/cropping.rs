@@ -268,6 +268,38 @@ async fn opening_a_hidden_selection_reveals_it_once_and_reports_pending_operatio
 }
 
 #[tokio::test]
+async fn crop_from_a_large_saved_view_waits_for_the_actual_editor_layout_before_revealing()
+-> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = screenshot(&scope, CanvasStore::new(temp.path().to_owned())).await?;
+            canvas.textures = CanvasTextures::default();
+            let mut saved = canvas.editor.doc.viewport;
+            saved.center = [520., 0.];
+            saved.size = [1500., 800.];
+            canvas.editor.view(saved);
+            assert!(saved.bounds().contains([0., 0.]));
+            // A command can open the saved drawing directly in crop mode,
+            // before the smaller split pane has measured its toolbar.
+            assert!(canvas.editor.start_crop());
+            canvas.size = vec2(470., 420.);
+            canvas.frame(Vec::new());
+            assert!(canvas.editor.doc.viewport.bounds().contains([0., 0.]));
+            timeout(Duration::from_secs(10), async {
+                while canvas.editor.crop_dimensions().is_none() {
+                    canvas.frame(Vec::new());
+                    tokio::time::sleep(Duration::from_millis(4)).await;
+                }
+            })
+            .await?;
+            canvas.drain().await?;
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn missing_original_leaves_crop_mode_with_a_retry_hint() -> Result<()> {
     use cloud_terrastodon_excalidraw::CanvasImage;
 
@@ -298,6 +330,10 @@ async fn missing_original_leaves_crop_mode_with_a_retry_hint() -> Result<()> {
             assert!(canvas.textures.error(image.digest()).is_some());
             let error = canvas.editor.error.take().unwrap();
             assert!(error.contains("retry"), "{error}");
+            assert!(
+                error.contains(canvas.textures.error(image.digest()).unwrap()),
+                "{error}"
+            );
             canvas.drain().await?;
             assert_eq!(canvas.editor.summary.revision.number, revision);
             Ok(())
@@ -316,6 +352,7 @@ async fn a_live_crop_owns_enter_and_releasing_after_invalidation_cannot_commit()
             canvas.key(Key::Enter, Modifiers::NONE);
             let reset = canvas.menu_position("Reset crop");
             let flip = canvas.menu_position("Flip horizontal");
+            let hint = canvas.menu_position("Drag to reposition");
             let start = canvas.area.center() + vec2(160., 0.);
             let end = start - vec2(240., 0.);
             canvas.pointer(start, PointerButton::Primary, true);
@@ -327,6 +364,7 @@ async fn a_live_crop_owns_enter_and_releasing_after_invalidation_cannot_commit()
             );
             assert_eq!(canvas.menu_position("Reset crop"), reset);
             assert_eq!(canvas.menu_position("Flip horizontal"), flip);
+            assert_eq!(canvas.menu_position("Drag to reposition"), hint);
             canvas.editor.conflict = Some("Head changed".into());
             canvas.editor.refresh_crop(&canvas.textures);
             assert!(canvas.editor.crop.is_none() && canvas.editor.gesture.is_none());
