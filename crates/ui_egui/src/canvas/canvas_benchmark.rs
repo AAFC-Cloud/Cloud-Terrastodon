@@ -647,23 +647,46 @@ async fn replay_managed_grid() -> Result<()> {
     let summary = &snapshot.summary;
     let doc = &snapshot.document;
     ensure!(
-        matches!(count, 1 | 16 | 64 | 256 | 1024)
-            && summary.title.as_str() == title
-            && summary.source.is_none()
-            && summary.revision.number == 1
-            && summary.revision.scene == 1
-            && summary.revision.change == "Paste fixture"
-            && summary.elements == count
-            && doc.drawing().elements.len() == count
-            && doc
-                .drawing()
-                .elements
-                .iter()
-                .all(|e| e.kind == CanvasElementKind::Image
-                    && e.bounds.width == WIDTH as f64
-                    && e.bounds.height == HEIGHT as f64),
-        "Expected a synthetic 4K grid"
+        matches!(count, 1 | 16 | 64 | 256 | 1024),
+        "No replay layout for {count} images"
     );
+    ensure!(
+        summary.title.as_str() == title,
+        "Expected the synthetic title for {count} images"
+    );
+    ensure!(
+        summary.source.is_none(),
+        "The replay grid must have no import source"
+    );
+    ensure!(
+        summary.revision.number == 1 && summary.revision.scene == 1,
+        "Expected the original grid revision and scene, found r{} and scene {}",
+        summary.revision.number,
+        summary.revision.scene,
+    );
+    ensure!(
+        summary.revision.change == "Paste fixture",
+        "Expected a paste fixture"
+    );
+    let items = &doc.drawing().elements;
+    ensure!(
+        summary.elements == count && items.len() == count,
+        "Expected {count} screenshots, summary has {}, drawing has {}",
+        summary.elements,
+        items.len()
+    );
+    for (index, item) in items.iter().enumerate() {
+        ensure!(
+            item.kind == CanvasElementKind::Image,
+            "Element {index} is not an image"
+        );
+        ensure!(
+            item.bounds.width == WIDTH as f64 && item.bounds.height == HEIGHT as f64,
+            "Expected {WIDTH} × {HEIGHT} pixels at element {index}, found {} × {}",
+            item.bounds.width,
+            item.bounds.height,
+        );
+    }
     let assets = store.assets();
     let cache = if individual {
         CanvasTextures::individual

@@ -138,7 +138,7 @@ impl CanvasTextures {
         self.plan
             .visible
             .entry(*key)
-            .or_insert_with(|| CanvasTextureDemand::new(asset.is_svg()))
+            .or_insert_with(|| CanvasTextureDemand::new(asset))
             .include(side, pixels, delay);
         if let Some(small) = self.overviews.get_mut(key)
             && small.side >= side
@@ -404,20 +404,17 @@ impl CanvasTextures {
         level: &mut CanvasResident,
         target: u64,
     ) -> CanvasThumbnailUpload {
-        let Some(layout) = self.plan.thumbnail_layout(key, image.size) else {
+        let Some(layout) = self.plan.thumbnail_layout(key, image.size, &self.loaded) else {
             return CanvasThumbnailUpload::Dedicated;
         };
         let remaining = Self::PER_FRAME - self.upload_bytes;
         if let Some(upload) = self.thumbnails.reuse(layout, image, level, remaining) {
             return upload;
         }
-        let Some(page) = self
-            .thumbnails
-            .additional_page(layout, ctx.input(|i| i.max_texture_side))
-        else {
+        if !layout.can_allocate(ctx.input(|i| i.max_texture_side)) {
             return CanvasThumbnailUpload::Dedicated;
-        };
-        let allocation = page.bytes();
+        }
+        let allocation = layout.bytes();
         if allocation > Self::PER_FRAME {
             return CanvasThumbnailUpload::Dedicated;
         }
@@ -439,7 +436,8 @@ impl CanvasTextures {
         if allocation > remaining {
             return CanvasThumbnailUpload::Defer;
         }
-        if !self.make_room(allocation, 0) || !self.thumbnails.start_page(ctx, page, image, level) {
+        if !self.make_room(allocation, 0) || !self.thumbnails.start_page(ctx, layout, image, level)
+        {
             return CanvasThumbnailUpload::Dedicated;
         }
         self.bytes += allocation;

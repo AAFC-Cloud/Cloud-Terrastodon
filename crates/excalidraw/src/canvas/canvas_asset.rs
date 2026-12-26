@@ -1,6 +1,7 @@
 use super::CanvasAssetDigest;
 use super::CanvasAssets;
 use super::CanvasImageMime;
+use super::CanvasRaster;
 use super::canvas_asset_payload::CanvasAssetPayload;
 use super::canvas_asset_record::CanvasAssetRecord;
 use super::canvas_portable_json::CanvasPortableJson;
@@ -35,6 +36,9 @@ pub struct CanvasAsset {
     // Restrict updates to ID remapping and construction at the wire boundary.
     metadata: CanvasRecord,
     payload: Option<CanvasAssetPayload>,
+    /// Optional sizing hint for thumbnail layout. Only CT revisions keep
+    /// it. Crop, rendering and export verify the actual source independently.
+    pub raster_size: Option<[u32; 2]>,
 }
 
 impl CanvasAsset {
@@ -91,6 +95,7 @@ impl CanvasAsset {
             return Ok(Self {
                 metadata,
                 payload: None,
+                raster_size: None,
             });
         };
         let url = input.data_url(raw.as_str(), scope)?;
@@ -100,21 +105,31 @@ impl CanvasAsset {
         let store = |bytes: &[u8]| {
             publish_when_ready(scope, "Saving a canvas original", || assets.store(bytes))
         };
-        let payload = if Self::is_base64_image(prefix) {
+        let (payload, raster_size) = if Self::is_base64_image(prefix) {
             let payload = payload.ok_or_else(|| eyre::eyre!("Missing base64 image payload"))?;
             let bytes = decode_image(payload)?;
-            CanvasAssetPayload::Base64 {
-                prefix: prefix.to_owned(),
-                digest: store(&bytes)?,
-            }
+            // The bytes are already in hand. A header that cannot be read
+            // must not prevent retaining an unsupported or damaged original.
+            let hint = CanvasRaster::encoded_size(&bytes).ok();
+            (
+                CanvasAssetPayload::Base64 {
+                    prefix: prefix.to_owned(),
+                    digest: store(&bytes)?,
+                },
+                hint,
+            )
         } else {
             // For example, percent-encoded SVG. Never fetch or execute a
             // URI. Even an unsupported value can be a multi-megabyte string.
-            CanvasAssetPayload::OpaqueDataUrl(store(url.as_bytes())?)
+            (
+                CanvasAssetPayload::OpaqueDataUrl(store(url.as_bytes())?),
+                None,
+            )
         };
         Ok(Self {
             metadata,
             payload: Some(payload),
+            raster_size,
         })
     }
 
@@ -142,6 +157,7 @@ impl CanvasAsset {
         set(&mut metadata, "mimeType", &mime)?;
         Ok(Self {
             metadata: metadata.into(),
+            raster_size: None,
             payload: Some(CanvasAssetPayload::Base64 {
                 prefix: format!("data:{mime};base64"),
                 digest,
@@ -188,6 +204,7 @@ impl TryFrom<CanvasAssetRecord> for CanvasAsset {
         );
         Ok(Self {
             metadata: record.metadata,
+            raster_size: record.raster_size,
             payload,
         })
     }
@@ -204,6 +221,7 @@ impl From<&CanvasAsset> for CanvasAssetRecord {
         };
         Self {
             metadata: asset.metadata.clone(),
+            raster_size: asset.raster_size,
             prefix,
             digest,
             opaque_data_url,
@@ -280,6 +298,9 @@ mod tests {
         let file = restored.asset("wrapped").unwrap();
         assert_eq!(assets.read(file.digest().unwrap())?, png);
         let fields = file.portable(&assets)?;
+        let (pixels, _) = CanvasRaster::decode(png)?;
+        assert_eq!(file.raster_size, Some(pixels.size()));
+        assert!(!fields.contains_key("raster_size"));
         assert_eq!(fields["future"].as_str(), u64::MAX.to_string());
         assert_eq!(
             string(&fields, "dataURL"),

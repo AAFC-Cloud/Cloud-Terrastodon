@@ -85,9 +85,15 @@ Use `-ReplayViews` with the review directory printed by the image benchmark to m
 ./tools/measure-canvas-transfer.ps1 -ReplayViews -ReviewRoot $review -Counts 64,1024 -CompareThumbnails
 ```
 
-Each trial runs in a fresh process with a separate texture cache for each view. The 1536 × 864 surface starts at 100% and 25%, then fits the drawing at one and two pixels per point. The compact view matches the editor area in a 980 × 650 review window at two pixels per point. Counts of 64 and above include a 100% view where four images meet and a separate zoom sweep. The sweep reports missing tiles, reads and uploads in the terminal. Compare mode uses the same four-trial order as the paste test.
+Each trial runs in a fresh process with a separate texture cache for each view. The 1536 × 864 surface starts at 100% and 25%, then fits the drawing at one and two pixels per point. The compact view matches the editor area in a 980 × 650 review window at two pixels per point. Counts of 64 and above include a 100% view where four images meet and a separate zoom sweep. The sweep prints missing frames, reads, decodes and uploads in the terminal and writes them to `transitions.csv`. Use `Trial` to match each row there to its six views in `measurements.csv`. The two repeats of each texture mode have distinct trial numbers. Compare mode uses the same four-trial order as the paste test.
 
 Each row in `measurements.csv` describes one view. The process memory and elapsed time on those rows cover the whole trial. Use `ready_ms` for a cold texture cache, `warm_p95_ms` for the 95th percentile of 180 panning frames, `meshes` for the most image meshes in a warm frame, `packed` for visible sources sharing a page, and `max_side` for the longest side of any resident primary in pixels. The OS file cache can stay warm between processes.
+
+To check allocation for mixed native sizes and more than one open drawing, run these small fixtures. The first uses 256 equal-width placements with a single 64 × 36 image among 32 × 32 icons, then swaps their proportions. The second shows 128 thumbnails beside 16 previously loaded ones. Each test checks the allocated bytes and image mesh count after the views settle.
+
+```powershell
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- a_single_different_native_size two_overview_panes --nocapture --test-threads=1
+```
 
 ## Measure portable transfers
 

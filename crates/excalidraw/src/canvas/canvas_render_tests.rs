@@ -716,7 +716,7 @@ fn striped_vector(assets: &CanvasAssets, bounds: CanvasRect) -> Result<CanvasSce
     </svg>"##;
     let vector = CanvasImage::vector(assets, svg)?;
     let mut scene = CanvasScene::blank()?;
-    let image = scene.image_record(*vector.digest(), CanvasImageMime::Svg, bounds)?;
+    let image = scene.image_record(*vector.digest(), CanvasImageMime::Svg, None, bounds)?;
     scene.elements.push(image.into());
     Ok(scene)
 }
@@ -877,6 +877,7 @@ fn fractional_coordinates_do_not_reopen_an_aligned_png_at_the_next_band() -> Res
     let record = scene.image_record(
         *image.digest(),
         CanvasImageMime::Png,
+        Some(image.size()),
         CanvasRect {
             x: 0.1,
             y: 0.1,
@@ -1100,6 +1101,7 @@ fn transformed_images_share_the_reader_budget_across_png_strips() -> Result<()> 
         let mut item = scene.image_record(
             assets.store(&pixels.png()?)?,
             CanvasImageMime::Png,
+            Some(pixels.size()),
             CanvasRect::between([-12., y - 7.], [12., y + 7.]),
         )?;
         let mut crop = SceneFields::new();
@@ -1170,6 +1172,7 @@ fn measure_transformed_4k_export() -> Result<()> {
     let mut item = scene.image_record(
         assets.store(&pixels.png()?)?,
         CanvasImageMime::Png,
+        Some(pixels.size()),
         CanvasRect::between([-1920., -1080.], [1920., 1080.]),
     )?;
     set(&mut item, "angle", &0.061)?;
@@ -1222,6 +1225,7 @@ fn streaming_a_clipped_png_still_detects_a_truncated_source() -> Result<()> {
     let image = scene.image_record(
         assets.store(&bytes)?,
         CanvasImageMime::Png,
+        None,
         CanvasRect::between([-16., -8.], [16., 56.]),
     )?;
     scene.elements.push(image.into());

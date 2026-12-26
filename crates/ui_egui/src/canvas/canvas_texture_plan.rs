@@ -53,6 +53,7 @@ impl CanvasTexturePlan {
         &mut self,
         key: &CanvasAssetDigest,
         size: [usize; 2],
+        loaded: &HashMap<CanvasAssetDigest, CanvasResident>,
     ) -> Option<CanvasThumbnailLayout> {
         if size
             .iter()
@@ -61,20 +62,23 @@ impl CanvasTexturePlan {
             return None;
         }
         let (ordinal, _, demand) = self.visible.get_full(key)?;
-        let (group, side) = CanvasThumbnailGroup::key(ordinal, demand.side);
+        let (group, side) = CanvasThumbnailGroup::key(ordinal, demand.thumbnail_side());
         if self.thumbnail_groups.is_empty() {
-            for (index, demand) in self.visible.values().enumerate().filter(|(_, d)| !d.failed) {
-                self.thumbnail_groups
-                    .entry(CanvasThumbnailGroup::key(index, demand.side))
-                    .or_default()
-                    .include(demand);
+            for (index, (digest, demand)) in self.visible.iter().enumerate() {
+                if !demand.failed {
+                    self.thumbnail_groups
+                        .entry(CanvasThumbnailGroup::key(index, demand.thumbnail_side()))
+                        .or_default()
+                        .include(demand, loaded.get(digest));
+                }
             }
         }
-        let previous = group
+        let continuation = group
             .checked_sub(1)
-            .and_then(|prev| self.thumbnail_groups.get(&(prev, side)));
-        let cohort = self.thumbnail_groups.get(&(group, side))?;
-        Some(cohort.layout((group, side), previous, size))
+            .and_then(|prev| self.thumbnail_groups.get(&(prev, side)))
+            .is_some_and(|previous| previous.full(side));
+        let cohort = self.thumbnail_groups.get_mut(&(group, side))?;
+        Some(cohort.layout((group, side), continuation, size))
     }
 
     /// Budget only what can be requested now. A transient detail level

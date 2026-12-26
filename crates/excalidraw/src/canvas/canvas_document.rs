@@ -11,6 +11,7 @@ use super::CanvasGroupId;
 use super::CanvasGroupSelection;
 use super::CanvasImageCrop;
 use super::CanvasImageMime;
+use super::CanvasRaster;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
 use super::CanvasScene;
@@ -252,19 +253,25 @@ impl CanvasDocument {
         bounds: CanvasRect,
     ) -> Result<Self> {
         validate_box(bounds)?;
-        self.place_image(assets.store(bytes)?, mime, bounds)
+        self.place_image(
+            assets.store(bytes)?,
+            mime,
+            CanvasRaster::encoded_size(bytes).ok(),
+            bounds,
+        )
     }
 
     pub(super) fn place_image(
         &self,
         digest: CanvasAssetDigest,
         mime: CanvasImageMime,
+        raster_size: Option<[u32; 2]>,
         bounds: CanvasRect,
     ) -> Result<Self> {
         validate_box(bounds)?;
         let mut next = self.clone();
         let scene = Arc::make_mut(&mut next.scene);
-        let fields = scene.image_record(digest, mime, bounds)?;
+        let fields = scene.image_record(digest, mime, raster_size, bounds)?;
         let item = CanvasElement::read(&fields)?;
         next.push(fields)?;
         Arc::make_mut(&mut next.drawing).elements.push(item);

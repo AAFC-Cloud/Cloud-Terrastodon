@@ -280,6 +280,7 @@ fn an_image_lends_only_its_opacity_and_never_its_asset() -> Result<()> {
         .place_image(
             CanvasAssetDigest::of(b"original"),
             CanvasImageMime::Png,
+            None,
             CanvasRect::between([0., 0.], [170., 80.]),
         )?
         .apply(&[CanvasAction::Style {

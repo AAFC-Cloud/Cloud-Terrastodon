@@ -27,7 +27,7 @@ pub(super) struct JsonCanvasCompanions<'a> {
     prefix: String,
     folder: Handle,
     assets: CanvasAssets,
-    loaded: HashMap<CanvasAssetDigest, CanvasImageMime>,
+    loaded: HashMap<CanvasAssetDigest, CanvasImage>,
     scope: &'a CancellationScope,
 }
 
@@ -96,21 +96,32 @@ impl<'a> JsonCanvasCompanions<'a> {
             return Ok(None);
         }
 
-        if let Some(previous) = self.loaded.get(&digest) {
+        let size = if let Some(previous) = self.loaded.get(&digest) {
             ensure!(
-                *previous == mime,
+                previous.mime() == mime,
                 "Conflicting image types for companion {digest}"
             );
+            previous.size()
         } else {
             let candidate = self.directory.join(leaf);
-            self.restore(&candidate, digest, mime)
+            let image = self
+                .restore(&candidate, digest, mime)
                 .wrap_err_with(|| format!("Restoring companion {}", candidate.display()))?;
-            self.loaded.insert(digest, mime);
-        }
-        scene.image_record(digest, mime, node.bounds()).map(Some)
+            let size = image.size();
+            self.loaded.insert(digest, image);
+            size
+        };
+        scene
+            .image_record(digest, mime, Some(size), node.bounds())
+            .map(Some)
     }
 
-    fn restore(&self, path: &Path, digest: CanvasAssetDigest, mime: CanvasImageMime) -> Result<()> {
+    fn restore(
+        &self,
+        path: &Path,
+        digest: CanvasAssetDigest,
+        mime: CanvasImageMime,
+    ) -> Result<CanvasImage> {
         let mut file = JsonCanvasLocation::Companion(&self.folder).open(path)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
@@ -124,7 +135,7 @@ impl<'a> JsonCanvasCompanions<'a> {
             let svg = std::str::from_utf8(&bytes)?;
             self.scope.with_deferral("Saving a canvas vector", |_| {
                 CanvasImage::vector(&self.assets, svg)
-            })?;
+            })
         } else {
             let (raster, decoded) = CanvasRaster::decode(&bytes)?;
             ensure!(
@@ -133,9 +144,8 @@ impl<'a> JsonCanvasCompanions<'a> {
             );
             self.scope.with_deferral("Saving a canvas image", |_| {
                 CanvasImage::save(&self.assets, &raster, &bytes, mime)
-            })?;
+            })
         }
-        Ok(())
     }
 
     pub fn finish(self) -> Result<()> {

@@ -89,6 +89,14 @@ function Measure-CanvasProcess {
     }
 }
 
+function Add-CanvasSampleFields([object] $Row, [string] $Fields) {
+    foreach ($field in ($Fields -split ' ')) {
+        $key, $value = $field -split '=', 2
+        if (!$key -or !$value) { throw "Invalid benchmark field '$field'" }
+        $Row | Add-Member -NotePropertyName $key -NotePropertyValue $value
+    }
+}
+
 function Invoke-CanvasTransfer {
     param([string] $ProfilePath, [int] $Images, [string] $Operation, [string[]] $Arguments)
     $argsForCT = @('--output-format', 'json', 'excalidraw') + $Arguments
@@ -167,9 +175,15 @@ if ($PasteBurst -or $ReplayViews) {
                 $runs = [regex]::Matches($output, 'CTCANVAS (count=\d+ view=[^\r\n]+)')
                 $expected = if ($count -eq 1) {3} elseif ($count -eq 16) {5} else {6}
                 if ($runs.Count -ne $expected) { throw "Missing replay views. $output" }
-                $move = [regex]::Match($output,'CTCANVAS transition_frames=[^\r\n]+')
-                if ($count -ge 64 -and !$move.Success) { throw "Missing transition metrics. $output" }
-                if ($move.Success) {Write-Host "$($move.Value) count=$count shared=$shared"}
+                $moves = [regex]::Matches($output,'CTCANVAS (transition_frames=[^\r\n]+)')
+                if ($moves.Count -ne [int]($count -ge 64)) { throw "Unexpected transition metrics. $output" }
+                if ($moves.Count -eq 1) {
+                    $move = $moves[0]
+                    $motion = [pscustomobject]@{Trial=$measurements.Count; Images=$count; shared=$shared}
+                    Add-CanvasSampleFields $motion ($move.Groups[1].Value)
+                    $motion | Export-Csv -LiteralPath (Join-Path $root 'transitions.csv') -Append -NoTypeInformation
+                    Write-Host "$($move.Value) count=$count shared=$shared"
+                }
             } else {
                 $runs = [regex]::Matches($output, 'CTCANVAS (burst=[^\r\n]+)')
                 if ($runs.Count -ne 1) { throw "Missing burst measurement. $output" }
@@ -177,11 +191,12 @@ if ($PasteBurst -or $ReplayViews) {
             foreach ($run in $runs) {
                 $fields = $run.Groups[1].Value
                 $row = $measurements[-1].PSObject.Copy()
-                if ($ReplayViews) { $fields += " shared=$shared" }
-                foreach ($field in ($fields -split ' ')) {
-                    $key, $value = $field -split '=', 2
-                    $row | Add-Member -NotePropertyName $key -NotePropertyValue $value
+                if ($ReplayViews) {
+                    # Process totals cover all views in this trial.
+                    $row | Add-Member -NotePropertyName Trial -NotePropertyValue $measurements.Count
+                    $fields += " shared=$shared"
                 }
+                Add-CanvasSampleFields $row $fields
                 $observed = if ($ReplayViews) { $row.count } else { $row.burst }
                 if ([int]$observed -ne $count) { throw 'Unexpected image count' }
                 if ([int]$row.shared -ne $shared) { throw 'Unexpected texture mode' }

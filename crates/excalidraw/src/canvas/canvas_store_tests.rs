@@ -444,7 +444,12 @@ fn for_image_counts(
         let source = image(n)?;
         let x = f64::from(n) * 820.;
         let bounds = CanvasRect::between([x, 0.], [x + 800., 450.]);
-        let fields = scene.image_record(*source.digest(), CanvasImageMime::Png, bounds)?;
+        let fields = scene.image_record(
+            *source.digest(),
+            CanvasImageMime::Png,
+            Some(source.size()),
+            bounds,
+        )?;
         scene.elements.push(fields.into());
         if ![1, 16, 64, 256, 1024].contains(&n) {
             continue;

@@ -15,6 +15,10 @@ impl CanvasThumbnailLayout {
         self.group == other.group && self.columns == other.columns && self.cell == other.cell
     }
 
+    pub fn can_allocate(&self, max_side: usize) -> bool {
+        self.rows > 0 && self.size().iter().all(|&n| n <= max_side)
+    }
+
     pub fn capacity(&self) -> usize {
         self.rows * self.columns
     }

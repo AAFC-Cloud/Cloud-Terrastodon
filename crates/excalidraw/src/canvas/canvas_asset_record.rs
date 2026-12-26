@@ -12,4 +12,6 @@ pub(super) struct CanvasAssetRecord {
     pub digest: Option<CanvasAssetDigest>,
     #[facet(default)]
     pub opaque_data_url: Option<CanvasAssetDigest>,
+    #[facet(default)]
+    pub raster_size: Option<[u32; 2]>,
 }

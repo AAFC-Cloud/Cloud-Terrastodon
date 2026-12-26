@@ -2,7 +2,6 @@ use super::CanvasAction;
 use super::CanvasAssetDigest;
 use super::CanvasDocument;
 use super::CanvasImageLevel;
-use super::CanvasImageMime;
 use super::CanvasRaster;
 use super::canvas_png_palette::CanvasPngPalette;
 use super::canvas_publish::publish_atomic;
@@ -11,7 +10,6 @@ use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
-use image::ImageReader;
 use png::BitDepth;
 use png::ColorType;
 use png::Decoder;
@@ -57,14 +55,7 @@ impl CanvasAssets {
             if let Some(scope) = scope {
                 scope.bail_if_cancelled()?;
             }
-            let bytes = self.read(digest)?;
-            let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-            ensure!(
-                reader.format().and_then(CanvasImageMime::raster).is_some(),
-                "Unsupported raster image"
-            );
-            let (width, height) = reader.into_dimensions()?;
-            let size = [width, height];
+            let size = CanvasRaster::encoded_size(&self.read(digest)?)?;
             sizes.insert(*digest, size);
             Ok(size)
         })

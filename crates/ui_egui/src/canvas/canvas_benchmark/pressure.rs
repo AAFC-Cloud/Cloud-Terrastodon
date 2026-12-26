@@ -161,6 +161,70 @@ fn thumbnail_grid(
 }
 
 #[tokio::test]
+async fn a_single_different_native_size_does_not_reserve_an_entire_extra_grid() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut costs = Vec::new();
+    for predominantly_small in [true, false] {
+        let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+        for index in 0..256_u16 {
+            let small = (index == 0) != predominantly_small;
+            let [w, h] = if small { [32, 32] } else { [64, 36] };
+            let [r, g] = index.to_le_bytes();
+            let pixels = CanvasRaster::from_rgba(w, h, [r, g, 225, 255].repeat((w * h) as usize))?;
+            let image = CanvasImage::paste(&assets, &pixels)?;
+            let center = [
+                (f64::from(index % 16) - 7.5) * 34.,
+                (f64::from(index / 16) - 7.5) * 34.,
+            ];
+            doc = image.place(&doc, center, Some(64.0.try_into()?))?;
+        }
+        let ctx = Context::default();
+        let mut textures = CanvasTextures::default();
+        let views = [(&doc, 1.)];
+        settle(&ctx, &mut textures, &assets, &views).await?;
+        let (_, meshes, _) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+        let cell = if predominantly_small {
+            34 * 34
+        } else {
+            66 * 38
+        };
+        costs.push((textures.bytes(), 4 * (cell * 256 + 64 * 36), meshes.len()));
+    }
+    println!("CTCANVAS mixed native allocation, expected ceiling, meshes {costs:?}");
+    for (actual, limit, meshes) in costs {
+        assert!(actual <= limit, "{actual} bytes exceeds {limit}");
+        assert!(meshes <= 2, "{meshes} meshes for two adjacent sizes");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_overview_panes_pay_once_per_visible_row_when_one_is_already_warm() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let small = thumbnail_grid(&assets, 16, 64, 64., |_| 36, 1)?;
+    let large = thumbnail_grid(&assets, 128, 64, 64., |_| 36, 2)?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let one = (&small, 1.);
+    settle(&ctx, &mut textures, &assets, &[one]).await?;
+    let both = [one, (&large, 1.)];
+    settle(&ctx, &mut textures, &assets, &both).await?;
+    let (_, meshes, _) = painted_layout(&ctx, &mut textures, &assets, &both, 0.);
+    let row = 66 * 38 * 4 * 16;
+    println!(
+        "CTCANVAS two panes bytes={} rows={} meshes={}",
+        textures.bytes(),
+        textures.bytes() / row,
+        meshes.len()
+    );
+    assert!(textures.bytes() <= row * 9);
+    assert!(meshes.len() <= 3);
+    Ok(())
+}
+
+#[tokio::test]
 async fn enlarged_small_icons_group_by_native_pixels() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

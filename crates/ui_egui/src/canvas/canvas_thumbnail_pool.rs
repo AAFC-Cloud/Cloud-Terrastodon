@@ -84,25 +84,6 @@ impl CanvasThumbnailPool {
             .then_some(CanvasThumbnailUpload::Packed(cost))
     }
 
-    /// Grow a group only as far as needed. A new drawing can have the same
-    /// ordinals as an unrelated warm grid. Those slots yield under pressure.
-    pub fn additional_page(
-        &self,
-        mut layout: CanvasThumbnailLayout,
-        max_side: usize,
-    ) -> Option<CanvasThumbnailLayout> {
-        let occupied: usize = self
-            .pages
-            .iter()
-            .filter(|page| page.layout().compatible(&layout))
-            .map(|page| page.layout().rows)
-            .sum();
-        if occupied < layout.rows {
-            layout.rows -= occupied;
-        }
-        (layout.rows > 0 && layout.size().iter().all(|&n| n <= max_side)).then_some(layout)
-    }
-
     pub fn start_page(
         &mut self,
         ctx: &Context,

@@ -68,6 +68,10 @@ impl CanvasImage {
         &self.digest
     }
 
+    pub(super) fn mime(&self) -> CanvasImageMime {
+        self.mime
+    }
+
     pub fn size(&self) -> [u32; 2] {
         self.size
     }
@@ -79,7 +83,7 @@ impl CanvasImage {
         width: Option<CanvasImageWidth>,
     ) -> Result<CanvasDocument> {
         let bounds = self.bounds(doc.viewport, center, width)?;
-        doc.place_image(self.digest, self.mime, bounds)
+        doc.place_image(self.digest, self.mime, Some(self.size), bounds)
     }
 
     fn bounds(
@@ -137,7 +141,9 @@ impl CanvasImage {
         base: &CanvasSnapshot,
         bounds: CanvasRect,
     ) -> Result<CanvasSnapshot> {
-        let next = base.document.place_image(self.digest, self.mime, bounds)?;
+        let next = base
+            .document
+            .place_image(self.digest, self.mime, Some(self.size), bounds)?;
         store.commit(
             base,
             next,

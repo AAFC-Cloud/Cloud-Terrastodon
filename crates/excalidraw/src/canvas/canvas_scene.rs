@@ -44,6 +44,7 @@ impl CanvasScene {
         &mut self,
         digest: CanvasAssetDigest,
         mime: CanvasImageMime,
+        raster_size: Option<[u32; 2]>,
         bounds: CanvasRect,
     ) -> Result<SceneFields> {
         let file_id = self
@@ -53,8 +54,11 @@ impl CanvasScene {
             .map(|(id, _)| id.clone())
             .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
         if !self.files.contains_key(&file_id) {
-            self.files
-                .insert(file_id.clone(), CanvasAsset::new(&file_id, digest, mime)?);
+            let mut file = CanvasAsset::new(&file_id, digest, mime)?;
+            if mime != CanvasImageMime::Svg {
+                file.raster_size = raster_size;
+            }
+            self.files.insert(file_id.clone(), file);
         }
         let mut fields = new_record(CanvasElementKind::Image, bounds)?;
         set(&mut fields, "fileId", &file_id)?;

@@ -31,6 +31,18 @@ impl CanvasRaster {
     /// Maximum edge of the provisional preview shown before saving.
     pub const PASTE_SIDE: u32 = 256;
 
+    /// Inspect only the header. A crop requires these verified dimensions.
+    /// Imports may also retain them as a packing hint for older file types.
+    pub(super) fn encoded_size(bytes: &[u8]) -> Result<[u32; 2]> {
+        let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        ensure!(
+            reader.format().and_then(CanvasImageMime::raster).is_some(),
+            "Unsupported raster image"
+        );
+        let (width, height) = reader.into_dimensions()?;
+        Ok([width, height])
+    }
+
     pub fn from_rgba(width: u32, height: u32, bytes: Vec<u8>) -> Result<Self> {
         ensure!(
             width > 0

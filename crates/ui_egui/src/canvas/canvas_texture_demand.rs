@@ -1,5 +1,6 @@
 use super::canvas_resident::CanvasResident;
 use super::canvas_texture_band::CanvasTextureBand;
+use cloud_terrastodon_excalidraw::CanvasAsset;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use std::time::Duration;
 pub(super) struct CanvasTextureDemand {
     pub side: u32,
     pub display: [f64; 2],
+    pub raster_size: Option<[u32; 2]>,
     pub svg: bool,
     pub shrink: bool,
     pub wait: bool,
@@ -20,11 +22,12 @@ pub(super) struct CanvasTextureDemand {
 }
 
 impl CanvasTextureDemand {
-    pub fn new(svg: bool) -> Self {
+    pub fn new(asset: &CanvasAsset) -> Self {
         Self {
             side: 0,
             display: [0.; 2],
-            svg,
+            svg: asset.is_svg(),
+            raster_size: asset.raster_size.filter(|size| !size.contains(&0)),
             shrink: false,
             wait: false,
             failed: false,
@@ -33,6 +36,14 @@ impl CanvasTextureDemand {
             settled: 0,
             delay: Duration::MAX,
         }
+    }
+
+    /// Page sizing only. A missing or outdated hint must never change a
+    /// requested decode level, the pressure budget or the image contents.
+    pub fn thumbnail_side(&self) -> u32 {
+        self.raster_size.map_or(self.side, |[w, h]| {
+            w.max(h).min(self.side).next_power_of_two()
+        })
     }
 
     pub fn include(&mut self, side: u32, display: [f64; 2], delay: Duration) {
