@@ -1,6 +1,5 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
-use super::canvas_keyboard::help_key;
 use super::canvas_shortcut::CanvasShortcut;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
@@ -174,20 +173,8 @@ impl CanvasEditor {
             return;
         };
         let shortcuts = matches!(dialog, CanvasDialog::Shortcuts { .. });
-        if shortcuts
-            && !self.focus
-            && ui.input(|i| {
-                i.events.iter().any(|event| {
-                    matches!(event,
-                        Event::Key { key, pressed: true, repeat: false, modifiers, .. }
-                            if help_key(*key, *modifiers)
-                    )
-                })
-            })
-        {
-            self.focus = true;
-            return;
-        }
+        // Once the guide is open, printable keys (including '?') belong
+        // to its search field. Escape and Close return to the drawing.
         let mut apply = false;
         let mut rename = None;
         let mut cancel = false;

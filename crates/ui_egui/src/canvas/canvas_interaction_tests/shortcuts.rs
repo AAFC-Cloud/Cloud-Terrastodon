@@ -6,6 +6,41 @@ use crate::canvas::CanvasView;
 use crate::canvas::canvas_dialog::CanvasDialog;
 use eframe::egui::Shape;
 
+#[test]
+fn zoom_shortcut_accepts_the_minus_key_on_the_keyboard() {
+    let display = CanvasShortcut::search("zoom out");
+    assert_eq!(display.len(), 1);
+    let ascii = display[0].keys.replace('−', "-");
+    let chord = ascii.split_whitespace().last().unwrap();
+    assert!(chord.ends_with("+-"));
+    assert_eq!(CanvasShortcut::search(chord), display);
+    assert_eq!(CanvasShortcut::search("zoom -"), display);
+    assert_eq!(CanvasShortcut::search("zoom −"), display);
+}
+
+fn type_question_mark(canvas: &mut Drawing) {
+    canvas.frame_with(
+        vec![
+            Event::Key {
+                key: Key::Questionmark,
+                pressed: true,
+                physical_key: Some(Key::Slash),
+                repeat: false,
+                modifiers: Modifiers::SHIFT,
+            },
+            Event::Text("?".into()),
+            Event::Key {
+                key: Key::Questionmark,
+                pressed: false,
+                physical_key: Some(Key::Slash),
+                repeat: false,
+                modifiers: Modifiers::SHIFT,
+            },
+        ],
+        Modifiers::SHIFT,
+    );
+}
+
 #[tokio::test]
 async fn shortcut_help_filters_actions_without_leaking_keys_into_the_editor() -> Result<()> {
     CancellationToken::new()
@@ -19,26 +54,7 @@ async fn shortcut_help_filters_actions_without_leaking_keys_into_the_editor() ->
                 let before = canvas.editor.summary.clone();
                 // Backends can deliver both the logical keystroke and its
                 // printable character. The opening key must not filter the list.
-                canvas.frame_with(
-                    vec![
-                        Event::Key {
-                            key: Key::Questionmark,
-                            pressed: true,
-                            physical_key: Some(Key::Slash),
-                            repeat: false,
-                            modifiers: Modifiers::SHIFT,
-                        },
-                        Event::Text("?".into()),
-                        Event::Key {
-                            key: Key::Questionmark,
-                            pressed: false,
-                            physical_key: Some(Key::Slash),
-                            repeat: false,
-                            modifiers: Modifiers::SHIFT,
-                        },
-                    ],
-                    Modifiers::SHIFT,
-                );
+                type_question_mark(&mut canvas);
                 canvas.frame(Vec::new());
                 assert!(!canvas.editor.has_draft());
                 assert!(canvas.editor.drop_blocker().is_some());
@@ -57,8 +73,13 @@ async fn shortcut_help_filters_actions_without_leaking_keys_into_the_editor() ->
                 let output = canvas.frame(Vec::new());
                 let visible = |name: &str| {
                     output.shapes.iter().any(|part| {
-                        matches!(&part.shape, Shape::Text(t) if t.galley.text()==name
-                    && part.clip_rect.contains_rect(Rect::from_min_size(t.pos,t.galley.size())))
+                        let Shape::Text(t) = &part.shape else {
+                            return false;
+                        };
+                        t.galley.text() == name
+                            && part
+                                .clip_rect
+                                .contains_rect(Rect::from_min_size(t.pos, t.galley.size()))
                     })
                 };
                 let expected = CanvasShortcut::search("icon");
@@ -68,7 +89,7 @@ async fn shortcut_help_filters_actions_without_leaking_keys_into_the_editor() ->
                 assert!(!visible("Duplicate"));
                 assert!(matches!(
                     &canvas.editor.dialog,
-                    Some(CanvasDialog::Shortcuts {items,..}) if items==&expected
+                    Some(CanvasDialog::Shortcuts { items, .. }) if items == &expected
                 ));
                 canvas.key(Key::A, Modifiers::COMMAND);
                 canvas.frame(vec![Event::Text("unmatched-key".into())]);
@@ -85,9 +106,17 @@ async fn shortcut_help_filters_actions_without_leaking_keys_into_the_editor() ->
                 canvas.frame(Vec::new());
                 assert!(matches!(
                     &canvas.editor.dialog,
-                    Some(CanvasDialog::Shortcuts {query,..}) if query.is_empty()
+                    Some(CanvasDialog::Shortcuts { query, .. }) if query.is_empty()
                 ));
-                canvas.key(Key::Questionmark, Modifiers::NONE);
+                type_question_mark(&mut canvas);
+                canvas.frame(Vec::new());
+                let Some(CanvasDialog::Shortcuts { query, items }) = &canvas.editor.dialog else {
+                    eyre::bail!("Typing the help key closed the search");
+                };
+                assert_eq!(query, "?");
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].action, "Keyboard shortcuts");
+                canvas.key(Key::Escape, Modifiers::NONE);
                 canvas.frame(Vec::new());
                 assert!(canvas.editor.dialog.is_none());
                 let more = canvas.menu_position("More");

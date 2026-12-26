@@ -140,13 +140,19 @@ impl CanvasDocument {
             if let Some(original) = protected.remove(&item.id) {
                 ensure!(
                     original == fields,
-                    "This edit would change locked element {}. Leave its connections in place.",
+                    "This edit would change locked element {}.",
                     item.id.0
                 );
             }
         }
-        if let Some(id) = protected.keys().next() {
-            bail!("This edit would remove locked element {}", id.0);
+        if !protected.is_empty()
+            && let Some(item) = self
+                .drawing
+                .elements
+                .iter()
+                .find(|item| protected.contains_key(&item.id))
+        {
+            bail!("This edit would remove locked element {}.", item.id.0);
         }
         Ok(())
     }

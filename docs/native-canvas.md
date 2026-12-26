@@ -18,7 +18,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 
 | Task | Controls |
 | --- | --- |
-| Search shortcuts | Press **?** or open **More → Keyboard shortcuts**. Enter part of an action or a key. **?** or Escape closes the guide and returns to your drawing |
+| Search shortcuts | Press **?** or open **More → Keyboard shortcuts**. Search by action or key, including `?` or `Ctrl+-`. Press Escape or choose **Close** to return to your drawing |
 | Rename a drawing | **More → Rename drawing**, type a new name and press Enter. Escape cancels |
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
 | Group or ungroup | Ctrl+G or Ctrl+Shift+G, also available in **More**. Click a group to select it. Ctrl+click or double-click to choose one member. Ctrl+drag a box to select individual members |
@@ -124,7 +124,7 @@ To bend a straight arrow, select it and apply `{"op":"insert_point","index":1,"a
 
 Use `ct excalidraw edit $id --actions '[{"op":"select_all"},{"op":"group"}]'` to group a drawing. Grouping gathers the selected elements at the highest selected layer. Grouped elements move together when you select them with `select_groups`. Use `select` to edit a single member. Duplicate or paste creates independent group IDs. For grouping, select whole unlocked groups in the same frame. Excalidraw saves nested group membership. JSON Canvas group nodes describe areas and headings. Exporting Excalidraw membership to JSON Canvas requires `--allow-lossy` and drops those memberships.
 
-To line up a row, select two or more shapes or groups and run `ct excalidraw edit $id --actions '[{"op":"align","direction":"vertical_center"}]'`. Each group moves together. If you select just one group, its direct members align while nested groups keep their layout. Labels and connected arrows follow their owners. A selected arrow attached at one end travels with its owner when they share a layout group. Its free end and bends count toward the group’s size. A fixed or rotated connector that would need rerouting blocks the edit. JSON Canvas nodes snap to the nearest integer position, so centers can differ by half a unit.
+To line up a row, select two or more shapes or groups and run `ct excalidraw edit $id --actions '[{"op":"align","direction":"vertical_center"}]'`. Each group moves together. If you select just one group, its direct members align while nested groups keep their layout. Labels and connected arrows follow their owners. A selected arrow attached at one end travels with its owner when they share a layout group. Its free end and bends count toward the group’s size. A fixed or rotated connector that would need rerouting blocks the edit. JSON Canvas nodes snap to the nearest integer position, so centers can differ by half a unit. For edge alignment with a native shape, CT chooses an edge position the JSON node can reach.
 
 For even gaps, run `ct excalidraw edit $id --actions '[{"op":"distribute","direction":"horizontal"}]'` on a selection of at least three items or groups. Use `vertical` for a column. If the shapes overlap too much to leave gaps, CT spaces their centers and keeps the two outer centers fixed. Spacing preserves the layer order and the coordinates on the other axis.
 

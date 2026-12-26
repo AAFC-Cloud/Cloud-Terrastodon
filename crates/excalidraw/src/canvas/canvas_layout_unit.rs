@@ -21,11 +21,18 @@ pub(super) struct CanvasLayoutUnit<'a> {
 }
 
 impl CanvasLayoutUnit<'_> {
+    pub(super) fn grid_origin(&self) -> Option<[f64; 2]> {
+        self.members
+            .iter()
+            .find(|item| item.json_node.is_some())
+            .map(|item| [item.bounds.x, item.bounds.y])
+    }
+
     pub(super) fn snap(&self, mut delta: [f64; 2]) -> [f64; 2] {
         // JSON Canvas positions are integral. Round the destination once for
         // the entire group, including its labels and attached connectors.
-        if let Some(node) = self.members.iter().find(|item| item.json_node.is_some()) {
-            for (offset, origin) in delta.iter_mut().zip([node.bounds.x, node.bounds.y]) {
+        if let Some(origin) = self.grid_origin() {
+            for (offset, origin) in delta.iter_mut().zip(origin) {
                 if *offset != 0. {
                     *offset = (origin + *offset).round() - origin;
                 }

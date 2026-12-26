@@ -22,7 +22,7 @@ pub(super) const UNGROUP_KEY: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
 pub(super) const ICON_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Q);
 
-pub(super) fn help_key(key: Key, m: Modifiers) -> bool {
+fn help_key(key: Key, m: Modifiers) -> bool {
     !(m.command || m.ctrl || m.alt) && (key == Key::Questionmark || (m.shift && key == Key::Slash))
 }
 

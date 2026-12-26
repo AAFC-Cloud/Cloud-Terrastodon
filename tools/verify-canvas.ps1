@@ -21,6 +21,12 @@ try {
     $iconHelp = @(Invoke-CanvasFixture shortcuts 'icon CT')
     $spacingHelp = @(Invoke-CanvasFixture shortcuts 'distribute')
     $drawingHelp = @(Invoke-CanvasFixture shortcuts 'tools draw 7')
+    $zoomHelp = @(Invoke-CanvasFixture shortcuts 'zoom -')
+    $keyHelp = @(Invoke-CanvasFixture shortcuts '?')
+    if ($zoomHelp.Count -ne 1 -or $zoomHelp[0].section -cne 'View' -or $zoomHelp[0].action -cne 'Zoom in or out' -or
+            $keyHelp.Count -ne 1 -or $keyHelp[0].keys -cne '?') {
+        throw 'Search must find the keyboard minus and the help key'
+    }
     if ($iconHelp.Count -ne 1 -or $iconHelp[0].action -cne 'Insert CT icon' -or
             $iconHelp[0].keys -notmatch '^(Alt|Option)\+Q$' -or $spacingHelp.Count -ne 2 -or
             $drawingHelp.Count -ne 1 -or $drawingHelp[0].keys -cne 'P / X / 7') {

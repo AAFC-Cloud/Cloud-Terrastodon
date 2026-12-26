@@ -8,7 +8,7 @@ use facet::Facet;
 /// Search the native canvas keyboard shortcuts and gestures.
 #[derive(Clone, Debug, Facet)]
 pub struct ExcalidrawShortcutsArgs {
-    /// Words in the section, action or keys. Omit to show the full list.
+    /// Match section, action or keys. Quote a phrase like "zoom -". Omit to list all.
     #[facet(figue::positional)]
     pub query: Option<String>,
 }

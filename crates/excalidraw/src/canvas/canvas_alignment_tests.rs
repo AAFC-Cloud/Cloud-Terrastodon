@@ -212,11 +212,17 @@ fn locked_bindings_reject_dependent_edits_atomically() -> Result<()> {
 
 #[test]
 fn locked_json_edge_rejects_detaching_or_deleting_either_endpoint() -> Result<()> {
-    let mut scene = JsonCanvas::import(include_str!(
+    let mut sample: JsonCanvas = facet_json::from_str(include_str!(
         "../../tests/fixtures/jsoncanvas/sample.canvas"
     ))?;
-    let edge_index = scene.elements.len() - 1;
-    set(&mut scene.elements[edge_index], "locked", &true)?;
+    let mut second = sample.edges[0].clone();
+    second.id.0.push_str("-second");
+    sample.edges.push(second);
+    let mut scene = JsonCanvas::import(&facet_json::to_string(&sample)?)?;
+    let edge_index = sample.nodes.len();
+    for fields in &mut scene.elements[edge_index..] {
+        set(fields, "locked", &true)?;
+    }
     let doc = CanvasDocument::open(scene.clone())?;
     let items = &doc.drawing().elements;
     assert!(items[edge_index].json_edge && items[edge_index].locked);
@@ -232,7 +238,10 @@ fn locked_json_edge_rejects_detaching_or_deleting_either_endpoint() -> Result<()
                 .apply(&[selected, edit])
                 .err()
                 .ok_or_else(|| eyre::eyre!("Allowed a locked connection to change"))?;
-            assert!(error.to_string().contains("locked"), "{error:#}");
+            let message = error.to_string();
+            assert!(message.contains("locked"), "{message}");
+            assert!(message.contains(&items[edge_index].id.0), "{message}");
+            assert!(!message.contains(&items[edge_index + 1].id.0), "{message}");
             assert_eq!(doc.scene(), &scene);
         }
     }
@@ -553,6 +562,84 @@ fn rotated_path_layout_uses_the_rendered_line_instead_of_empty_corners() -> Resu
             .fold(f64::INFINITY, f64::min);
         assert!(left.abs() < 1e-10, "rendered path starts at x={left}");
         assert!(placed.apply(&[action])?.same_content(&placed));
+    }
+    Ok(())
+}
+
+fn mixed_layout_selection(origin: f64, size: f64) -> Result<CanvasDocument> {
+    let mut scene = JsonCanvas::import(include_str!(
+        "../../tests/fixtures/jsoncanvas/sample.canvas"
+    ))?;
+    for key in ["x", "y"] {
+        set(&mut scene.elements[0], key, &1)?;
+    }
+    for key in ["width", "height"] {
+        set(&mut scene.elements[0], key, &100)?;
+    }
+    let doc = CanvasDocument::open(scene)?.apply(&[rectangle(origin, origin, size, size)])?;
+    doc.apply(&[CanvasAction::Select {
+        ids: vec![
+            doc.selected().unwrap().id.clone(),
+            doc.drawing().elements[0].id.clone(),
+        ],
+    }])
+}
+
+#[test]
+fn mixed_node_and_shape_centers_do_not_creep_after_snapping() -> Result<()> {
+    let selected = mixed_layout_selection(0., 100.3)?;
+    let native = selected.drawing().elements.last().unwrap();
+    let json = &selected.drawing().elements[0];
+    for (axis, direction) in [
+        CanvasAlignment::HorizontalCenter,
+        CanvasAlignment::VerticalCenter,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let action = align(direction);
+        let first = selected.apply(std::slice::from_ref(&action))?;
+        let moved = first.drawing().element(&native.id).unwrap().bounds;
+        assert!((moved.center()[axis] - 50.5).abs() < 1e-10);
+        assert_eq!(
+            first.drawing().element(&json.id).unwrap().bounds,
+            json.bounds
+        );
+        assert!(
+            first.apply(&[action])?.same_content(&first),
+            "{direction:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_node_and_shape_edges_align_to_a_reachable_position() -> Result<()> {
+    let selected = mixed_layout_selection(0.2, 101.6)?;
+    let native = selected.drawing().elements.last().unwrap();
+    let json = &selected.drawing().elements[0];
+    for direction in [
+        CanvasAlignment::Left,
+        CanvasAlignment::Top,
+        CanvasAlignment::Right,
+        CanvasAlignment::Bottom,
+    ] {
+        let action = align(direction);
+        let first = selected.apply(std::slice::from_ref(&action))?;
+        assert!(
+            first.apply(&[action])?.same_content(&first),
+            "{direction:?}"
+        );
+        let a = first.drawing().element(&native.id).unwrap().bounds;
+        let b = first.drawing().element(&json.id).unwrap().bounds;
+        let edges = |r: CanvasRect| match direction {
+            CanvasAlignment::Left => r.x,
+            CanvasAlignment::Top => r.y,
+            CanvasAlignment::Right => r.end()[0],
+            CanvasAlignment::Bottom => r.end()[1],
+            _ => unreachable!(),
+        };
+        assert!((edges(a) - edges(b)).abs() < 1e-10, "{direction:?}");
     }
     Ok(())
 }

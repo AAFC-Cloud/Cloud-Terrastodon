@@ -10,6 +10,7 @@ use super::canvas_painter::ACCENT;
 use super::canvas_painter::ink;
 use super::canvas_painter::paint_arrowhead;
 use super::canvas_painter::zoom_label;
+use super::canvas_shortcut::CanvasShortcut;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_visible_images::CanvasVisibleImages;
@@ -31,7 +32,6 @@ use eframe::egui::FontId;
 use eframe::egui::Frame;
 use eframe::egui::Key;
 use eframe::egui::Margin;
-use eframe::egui::Modifiers;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::Sense;
@@ -71,7 +71,7 @@ impl CanvasEditor {
                         .on_hover_ui(|ui| {
                             ui.label(format!(
                                 "Search CT icons  ·  {}",
-                                ui.ctx().format_shortcut(&ICON_KEY)
+                                CanvasShortcut::binding(ICON_KEY)
                             ));
                         })
                         .clicked()
@@ -120,7 +120,6 @@ impl CanvasEditor {
                         self.end_path(ui.input(|i| !i.modifiers.command && !i.modifiers.ctrl));
                     }
                     ui.menu_button("More", |ui| {
-                        let command = ui.ctx().format_modifiers(Modifiers::COMMAND);
                         if ui
                             .add(Button::new("Keyboard shortcuts").shortcut_text("?"))
                             .clicked()
@@ -143,7 +142,10 @@ impl CanvasEditor {
                             ui.close();
                         }
                         if ui
-                            .add(Button::new("Paste image").shortcut_text(format!("{command}+V")))
+                            .add(
+                                Button::new("Paste image")
+                                    .shortcut_text(CanvasShortcut::command_key(Key::V)),
+                            )
                             .clicked()
                         {
                             self.paste(worker, self.doc.viewport.center);
@@ -161,7 +163,10 @@ impl CanvasEditor {
                             ui.close();
                         }
                         if ui
-                            .add(Button::new("Select all").shortcut_text(format!("{command}+A")))
+                            .add(
+                                Button::new("Select all")
+                                    .shortcut_text(CanvasShortcut::command_key(Key::A)),
+                            )
                             .clicked()
                         {
                             self.act(CanvasAction::SelectAll);
@@ -177,7 +182,7 @@ impl CanvasEditor {
                                         }
                                         let name =
                                             CanvasAction::label(std::slice::from_ref(&action));
-                                        let hint = ui.ctx().format_shortcut(&shortcut);
+                                        let hint = CanvasShortcut::binding(shortcut);
                                         if ui.add(Button::new(name).shortcut_text(hint)).clicked() {
                                             self.act(action);
                                             self.focus = true;
@@ -196,7 +201,7 @@ impl CanvasEditor {
                                                 let mut button = Button::new(name);
                                                 if let Some(key) = shortcut {
                                                     button = button.shortcut_text(
-                                                        ui.ctx().format_shortcut(&key),
+                                                        CanvasShortcut::binding(key),
                                                     );
                                                 }
                                                 if ui.add(button).clicked() {
@@ -210,7 +215,7 @@ impl CanvasEditor {
                                                 for (direction, name, key) in
                                                     distribution_shortcuts()
                                                 {
-                                                    let hint = ui.ctx().format_shortcut(&key);
+                                                    let hint = CanvasShortcut::binding(key);
                                                     if ui
                                                         .add(Button::new(name).shortcut_text(hint))
                                                         .clicked()
@@ -227,7 +232,7 @@ impl CanvasEditor {
                                     }
                                     ui.menu_button("Layer", |ui| {
                                         for (direction, name, shortcut) in layer_shortcuts() {
-                                            let hint = ui.ctx().format_shortcut(&shortcut);
+                                            let hint = CanvasShortcut::binding(shortcut);
                                             if ui
                                                 .add(Button::new(name).shortcut_text(hint))
                                                 .clicked()
@@ -282,21 +287,30 @@ impl CanvasEditor {
                                 ui.separator();
                             }
                             if ui
-                                .add(Button::new("Copy").shortcut_text(format!("{command}+C")))
+                                .add(
+                                    Button::new("Copy")
+                                        .shortcut_text(CanvasShortcut::command_key(Key::C)),
+                                )
                                 .clicked()
                             {
                                 self.copy_selection(false);
                                 ui.close();
                             }
                             if ui
-                                .add(Button::new("Cut").shortcut_text(format!("{command}+X")))
+                                .add(
+                                    Button::new("Cut")
+                                        .shortcut_text(CanvasShortcut::command_key(Key::X)),
+                                )
                                 .clicked()
                             {
                                 self.copy_selection(true);
                                 ui.close();
                             }
                             if ui
-                                .add(Button::new("Duplicate").shortcut_text(format!("{command}+D")))
+                                .add(
+                                    Button::new("Duplicate")
+                                        .shortcut_text(CanvasShortcut::command_key(Key::D)),
+                                )
                                 .clicked()
                             {
                                 self.act(CanvasAction::Duplicate { delta: [16., 16.] });
@@ -331,14 +345,17 @@ impl CanvasEditor {
                 ui.weak("Resolve the save conflict above.");
                 return;
             }
-            let command = ui.ctx().format_modifiers(Modifiers::COMMAND);
+            let command = CanvasShortcut::command_name();
             let issues_first = ui.available_width() < 420.;
             if issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
                 self.focus = true;
             }
             if ui
                 .button("−")
-                .on_hover_text(format!("Zoom out  ·  {command}+−"))
+                .on_hover_text(format!(
+                    "Zoom out  ·  {}",
+                    CanvasShortcut::command_key(Key::Minus)
+                ))
                 .clicked()
             {
                 self.zoom(1. / 1.2, None);
@@ -346,7 +363,10 @@ impl CanvasEditor {
             }
             if ui
                 .button(zoom_label(self.doc.viewport.zoom))
-                .on_hover_text(format!("Reset zoom  ·  {command}+0"))
+                .on_hover_text(format!(
+                    "Reset zoom  ·  {}",
+                    CanvasShortcut::command_key(Key::Num0)
+                ))
                 .clicked()
             {
                 self.zoom(1. / self.doc.viewport.zoom, None);
@@ -354,7 +374,10 @@ impl CanvasEditor {
             }
             if ui
                 .button("+")
-                .on_hover_text(format!("Zoom in  ·  {command}++"))
+                .on_hover_text(format!(
+                    "Zoom in  ·  {}",
+                    CanvasShortcut::command_key(Key::Plus)
+                ))
                 .clicked()
             {
                 self.zoom(1.2, None);
@@ -377,7 +400,7 @@ impl CanvasEditor {
                     self.can_history(CanvasHistoryAction::Undo),
                     Button::new("Undo"),
                 )
-                .on_hover_text(format!("{command}+Z"))
+                .on_hover_text(CanvasShortcut::command_key(Key::Z))
                 .clicked()
             {
                 self.history_action(CanvasHistoryAction::Undo);
@@ -387,7 +410,7 @@ impl CanvasEditor {
                     self.can_history(CanvasHistoryAction::Redo),
                     Button::new("Redo"),
                 )
-                .on_hover_text(format!("{command}+Shift+Z / {command}+Y"))
+                .on_hover_text(CanvasShortcut::redo_keys())
                 .clicked()
             {
                 self.history_action(CanvasHistoryAction::Redo);

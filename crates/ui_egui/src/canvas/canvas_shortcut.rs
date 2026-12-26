@@ -4,9 +4,12 @@ use super::canvas_keyboard::UNGROUP_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
+use super::canvas_shortcut_section::CanvasShortcutSection;
 use super::canvas_tool::CanvasTool;
+use eframe::egui::Align;
 use eframe::egui::Key;
 use eframe::egui::KeyboardShortcut;
+use eframe::egui::Layout;
 use eframe::egui::ModifierNames;
 use eframe::egui::Modifiers;
 use eframe::egui::Response;
@@ -20,112 +23,238 @@ use facet::Facet;
 /// gestures with modifiers because a key alone can mean something else.
 #[derive(Clone, Debug, PartialEq, Eq, Facet)]
 pub struct CanvasShortcut {
-    pub section: String,
+    pub section: CanvasShortcutSection,
     pub action: String,
     pub keys: String,
 }
 
 impl CanvasShortcut {
+    /// Use platform names, including on a headless CLI. Keep punctuation
+    /// as printed on the key instead of labels like "OpenBracket".
+    pub(super) fn binding(shortcut: KeyboardShortcut) -> String {
+        let names = ModifierNames {
+            is_short: matches!(
+                shortcut.logical_key,
+                Key::OpenBracket | Key::CloseBracket | Key::Plus | Key::Minus
+            ),
+            ..ModifierNames::NAMES
+        };
+        shortcut.format(&names, cfg!(target_os = "macos"))
+    }
+
+    pub(super) fn command_key(key: Key) -> String {
+        Self::binding(KeyboardShortcut::new(Modifiers::COMMAND, key))
+    }
+
+    pub(super) fn command_name() -> String {
+        ModifierNames::NAMES.format(&Modifiers::COMMAND, cfg!(target_os = "macos"))
+    }
+
+    pub(super) fn redo_keys() -> String {
+        let key = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+        format!("{} / {}", Self::binding(key), Self::command_key(Key::Y))
+    }
+
     pub fn search(query: &str) -> Vec<Self> {
-        let query = query.to_ascii_lowercase();
+        let normalize = |s: &str| s.to_ascii_lowercase().replace('−', "-");
+        let query = normalize(query);
         let mut rows = Vec::new();
-        let mut add = |section: &str, action: &str, keys: &str| {
+        let mut add = |section: CanvasShortcutSection, action: &str, keys: &str| {
             if !query.is_empty() {
-                let all = format!("{section} {action} {keys}").to_ascii_lowercase();
+                let all = normalize(&format!("{} {action} {keys}", section.title()));
                 if !query.split_whitespace().all(|word| all.contains(word)) {
                     return;
                 }
             }
             rows.push(Self {
-                section: section.to_owned(),
+                section,
                 action: action.to_owned(),
                 keys: keys.to_owned(),
             });
         };
-        let mac = cfg!(target_os = "macos");
-        let modifier = |m| ModifierNames::NAMES.format(&m, mac);
-        let binding = |s: KeyboardShortcut| {
-            let name = match s.logical_key {
-                Key::OpenBracket | Key::CloseBracket => s.logical_key.symbol_or_name(),
-                key => key.name(),
-            };
-            format!("{}+{name}", modifier(s.modifiers))
-        };
-        let cmd = modifier(Modifiers::COMMAND);
-        let alt = modifier(Modifiers::ALT);
+        let cmd = Self::command_name();
+        let alt = ModifierNames::NAMES.format(&Modifiers::ALT, cfg!(target_os = "macos"));
         for (_, name, keys) in CanvasTool::ITEMS {
-            add("Tools", name, &CanvasTool::key_names(keys));
+            add(
+                CanvasShortcutSection::Tools,
+                name,
+                &CanvasTool::key_names(keys),
+            );
         }
-        add("Tools", "Insert CT icon", &binding(ICON_KEY));
-        add("Tools", "Keep drawing with this tool", "Q");
-        add("Drawing", "Toggle curved arrow", "A with Arrow active");
-        add("Drawing", "Finish a path", "Enter or double-click");
-        add("Drawing", "Remove last point", "Backspace");
-        add("Drawing", "Edit text, label or reference", "Enter");
-        add("Drawing", "New line in text", "Shift+Enter");
         add(
-            "Drawing",
+            CanvasShortcutSection::Tools,
+            "Insert CT icon",
+            &Self::binding(ICON_KEY),
+        );
+        add(
+            CanvasShortcutSection::Tools,
+            "Keep drawing with this tool",
+            "Q",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Toggle curved arrow",
+            "A with Arrow active",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Finish a path",
+            "Enter or double-click",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Remove last point",
+            "Backspace",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Edit text, label or reference",
+            "Enter",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "New line in text",
+            "Shift+Enter",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
             "Draw or resize from center",
             &format!("{alt}+drag"),
         );
-        add("Drawing", "Constrain shape proportions", "Shift+drag");
-        add("Drawing", "Resize image freely", "Shift+drag");
         add(
-            "Drawing",
+            CanvasShortcutSection::Drawing,
+            "Constrain shape proportions",
+            "Shift+drag",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Resize image freely",
+            "Shift+drag",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
             "Leave arrow end free",
             &format!("{cmd} on release"),
         );
-        add("Selection", "Select all", &format!("{cmd}+A"));
-        add("Selection", "Add or remove items", "Shift+click");
         add(
-            "Selection",
+            CanvasShortcutSection::Selection,
+            "Select all",
+            &Self::command_key(Key::A),
+        );
+        add(
+            CanvasShortcutSection::Selection,
+            "Add or remove items",
+            "Shift+click",
+        );
+        add(
+            CanvasShortcutSection::Selection,
             "Select a group member",
             &format!("{cmd}+click"),
         );
         add(
-            "Selection",
+            CanvasShortcutSection::Selection,
             "Box-select individual members",
             &format!("{cmd}+drag"),
         );
-        add("Selection", "Move selected items or bend", "Arrow keys");
-        add("Selection", "Move in larger steps", "Shift+arrow keys");
         add(
-            "Selection",
+            CanvasShortcutSection::Selection,
+            "Move selected items or bend",
+            "Arrow keys",
+        );
+        add(
+            CanvasShortcutSection::Selection,
+            "Move in larger steps",
+            "Shift+arrow keys",
+        );
+        add(
+            CanvasShortcutSection::Selection,
             "Duplicate while moving",
             &format!("{alt}+drag"),
         );
-        add("Selection", "Group", &binding(GROUP_KEY));
-        add("Selection", "Ungroup", &binding(UNGROUP_KEY));
-        add("Edit", "Copy", &format!("{cmd}+C"));
-        add("Edit", "Cut", &format!("{cmd}+X"));
-        add("Edit", "Paste image, text or elements", &format!("{cmd}+V"));
-        add("Edit", "Duplicate", &format!("{cmd}+D"));
-        add("Edit", "Delete selection or bend", "Delete or Backspace");
-        add("Edit", "Undo", &format!("{cmd}+Z"));
-        add("Edit", "Redo", &format!("{cmd}+Shift+Z / {cmd}+Y"));
+        add(
+            CanvasShortcutSection::Selection,
+            "Group",
+            &Self::binding(GROUP_KEY),
+        );
+        add(
+            CanvasShortcutSection::Selection,
+            "Ungroup",
+            &Self::binding(UNGROUP_KEY),
+        );
+        add(
+            CanvasShortcutSection::Edit,
+            "Copy",
+            &Self::command_key(Key::C),
+        );
+        add(
+            CanvasShortcutSection::Edit,
+            "Cut",
+            &Self::command_key(Key::X),
+        );
+        add(
+            CanvasShortcutSection::Edit,
+            "Paste image, text or elements",
+            &Self::command_key(Key::V),
+        );
+        add(
+            CanvasShortcutSection::Edit,
+            "Duplicate",
+            &Self::command_key(Key::D),
+        );
+        add(
+            CanvasShortcutSection::Edit,
+            "Delete selection or bend",
+            "Delete or Backspace",
+        );
+        add(
+            CanvasShortcutSection::Edit,
+            "Undo",
+            &Self::command_key(Key::Z),
+        );
+        add(CanvasShortcutSection::Edit, "Redo", &Self::redo_keys());
         for (_, name, shortcut) in align_shortcuts() {
             if let Some(shortcut) = shortcut {
                 add(
-                    "Layout",
+                    CanvasShortcutSection::Layout,
                     &format!("Align {}", name.to_ascii_lowercase()),
-                    &binding(shortcut),
+                    &Self::binding(shortcut),
                 );
             }
         }
         for (_, name, key) in distribution_shortcuts() {
-            add("Layout", name, &binding(key));
+            add(CanvasShortcutSection::Layout, name, &Self::binding(key));
         }
         for (_, name, key) in layer_shortcuts() {
-            add("Layers", name, &binding(key));
+            add(CanvasShortcutSection::Layers, name, &Self::binding(key));
         }
-        add("View", "Pan", "Space+drag or middle drag");
-        add("View", "Zoom at pointer", &format!("{cmd}+scroll"));
-        add("View", "Zoom in or out", &format!("{cmd}++ / {cmd}+−"));
-        add("View", "Reset zoom", &format!("{cmd}+0"));
-        add("View", "Fit drawing", "Shift+1");
-        add("View", "Fit selection", "Shift+2");
-        add("View", "Zoom to selection", "Shift+3");
-        add("View", "Keyboard shortcuts", "?");
+        add(
+            CanvasShortcutSection::View,
+            "Pan",
+            "Space+drag or middle drag",
+        );
+        add(
+            CanvasShortcutSection::View,
+            "Zoom at pointer",
+            &format!("{cmd}+scroll"),
+        );
+        add(
+            CanvasShortcutSection::View,
+            "Zoom in or out",
+            &format!(
+                "{} / {}",
+                Self::command_key(Key::Plus),
+                Self::command_key(Key::Minus)
+            ),
+        );
+        add(
+            CanvasShortcutSection::View,
+            "Reset zoom",
+            &Self::command_key(Key::Num0),
+        );
+        add(CanvasShortcutSection::View, "Fit drawing", "Shift+1");
+        add(CanvasShortcutSection::View, "Fit selection", "Shift+2");
+        add(CanvasShortcutSection::View, "Zoom to selection", "Shift+3");
+        add(CanvasShortcutSection::View, "Keyboard shortcuts", "?");
         rows
     }
 
@@ -149,12 +278,12 @@ impl CanvasShortcut {
                 ui.weak("No matching shortcuts");
                 return;
             }
-            let mut group = "";
+            let mut group = None;
             for item in items {
-                if group != item.section {
-                    group = &item.section;
+                if group != Some(item.section) {
+                    group = Some(item.section);
                     ui.add_space(5.);
-                    ui.strong(group);
+                    ui.strong(item.section.title());
                     ui.separator();
                 }
                 if ui.available_width() < 380. {
@@ -164,12 +293,9 @@ impl CanvasShortcut {
                 } else {
                     ui.horizontal(|ui| {
                         ui.label(&item.action);
-                        ui.with_layout(
-                            eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
-                            |ui| {
-                                ui.label(RichText::new(&item.keys).weak());
-                            },
-                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(&item.keys).weak());
+                        });
                     });
                 }
             }

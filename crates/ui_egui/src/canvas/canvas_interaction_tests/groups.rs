@@ -171,6 +171,57 @@ async fn marquee_ignores_an_unlocked_label_on_a_locked_owner() -> Result<()> {
         .await
 }
 
+#[tokio::test]
+async fn a_locked_arrow_stays_in_place_through_a_drag_and_rejected_release() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let store = CanvasStore::new(temp.path().to_owned());
+            let mut canvas = Drawing::new(&scope, store.clone())?;
+            let primary = PointerButton::Primary;
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(130., 250.), pos2(290., 350.), primary);
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.drag(pos2(286., 299.), pos2(641., 300.), primary);
+            canvas.drain().await?;
+            let doc = &canvas.editor.doc;
+            assert!(doc.drawing().elements[1].bindings[0].is_some());
+            let source = doc.scene().excalidraw_json(&store.assets())?;
+            let (shapes, tail) = source.rsplit_once(r#""locked":false"#).unwrap();
+            let input = format!(r#"{shapes}"locked":true{tail}"#);
+            let scene = CanvasScene::import_excalidraw(&input, &store.assets())?;
+            let base = store.create("Connected".parse()?, None, scene)?;
+            let mut view = base.document.clone();
+            view.viewport = doc.viewport;
+            canvas.editor = CanvasEditor::new(store.save_editor_view(&base, view)?);
+            canvas.frame(Vec::new());
+            let origin = pos2(180., 280.);
+            let target = origin + vec2(25., 40.);
+            canvas.pointer(origin, primary, true);
+            canvas.frame(vec![Event::PointerMoved(target)]);
+            let doc = &canvas.editor.doc;
+            let gesture = canvas.editor.gesture.as_ref().unwrap();
+            let arrow = &doc.drawing().elements[1];
+            let id = arrow.id.clone();
+            assert!(arrow.locked);
+            assert!(gesture.preview(doc, arrow).is_none());
+            canvas.pointer(target, primary, false);
+            let message = canvas.editor.error.take().unwrap();
+            assert!(
+                message.contains("locked") && message.contains(&id.0),
+                "{message}"
+            );
+            canvas.editor.flush_view(&canvas.worker);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.scene(), base.document.scene());
+            let reopened = store.open(base.summary.id)?;
+            assert_eq!(reopened.summary.revision, base.summary.revision);
+            assert_eq!(reopened.document.scene(), base.document.scene());
+            Ok(())
+        })
+        .await
+}
+
 /// Repeat one 4K image to isolate group dragging from cold image I/O.
 /// Use the real editor, including pointer routing and egui tessellation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

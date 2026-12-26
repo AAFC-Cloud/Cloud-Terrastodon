@@ -47,22 +47,32 @@ impl CanvasAlignment {
         selection: &[ExcalidrawElementId],
     ) -> Result<()> {
         CanvasLayoutUnit::place(scene, drawing, selection, 2, |units, mut common| {
-            // The widest or tallest unit determines the new outer bounds.
-            // Anchor the others to the center it can actually reach. This
-            // makes a second press a no-op even for odd/even JSON nodes.
-            if matches!(self, Self::HorizontalCenter | Self::VerticalCenter) {
-                let size = |unit: &CanvasLayoutUnit<'_>| {
-                    if self == Self::HorizontalCenter {
-                        unit.bounds.width
-                    } else {
-                        unit.bounds.height
-                    }
-                };
-                if let Some(anchor) = units.iter().max_by(|a, b| size(a).total_cmp(&size(b))) {
-                    let desired = self.delta(common, anchor.bounds);
-                    let actual = anchor.snap(desired);
-                    common = common.translated([actual[0] - desired[0], actual[1] - desired[1]]);
+            // Centers follow the widest or tallest member. For an edge,
+            // use a group's integral JSON grid when present, so that both
+            // the constrained and free shapes can reach the same edge.
+            let anchor = match self {
+                Self::HorizontalCenter => units
+                    .iter()
+                    .max_by(|a, b| a.bounds.width.total_cmp(&b.bounds.width)),
+                Self::VerticalCenter => units
+                    .iter()
+                    .max_by(|a, b| a.bounds.height.total_cmp(&b.bounds.height)),
+                _ => units.iter().find(|unit| unit.grid_origin().is_some()),
+            };
+            if let Some(anchor) = anchor {
+                // A narrower snapped node can protrude up to half a unit
+                // past a fractional native shape. Re-centering that union
+                // would cause drift even when each unit is already at the
+                // nearest position it can reach.
+                if units
+                    .iter()
+                    .all(|unit| unit.snap(self.delta(anchor.bounds, unit.bounds)) == [0., 0.])
+                {
+                    return;
                 }
+                common = anchor
+                    .bounds
+                    .translated(anchor.snap(self.delta(common, anchor.bounds)));
             }
             for unit in units {
                 unit.delta = self.delta(common, unit.bounds);
