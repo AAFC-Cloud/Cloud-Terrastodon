@@ -7,6 +7,7 @@ use super::canvas_texture_request::CanvasTextureRequest;
 use super::canvas_texture_sheet::CanvasTextureSheet;
 use super::canvas_texture_target::CanvasTextureTarget;
 use super::canvas_thumbnail_pool::CanvasThumbnailPool;
+use super::canvas_thumbnail_upload::CanvasThumbnailUpload;
 use cloud_terrastodon_excalidraw::CanvasAsset;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
@@ -36,6 +37,9 @@ pub(super) struct CanvasTextures {
     plan: CanvasTexturePlan,
     thumbnails: CanvasThumbnailPool,
     reclaim_idle: bool,
+    // None until the first retirement scan this root frame. A dropped
+    // slot cannot be reused by another pane until the next frame.
+    retired_slots: Option<bool>,
     deferred: bool,
     failed: HashMap<CanvasAssetDigest, String>,
     bytes: usize,
@@ -56,8 +60,13 @@ impl CanvasTextures {
 
     #[cfg(test)]
     pub fn individual() -> Self {
+        Self::with_thumbnail_budget(0)
+    }
+
+    #[cfg(test)]
+    pub fn with_thumbnail_budget(bytes: usize) -> Self {
         Self {
-            thumbnails: CanvasThumbnailPool::new(0),
+            thumbnails: CanvasThumbnailPool::new(bytes),
             ..Self::default()
         }
     }
@@ -117,14 +126,14 @@ impl CanvasTextures {
     pub fn sample(
         &mut self,
         asset: &CanvasAsset,
-        pixels: f64,
+        pixels: [f64; 2],
         max_side: usize,
         delay: Duration,
     ) -> Option<&CanvasResident> {
         let key = asset.digest()?;
         // Fit the actual aspect ratio once the preview reports its size.
         let ceiling = 1u32 << max_side.clamp(1, CanvasTextureBand::MAX_WIDTH).ilog2();
-        let side = (pixels.ceil().max(1.) as u32)
+        let side = (pixels[0].max(pixels[1]).ceil().max(1.) as u32)
             .min(ceiling)
             .next_power_of_two();
         let ordinal = self.plan.visible.len();
@@ -132,7 +141,7 @@ impl CanvasTextures {
             .visible
             .entry(*key)
             .or_insert_with(|| CanvasTextureDemand::new(asset.is_svg(), ordinal))
-            .include(side, delay);
+            .include(side, pixels, delay);
         if let Some(small) = self.overviews.get_mut(key)
             && small.side >= side
         {
@@ -150,6 +159,7 @@ impl CanvasTextures {
             self.frame = frame;
             self.upload_bytes = 0;
             self.bytes -= self.thumbnails.collect();
+            self.retired_slots = None;
         }
     }
 
@@ -186,17 +196,16 @@ impl CanvasTextures {
             }
         });
         let sheets = self.thumbnails.bytes();
-        let target = self.plan.target_bytes(&self.loaded);
-        if sheets > 0 && target + sheets as u64 > CanvasTexturePlan::WORKING as u64 {
-            self.retire_thumbnails(ctx, true);
-        }
-        if let Some(delay) = self
-            .plan
-            .resolve(&mut self.loaded, self.tick, sheets, target)
-        {
+        let (target, wake) = self.plan.target(&self.loaded);
+        if let Some(delay) = wake {
             self.deferred = true;
             ctx.request_repaint_after_for(delay, ViewportId::ROOT);
         }
+        if sheets > 0 && target + sheets as u64 > CanvasTexturePlan::WORKING as u64 {
+            self.retire_thumbnails(ctx, true);
+        }
+        self.plan
+            .resolve(&mut self.loaded, self.tick, sheets, target);
         let mut reclaiming = false;
         self.pending.retain(|key, job| {
             // A pressure-driven shrink can become obsolete before upload.
@@ -379,7 +388,9 @@ impl CanvasTextures {
             level.sheet.is_none()
                 || (!include_visible_overviews && self.plan.visible.contains_key(key))
         });
-        if self.loaded.len() + self.overviews.len() < before {
+        let retired = self.loaded.len() + self.overviews.len() < before;
+        self.retired_slots = Some(retired || self.retired_slots == Some(true));
+        if retired {
             self.deferred = true;
             ctx.request_repaint();
         }
@@ -394,45 +405,52 @@ impl CanvasTextures {
         image: &ColorImage,
         level: &mut CanvasResident,
         target: u64,
-    ) -> bool {
-        let Some(cell) = CanvasTextureSheet::cell(image.size) else {
-            return false;
+    ) -> CanvasThumbnailUpload {
+        let Some(layout) = self.plan.thumbnail_layout(key, image.size) else {
+            return CanvasThumbnailUpload::Dedicated;
         };
         let cost = CanvasTextureSheet::upload_bytes(image.size);
         let Some(remaining) = (Self::PER_FRAME - self.upload_bytes).checked_sub(cost) else {
-            return false;
+            return CanvasThumbnailUpload::Defer;
         };
-        let Some(demand) = self.plan.visible.get(key) else {
-            return false;
-        };
-        let ordinal = demand.ordinal;
-        if self.thumbnails.reuse(cell, ordinal, image, level) {
+        if self.thumbnails.reuse(layout, image, level) {
             self.upload_bytes += cost;
-            return true;
+            return CanvasThumbnailUpload::Packed;
         }
-        let slots = self.plan.thumbnail_slots(ordinal, cell[0].max(cell[1]) - 2);
-        if slots == 0 {
-            return false;
+        let Some(page) = self
+            .thumbnails
+            .additional_page(layout, ctx.input(|i| i.max_texture_side))
+        else {
+            return CanvasThumbnailUpload::Dedicated;
+        };
+        let allocation = page.bytes();
+        if allocation + cost > Self::PER_FRAME {
+            return CanvasThumbnailUpload::Dedicated;
         }
-        let rows = self.thumbnails.rows(cell, ordinal, slots);
-        let allocation = CanvasTextureSheet::allocation(cell, rows);
-        if allocation > self.thumbnails.available() {
-            self.reclaim_idle = self.thumbnails.bytes() > 0;
-            return false;
-        }
-        if allocation > remaining
+        if allocation > self.thumbnails.available()
             || target + (self.thumbnails.bytes() + allocation) as u64
                 > CanvasTexturePlan::WORKING as u64
-            || !self.make_room(allocation, 0)
         {
-            return false;
+            // If another drawing still holds the pool, let the next root
+            // frame collect it. An entirely visible pool cannot yield.
+            if self.thumbnails.bytes() > 0 && self.retired_slots.is_none() {
+                self.retire_thumbnails(ctx, false);
+            }
+            return if self.retired_slots == Some(true) {
+                CanvasThumbnailUpload::Defer
+            } else {
+                CanvasThumbnailUpload::Dedicated
+            };
         }
-        let Some(bytes) = self.thumbnails.start_page(ctx, ordinal, rows, image, level) else {
-            return false;
-        };
-        self.bytes += bytes;
-        self.upload_bytes += bytes + cost;
-        true
+        if allocation > remaining {
+            return CanvasThumbnailUpload::Defer;
+        }
+        if !self.make_room(allocation, 0) || !self.thumbnails.start_page(ctx, page, image, level) {
+            return CanvasThumbnailUpload::Dedicated;
+        }
+        self.bytes += allocation;
+        self.upload_bytes += allocation + cost;
+        CanvasThumbnailUpload::Packed
     }
 
     fn receive(&mut self, ctx: &Context, target: u64) {
@@ -473,7 +491,23 @@ impl CanvasTextures {
                 continue;
             }
             let predecessor = self.loaded.get(&key).map_or(0, |r| r.bytes);
-            if !partial {
+            // A packed image needs no individual reservation. A deferred
+            // one keeps its decoded pixels in the existing staged request.
+            let mut defer = false;
+            if !partial
+                && !overview
+                && self.thumbnails.enabled()
+                && texture.resident.handles.is_empty()
+                && texture.remaining.len() == 1
+                && let Some(image) = texture.remaining.front()
+            {
+                match self.pack_thumbnail(ctx, &key, image, &mut texture.resident, target) {
+                    CanvasThumbnailUpload::Packed => texture.remaining.clear(),
+                    CanvasThumbnailUpload::Defer => defer = true,
+                    CanvasThumbnailUpload::Dedicated => {}
+                }
+            }
+            if !partial && !defer && !texture.remaining.is_empty() {
                 if !self.make_room(outstanding, predecessor) {
                     // A stable set will never make progress by repainting the
                     // same rejected bands. Preserve the visible level. Retry
@@ -489,14 +523,6 @@ impl CanvasTextures {
                 while let Some(image) = texture.remaining.front() {
                     let incoming = image.pixels.len() * 4;
                     if incoming > Self::PER_FRAME - self.upload_bytes {
-                        break;
-                    }
-                    if !overview
-                        && texture.resident.handles.is_empty()
-                        && texture.remaining.len() == 1
-                        && self.pack_thumbnail(ctx, &key, image, &mut texture.resident, target)
-                    {
-                        texture.remaining.clear();
                         break;
                     }
                     let Some(pixels) = texture.remaining.pop_front() else {

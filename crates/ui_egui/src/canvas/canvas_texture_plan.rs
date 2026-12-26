@@ -2,8 +2,9 @@ use super::canvas_motion::CanvasMotion;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_resident::CanvasResident;
 use super::canvas_texture_demand::CanvasTextureDemand;
-use super::canvas_texture_sheet::CanvasTextureSheet;
 use super::canvas_textures::CanvasTextures;
+use super::canvas_thumbnail_group::CanvasThumbnailGroup;
+use super::canvas_thumbnail_layout::CanvasThumbnailLayout;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasRaster;
@@ -24,7 +25,7 @@ pub(super) struct CanvasTexturePlan {
     pub visible: HashMap<CanvasAssetDigest, CanvasTextureDemand>,
     cameras: HashMap<Id, CanvasMotion>,
     // Created only if a new thumbnail page is requested this pass.
-    thumbnail_groups: Vec<[u16; CanvasTextureSheet::SIDE.ilog2() as usize + 1]>,
+    thumbnail_groups: HashMap<(usize, u32), CanvasThumbnailGroup>,
 }
 
 impl CanvasTexturePlan {
@@ -45,45 +46,63 @@ impl CanvasTexturePlan {
         self.thumbnail_groups.clear();
     }
 
-    /// A lone icon in a detailed drawing does not need a page. Count
-    /// neighbors at this level in the same span of the painter's order.
-    pub fn thumbnail_slots(&mut self, ordinal: usize, side: usize) -> usize {
+    pub fn thumbnail_layout(
+        &mut self,
+        key: &CanvasAssetDigest,
+        size: [usize; 2],
+    ) -> Option<CanvasThumbnailLayout> {
+        if size
+            .iter()
+            .any(|&n| n == 0 || n > CanvasThumbnailLayout::MAX_SIDE)
+        {
+            return None;
+        }
+        let (group, side) = CanvasThumbnailGroup::key(self.visible.get(key)?);
         if self.thumbnail_groups.is_empty() {
-            self.thumbnail_groups.resize(
-                self.visible.len().div_ceil(CanvasTextureSheet::SLOTS),
-                [0; CanvasTextureSheet::SIDE.ilog2() as usize + 1],
-            );
-            for demand in self.visible.values() {
-                if !demand.failed
-                    && (1..=CanvasTextureSheet::SIDE).contains(&(demand.side as usize))
-                {
-                    let group = demand.ordinal / CanvasTextureSheet::SLOTS;
-                    self.thumbnail_groups[group][demand.side.ilog2() as usize] += 1;
-                }
+            for demand in self.visible.values().filter(|d| !d.failed) {
+                self.thumbnail_groups
+                    .entry(CanvasThumbnailGroup::key(demand))
+                    .or_default()
+                    .include(demand);
             }
         }
-        let group = ordinal / CanvasTextureSheet::SLOTS;
-        let band = side.ilog2() as usize;
-        let count = usize::from(self.thumbnail_groups[group][band]);
-        // A burst crosses a page boundary one image at a time. If the
-        // preceding page is entirely at this scale, reserve the first row
-        // immediately. Sparse icons still use dedicated textures.
-        if count >= CanvasTextureSheet::ROW {
-            count.next_power_of_two()
-        } else if group > 0
-            && usize::from(self.thumbnail_groups[group - 1][band]) == CanvasTextureSheet::SLOTS
-        {
-            CanvasTextureSheet::ROW
-        } else {
-            0
-        }
+        let previous = group
+            .checked_sub(1)
+            .and_then(|prev| self.thumbnail_groups.get(&(prev, side)));
+        let cohort = self.thumbnail_groups.get(&(group, side))?;
+        Some(cohort.layout((group, side), previous, size))
     }
 
-    pub fn target_bytes(&self, loaded: &HashMap<CanvasAssetDigest, CanvasResident>) -> u64 {
-        self.visible
-            .iter()
-            .map(|(k, d)| d.bytes(loaded.get(k)) as u64)
-            .sum()
+    /// Budget only what can be requested now. A transient detail level
+    /// must not evict the previews needed when a gesture returns to fit.
+    /// Keep the highest settled request in another pane and allow a first
+    /// preview for an image that has never been visible before.
+    pub fn target(
+        &mut self,
+        loaded: &HashMap<CanvasAssetDigest, CanvasResident>,
+    ) -> (u64, Option<Duration>) {
+        let mut target = 0;
+        let mut wake = Duration::MAX;
+        for (key, demand) in &mut self.visible {
+            let resident = loaded.get(key);
+            if !demand.failed
+                && demand.settled < demand.side
+                && resident.is_none_or(|image| !image.sufficient(demand.side, false))
+            {
+                let current = resident.map_or(0, |r| r.side);
+                let side = demand.settled.max(current).max(if current == 0 {
+                    CanvasRaster::PREVIEW_SIDE
+                } else {
+                    0
+                });
+                if side < demand.side {
+                    demand.side = side;
+                    wake = wake.min(demand.delay);
+                }
+            }
+            target += demand.bytes(resident) as u64;
+        }
+        (target, (wake != Duration::MAX).then_some(wake))
     }
 
     /// Lower the largest allocation first, with the digest as a stable tie
@@ -147,40 +166,19 @@ impl CanvasTexturePlan {
         }
     }
 
-    /// Preserve the highest scale requested by an idle surface, even while
-    /// another surface moves. A moving surface can still obtain a first
-    /// preview. An existing preview remains in place until motion settles.
     pub fn resolve(
         &mut self,
         loaded: &mut HashMap<CanvasAssetDigest, CanvasResident>,
         tick: u64,
         sheets: usize,
         target: u64,
-    ) -> Option<Duration> {
+    ) {
         self.fit(loaded, sheets, target);
-        let mut wake = Duration::MAX;
         let mut active = sheets;
         let mut peak = sheets;
         let mut largest = 0;
         for (key, demand) in &mut self.visible {
             let resident = loaded.get_mut(key);
-            if !demand.failed
-                && demand.settled < demand.side
-                && resident
-                    .as_ref()
-                    .is_none_or(|image| !image.sufficient(demand.side, false))
-            {
-                let current = resident.as_ref().map_or(0, |r| r.side);
-                let side = demand.settled.max(current).max(if current == 0 {
-                    CanvasRaster::PREVIEW_SIDE
-                } else {
-                    0
-                });
-                if side < demand.side {
-                    demand.side = side;
-                    wake = wake.min(demand.delay);
-                }
-            }
             let wanted = demand.bytes(resident.as_deref());
             let bytes = resident.map_or(0, |image| {
                 image.seen = tick;
@@ -190,11 +188,10 @@ impl CanvasTexturePlan {
             peak += bytes.max(wanted);
             largest = largest.max(bytes);
         }
-        let wake = (wake != Duration::MAX).then_some(wake);
         // If the whole visible set fits even while replacing its largest
         // resident, no image needs to yield resolution to a neighbor.
         if peak <= Self::WORKING && peak + largest <= CanvasTextures::BUDGET {
-            return wake;
+            return;
         }
         // If a predecessor and its replacement would overlap the budget,
         // first narrow that one source to its cached detail. Avoid evicting
@@ -226,6 +223,5 @@ impl CanvasTexturePlan {
                 demand.wait = !demand.shrink;
             }
         }
-        wake
     }
 }

@@ -1,6 +1,7 @@
 use super::canvas_resident::CanvasResident;
 use super::canvas_texture_sheet::CanvasTextureSheet;
 use super::canvas_textures::CanvasTextures;
+use super::canvas_thumbnail_layout::CanvasThumbnailLayout;
 use eframe::egui::ColorImage;
 use eframe::egui::Context;
 
@@ -9,12 +10,15 @@ use eframe::egui::Context;
 pub(super) struct CanvasThumbnailPool {
     pages: Vec<CanvasTextureSheet>,
     limit: usize,
+    // Sum of all allocated pages, including their vacant slots, at most limit.
     bytes: usize,
 }
 
 impl Default for CanvasThumbnailPool {
     fn default() -> Self {
-        Self::new(CanvasTextures::BUDGET / 8)
+        // 1,024 previews at 128 × 72 with gutters need 37.6 MiB.
+        // All pages also count towards the shared working set.
+        Self::new(CanvasTextures::BUDGET * 3 / 8)
     }
 }
 
@@ -31,6 +35,10 @@ impl CanvasThumbnailPool {
         self.bytes
     }
 
+    pub fn enabled(&self) -> bool {
+        self.limit > 0
+    }
+
     pub fn available(&self) -> usize {
         self.limit - self.bytes
     }
@@ -42,7 +50,7 @@ impl CanvasThumbnailPool {
             if page.collect() {
                 true
             } else {
-                self.bytes -= page.bytes();
+                self.bytes -= page.layout().bytes();
                 false
             }
         });
@@ -53,52 +61,48 @@ impl CanvasThumbnailPool {
     /// compatible pages when growing a group as new images are pasted.
     pub fn reuse(
         &mut self,
-        cell: [usize; 2],
-        ordinal: usize,
+        layout: CanvasThumbnailLayout,
         image: &ColorImage,
         level: &mut CanvasResident,
     ) -> bool {
         self.pages
             .iter_mut()
-            .any(|page| page.matches(cell, ordinal) && page.upload(image, level))
+            .any(|page| page.layout().compatible(&layout) && page.upload(image, level))
     }
 
-    pub fn rows(&self, cell: [usize; 2], ordinal: usize, desired: usize) -> usize {
+    /// Grow a group only as far as needed. A new drawing can have the same
+    /// ordinals as an unrelated warm grid. Those slots yield under pressure.
+    pub fn additional_page(
+        &self,
+        mut layout: CanvasThumbnailLayout,
+        max_side: usize,
+    ) -> Option<CanvasThumbnailLayout> {
         let occupied: usize = self
             .pages
             .iter()
-            .filter(|page| page.matches(cell, ordinal))
-            .map(CanvasTextureSheet::capacity)
+            .filter(|page| page.layout().compatible(&layout))
+            .map(|page| page.layout().rows)
             .sum();
-        // A newly visible drawing can reuse the same ordinals as an
-        // unrelated warm grid. Those slots will be reclaimed under pressure.
-        let slots = if occupied < desired {
-            desired - occupied
-        } else {
-            desired
-        };
-        slots.div_ceil(CanvasTextureSheet::ROW)
+        if occupied < layout.rows {
+            layout.rows -= occupied;
+        }
+        (layout.rows > 0 && layout.size().iter().all(|&n| n <= max_side)).then_some(layout)
     }
 
     pub fn start_page(
         &mut self,
         ctx: &Context,
-        ordinal: usize,
-        rows: usize,
+        layout: CanvasThumbnailLayout,
         image: &ColorImage,
         level: &mut CanvasResident,
-    ) -> Option<usize> {
-        let cell = CanvasTextureSheet::cell(image.size)?;
-        let allocation = CanvasTextureSheet::allocation(cell, rows);
-        if allocation > self.available() {
-            return None;
-        }
-        let mut page = CanvasTextureSheet::new(ctx, cell, ordinal, rows)?;
+    ) -> bool {
+        debug_assert!(layout.bytes() <= self.available());
+        let mut page = CanvasTextureSheet::new(ctx, layout);
         if !page.upload(image, level) {
-            return None;
+            return false;
         }
         self.pages.push(page);
-        self.bytes += allocation;
-        Some(allocation)
+        self.bytes += layout.bytes();
+        true
     }
 }

@@ -136,6 +136,103 @@ async fn fitted_thumbnails_share_an_image_mesh_and_keep_the_upload_budget() -> R
     Ok(())
 }
 
+fn thumbnail_grid(
+    assets: &CanvasAssets,
+    count: u16,
+    width: u32,
+    display: f64,
+    height: impl Fn(u16) -> u32,
+    salt: u8,
+) -> Result<CanvasDocument> {
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    for i in 0..count {
+        let h = height(i);
+        let [a, b] = i.to_le_bytes();
+        let pixels =
+            CanvasRaster::from_rgba(width, h, [a, b, salt, 255].repeat((width * h) as usize))?;
+        let image = CanvasImage::paste(assets, &pixels)?;
+        let center = [
+            (f64::from(i % 8) - 3.5) * 58.,
+            (f64::from(i / 8) - f64::from(count / 16)) * 30.,
+        ];
+        doc = image.place(&doc, center, Some(display.try_into()?))?;
+    }
+    Ok(doc)
+}
+
+#[tokio::test]
+async fn enlarged_small_icons_group_by_native_pixels() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let doc = thumbnail_grid(&assets, 16, 32, 64., |_| 32, 1)?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let views = [(&doc, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (_, draws, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert_eq!((draws.len(), submitted), (1, 1));
+    assert!(textures.bytes() <= 34 * 34 * 4 * 16);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_square_icon_and_fifteen_screenshots_fit_in_one_row() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let doc = thumbnail_grid(&assets, 16, 64, 64., |i| if i == 3 { 64 } else { 36 }, 3)?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let views = [(&doc, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (_, draws, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert!(
+        textures.bytes() <= 66 * 66 * 4 * 16,
+        "A single square reserved another page"
+    );
+    assert_eq!((draws.len(), submitted), (1, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_thumbnail_pool_retires_old_pages_before_committing_new_arrivals() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let first = thumbnail_grid(&assets, 16, 64, 64., |_| 36, 45)?;
+    let second = thumbnail_grid(&assets, 16, 64, 64., |_| 36, 54)?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::with_thumbnail_budget(66 * 38 * 4 * 16);
+    for (visit, doc) in [&first, &second, &first].into_iter().enumerate() {
+        let views = [(doc, 1.)];
+        settle(&ctx, &mut textures, &assets, &views).await?;
+        let (_, draws, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+        assert_eq!((draws.len(), submitted), (1, 1), "visit {visit}");
+        assert_eq!(textures.requests(), (visit as u64 + 1) * 16);
+    }
+    // No page can be freed while both drawings are still visible.
+    let views = [(&first, 1.), (&second, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (bytes, draws, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert_eq!((bytes, draws.len(), submitted), (0, 17, 17));
+    assert_eq!(textures.requests(), 64);
+    Ok(())
+}
+
+#[tokio::test]
+async fn high_density_thumbnails_share_bounded_pages() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let doc = thumbnail_grid(&assets, 128, 128, 128., |_| 72, 31)?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let views = [(&doc, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (bytes, draws, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert_eq!(bytes, 0);
+    assert_eq!((draws.len(), submitted), (2, 2));
+    assert!(textures.bytes() < 5 * 1024 * 1024);
+    Ok(())
+}
+
 #[tokio::test]
 async fn mixed_thumbnail_shapes_share_space_without_empty_megabytes() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -217,6 +314,26 @@ async fn packed_overviews_yield_to_visible_detail_and_cold_pages_replace_warm_im
         images.push(image);
     }
     let ctx = Context::default();
+    // A quick zoom into 120 MiB of potential detail should not retire
+    // the badge while it is offscreen. Return before requesting any detail.
+    let badge = CanvasRaster::from_rgba(32, 32, [99, 35, 41, 255].repeat(32 * 32))?;
+    let badge = CanvasImage::paste(&assets, &badge)?;
+    let contact = badge.place(&all, [2400., 0.], Some(1024.0.try_into()?))?;
+    {
+        let mut moving = CanvasTextures::default();
+        let fitted = [(&contact, 0.0625)];
+        settle(&ctx, &mut moving, &assets, &fitted).await?;
+        let before = moving.get(badge.digest()).unwrap();
+        let reads = moving.requests();
+        assert_eq!(layout(&ctx, &mut moving, &assets, &[(&contact, 1.)], 0.), 0);
+        assert_eq!(layout(&ctx, &mut moving, &assets, &fitted, 0.), 0);
+        assert_eq!(
+            moving.get(badge.digest()),
+            Some(before),
+            "lost the badge during a quick zoom"
+        );
+        assert_eq!(moving.requests(), reads);
+    }
     let mut textures = CanvasTextures::default();
     let overview = (&first, 0.0625);
     settle(&ctx, &mut textures, &assets, &[overview]).await?;

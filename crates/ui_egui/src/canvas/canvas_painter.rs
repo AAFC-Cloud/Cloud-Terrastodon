@@ -199,7 +199,7 @@ impl CanvasPainter {
                     });
                 }
                 let source = item.image_source_bounds();
-                let pixels = source.width.max(source.height) * scale;
+                let pixels = [source.width * scale, source.height * scale];
                 if let Some(level) = asset.and_then(|a| textures.sample(a, pixels, max_side, delay))
                 {
                     images.shown += 1;

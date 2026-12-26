@@ -1,4 +1,5 @@
 use super::canvas_resident::CanvasResident;
+use super::canvas_thumbnail_layout::CanvasThumbnailLayout;
 use eframe::egui::Color32;
 use eframe::egui::ColorImage;
 use eframe::egui::Context;
@@ -14,81 +15,34 @@ use std::sync::Weak;
 /// order. The regular per-image path remains available at any level or load.
 pub(super) struct CanvasTextureSheet {
     texture: TextureHandle,
-    group: usize,
-    cell: [usize; 2],
+    // Every slot index and UV must refer to this immutable allocation.
+    layout: CanvasThumbnailLayout,
     free: Vec<usize>,
     // A resident retains the UV rectangle while the slot is occupied.
     live: Vec<(usize, Weak<Rect>)>,
-    rows: usize,
 }
 
 impl CanvasTextureSheet {
-    // A 16x16 page of 64px square tiles with gutters fits in a single
-    // upload pass. Wait for at least a row of images before booking one.
-    pub const ROW: usize = 16;
-    pub const SLOTS: usize = Self::ROW * Self::ROW;
-    pub const SIDE: usize = 64;
-
-    pub fn cell([width, height]: [usize; 2]) -> Option<[usize; 2]> {
-        let side = width.max(height);
-        if side > Self::SIDE || width.min(height) == 0 {
-            return None;
-        }
-        // A few compatible strides cover odd-sized crops and thumbnails.
-        // Preserve the compact footprint of 16:9 landscape or portrait grids.
-        let side = side.next_power_of_two();
-        let short = (side * 9).div_ceil(16);
-        let cell = if height <= short {
-            [side, short]
-        } else if width <= short {
-            [short, side]
-        } else {
-            [side; 2]
-        };
-        Some(cell.map(|n| n + 2))
+    pub fn layout(&self) -> CanvasThumbnailLayout {
+        self.layout
     }
 
     pub fn upload_bytes([w, h]: [usize; 2]) -> usize {
         (w + 2) * (h + 2) * 4
     }
 
-    pub fn allocation([w, h]: [usize; 2], rows: usize) -> usize {
-        w * h * 4 * Self::ROW * rows
-    }
-
-    pub fn bytes(&self) -> usize {
-        Self::allocation(self.cell, self.rows)
-    }
-
-    pub fn new(ctx: &Context, cell: [usize; 2], ordinal: usize, rows: usize) -> Option<Self> {
-        if !(1..=Self::ROW).contains(&rows) {
-            return None;
-        }
-        let size = [cell[0] * Self::ROW, cell[1] * rows];
-        if size.into_iter().max()? > ctx.input(|i| i.max_texture_side) {
-            return None;
-        }
+    pub fn new(ctx: &Context, layout: CanvasThumbnailLayout) -> Self {
         let texture = ctx.load_texture(
             "canvas-thumbnail-sheet",
-            ColorImage::filled(size, Color32::TRANSPARENT),
+            ColorImage::filled(layout.size(), Color32::TRANSPARENT),
             TextureOptions::LINEAR,
         );
-        Some(Self {
+        Self {
             texture,
-            group: ordinal / Self::SLOTS,
-            cell,
-            free: (0..rows * Self::ROW).rev().collect(),
+            layout,
+            free: (0..layout.capacity()).rev().collect(),
             live: Vec::new(),
-            rows,
-        })
-    }
-
-    pub fn matches(&self, cell: [usize; 2], ordinal: usize) -> bool {
-        self.group == ordinal / Self::SLOTS && self.cell == cell
-    }
-
-    pub fn capacity(&self) -> usize {
-        Self::ROW * self.rows
+        }
     }
 
     /// Recycle only at the next root frame. A level retired during a pass
@@ -106,13 +60,16 @@ impl CanvasTextureSheet {
     }
 
     pub fn upload(&mut self, image: &ColorImage, level: &mut CanvasResident) -> bool {
-        debug_assert_eq!(Self::cell(image.size), Some(self.cell));
+        if !self.layout.fits(image.size) {
+            return false;
+        }
         let Some(index) = self.free.pop() else {
             return false;
         };
         let [w, h] = image.size;
-        let [dx, dy] = self.cell;
-        let [x, y] = [(index % Self::ROW) * dx, (index / Self::ROW) * dy];
+        let [dx, dy] = self.layout.cell;
+        let columns = self.layout.columns;
+        let [x, y] = [(index % columns) * dx, (index / columns) * dy];
         // Repeat edge texels so bilinear filtering at a fractional zoom,
         // rotation or crop cannot sample a neighboring image.
         let patch = [w + 2, h + 2];
@@ -128,10 +85,11 @@ impl CanvasTextureSheet {
             ColorImage::new(patch, padded),
             TextureOptions::LINEAR,
         );
+        let [width, height] = self.layout.size();
         let corner = |u: usize, v: usize| {
             pos2(
-                (x + 1 + u) as f32 / (dx * Self::ROW) as f32,
-                (y + 1 + v) as f32 / (dy * self.rows) as f32,
+                (x + 1 + u) as f32 / width as f32,
+                (y + 1 + v) as f32 / height as f32,
             )
         };
         let uv = Arc::new(Rect::from_min_max(corner(0, 0), corner(w, h)));
@@ -151,7 +109,15 @@ fn adjacent_slots_keep_their_borders_and_their_own_transformed_samples() {
     use std::f64::consts::FRAC_PI_2;
 
     let ctx = Context::default();
-    let mut sheet = CanvasTextureSheet::new(&ctx, [4; 2], 0, 1).unwrap();
+    let mut sheet = CanvasTextureSheet::new(
+        &ctx,
+        CanvasThumbnailLayout {
+            group: 0,
+            cell: [4; 2],
+            columns: 16,
+            rows: 1,
+        },
+    );
     let mut first = CanvasResident::new(2, [2; 2], None);
     let blank = ColorImage::filled([2; 2], Color32::BLACK);
     assert!(sheet.upload(&blank, &mut first));

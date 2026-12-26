@@ -8,6 +8,7 @@ use std::time::Duration;
 /// A small stationary pane must not request another pane's moving detail.
 pub(super) struct CanvasTextureDemand {
     pub side: u32,
+    pub display: [f64; 2],
     pub ordinal: usize,
     pub svg: bool,
     pub shrink: bool,
@@ -24,6 +25,7 @@ impl CanvasTextureDemand {
         Self {
             ordinal,
             side: 0,
+            display: [0.; 2],
             svg,
             shrink: false,
             wait: false,
@@ -35,8 +37,11 @@ impl CanvasTextureDemand {
         }
     }
 
-    pub fn include(&mut self, side: u32, delay: Duration) {
-        self.side = self.side.max(side);
+    pub fn include(&mut self, side: u32, display: [f64; 2], delay: Duration) {
+        if side > self.side {
+            self.side = side;
+            self.display = display;
+        }
         if side < self.smallest {
             self.smallest = side;
             self.smallest_delay = delay;

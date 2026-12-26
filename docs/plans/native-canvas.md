@@ -1099,6 +1099,14 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A narrow loop with a real gap must keep the join at its starting point. epaint 0.36.2 has no miter limit for closed paths. Open such a loop at an unsafe tip, keeping its original join, or move a retraced tip inside the run for folding. Ordinary loops remain closed.
 - Seven style checks passed, including 17 solid and dashed stroke cases with both corner directions, a turn across the closing point and a narrow tip. Samples had one layer and all stroke vertices stayed finite and bounded. Scoped Clippy and 145 selected UI checks passed. Intersections between different branches can still blend. Four separate thumbnail regressions reproduced and are being addressed next.
 
+### Group enlarged icons and high-density screenshots without losing previews
+
+- Reproduced both cache concerns from the independent review. A 32 px icon grid enlarged to 64 px used 16 draws. A second drawing entering a one-page pool stranded its first 16 uploads. Each now uses one mesh. A square icon beside 15 screenshots uses one square row. Keep native pixel sizes and validate actual dimensions against a compatible cell with a one-pixel gutter. Check the device limit before any eviction.
+- Pack up to 128 px, eight columns for high-density previews and sixteen at 64 px or smaller. The page allowance is 48 MiB within the unchanged 120 MiB working set and 128 MiB total. When the upload quota is full or an idle page is retiring, keep decoded pixels for the next frame. Fully visible pages can still coexist with individual textures.
+- The first replay exposed 19 missing frames in the 256-image zoom sweep. The planner was retiring offscreen pages for hypothetical detail during a gesture. A smaller regression lost its offscreen badge on a fast return from a 120 MiB view. Account for camera motion before measuring demand. Both now pass, including the separate stationary pane case.
+- The repeated 104-view comparison had zero reads, decodes, uploads or missing previews in 1,392 transition frames. All 1,024 screenshots batched in 4 meshes at 1× and 16 at 2×. At 2× warm p95 fell from 5.45 and 4.67 ms to 2.09 and 3.18 ms, but blank pages plus individual patches submitted 75.16 MiB instead of 36 MiB and readiness rose from 160–169 to 328–346 ms. Optimize this cold path next.
+- Eleven focused checks, three heavier pressure tests and 149 selected UI tests passed. Peak texture allocation reached 123.08 MiB with no neighboring evictions. Scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
