@@ -177,6 +177,36 @@ fn only_arrows_transfer_markers_and_unknown_markers_are_protected() -> Result<()
 }
 
 #[test]
+fn unknown_and_malformed_strokes_survive_until_explicitly_restyled() -> Result<()> {
+    let shape = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[shape()])?;
+    for invalid in [false, true] {
+        let mut scene = shape.scene().clone();
+        let row = scene.elements[0].make_mut();
+        let issue = if invalid {
+            set(row, "strokeStyle", &42)?;
+            "malformed"
+        } else {
+            set(row, "strokeStyle", &"futureStyle")?;
+            "unrecognized"
+        };
+        let original = row["strokeStyle"].clone();
+        let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
+        assert!(
+            doc.drawing()
+                .warnings
+                .iter()
+                .any(|w| w.contains(issue) && w.contains("strokeStyle"))
+        );
+        assert!(doc.copied_style().is_err());
+        assert!(doc.apply(&[paste(&shape)?]).is_err());
+        let moved = doc.apply(&[CanvasAction::Move { delta: [15., 5.] }])?;
+        assert_eq!(moved.scene().elements[0]["strokeStyle"], original);
+        assert!(moved.apply(&[style()?])?.drawing().warnings.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn an_image_lends_only_its_opacity_and_never_its_asset() -> Result<()> {
     let blank = CanvasDocument::open(CanvasScene::blank()?)?;
     let source = blank
@@ -193,6 +223,7 @@ fn an_image_lends_only_its_opacity_and_never_its_asset() -> Result<()> {
             fill: None,
             rounded: None,
         }])?;
+    assert!(source.apply(&[style()?]).is_err());
     let dest = blank.apply(&[arrow(), style()?])?;
     let result = dest.apply(&[paste(&source)?])?;
     let mut expected = dest.selected().unwrap().clone();

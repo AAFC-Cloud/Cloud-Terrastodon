@@ -10,6 +10,7 @@ use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasViewport;
+use cloud_terrastodon_excalidraw::ExcalidrawStrokeStyle;
 use cloud_terrastodon_excalidraw::canvas_rgba;
 use cloud_terrastodon_ui_shell::portal_typography::canvas_font_family;
 use eframe::egui::Align2;
@@ -263,9 +264,10 @@ impl CanvasPainter {
                 }
             } else if let Some(pattern) = pattern {
                 let outline = item.stroke_outline();
-                if fill != Color32::TRANSPARENT {
-                    let points = outline[1..]
+                if fill != Color32::TRANSPARENT && outline.len() > 3 {
+                    let points = outline
                         .iter()
+                        .skip(1)
                         .map(|&p| self.pos(item.rotate(p, false)))
                         .collect();
                     self.paint
@@ -408,20 +410,41 @@ impl CanvasPainter {
         stroke: Stroke,
     ) {
         let mut segments = Vec::new();
-        pattern.segments(path, |a, b| {
-            let from = self.pos(item.rotate(a, false));
-            let to = self.pos(item.rotate(b, false));
-            let radius = stroke.width * 0.5;
-            if from.distance_sq(to) <= stroke.width * stroke.width {
-                segments.push(Shape::circle_filled(
-                    from.lerp(to, 0.5),
-                    radius,
-                    stroke.color,
-                ));
-            } else {
-                let cap = (to - from).normalized() * radius;
-                segments.push(Shape::line_segment([from - cap, to + cap], stroke));
+        let radius = stroke.width * 0.5;
+        let screen = |&p: &[f64; 2]| self.pos(item.rotate(p, false));
+        pattern.runs(path, |run| match run {
+            [a, b] => {
+                let [from, to] = [screen(a), screen(b)];
+                if item.stroke_style == Some(ExcalidrawStrokeStyle::Dotted)
+                    && from.distance_sq(to) <= stroke.width * stroke.width
+                {
+                    segments.push(Shape::circle_filled(
+                        from.lerp(to, 0.5),
+                        radius,
+                        stroke.color,
+                    ));
+                } else {
+                    let cap = (to - from).normalized() * radius;
+                    segments.push(Shape::line_segment([from - cap, to + cap], stroke));
+                }
             }
+            [a, _, _, ..] => {
+                let mut points: Vec<_> = run.iter().map(screen).collect();
+                let last = points.len() - 1;
+                if run.last() == Some(a) {
+                    points.pop();
+                    segments.push(Shape::closed_line(points, stroke));
+                } else {
+                    // egui has flat caps. Extend only the outer ends of
+                    // this dash, never the vertices between them.
+                    let start_cap = (points[0] - points[1]).normalized() * radius;
+                    let end_cap = (points[last] - points[last - 1]).normalized() * radius;
+                    points[0] += start_cap;
+                    points[last] += end_cap;
+                    segments.push(Shape::line(points, stroke));
+                }
+            }
+            _ => {}
         });
         self.paint.extend(segments);
     }

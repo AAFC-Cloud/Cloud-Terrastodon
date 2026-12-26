@@ -51,9 +51,40 @@ impl CanvasDashPattern {
         })
     }
 
-    /// Emit only the painted pieces. Measure from the clipped origin to
-    /// keep the increment representable even far from the world origin.
-    pub fn segments(&self, path: &[[f64; 2]], mut visit: impl FnMut([f64; 2], [f64; 2])) {
+    /// Emit one polyline per visible dash. Keeping the inside vertices
+    /// together avoids dark overlapping caps on translucent curves and bends.
+    pub fn runs(&self, path: &[[f64; 2]], mut visit: impl FnMut(&[[f64; 2]])) {
+        let closed = path.first() == path.last();
+        let mut first = Vec::new();
+        let mut current = Vec::new();
+        self.pieces(path, |a, b, continues| {
+            if !continues || current.last() != Some(&a) {
+                if closed && first.is_empty() && current.first() == path.first() {
+                    std::mem::swap(&mut current, &mut first);
+                } else if !current.is_empty() {
+                    visit(&current);
+                    current.clear();
+                }
+                current.push(a);
+            }
+            current.push(b);
+        });
+        // A closed outline may begin and end inside painted spans.
+        if !first.is_empty() {
+            if current.last() == first.first() {
+                current.extend(first.into_iter().skip(1));
+            } else {
+                visit(&first);
+            }
+        }
+        if !current.is_empty() {
+            visit(&current);
+        }
+    }
+
+    /// Measure from the clipped origin to keep increments representable
+    /// far from the world origin. Retain exact vertices at interior joins.
+    fn pieces(&self, path: &[[f64; 2]], mut visit: impl FnMut([f64; 2], [f64; 2], bool)) {
         let mut phase = 0.;
         for pair in path.windows(2) {
             let a = pair[0];
@@ -76,7 +107,16 @@ impl CanvasDashPattern {
                     let start = offset.max(0.);
                     let end = (offset + self.length).min(visible);
                     if start < end {
-                        visit(at(start), at(end));
+                        let at_vertex = from == 0. && start == 0.;
+                        let p = if at_vertex { a } else { at(start) };
+                        let q = if to == span && end == to - from {
+                            pair[1]
+                        } else {
+                            at(end)
+                        };
+                        if p != q {
+                            visit(p, q, at_vertex && phase > 0. && phase < self.length);
+                        }
                     }
                     offset += self.period;
                 }
@@ -177,7 +217,9 @@ impl CanvasElement {
             }
             _ => return points,
         }
-        points.push(points[0]);
+        if let Some(&first) = points.first() {
+            points.push(first);
+        }
         points
     }
 }

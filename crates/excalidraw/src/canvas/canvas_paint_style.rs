@@ -8,6 +8,7 @@ use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::set;
+use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -41,7 +42,7 @@ pub enum CanvasPaintStyle {
 impl CanvasPaintStyle {
     fn fill_style(fields: &SceneFields) -> Result<ExcalidrawFillStyle> {
         Ok(match non_null(fields, "fillStyle") {
-            Some(raw) => facet_json::from_str(raw).map_err(|_| eyre!("Unsupported fill style"))?,
+            Some(raw) => facet_json::from_str(raw).wrap_err("Unsupported fill style")?,
             None => ExcalidrawFillStyle::Solid,
         })
     }

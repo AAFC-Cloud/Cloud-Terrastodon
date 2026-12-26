@@ -63,3 +63,59 @@ async fn style_changes_paint_real_dashes_and_dots_and_undo_one_choice() -> Resul
         })
         .await
 }
+
+#[tokio::test]
+async fn wide_translucent_dashes_have_one_stroke_per_run_even_across_a_corner() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.actions(&[
+                CanvasAction::Path {
+                    kind: CanvasElementKind::Line,
+                    points: vec![[-100., 0.], [-48., 0.], [-48., 100.]],
+                    curved: false,
+                    bind: false,
+                },
+                CanvasAction::Style {
+                    stroke: Some("#000000".into()),
+                    fill: None,
+                    weight: Some(8.),
+                    pattern: Some(ExcalidrawStrokeStyle::Dashed),
+                    rounded: None,
+                    opacity: Some(50u8.try_into()?),
+                },
+            ]);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            let output = canvas.frame(Vec::new());
+            let origin = canvas.area.center();
+            let mut straight = 0;
+            let mut joined = 0;
+            // The third dash spans the corner. Painting two extended
+            // segments here would stack alpha over the same four pixels.
+            for part in output.shapes {
+                match part.shape {
+                    Shape::LineSegment { points, stroke }
+                        if (stroke.width - 8.5).abs() < 0.001
+                            && (points[0].distance(points[1]) - 16.5).abs() < 0.001 =>
+                    {
+                        straight += 1;
+                    }
+                    Shape::Path(path)
+                        if path.points.len() == 3
+                            && path.points[1].distance(origin + eframe::egui::vec2(-48., 0.))
+                                < 0.01
+                            && (path.stroke.width - 8.5).abs() < 0.001 =>
+                    {
+                        joined += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(straight >= 5, "Only {straight} full-length dashes");
+            assert_eq!(joined, 1);
+            Ok(())
+        })
+        .await
+}

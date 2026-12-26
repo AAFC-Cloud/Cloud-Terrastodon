@@ -692,14 +692,18 @@ impl CanvasEditor {
                 }
             }
         });
-        let ids = self.doc.selection.iter().collect::<HashSet<_>>();
-        let selected = self
-            .doc
-            .drawing()
-            .elements
-            .iter()
-            .filter(|item| ids.contains(&item.id));
-        if !ids.is_empty() && selected.clone().all(|item| item.can_style_stroke()) {
+        let selected = if let Some(item) = self.doc.selected() {
+            vec![item]
+        } else {
+            let ids = self.doc.selection.iter().collect::<HashSet<_>>();
+            self.doc
+                .drawing()
+                .elements
+                .iter()
+                .filter(|item| ids.contains(&item.id))
+                .collect()
+        };
+        if !selected.is_empty() && selected.iter().all(|item| item.can_style_stroke()) {
             ui.horizontal(|ui| {
                 for (pattern, name) in [
                     (ExcalidrawStrokeStyle::Solid, "Solid"),
@@ -707,7 +711,7 @@ impl CanvasEditor {
                     (ExcalidrawStrokeStyle::Dotted, "Dotted"),
                 ] {
                     let active = selected
-                        .clone()
+                        .iter()
                         .all(|item| item.stroke_style == Some(pattern));
                     if ui.selectable_label(active, name).clicked() && !active {
                         edit = Some(CanvasAction::Style {

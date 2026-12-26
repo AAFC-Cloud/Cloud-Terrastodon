@@ -42,7 +42,7 @@ pub struct CanvasElement {
     pub bounds: CanvasRect,
     pub angle: f64,
     pub stroke: String,
-    /// None means a future stroke style retained in the source record.
+    /// None means a malformed or unsupported style retained in the source record.
     pub stroke_style: Option<ExcalidrawStrokeStyle>,
     pub fill: String,
     pub weight: f64,

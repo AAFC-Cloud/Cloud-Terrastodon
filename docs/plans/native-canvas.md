@@ -984,6 +984,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Passed 261 active core tests, five entrypoint canvas tests and both scoped Clippy runs. New cases cover paint order, detached source data, a locked label, exact repeat no-op, fractional opacity, independent text color, unknown arrowheads, retained extension fields and image ownership. Direct CLI and desktop integration follow with the shortcut work.
 - Neon reviewed 68965eae through 9ac9cd03. Its findings on wide dashes, joins across vertices and the crop hint warrant focused regressions. The freehand export arm already closes its SVG group and the crop boundary includes an eight-step relative tolerance. The proposed indexed lookup actually scans a vector, so the Style menu should collect selection state in a single pass.
 
+### Keep each painted dash intact through corners
+
+- Reproduced the Neon finding in a headless editor. A dashed line at width eight produced zero full dashes before the fix. The same test now finds the full-length marks and one connected stroke where a half-transparent dash straddles a corner.
+- Join visible fragments through exact path vertices and around the seam of closed outlines. Egui extends caps only at the outside ends, reserving dots for dotted strokes. PNG emits one subpath per visible run directly into the SVG strip buffer. A rotated line and a freehand path retain 50% opacity across their bends in PNG and rasterized SVG.
+- A single selection lookup or one filtered walk now supplies the pattern menu. Imported unknown strings and malformed stroke styles have distinct warnings. Their original data survives moving and ordinary edits. A deliberate choice of supported stroke replaces the field. An image rejects a stroke pattern change.
+- The core suite passed 263 active tests with scoped Clippy. All 130 active focused UI tests and both style interaction checks passed. Width zero on an imported non-solid stroke intentionally follows the upstream extra half unit. The corner radius formulas agree across the drawing and export paths.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

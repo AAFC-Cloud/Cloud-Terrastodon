@@ -70,6 +70,18 @@ impl CanvasDrawing {
                     "Image {id} has no supported local image data. The original record is retained."
                 ));
             }
+            if item.can_style_stroke() && item.stroke_style.is_none() {
+                let issue = if non_null(fields, "strokeStyle")
+                    .is_some_and(|raw| raw.trim_start().starts_with('"'))
+                {
+                    "an unrecognized"
+                } else {
+                    "a malformed"
+                };
+                warnings.push(format!(
+                    "Element {id} has {issue} strokeStyle. CT shows a solid stroke and kept the original field."
+                ));
+            }
             if item.kind == CanvasElementKind::Arrow {
                 for end in [CanvasPathEnd::Start, CanvasPathEnd::End] {
                     if end.unrecognized(&item, fields) {

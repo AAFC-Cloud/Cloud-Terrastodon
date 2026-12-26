@@ -33,6 +33,7 @@ use resvg::usvg::WriteOptions;
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::BufWriter;
 use std::io::Cursor;
 use std::io::Write;
@@ -515,14 +516,26 @@ impl CanvasCard {
     }
 }
 
-fn dash_path(xml: &mut String, pattern: CanvasDashPattern, points: &[[f64; 2]]) {
-    let mut data = String::new();
-    pattern.segments(points, |[x, y], [a, b]| {
-        data.push_str(&format!("M{x} {y}L{a} {b}"));
+fn dash_path(
+    xml: &mut String,
+    pattern: CanvasDashPattern,
+    points: &[[f64; 2]],
+) -> std::fmt::Result {
+    let mut result = Ok(());
+    let start = xml.len();
+    pattern.runs(points, |run| {
+        if xml.len() == start {
+            xml.push_str(r#"<path fill="none" d=""#);
+        }
+        for (i, [x, y]) in run.iter().enumerate() {
+            let op = if i == 0 { 'M' } else { 'L' };
+            result = result.and_then(|()| write!(xml, "{op}{x} {y}"));
+        }
     });
-    if !data.is_empty() {
-        xml.push_str(&format!(r#"<path fill="none" d="{data}"/>"#));
+    if xml.len() != start {
+        xml.push_str(r#""/>"#);
     }
+    result
 }
 
 fn vector(
@@ -579,13 +592,15 @@ fn vector(
         CanvasElementKind::Line | CanvasElementKind::Arrow | CanvasElementKind::Freedraw => {
             let path = item.path();
             let heads = item.arrowheads(&path);
+            let mut encoded = Ok(());
             CanvasArrowheadShape::paint_shaft(&path, &heads, |piece| {
                 if let Some(pattern) = pattern {
-                    dash_path(&mut xml, pattern, piece);
+                    encoded = encoded.and_then(|()| dash_path(&mut xml, pattern, piece));
                 } else {
                     xml.push_str(&path_svg(piece, None));
                 }
             });
+            encoded?;
             if dash_array.is_some() {
                 xml.push_str("</g>");
             }
@@ -606,7 +621,7 @@ fn vector(
     if item.kind.is_shape() && (pattern.is_some() || dash_array.is_some()) {
         xml.push_str("</g>");
         if let Some(pattern) = pattern {
-            dash_path(&mut xml, pattern, &item.stroke_outline());
+            dash_path(&mut xml, pattern, &item.stroke_outline())?;
         }
     }
     if let Some(text) = item.display_text() {

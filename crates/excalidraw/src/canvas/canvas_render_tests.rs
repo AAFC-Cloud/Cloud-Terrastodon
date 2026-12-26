@@ -425,6 +425,53 @@ fn patterned_strokes_agree_in_excalidraw_png_and_svg() -> Result<()> {
 }
 
 #[test]
+fn thick_rotated_strokes_keep_one_opacity_across_corners_and_join_closed_outlines() -> Result<()> {
+    use crate::ExcalidrawStrokeStyle;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    for kind in [CanvasElementKind::Line, CanvasElementKind::Freedraw] {
+        let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+            CanvasAction::Path {
+                kind,
+                points: vec![[-52., -52.], [0., -52.], [0., 52.]],
+                curved: false,
+                bind: false,
+            },
+            CanvasAction::Style {
+                stroke: Some("#000000".into()),
+                fill: None,
+                weight: Some(8.),
+                pattern: Some(ExcalidrawStrokeStyle::Dashed),
+                rounded: None,
+                opacity: Some(50u8.try_into()?),
+            },
+        ])?;
+        let mut scene = doc.scene().clone();
+        set(scene.elements[0].make_mut(), "angle", &FRAC_PI_2)?;
+        for raster in static_views(&assets, scene, [180., 180.])? {
+            // 52 units to the corner = two full repeats + half a dash.
+            for (x, y) in [(116, 68), (116, 116), (113, 116)] {
+                assert!(
+                    (125..=130).contains(&pixel(&raster, x, y)[0]),
+                    "{kind:?} at {x},{y}"
+                );
+            }
+            assert_eq!(pixel(&raster, 116, 80), [255; 4]);
+        }
+
+        let view = CanvasRect::between([-80., -80.], [80., 80.]);
+        let pattern = CanvasDashPattern::visible(doc.selected().unwrap(), view, 1.).unwrap();
+        let mut runs = Vec::new();
+        let ring = [[0., 0.], [14., 0.], [14., 12.], [0., 12.], [0., 0.]];
+        pattern.runs(&ring, |run| runs.push(run.to_vec()));
+        assert_eq!(runs.len(), 2);
+        assert!(runs.contains(&vec![[0., 4.], [0., 0.], [8., 0.]]));
+    }
+    Ok(())
+}
+
+#[test]
 fn long_hidden_spans_preserve_dash_phase_without_tessellating_the_whole_path() -> Result<()> {
     use crate::ExcalidrawStrokeStyle;
 
@@ -457,9 +504,9 @@ fn long_hidden_spans_preserve_dash_phase_without_tessellating_the_whole_path() -
     let view = CanvasRect::between([-100., -40.], [100., 40.]);
     let pattern = CanvasDashPattern::visible(item, view, 1.).unwrap();
     let mut pieces = Vec::new();
-    pattern.segments(&item.path(), |a, b| pieces.push((a, b)));
+    pattern.runs(&item.path(), |run| pieces.push(run.to_vec()));
     assert!((10..=13).contains(&pieces.len()));
-    assert!(pieces.contains(&([-5., 0.], [3., 0.])));
+    assert!(pieces.contains(&vec![[-5., 0.], [3., 0.]]));
     assert!(CanvasDashPattern::visible(item, view, 0.01).is_none());
     let unrepresentable = CanvasRect::between([0., 0.], [1e100, 80.]);
     assert!(CanvasDashPattern::visible(item, unrepresentable, 1.).is_none());
