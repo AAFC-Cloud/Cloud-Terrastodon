@@ -237,7 +237,6 @@ impl CanvasEditor {
                         CanvasShortcut::show(ui, query, items)
                     }
                     CanvasDialog::Rename { value } => {
-                        ui.weak("Change the drawing name in your library. The view and history stay the same.");
                         let mut output = TextEdit::singleline(value)
                             .desired_width(f32::INFINITY)
                             .hint_text("Drawing name")
@@ -250,8 +249,12 @@ impl CanvasEditor {
                             output.state.store(ui.ctx(), output.response.id);
                         }
                         match value.parse::<CanvasTitle>() {
-                            Ok(title) if title != self.summary.title => rename = Some(title),
-                            Ok(_) => {}
+                            Ok(title) => {
+                                ui.weak("Your view and history stay the same.");
+                                if title != self.summary.title {
+                                    rename = Some(title);
+                                }
+                            }
                             Err(error) => {
                                 ui.colored_label(ui.visuals().error_fg_color, error.to_string());
                             }

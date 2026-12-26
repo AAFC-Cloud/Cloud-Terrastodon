@@ -164,6 +164,24 @@ async fn fractional_zoom_moves_and_resizes_json_nodes_without_rounding_on_export
             canvas.frame(vec![]);
             canvas.key(Key::Num1, Modifiers::SHIFT);
             canvas.frame(vec![]);
+            // Captions and text cards are independent of Excalidraw
+            // bound labels, whose minimum font metrics can be fractional.
+            for node in &sample.nodes {
+                let doc = &canvas.editor.doc;
+                let card = doc.drawing().element(&node.id).unwrap();
+                assert!(!card.can_label());
+                assert!(
+                    doc.apply(&[
+                        CanvasAction::Select {
+                            ids: vec![node.id.clone()]
+                        },
+                        CanvasAction::Label {
+                            text: "Separate label".into()
+                        },
+                    ])
+                    .is_err()
+                );
+            }
             let node = &sample.nodes[2];
             let edge = &sample.edges[0];
             assert!(canvas.editor.doc.viewport.zoom < 1.);

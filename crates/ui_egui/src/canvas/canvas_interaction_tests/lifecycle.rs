@@ -86,7 +86,9 @@ async fn rename_uses_the_real_menu_and_keeps_the_selection_tool_and_next_undo() 
             assert_eq!(canvas.editor.summary.title, before.title);
 
             open_name(&mut canvas);
+            let cancel = canvas.menu_position("Cancel");
             canvas.frame(vec![Event::Text("   ".into())]);
+            assert_eq!(canvas.menu_position("Cancel"), cancel);
             let output = canvas.frame(Vec::new());
             assert!(output.shapes.iter().any(|part| matches!(&part.shape,
                 eframe::egui::Shape::Text(t)

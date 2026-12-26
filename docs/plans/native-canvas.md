@@ -699,6 +699,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Compute independent layout units before adding selected connectors and their labels. A route attached only to one unit travels intact with that unit unless the route belongs to another group. Separate targets still move their own tips. Use the rendered world path for curved and rotated line bounds. A center alignment uses the attainable center of the widest or tallest unit. Ignore layout residue below 1e−9 world units. Explicit coordinates and drag actions keep their existing precision.
 - Covered both arrow orientations, fixed elbows, labels, both axes, negative positions, old and new edge bindings, strict JSON Canvas export and reimport, and a real 0.00001-unit move. Passed 223 active core and 106 focused editor tests plus four-package Clippy and targeted nightly formatting on Windows.
 
+### Exact resize axes and selection modifiers
+
+- In the headless editor, dragging the top-left corner onto the opposite x axis flipped the rectangle from −100 to +100. Keep the initial side for a zero component, including during proportional resize. An actual crossing still flips the active side. Verified label minimum size, preview, release and undo.
+- The upstream [double-click handler](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/excalidraw/components/App.tsx#L6246) ignores Alt in selection mode. Reproduced a spurious text dialog. Alt clicks no longer combine with one another or ordinary clicks to trigger drill-down or edit. Alt-drag still duplicates. The Text tool still supports separate text with Alt. A blank name moved the rename controls by nine points. Validation now occupies the hint row instead.
+- Checked two more review hypotheses. A single selection with Ctrl+Shift+Arrow stays put. Group captions and text, link and file nodes do not accept Excalidraw bound labels. Verified on the official JSON Canvas sample alongside the existing fractional-zoom and odd-width strict round trip. No new post-label coordinate rounding is needed. Passed 223 active core tests, 107 focused editor tests, nightly formatting and Clippy across four affected packages on Windows.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

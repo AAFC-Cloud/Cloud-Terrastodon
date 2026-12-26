@@ -89,6 +89,12 @@ impl CanvasResizeHandle {
         } else {
             self.opposite().point(item.bounds)
         };
+        // A zero displacement from the anchor has no sign. Keep the
+        // grabbed side at equality, until the pointer actually crosses.
+        let before = |axis: usize| {
+            at[axis] < anchor[axis] || (at[axis] == anchor[axis] && [x, y][axis] < anchor[axis])
+        };
+        let sign = |axis| if before(axis) { -1. } else { 1. };
         let mut corner = at;
         if item.bounds.width > 0.
             && item.bounds.height > 0.
@@ -98,9 +104,9 @@ impl CanvasResizeHandle {
             let dx = at[0] - anchor[0];
             let dy = at[1] - anchor[1];
             if dy.abs() > dx.abs() * ratio {
-                corner[0] = anchor[0] + dy.abs() / ratio * dx.signum();
+                corner[0] = anchor[0] + dy.abs() / ratio * sign(0);
             } else {
-                corner[1] = anchor[1] + dx.abs() * ratio * dy.signum();
+                corner[1] = anchor[1] + dx.abs() * ratio * sign(1);
             }
         }
         if item.json_node.is_some() {
@@ -124,10 +130,10 @@ impl CanvasResizeHandle {
             fitted.x = anchor[0] - fitted.width * 0.5;
             fitted.y = anchor[1] - fitted.height * 0.5;
         } else {
-            if corner[0] < anchor[0] {
+            if before(0) {
                 fitted.x = anchor[0] - fitted.width;
             }
-            if corner[1] < anchor[1] {
+            if before(1) {
                 fitted.y = anchor[1] - fitted.height;
             }
         }

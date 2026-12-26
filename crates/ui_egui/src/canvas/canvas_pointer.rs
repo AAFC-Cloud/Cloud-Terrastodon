@@ -224,6 +224,7 @@ impl CanvasEditor {
         };
         let Some(now) = ui.input(|i| {
             (i.pointer.primary_clicked()
+                && !i.modifiers.alt
                 && !i.modifiers.shift
                 && !i.modifiers.command
                 && !i.modifiers.ctrl)
@@ -425,10 +426,8 @@ impl CanvasEditor {
                     } else {
                         CanvasAction::Move { delta }
                     });
-                } else if double && !m.shift && !m.command && !m.ctrl {
-                    if m.alt {
-                        self.text(at, false);
-                    } else if self.doc.selection.len() > 1
+                } else if double {
+                    if self.doc.selection.len() > 1
                         && self
                             .doc
                             .drawing()

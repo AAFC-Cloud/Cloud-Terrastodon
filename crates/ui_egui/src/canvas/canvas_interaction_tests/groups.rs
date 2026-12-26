@@ -45,6 +45,20 @@ async fn group_shortcuts_menus_and_member_selection_share_the_same_undo_chain() 
             canvas.key(Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
             assert_eq!(canvas.editor.doc.selection.len(), 1);
 
+            // Alt is for copying on drag. It cannot start, finish or
+            // combine with a normal click to activate a member or its text.
+            for (first, second) in [
+                (Modifiers::ALT, Modifiers::ALT),
+                (Modifiers::ALT, Modifiers::NONE),
+                (Modifiers::NONE, Modifiers::ALT),
+            ] {
+                canvas.click(blank);
+                click_with(&mut canvas, left, first);
+                click_with(&mut canvas, left, second);
+                assert!(canvas.editor.dialog.is_none());
+                assert_eq!(canvas.editor.doc.selection, group.selection);
+            }
+
             // The first and second group clicks are too far apart to be a
             // double-click, even with a quick preceding click on blank space.
             canvas.click(blank);

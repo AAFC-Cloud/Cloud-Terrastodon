@@ -89,6 +89,19 @@ async fn shortcut_and_menu_alignment_share_geometry_and_history() -> Result<()> 
                 canvas.key(Key::R, Modifiers::NONE);
                 canvas.drag(from, to, PointerButton::Primary);
             }
+            // No eligible layout selection. A command chord must never
+            // fall through to a 10-unit nudge.
+            let single = canvas.editor.doc.clone();
+            assert!(!single.can_align());
+            for key in [
+                Key::ArrowLeft,
+                Key::ArrowDown,
+                Key::ArrowUp,
+                Key::ArrowRight,
+            ] {
+                canvas.key(key, Modifiers::COMMAND | Modifiers::SHIFT);
+                assert!(canvas.editor.doc.same_content(&single));
+            }
             canvas.key(Key::A, Modifiers::COMMAND);
             canvas.drain().await?;
             let before = canvas.editor.doc.clone();

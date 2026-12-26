@@ -168,6 +168,51 @@ async fn centered_image_resize_respects_proportions_until_shift_is_held() -> Res
 }
 
 #[tokio::test]
+async fn resizing_onto_an_axis_keeps_the_original_side_until_crossing_it() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let original = CanvasRect::between([-100., -60.], [100., 60.]);
+            canvas.editor.actions(&[
+                CanvasAction::Shape {
+                    kind: CanvasElementKind::Rectangle,
+                    bounds: original,
+                },
+                CanvasAction::Label { text: "Fit".into() },
+            ]);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            let start = screen(&canvas, [original.x, original.y]);
+            let primary = PointerButton::Primary;
+            canvas.pointer(start, primary, true);
+            for point in [[100., -60.], [-100., 60.]] {
+                let target = screen(&canvas, point);
+                canvas.frame_with(vec![Event::PointerMoved(target)], Modifiers::SHIFT);
+                assert_eq!(resize_preview(&canvas), original, "{point:?}");
+            }
+            let anchor = screen(&canvas, original.end());
+            canvas.frame(vec![Event::PointerMoved(anchor)]);
+            let minimum = resize_preview(&canvas);
+            assert_eq!(minimum.end(), original.end());
+            assert!(minimum.width > 10. && minimum.height > 10.);
+            let passed = anchor + vec2(2., 2.);
+            canvas.frame(vec![Event::PointerMoved(passed)]);
+            let flipped = resize_preview(&canvas);
+            assert_eq!([flipped.x, flipped.y], original.end());
+            canvas.frame(vec![Event::PointerMoved(anchor)]);
+            canvas.pointer(anchor, primary, false);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.selected().unwrap().bounds, minimum);
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.selected().unwrap().bounds, original);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn label_minimum_size_respects_the_anchor_in_both_directions() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {
