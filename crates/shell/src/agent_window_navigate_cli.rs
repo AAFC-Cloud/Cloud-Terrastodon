@@ -7,7 +7,9 @@ use facet::Facet;
 /// rules/history[/PROFILE], commands, registry, registry/things, registry/operations, registry/functions,
 /// registry/type/NAME, mods, mods/add, chat/ID, chat/ID/context[/rich|/json] and notebook/ID.
 /// Portal pages include home, resources, resource-groups, subscriptions and excalidraw.
-/// Use excalidraw/folders or excalidraw/ID[/editor|/export|/history] for a managed drawing.
+/// Use excalidraw/import to focus the local path field or excalidraw/folders to manage discovery.
+/// Open a managed drawing with excalidraw/ID[/editor|/export|/history].
+/// Add /excalidraw, /canvas, /png or /svg to the export route to prepare a copy of the latest revision.
 /// Quote "excalidraw/ID/find/SEARCH TEXT" to bring a match into view in the editor.
 #[derive(Debug, Facet)]
 pub struct AgentWindowNavigateArgs {

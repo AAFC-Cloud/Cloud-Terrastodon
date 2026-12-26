@@ -1,8 +1,10 @@
+use super::canvas_file_command::CanvasFileCommand;
 use super::canvas_library::CanvasLibrary;
 use super::canvas_painter::ACCENT;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_painter::zoom_label;
 use super::canvas_result::CanvasResult;
+use super::canvas_shortcut::CanvasShortcut;
 use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
 use crate::format_timestamp::format_timestamp;
@@ -14,6 +16,7 @@ use cloud_terrastodon_excalidraw::CanvasTitle;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
+use eframe::egui::Event;
 use eframe::egui::Frame;
 use eframe::egui::Image;
 use eframe::egui::Key;
@@ -25,13 +28,51 @@ use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
+use eframe::egui::text::CCursor;
+use eframe::egui::text::CCursorRange;
 use eframe::egui::vec2;
 use egui_extras::Column;
 use egui_extras::TableBuilder;
 use std::path::PathBuf;
 
 impl CanvasLibrary {
-    pub(super) fn overview(&mut self, ui: &mut Ui, worker: &CanvasWorker) -> Option<PortalTabOpen> {
+    pub(super) fn overview(
+        &mut self,
+        ui: &mut Ui,
+        worker: &CanvasWorker,
+        owns: bool,
+    ) -> Option<PortalTabOpen> {
+        let import_id = ui.make_persistent_id("canvas-import-path");
+        if owns {
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    if let Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } = event
+                        && CanvasFileCommand::pressed(*key, *modifiers)
+                            == Some(CanvasFileCommand::Open)
+                    {
+                        self.focus_import = true;
+                        false
+                    } else {
+                        true
+                    }
+                })
+            });
+            if std::mem::take(&mut self.focus_import) {
+                let mut state = TextEdit::load_state(ui.ctx(), import_id).unwrap_or_default();
+                state.cursor.set_char_range(Some(CCursorRange::two(
+                    CCursor::new(0),
+                    CCursor::new(self.import_path.chars().count()),
+                )));
+                state.store(ui.ctx(), import_id);
+                ui.memory_mut(|memory| memory.request_focus(import_id));
+            }
+        }
         self.drop_drawing(ui, worker);
         ui.horizontal(|ui| {
             ui.add(
@@ -72,11 +113,17 @@ impl CanvasLibrary {
                 }
             }
             ui.add_space(6.);
-            let field = ui.add(
-                TextEdit::singleline(&mut self.import_path)
-                    .hint_text("Local drawing path")
-                    .desired_width((ui.available_width() - 95.).clamp(155., 330.)),
-            );
+            let field = ui
+                .add(
+                    TextEdit::singleline(&mut self.import_path)
+                        .id(import_id)
+                        .hint_text("Local drawing path")
+                        .desired_width((ui.available_width() - 95.).clamp(155., 330.)),
+                )
+                .on_hover_text(format!(
+                    "Open a drawing  ·  {}\nPaste a local path and press Enter to import a copy.",
+                    CanvasShortcut::command_key(Key::O)
+                ));
             if !self.import_path.trim().is_empty() {
                 if ui
                     .add_enabled(self.job.is_none(), Button::new("Import"))

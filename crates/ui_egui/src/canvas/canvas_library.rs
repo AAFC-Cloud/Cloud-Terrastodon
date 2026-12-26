@@ -1,5 +1,6 @@
 use super::canvas_editor::CanvasEditor;
 use super::canvas_editor_route::CanvasEditorRoute;
+use super::canvas_file_command::CanvasFileCommand;
 use super::canvas_refresh::CanvasRefresh;
 use super::canvas_result::CanvasResult;
 use super::canvas_session::CanvasSession;
@@ -63,6 +64,7 @@ pub(crate) struct CanvasLibrary {
     pub(super) message: Option<String>,
     pub(super) name: String,
     pub(super) import_path: String,
+    pub(super) focus_import: bool,
     pub(super) folder_path: String,
     pub(super) search: String,
 }
@@ -98,6 +100,7 @@ impl CanvasLibrary {
             message: None,
             name: String::new(),
             import_path: String::new(),
+            focus_import: false,
             folder_path: String::new(),
             search: String::new(),
         }
@@ -124,12 +127,43 @@ impl CanvasLibrary {
     /// when the active tab leaves that drawing, including ordinary UI
     /// navigation and switching to pages outside the canvas library.
     fn retain_editor_route(&mut self, active: &PortalTabTarget) {
+        self.focus_import &= *active == PortalTabTarget::Page(PortalPage::Excalidraw);
         self.pending_route
             .take_if(|(id, route)| *active != route.view().target(*id));
     }
 
+    fn import_target(&mut self) -> PortalTabTarget {
+        self.pending_route = None;
+        self.focus_import = true;
+        PortalTabTarget::Page(PortalPage::Excalidraw)
+    }
+
+    fn editor_target(&mut self, id: CanvasId, request: CanvasEditorRoute) -> PortalTabTarget {
+        self.focus_import = false;
+        let target = request.view().target(id);
+        self.pending_route = Some((id, request));
+        target
+    }
+
+    pub(super) fn file_target(
+        &mut self,
+        id: CanvasId,
+        command: CanvasFileCommand,
+    ) -> PortalTabTarget {
+        match command {
+            CanvasFileCommand::Open => self.import_target(),
+            CanvasFileCommand::Export(format) => {
+                self.editor_target(id, CanvasEditorRoute::Export(format))
+            }
+        }
+    }
+
     pub(crate) fn window_route(&mut self, route: &str) -> Result<PortalTabTarget> {
+        if route == "import" {
+            return Ok(self.import_target());
+        }
         if route == "folders" {
+            self.focus_import = false;
             self.pending_route = None;
             return Ok(PortalTabTarget::CanvasFolders);
         }
@@ -139,9 +173,7 @@ impl CanvasLibrary {
             if let Some(editor) = self.editors.get(&id) {
                 request.check(editor)?;
             }
-            let target = request.view().target(id);
-            self.pending_route = Some((id, request));
-            return Ok(target);
+            return Ok(self.editor_target(id, request));
         }
         let view = match section {
             "" | "editor" => CanvasView::Editor,
@@ -152,6 +184,7 @@ impl CanvasLibrary {
             }
         };
         self.pending_route = None;
+        self.focus_import = false;
         Ok(view.target(id))
     }
 

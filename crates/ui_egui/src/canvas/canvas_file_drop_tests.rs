@@ -174,7 +174,7 @@ async fn dropping_a_folder_only_fills_the_field_and_overview_requires_a_real_sce
                     if folder {
                         library.folders_ui(ui, &worker);
                     } else {
-                        library.overview(ui, &worker);
+                        library.overview(ui, &worker, true);
                     }
                     assert!(ui.input(|i| i.raw.dropped_files.is_empty()));
                 });

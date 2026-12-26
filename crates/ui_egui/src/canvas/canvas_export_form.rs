@@ -189,13 +189,11 @@ impl CanvasExportForm {
     fn settings(&mut self, ui: &mut Ui) -> CanvasExportOptions {
         ui.label(RichText::new("File format").strong());
         ui.horizontal_wrapped(|ui| {
-            for (format, label) in [
-                (CanvasFormat::Excalidraw, "Excalidraw"),
-                (CanvasFormat::JsonCanvas, "JSON Canvas"),
-                (CanvasFormat::Png, "PNG"),
-                (CanvasFormat::Svg, "SVG"),
-            ] {
-                if ui.selectable_label(self.format == format, label).clicked() {
+            for format in CanvasFormat::ALL {
+                if ui
+                    .selectable_label(self.format == format, format.label())
+                    .clicked()
+                {
                     self.choose_format(format);
                 }
             }

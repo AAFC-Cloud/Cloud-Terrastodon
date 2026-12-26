@@ -1,5 +1,6 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_file_command::CanvasFileCommand;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_style_command::CanvasStyleCommand;
@@ -13,7 +14,6 @@ use cloud_terrastodon_excalidraw::CanvasBranchCount;
 use cloud_terrastodon_excalidraw::CanvasBranchDirection;
 use cloud_terrastodon_excalidraw::CanvasDistribution;
 use cloud_terrastodon_excalidraw::CanvasDocument;
-use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasImageFlip;
 use cloud_terrastodon_excalidraw::CanvasLayerMove;
@@ -28,21 +28,6 @@ pub(super) const GROUP_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::
 pub(super) const UNGROUP_KEY: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
 pub(super) const ICON_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Q);
-
-pub(super) fn export_shortcuts() -> [(CanvasFormat, &'static str, KeyboardShortcut); 2] {
-    [
-        (
-            CanvasFormat::Excalidraw,
-            "Save Excalidraw copy",
-            KeyboardShortcut::new(Modifiers::COMMAND, Key::S),
-        ),
-        (
-            CanvasFormat::Png,
-            "Export PNG",
-            KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::E),
-        ),
-    ]
-}
 
 fn help_key(key: Key, m: Modifiers) -> bool {
     !(m.command || m.ctrl || m.alt) && (key == Key::Questionmark || (m.shift && key == Key::Slash))
@@ -249,7 +234,7 @@ impl CanvasEditor {
         worker: &CanvasWorker,
         fallback: impl FnOnce(&mut Self, &CanvasWorker, [f64; 2]),
     ) {
-        if !response.has_focus() || self.dialog.is_some() || self.export_request.is_some() {
+        if !response.has_focus() || self.dialog.is_some() || self.file_request.is_some() {
             self.style_keys = CanvasStyleKeys::default();
             return;
         }
@@ -367,7 +352,7 @@ impl CanvasEditor {
                         }
                         if self.dialog.is_some()
                             || self.find.focusing
-                            || self.export_request.is_some()
+                            || self.file_request.is_some()
                         {
                             return;
                         }
@@ -480,12 +465,9 @@ impl CanvasEditor {
         }
         if cmd
             && self.can_start_input()
-            && let Some((format, _, _)) = export_shortcuts().into_iter().find(|(_, _, shortcut)| {
-                let mods = Modifiers { command: cmd, ..m };
-                shortcut.logical_key == key && mods.matches_exact(shortcut.modifiers)
-            })
+            && let Some(command) = CanvasFileCommand::pressed(key, m)
         {
-            self.export_request = Some(format);
+            self.file_request = Some(command);
             return true;
         }
         let step = if m.shift { 10. } else { 1. };

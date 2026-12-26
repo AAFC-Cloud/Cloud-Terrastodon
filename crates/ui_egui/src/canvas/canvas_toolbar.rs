@@ -1,13 +1,13 @@
 use super::canvas_crop_mode::CanvasCropMode;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_file_command::CanvasFileCommand;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::branch_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
-use super::canvas_keyboard::export_shortcuts;
 use super::canvas_keyboard::flip_shortcuts;
 use super::canvas_keyboard::group_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
@@ -27,6 +27,7 @@ use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasBranchCount;
 use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
+use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasOpacity;
 use cloud_terrastodon_excalidraw::CanvasPathEnd;
@@ -156,17 +157,21 @@ impl CanvasEditor {
                             self.find.activate();
                             ui.close();
                         }
+                        if ui
+                            .add_enabled(self.can_start_input(), CanvasFileCommand::Open.button())
+                            .clicked()
+                        {
+                            self.file_request = Some(CanvasFileCommand::Open);
+                            ui.close();
+                        }
                         ui.menu_button("Export", |ui| {
-                            for (format, label, shortcut) in export_shortcuts() {
+                            for format in CanvasFormat::ALL {
+                                let command = CanvasFileCommand::Export(format);
                                 if ui
-                                    .add_enabled(
-                                        self.can_start_input(),
-                                        Button::new(format!("{label}…"))
-                                            .shortcut_text(CanvasShortcut::binding(shortcut)),
-                                    )
+                                    .add_enabled(self.can_start_input(), command.button())
                                     .clicked()
                                 {
-                                    self.export_request = Some(format);
+                                    self.file_request = Some(command);
                                     ui.close();
                                 }
                             }

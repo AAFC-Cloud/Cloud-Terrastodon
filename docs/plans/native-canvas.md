@@ -1113,6 +1113,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Replayed the 256- and 1,024-image trials twice per mode. At 2× with 1,024 visible images, combined uploads cut the transfer from 75.16 to 49.76–51.19 MiB. Readiness improved from 328–346 to 227–230 ms. Repeating a blank scanline instead of initializing each pixel in the debug build brought readiness to 182–187 ms and cold frame p95 to 15.57–16.25 ms. Repeated all 104 views with this version. No missing previews, requests or transfers during the 1,392 rapid zoom frames.
 - Repeated 64 and 1,024 full-color pastes in individual, shared, shared and individual order. Both shared 1,024-image trials previewed and saved every image. No source decode and no frame over 16.67 ms in 2,498 measured shared frames. CPU timings exclude clipboard reads and presentation. Individual p95 was 10.39 and 11.47 ms, shared 8.88 and 9.04 ms. 64-image timings overlapped. Nine focused checks and 149 UI tests passed with scoped Clippy.
 
+### Open a local drawing and reach every export format from Editor
+
+- Checked the upstream open shortcut and file actions. Ctrl+O in Editor or Overview and More → Open drawing select the local path field. Import still requires a path and confirmation. The matching window route is `excalidraw/import`. An inactive view cannot consume the focus request. A draft connector keeps its points when a file shortcut is unavailable.
+- The editor menu, shortcuts, route resolver and Export use the same four formats. Save an Excalidraw copy with Ctrl+S, export PNG with Ctrl+Shift+E, or choose JSON Canvas and SVG in More → Export. Choosing a format leaves destination, conversion choices and write confirmation with the user.
+- 267 core tests, five focused interaction checks and 151 UI tests passed. Headless input replaced the full Unicode path via both the shortcut and the window route without starting a job. Clicking each nested menu entry delivered the expected format. Scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

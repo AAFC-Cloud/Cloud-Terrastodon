@@ -4,6 +4,7 @@ use crate::canvas::CanvasLibrary;
 use crate::canvas::CanvasShortcut;
 use crate::canvas::CanvasView;
 use crate::canvas::canvas_dialog::CanvasDialog;
+use crate::canvas::canvas_file_command::CanvasFileCommand;
 use eframe::egui::Shape;
 
 #[test]
@@ -153,20 +154,25 @@ async fn save_and_export_keys_open_their_formats_without_editing_or_ending_a_pat
             let head = canvas.editor.summary.revision.number;
             let image = Modifiers::COMMAND | Modifiers::SHIFT;
             canvas.key(Key::E, image);
-            assert_eq!(canvas.editor.export_request.take(), Some(CanvasFormat::Png));
+            assert_eq!(
+                canvas.editor.file_request.take(),
+                Some(CanvasFileCommand::Export(CanvasFormat::Png))
+            );
             assert_eq!(canvas.editor.tool, CanvasTool::Select);
             canvas.key(Key::S, Modifiers::COMMAND);
             assert_eq!(
-                canvas.editor.export_request.take(),
-                Some(CanvasFormat::Excalidraw)
+                canvas.editor.file_request.take(),
+                Some(CanvasFileCommand::Export(CanvasFormat::Excalidraw))
             );
             for (key, mods) in [
+                (Key::O, image),
+                (Key::O, Modifiers::COMMAND | Modifiers::ALT),
                 (Key::S, image),
                 (Key::E, Modifiers::COMMAND),
                 (Key::E, image | Modifiers::ALT),
             ] {
                 canvas.key(key, mods);
-                assert!(canvas.editor.export_request.is_none());
+                assert!(canvas.editor.file_request.is_none());
             }
 
             canvas.key(Key::A, Modifiers::NONE);
@@ -176,13 +182,113 @@ async fn save_and_export_keys_open_their_formats_without_editing_or_ending_a_pat
             assert_eq!(draft.len(), 2);
             canvas.key(Key::S, Modifiers::COMMAND);
             canvas.key(Key::E, image);
-            assert!(canvas.editor.export_request.is_none());
+            canvas.key(Key::O, Modifiers::COMMAND);
+            assert!(canvas.editor.file_request.is_none());
             assert_eq!(canvas.editor.path, draft);
             assert!(canvas.editor.doc.drawing().elements.is_empty());
             assert_eq!(canvas.editor.summary.revision.number, head);
             canvas.key(Key::Enter, Modifiers::NONE);
             canvas.drain().await?;
             assert_eq!(canvas.editor.doc.selected().unwrap().points, draft);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn open_focuses_the_selected_import_field_without_reading_a_path() -> Result<()> {
+    use crate::portal_page::PortalPage;
+    use crate::portal_tab_target::PortalTabTarget;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let id = canvas.editor.summary.id;
+            let mut library = CanvasLibrary::new(canvas.worker.store.clone());
+            library.import_path = "Réseau.excalidraw".into();
+            canvas.key(Key::O, Modifiers::COMMAND);
+            let command = canvas.editor.file_request.take().unwrap();
+            let overview = PortalTabTarget::Page(PortalPage::Excalidraw);
+            assert_eq!(library.file_target(id, command), overview);
+            let frame = |library: &mut CanvasLibrary, owns, events| {
+                let mut output = canvas.worker.ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, canvas.size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(library.overview(ui, &canvas.worker, owns).is_none());
+                    },
+                );
+                output.textures_delta.clear();
+            };
+            frame(&mut library, false, Vec::new());
+            assert!(library.focus_import);
+            frame(&mut library, true, Vec::new());
+            frame(&mut library, true, vec![Event::Text("Draft.canvas".into())]);
+            assert_eq!(library.import_path, "Draft.canvas");
+            assert_eq!(library.window_route("import")?, overview);
+            assert!(library.window_route("import/secret.svg").is_err());
+            frame(&mut library, true, Vec::new());
+            frame(
+                &mut library,
+                true,
+                vec![Event::Text("From route.svg".into())],
+            );
+            assert_eq!(library.import_path, "From route.svg");
+            frame(
+                &mut library,
+                true,
+                vec![Event::Key {
+                    key: Key::O,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+            );
+            frame(&mut library, true, vec![Event::Text("New file.png".into())]);
+            assert_eq!(library.import_path, "New file.png");
+            assert!(library.job.is_none());
+            assert!(library.error.is_none());
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn export_menu_offers_every_format_without_writing_a_revision() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasFormat;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let head = canvas.editor.summary.clone();
+            for (label, format) in [
+                ("Export SVG", CanvasFormat::Svg),
+                ("Export JSON Canvas", CanvasFormat::JsonCanvas),
+                ("Export PNG", CanvasFormat::Png),
+                ("Save Excalidraw copy", CanvasFormat::Excalidraw),
+            ] {
+                let more = canvas.menu_position("More");
+                canvas.click(more);
+                let export = canvas.menu_position("Export");
+                canvas.click(export);
+                let choice = canvas.menu_position(label);
+                canvas.click(choice);
+                assert_eq!(
+                    canvas.editor.file_request.take(),
+                    Some(CanvasFileCommand::Export(format))
+                );
+            }
+            canvas.drain().await?;
+            assert_eq!(
+                canvas.worker.store.open(head.id)?.summary.revision.number,
+                head.revision.number
+            );
             Ok(())
         })
         .await

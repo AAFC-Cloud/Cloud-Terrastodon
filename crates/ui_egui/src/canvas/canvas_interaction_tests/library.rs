@@ -69,6 +69,7 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
     use crate::canvas::CanvasView;
     use crate::canvas::canvas_export_form::CanvasExportForm;
     use crate::canvas::canvas_timeline::CanvasTimeline;
+    use cloud_terrastodon_excalidraw::CanvasExportOptions;
     use cloud_terrastodon_excalidraw::CanvasHistoryAction;
     use eframe::egui::Shape;
     CancellationToken::new()
@@ -261,7 +262,7 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                         id,
                         revision: head.summary.revision.number,
                         path: "First draft.png".into(),
-                        options: cloud_terrastodon_excalidraw::CanvasExportOptions {
+                        options: CanvasExportOptions {
                             scale: Some(1.),
                             ..Default::default()
                         }
@@ -439,7 +440,7 @@ async fn filtered_overview_and_hover_preview_keep_the_saved_crop() -> Result<()>
                         ..Default::default()
                     },
                     |ui| {
-                        assert!(library.overview(ui, &worker).is_none());
+                        assert!(library.overview(ui, &worker, true).is_none());
                     },
                 );
                 out.textures_delta.clear();
@@ -517,7 +518,7 @@ async fn overview_rows_are_clickable_without_double_registering_widgets() -> Res
                             ..Default::default()
                         },
                         |ui| {
-                            if let Some(request) = library.overview(ui, &worker) {
+                            if let Some(request) = library.overview(ui, &worker, true) {
                                 opened = Some(request);
                             }
                         },

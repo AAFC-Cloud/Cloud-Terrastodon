@@ -67,7 +67,7 @@ async fn companion_import_is_a_distinct_opt_in_from_overview_and_discovery() -> 
                             if folder {
                                 library.folders_ui(ui, &worker);
                             } else {
-                                library.overview(ui, &worker);
+                                library.overview(ui, &worker, true);
                             }
                         },
                     );

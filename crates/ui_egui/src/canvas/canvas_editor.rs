@@ -2,6 +2,7 @@ use super::canvas_change::CanvasChange;
 use super::canvas_crop_mode::CanvasCropMode;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_export_form::CanvasExportForm;
+use super::canvas_file_command::CanvasFileCommand;
 use super::canvas_find::CanvasFind;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_history_hint::CanvasHistoryHint;
@@ -15,7 +16,6 @@ use super::canvas_worker::CanvasWorker;
 use super::canvas_writer::CanvasWriter;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasDocument;
-use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasSummary;
@@ -65,7 +65,7 @@ pub(super) struct CanvasEditor {
     pub visible_last_pass: bool,
     pub timeline: CanvasTimeline,
     pub export: CanvasExportForm,
-    pub export_request: Option<CanvasFormat>,
+    pub file_request: Option<CanvasFileCommand>,
     pub pastes: VecDeque<CanvasPaste>,
 }
 
@@ -102,7 +102,7 @@ impl CanvasEditor {
             visible_last_pass: false,
             timeline: CanvasTimeline::default(),
             export: CanvasExportForm::default(),
-            export_request: None,
+            file_request: None,
             pastes: VecDeque::new(),
         }
     }

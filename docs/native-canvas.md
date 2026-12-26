@@ -88,8 +88,10 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Move backward or forward one layer | Ctrl+[ or Ctrl+] or **More → Layer**. Add Shift to send to the back or bring to the front. On macOS use Command and add Option for the back or front |
 | Pan or zoom | Space+drag, middle drag, H or scroll to pan. Ctrl+scroll zooms at the pointer. Ctrl with + or − zooms in or out. Ctrl+0 resets zoom. These commands take priority if the same key also acts as a bracket on another keyboard layout |
 | Frame content | Shift+1 for the drawing, Shift+2 for the selection or Shift+3 to allow zooming in on the selection |
+| Open a drawing | Ctrl+O in Editor or Overview selects the local drawing path. You can also choose **More → Open drawing**. Type a path and press Enter to import a new managed copy |
 | Save an editable copy | Ctrl+S or **More → Export → Save Excalidraw copy** opens Export for the current drawing. Choose a new filename and confirm the export |
-| Export an image | Ctrl+Shift+E or **More → Export → Export PNG** opens PNG settings for the current drawing. Switch to SVG for vector output |
+| Export an image | Ctrl+Shift+E or **More → Export → Export PNG** opens PNG settings for the current drawing. Choose **Export SVG** for vector output |
+| Save JSON Canvas | **More → Export → Export JSON Canvas** opens conversion settings. Check any warnings before allowing a lossy conversion |
 | Undo or redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
 
 ### Navigate a running window
@@ -99,14 +101,19 @@ Use the process ID from your own running CT window for scripted navigation. The 
 ```powershell
 ct agent window navigate excalidraw --current --pid $windowId
 ct agent window navigate excalidraw/folders --current --pid $windowId
+ct agent window navigate excalidraw/import --current --pid $windowId
 ct agent window navigate "excalidraw/$id/editor" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/find/New request" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/crop" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/export/excalidraw" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/export/png" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/export/svg" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/export/canvas" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
+
+The `excalidraw/import` route selects the path field on Overview without reading a file. For direct import, use `ct excalidraw import`.
 
 The plain Export route keeps your selected revision. Add `/excalidraw`, `/canvas`, `/png` or `/svg` to prepare that format from the current revision. The editor shortcuts do the same. They open the form without writing a file. Check the destination, viewport and embedding options before exporting. Use `ct excalidraw export` for a direct file export.
 

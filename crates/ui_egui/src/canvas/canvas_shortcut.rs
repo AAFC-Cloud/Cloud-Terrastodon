@@ -1,9 +1,9 @@
+use super::canvas_file_command::CanvasFileCommand;
 use super::canvas_keyboard::GROUP_KEY;
 use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::UNGROUP_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
-use super::canvas_keyboard::export_shortcuts;
 use super::canvas_keyboard::flip_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
 use super::canvas_shortcut_section::CanvasShortcutSection;
@@ -325,8 +325,12 @@ impl CanvasShortcut {
         add(CanvasShortcutSection::View, "Fit drawing", "Shift+1");
         add(CanvasShortcutSection::View, "Fit selection", "Shift+2");
         add(CanvasShortcutSection::View, "Zoom to selection", "Shift+3");
-        for (_, name, shortcut) in export_shortcuts() {
-            add(CanvasShortcutSection::View, name, &Self::binding(shortcut));
+        for (command, shortcut) in CanvasFileCommand::shortcuts() {
+            add(
+                CanvasShortcutSection::View,
+                &command.label(),
+                &Self::binding(shortcut),
+            );
         }
         add(CanvasShortcutSection::View, "Keyboard shortcuts", "?");
         rows

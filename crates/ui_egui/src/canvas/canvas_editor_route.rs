@@ -25,16 +25,11 @@ impl CanvasEditorRoute {
 
     pub fn parse(section: &str) -> Result<Option<Self>> {
         if let Some(extension) = section.strip_prefix("export/") {
-            let format = [
-                CanvasFormat::Excalidraw,
-                CanvasFormat::JsonCanvas,
-                CanvasFormat::Png,
-                CanvasFormat::Svg,
-            ]
-            .into_iter()
-            .find(|format| format.extension() == extension)
-            .ok_or_else(|| {
-                eyre!("Choose export/excalidraw, export/canvas, export/png or export/svg")
+            let format = CanvasFormat::from_extension(extension).ok_or_else(|| {
+                let choices = CanvasFormat::ALL
+                    .map(|f| format!("export/{}", f.extension()))
+                    .join(", ");
+                eyre!("Choose one of {choices}")
             })?;
             return Ok(Some(Self::Export(format)));
         }

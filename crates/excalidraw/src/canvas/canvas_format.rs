@@ -13,13 +13,30 @@ pub enum CanvasFormat {
 }
 
 impl CanvasFormat {
+    pub const ALL: [Self; 4] = [Self::Excalidraw, Self::JsonCanvas, Self::Png, Self::Svg];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Excalidraw => "Excalidraw",
+            Self::JsonCanvas => "JSON Canvas",
+            Self::Png => "PNG",
+            Self::Svg => "SVG",
+        }
+    }
+
+    /// Canonical extensions used in managed editor addresses and exports.
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|format| format.extension() == extension)
+    }
+
     pub fn for_path(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "excalidraw" | "json" => Some(Self::Excalidraw),
-            "canvas" => Some(Self::JsonCanvas),
-            "png" => Some(Self::Png),
-            "svg" => Some(Self::Svg),
-            _ => None,
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        if extension == "json" {
+            Some(Self::Excalidraw)
+        } else {
+            Self::from_extension(&extension)
         }
     }
 

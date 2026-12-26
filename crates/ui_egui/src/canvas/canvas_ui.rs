@@ -1,5 +1,4 @@
 use super::canvas_editor::CanvasEditor;
-use super::canvas_editor_route::CanvasEditorRoute;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_library::CanvasLibrary;
 use super::canvas_painter::CanvasPainter;
@@ -105,8 +104,7 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
             ..
         }
     );
-    let owns = matches!(target, PortalTabTarget::Canvas { .. })
-        && owns_editor(&app.tabs, ui.input(|i| i.focused));
+    let owns = owns_editor(&app.tabs, ui.input(|i| i.focused));
     let pending = library.job.is_some();
     let margin = if is_editor {
         Margin::symmetric(5, 3)
@@ -120,21 +118,19 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
             library.feedback(ui);
             match *target {
                 PortalTabTarget::Page(PortalPage::Excalidraw) => {
-                    open = library.overview(ui, &worker)
+                    open = library.overview(ui, &worker, owns)
                 }
                 PortalTabTarget::CanvasFolders => library.folders_ui(ui, &worker),
                 PortalTabTarget::Canvas { id, view } => {
                     let area = library.document(ui, &worker, id, view, owns);
                     if let Some(area) = area {
                         CanvasSurface::remember(ui, pane, id, area);
-                        if let Some(format) = library
+                        if let Some(command) = library
                             .editors
                             .get_mut(&id)
-                            .and_then(|e| e.export_request.take())
+                            .and_then(|e| e.file_request.take())
                         {
-                            let request = CanvasEditorRoute::Export(format);
-                            open = Some(PortalTabOpen::Current(request.view().target(id)));
-                            library.pending_route = Some((id, request));
+                            open = Some(PortalTabOpen::Current(library.file_target(id, command)));
                         }
                     }
                 }
@@ -418,7 +414,7 @@ impl CanvasEditor {
                 self.keys(ui, &response, &surface, worker);
             }
             let held = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-            if self.export_request.is_none() && !self.handle_branch(ui, &response, held) {
+            if self.file_request.is_none() && !self.handle_branch(ui, &response, held) {
                 self.pointer(ui, &response, &mut surface);
             }
             if self.dialog.is_some() {
