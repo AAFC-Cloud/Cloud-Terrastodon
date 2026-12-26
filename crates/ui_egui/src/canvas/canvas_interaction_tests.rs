@@ -1014,6 +1014,66 @@ async fn clearing_an_existing_label_in_the_dialog_is_undoable_and_empty_image_pa
 }
 
 #[tokio::test]
+async fn han_labels_activate_one_local_fallback_and_survive_editing_and_undo() -> Result<()> {
+    use cloud_terrastodon_excalidraw::canvas_cjk_font;
+    use cloud_terrastodon_ui_shell::portal_typography::build_font_definitions;
+    use cloud_terrastodon_ui_shell::portal_typography::canvas_font_family;
+    use eframe::egui::FontId;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let ctx = canvas.worker.ctx.clone();
+            ctx.set_fonts(build_font_definitions());
+            canvas.frame(vec![]);
+            let family = canvas_font_family();
+            let original = ctx.fonts(|fonts| fonts.definitions().families[&family].clone());
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(120., 250.), pos2(320., 350.), PointerButton::Primary);
+            let owner = canvas.editor.doc.selected().unwrap().id.clone();
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(vec![Event::Text("Café ".into())]);
+            canvas.frame(vec![]);
+            ctx.fonts(|fonts| assert_eq!(fonts.definitions().families[&family], original));
+
+            canvas.frame(vec![Event::Text("春\n春".into())]);
+            canvas.frame(vec![]);
+            canvas.frame(vec![]);
+            let available = canvas_cjk_font("春").is_some();
+            let check = || {
+                ctx.fonts_mut(|fonts| {
+                    let chain = &fonts.definitions().families[&family];
+                    assert!(chain.starts_with(&original));
+                    assert_eq!(chain.len(), original.len() + usize::from(available));
+                    if available {
+                        assert!(fonts.has_glyph(&FontId::new(18., family.clone()), '春'));
+                    }
+                })
+            };
+            check();
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.drain().await?;
+            // Rebuilding the host definitions loses the dynamic registration.
+            // Both lines in the drawing should restore it just once.
+            ctx.set_fonts(build_font_definitions());
+            for _ in 0..3 {
+                canvas.frame(vec![]);
+            }
+            check();
+            let drawing = canvas.editor.doc.drawing();
+            assert_eq!(
+                drawing.label_for(&owner).unwrap().text.as_deref(),
+                Some("Café 春\n春")
+            );
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert!(canvas.editor.doc.drawing().label_for(&owner).is_none());
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn bound_text_edits_drag_previews_and_arrow_labels_use_the_same_selection() -> Result<()> {
     use super::canvas_dialog::CanvasDialog;
     CancellationToken::new()

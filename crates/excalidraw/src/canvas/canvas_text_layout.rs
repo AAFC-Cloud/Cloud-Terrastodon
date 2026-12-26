@@ -15,7 +15,7 @@ impl CanvasTextLayout {
     /// Preserve a recognisable prefix on even a one-line card. Keep whole
     /// graphemes, including joined emoji, in the visible portion.
     pub fn abbreviated(line: &str, size: f64, limit: f64) -> Result<String> {
-        let width = CanvasFont::measure(size)?;
+        let width = CanvasFont::measure(line, size)?;
         let mut used = width("…");
         let mut end = 0;
         for cluster in line.graphemes(true) {
@@ -33,7 +33,7 @@ impl CanvasTextLayout {
             font_size > 0. && font_size.is_finite() && line_height > 0. && line_height.is_finite(),
             "Invalid text metrics"
         );
-        let width = CanvasFont::measure(font_size)?;
+        let width = CanvasFont::measure(source, font_size)?;
         let limit = limit.max(1.);
         let mut longest = 0_f64;
         let mut text = String::with_capacity(source.len());

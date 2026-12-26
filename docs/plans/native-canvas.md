@@ -1233,6 +1233,14 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Passed 271 active model tests, 169 active editor checks, three pressure tests and six CLI checks with the development profile in the manifest. The six-source split reached 123.078 MiB with no neighbor evictions.
 - Ran `./check-all.ps1` offline. The Serde guard, workspace check, nightly formatting and all-feature Clippy passed. Cargo still reports the existing unused dependencies.
 
+### Make text fallback visible and preserve editable labels
+
+- A mixed label with Café, a bullet, 春 and a rocket survived both embedded scene formats byte for byte but visibly lost the Han character in PNG. Reproduced a second problem with the sun emoji. Adding a variation selector increased the raster width from 62 to 74 pixels. Both the missing warning and the width regression failed tests first.
+- Share the bundled fonts between world layout and PNG, ignore format controls in glyph advances and try an installed local font on demand for Han and kana. Check individual known paths, skip non-files and online placeholders, hold the bytes once per process and add a low-priority canvas face once per set of egui font definitions. CT never packages host fonts with the scene.
+- PNG receipts now identify the first unavailable code point. Copy as PNG fails before clipboard delivery if it would substitute a character. SVG and the underlying scene retain the original text. This is still approximate typography, including complex shaping and combined emoji.
+- Verified the headless text editor, theme font reset, two-line label storage and undo. The raster test checks that a supported character produces ink distinct from a question mark. The selection export excludes unsupported text outside the selection.
+- The three focused raster tests and three text editor checks passed. Passed 274 active model tests, 170 active editor checks, three pressure scenarios, six CLI checks and scoped Clippy. The six-source split reached 123.078 MiB with zero visible neighbor evictions.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

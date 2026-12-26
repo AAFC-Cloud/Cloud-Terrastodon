@@ -269,6 +269,115 @@ fn older_and_unknown_markers_survive_unrelated_edits() -> Result<()> {
 }
 
 #[test]
+fn png_reports_actual_glyph_substitutions_without_losing_the_editable_label() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().join("library"));
+    let base = store.create("Text".parse()?, None, CanvasScene::blank()?)?;
+    let source = "Archive \u{10fffd}";
+    let doc = store.apply(
+        &base,
+        &[
+            CanvasAction::Text {
+                at: [0., 0.],
+                text: source.into(),
+            },
+            CanvasAction::Text {
+                at: [300., 0.],
+                text: "Café ☀\u{fe0f}".into(),
+            },
+        ],
+    )?;
+    CancellationToken::new().with_scope(|scope| {
+        let png = dir.path().join("complete.png");
+        let receipt = store.export(
+            &doc,
+            &png,
+            CanvasExportOptions {
+                embed_scene: true,
+                ..Default::default()
+            },
+            &scope,
+        )?;
+        assert!(receipt.warnings.iter().any(|s| s.contains("U+10FFFD")));
+        assert!(store.import(&png)?.document.same_content(&doc.document));
+
+        let svg = dir.path().join("complete.svg");
+        let receipt = store.export(&doc, &svg, CanvasExportOptions::default(), &scope)?;
+        assert!(!receipt.warnings.iter().any(|s| s.contains("U+10FFFD")));
+        assert!(fs::read_to_string(svg)?.contains(source));
+
+        let all = doc
+            .document
+            .apply(&[CanvasAction::Select { ids: vec![] }])?;
+        let Err(error) = store.assets().clipboard_image(&all, &scope) else {
+            panic!("Copy would silently substitute text");
+        };
+        assert!(error.to_string().contains("U+10FFFD"));
+        store.assets().clipboard_image(&doc.document, &scope)?;
+
+        // The variation selector has no visible glyph. The unselected
+        // code point must not leak into the selection's export warning.
+        let area = CanvasExportOptions {
+            region: CanvasExportRegion::Selection,
+            ..Default::default()
+        };
+        let receipt = store.export(&doc, &dir.path().join("selected.png"), area, &scope)?;
+        assert!(!receipt.warnings.iter().any(|s| s.contains("U+")));
+        Ok(())
+    })
+}
+
+#[test]
+fn han_raster_uses_an_available_local_outline_or_reports_the_missing_character() -> Result<()> {
+    use crate::canvas_cjk_font;
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let blank = CanvasDocument::open(CanvasScene::blank()?)?;
+    CancellationToken::new().with_scope(|scope| {
+        let draw = |value: &str| {
+            let doc = blank.apply(&[CanvasAction::Text {
+                at: [0., 0.],
+                text: value.into(),
+            }])?;
+            assets.clipboard_image(&doc, &scope)
+        };
+        assert!(canvas_cjk_font("Café 🚀").is_none());
+        if canvas_cjk_font("春").is_some() {
+            let han = draw("春")?;
+            assert!(han.bytes() != draw("?")?.bytes());
+            assert!(han.bytes().as_chunks::<4>().0.iter().any(|p| p[0] < 100));
+        } else {
+            let Err(error) = draw("春") else {
+                panic!("Missing host font")
+            };
+            assert!(error.to_string().contains("U+6625"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn emoji_variation_selectors_do_not_add_an_extra_question_mark() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let blank = CanvasDocument::open(CanvasScene::blank()?)?;
+    CancellationToken::new().with_scope(|scope| {
+        let render = |value: &str| {
+            let doc = blank.apply(&[CanvasAction::Text {
+                at: [0., 0.],
+                text: value.into(),
+            }])?;
+            assets.clipboard_image(&doc, &scope)
+        };
+        let text = render("☀")?;
+        let emoji = render("☀\u{fe0f}")?;
+        assert_eq!(text.size(), emoji.size());
+        assert!(text.bytes() == emoji.bytes());
+        Ok(())
+    })
+}
+
+#[test]
 fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().join("library"));

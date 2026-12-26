@@ -6,8 +6,9 @@ use skrifa::instance::LocationRef;
 use skrifa::instance::Size;
 use skrifa::outline::DrawSettings;
 use skrifa::outline::OutlinePen;
+use std::cell::OnceCell;
 
-/// Convert a line to outlines for PNG rendering without system font queries.
+/// Convert a line to outlines with the font stack used for canvas layout.
 /// SVG output keeps accessible, escaped text.
 #[derive(Default)]
 pub(super) struct CanvasGlyphs {
@@ -16,21 +17,25 @@ pub(super) struct CanvasGlyphs {
 }
 
 impl CanvasGlyphs {
-    pub fn line(line: &str, size: f32) -> Result<(String, f64)> {
+    pub fn line(line: &str, size: f32, missing: &OnceCell<char>) -> Result<(String, f64)> {
         let mut pen = Self::default();
         let size = Size::new(size);
-        let faces = CanvasFont::fonts()?.each_ref().map(|font| {
+        let (faces, extra) = CanvasFont::scaled(line, |font| {
             (
                 &font.characters,
                 font.face.outline_glyphs(),
                 font.face.glyph_metrics(size, LocationRef::default()),
             )
-        });
-        for ch in line.chars() {
+        })?;
+        for ch in CanvasFont::characters(line) {
             let (id, (_, glyphs, metrics)) = faces
                 .iter()
+                .chain(&extra)
                 .find_map(|face| face.0.map(ch).map(|id| (id, face)))
-                .or_else(|| faces[0].0.map('?').map(|id| (id, &faces[0])))
+                .or_else(|| {
+                    missing.get_or_init(|| ch);
+                    faces[0].0.map('?').map(|id| (id, &faces[0]))
+                })
                 .ok_or_else(|| eyre!("No font for {ch}"))?;
             if let Some(glyph) = glyphs.get(id) {
                 glyph.draw(

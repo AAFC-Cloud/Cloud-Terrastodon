@@ -245,7 +245,7 @@ impl CanvasExportForm {
                         "SVG can include cropped-out pixels. Use PNG for visible pixels only.",
                     );
                 }
-                ui.weak("Fonts and sketch effects may differ.").on_hover_text("Complex SVGs can also look different. Unsupported items appear as outlines.");
+                ui.weak("Fonts and sketch effects may differ.").on_hover_text("Complex SVGs can also look different. Unsupported items appear as outlines. PNG substitutes ? for characters without a glyph. SVG keeps the text.");
             }
         }
         self.options()

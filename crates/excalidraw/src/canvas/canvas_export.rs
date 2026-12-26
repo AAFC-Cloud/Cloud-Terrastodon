@@ -116,6 +116,12 @@ impl CanvasStore {
                 scope.with_deferral("Publishing a canvas image", |_| {
                     publish_output(output, path)
                 })?;
+                if let Some(ch) = render.missing_glyph.get() {
+                    receipt.warnings.push(format!(
+                        "PNG uses ? for unavailable characters, starting with U+{:04X}. SVG and editable exports retain the text.",
+                        *ch as u32
+                    ));
+                }
                 receipt.warnings.push("Static rendering approximates hand-drawn strokes, complex SVGs, fonts and bindings. Unsupported elements appear as outlines.".into());
                 receipt.warnings.push(if options.embed_scene {
                     "This image includes the full editable drawing, original assets, deleted records and offscreen elements. Review before sharing."

@@ -14,10 +14,13 @@ use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use cloud_terrastodon_excalidraw::ExcalidrawStrokeStyle;
+use cloud_terrastodon_excalidraw::canvas_cjk_font;
 use cloud_terrastodon_excalidraw::canvas_rgba;
 use cloud_terrastodon_ui_shell::portal_typography::canvas_font_family;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
+use eframe::egui::Context;
+use eframe::egui::FontData;
 use eframe::egui::FontFamily;
 use eframe::egui::FontId;
 use eframe::egui::Id;
@@ -27,9 +30,14 @@ use eframe::egui::Rect;
 use eframe::egui::Shape;
 use eframe::egui::Stroke;
 use eframe::egui::StrokeKind;
+use eframe::egui::TextStyle;
+use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eframe::egui::emath::Rot2;
 use eframe::egui::epaint::TextShape;
+use eframe::egui::epaint::text::FontInsert;
+use eframe::egui::epaint::text::FontPriority;
+use eframe::egui::epaint::text::InsertFontFamily;
 use eframe::egui::vec2;
 use std::cell::OnceCell;
 
@@ -55,21 +63,58 @@ impl CanvasPainter {
         }
     }
 
-    fn document_font(&self, size: f32) -> FontId {
-        // Query at most once per surface, only if it contains visible text.
+    fn family(ctx: &Context) -> FontFamily {
+        let family = canvas_font_family();
         // A plain egui host already uses the canvas face as its default.
-        let family = self.document_family.get_or_init(|| {
-            let name = canvas_font_family();
-            if self
-                .paint
-                .fonts(|fonts| fonts.definitions().families.contains_key(&name))
-            {
-                name
-            } else {
-                FontFamily::Proportional
-            }
-        });
+        if ctx.fonts(|fonts| fonts.definitions().families.contains_key(&family)) {
+            family
+        } else {
+            FontFamily::Proportional
+        }
+    }
+
+    fn document_font(&self, size: f32, text: &str) -> FontId {
+        let ctx = self.paint.ctx();
+        let family = self.document_family.get_or_init(|| Self::family(ctx));
+        Self::include_fallback(ctx, family, text);
         FontId::new(size.clamp(2., 256.), family.clone())
+    }
+
+    pub(super) fn editing_font(ui: &Ui, text: &str) -> FontId {
+        let family = Self::family(ui.ctx());
+        Self::include_fallback(ui.ctx(), &family, text);
+        FontId::new(TextStyle::Body.resolve(ui.style()).size, family)
+    }
+
+    fn include_fallback(ctx: &Context, family: &FontFamily, text: &str) {
+        let Some(data) = canvas_cjk_font(text) else {
+            return;
+        };
+        const NAME: &str = "ct-canvas-cjk";
+        if ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(NAME)) {
+            return;
+        }
+        // add_font only becomes visible on the following pass. More than
+        // one visible line or split pane can request the same face now.
+        let pass = ctx.cumulative_pass_nr();
+        let id = Id::new(NAME);
+        let pending = ctx.data_mut(|data| {
+            let pending = data.get_temp::<u64>(id) == Some(pass);
+            data.insert_temp(id, pass);
+            pending
+        });
+        if pending {
+            return;
+        }
+        ctx.add_font(FontInsert::new(
+            NAME,
+            FontData::from_static(data),
+            vec![InsertFontFamily {
+                family: family.clone(),
+                priority: FontPriority::Lowest,
+            }],
+        ));
+        ctx.request_repaint();
     }
 
     /// Letterbox a world frame so its crop and aspect ratio match the source.
@@ -330,7 +375,7 @@ impl CanvasPainter {
                     continue;
                 }
                 let angle = item.angle as f32;
-                let font = self.document_font(size);
+                let font = self.document_font(size, text);
                 if let Some(align) = item.text_align() {
                     let row = size * item.line_height as f32;
                     let rotate = Rot2::from_angle(angle);
@@ -418,7 +463,7 @@ impl CanvasPainter {
                 at,
                 align,
                 &line.text,
-                self.document_font(size),
+                self.document_font(size, &line.text),
                 color(line.color),
             );
         }

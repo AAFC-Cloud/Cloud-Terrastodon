@@ -150,6 +150,7 @@ pub use canvas_export::*;
 pub use canvas_export_options::*;
 pub use canvas_export_region::*;
 pub use canvas_file::*;
+pub use canvas_font::*;
 pub use canvas_format::*;
 pub use canvas_group_id::*;
 pub use canvas_group_selection::*;

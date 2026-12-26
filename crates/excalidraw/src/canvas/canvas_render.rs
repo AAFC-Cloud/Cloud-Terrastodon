@@ -36,6 +36,7 @@ use resvg::tiny_skia::Transform;
 use resvg::usvg::WriteOptions;
 #[cfg(test)]
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::BufWriter;
@@ -72,6 +73,14 @@ impl CanvasAssets {
         scope.bail_if_cancelled()?;
         let mut available = BAND_BYTES as usize;
         let pixels = render.paint_band(0..h, &mut HashMap::new(), &mut available, scope)?;
+        // A file export returns a warning with any text substitutions.
+        // A clipboard write has no receipt, so leave the clipboard intact.
+        if let Some(ch) = render.missing_glyph.get() {
+            return Err(eyre!(
+                "Copy as PNG could not draw U+{:04X}. Export SVG to keep the text or PNG to allow substitutions.",
+                *ch as u32
+            ));
+        }
         CanvasRaster::from_rgba(w, h, pixels.take())
     }
 }
@@ -83,6 +92,7 @@ const BAND_BYTES: u32 = 64 * 1024 * 1024;
 pub(super) struct CanvasRender<'a> {
     #[cfg(test)]
     source_reads: Cell<usize>,
+    pub missing_glyph: OnceCell<char>,
     assets: &'a CanvasAssets,
     doc: &'a CanvasDocument,
     items: Vec<&'a CanvasElement>,
@@ -102,6 +112,7 @@ impl<'a> CanvasRender<'a> {
         Ok(Self {
             #[cfg(test)]
             source_reads: Cell::new(0),
+            missing_glyph: OnceCell::new(),
             assets,
             doc,
             items: doc
@@ -362,7 +373,11 @@ impl<'a> CanvasRender<'a> {
                     view.y,
                     view.width,
                     view.height,
-                    vector(item, Some((view, self.scale)), &background)?
+                    vector(
+                        item,
+                        Some((view, self.scale, &self.missing_glyph)),
+                        &background
+                    )?
                 );
                 let tree = CanvasRaster::tree(xml.as_bytes())?;
                 resvg::render(&tree, Transform::identity(), &mut band.as_mut());
@@ -510,10 +525,10 @@ fn text_line(
     size: f64,
     alignment: CanvasTextAlign,
     stroke: &str,
-    outline: bool,
+    outline: Option<&OnceCell<char>>,
 ) -> Result<()> {
-    if outline {
-        let (path, advance) = CanvasGlyphs::line(line, size as f32)?;
+    if let Some(missing) = outline {
+        let (path, advance) = CanvasGlyphs::line(line, size as f32, missing)?;
         let tx = tx - advance * alignment.fraction();
         xml.push_str(&format!(r#"<path fill="{stroke}" stroke="none" transform="translate({tx} {baseline})" d="{path}"/>"#));
     } else {
@@ -536,7 +551,12 @@ fn text_line(
 }
 
 impl CanvasCard {
-    fn vector(&self, xml: &mut String, bounds: CanvasRect, outline: bool) -> Result<()> {
+    fn vector(
+        &self,
+        xml: &mut String,
+        bounds: CanvasRect,
+        outline: Option<&OnceCell<char>>,
+    ) -> Result<()> {
         let (x, y, w, h) = (bounds.x, bounds.y, bounds.width, bounds.height);
         let border = rgba(self.border);
         let fill = rgba(self.fill);
@@ -595,10 +615,10 @@ fn dash_path(
 
 fn vector(
     item: &CanvasElement,
-    band: Option<(CanvasRect, f64)>,
+    band: Option<(CanvasRect, f64, &OnceCell<char>)>,
     background: &str,
 ) -> Result<String> {
-    let outline = band.is_some();
+    let outline = band.map(|(_, _, missing)| missing);
     let b = item.bounds;
     let [cx, cy] = b.center();
     let (x, y, w, h) = (b.x, b.y, b.width, b.height);
@@ -618,7 +638,7 @@ fn vector(
     }
     // Keep a vector dash array in SVG. For the rasterizer, bound the
     // number of dash segments by the visible strip, even on a long line.
-    let pattern = band.and_then(|(view, scale)| CanvasDashPattern::visible(item, view, scale));
+    let pattern = band.and_then(|(view, scale, _)| CanvasDashPattern::visible(item, view, scale));
     let dash_array = item.dash_lengths().filter(|_| band.is_none());
     if let Some([dash, gap]) = dash_array {
         xml.push_str(&format!(r#"<g stroke-dasharray="{dash} {gap}">"#));

@@ -1,5 +1,6 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_painter::CanvasPainter;
 use super::canvas_shortcut::CanvasShortcut;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
@@ -256,8 +257,10 @@ impl CanvasEditor {
                         } else {
                             "Enter to save · Shift+Enter for a new line"
                         });
+                        let font = CanvasPainter::editing_font(ui, value);
                         let r = ui.add(
                             TextEdit::multiline(value)
+                                .font(font)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(3)
                                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
@@ -269,10 +272,12 @@ impl CanvasEditor {
                         ui.weak("Paste a CT address. The reference is never executed.");
                         // TextEdit::singleline silently replaces pasted line endings
                         // with spaces. Keep the source intact for validation.
+                        let font = CanvasPainter::editing_font(ui, address);
                         let r = ScrollArea::vertical()
                             .max_height(ui.ctx().content_rect().height() * 0.3)
                             .show(ui, |ui| ui.add(
                                 TextEdit::multiline(address)
+                                    .font(font)
                                     .desired_rows(1)
                                     .return_key(None)
                                     .desired_width(f32::INFINITY)
