@@ -514,6 +514,14 @@ opt-level = 3
 [profile.dev.package.fdeflate]
 opt-level = 3
 
+# Include the per-row and per-chunk checksums in the optimized PNG path.
+# 4K pastes process every filtered row and compressed chunk on a worker.
+[profile.dev.package.simd-adler32]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
 # Optimize release builds for fast local iteration and `cargo install` turnaround:
 # - Workspace crates use incremental compilation (automatic 256 CGUs), `opt-level = 2`,
 #   and `lto = "off"` (disabling Cargo's default ThinLocal LTO pass, which otherwise
