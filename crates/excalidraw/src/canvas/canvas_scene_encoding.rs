@@ -8,7 +8,10 @@ use facet::Facet;
     reason = "Only used for typed objects already serialized by Facet for this revision."
 )]
 use facet_json::RawJson;
-use std::ptr;
+use std::fmt;
+use std::fmt::Debug;
+use std::fmt::Formatter;
+use std::mem;
 use std::sync::Arc;
 
 #[allow(
@@ -20,8 +23,9 @@ type EncodedElements = Vec<RawJson<'static>>;
 /// Serialization of the most recent scene in this editor. Keep at most one
 /// set of encoded objects. Saving another branch is safe, since a slot is
 /// reused only when it still describes that exact element or file.
-/// The on-disk schema remains CanvasScene. No revision depends on this cache.
-#[derive(Debug, Default, Facet)]
+/// Mirror the order and Facet attributes of CanvasScene exactly. The disk
+/// format and every saved revision are independent of this cache.
+#[derive(Default, Facet)]
 pub(super) struct CanvasSceneEncoding {
     header: SceneFields,
     elements: EncodedElements,
@@ -31,25 +35,46 @@ pub(super) struct CanvasSceneEncoding {
     source: Option<Arc<CanvasScene>>,
 }
 
+impl Debug for CanvasSceneEncoding {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CanvasSceneEncoding")
+            .field("elements", &self.elements.len())
+            .field("files", &self.files.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl CanvasSceneEncoding {
     pub fn encode(&mut self, scene: &Arc<CanvasScene>) -> Result<String> {
+        // Drop all partially built data on error or unwind. A new save
+        // always starts with either a complete encoding or an empty one.
+        let mut next = mem::take(self);
+        let json = next.update(scene)?;
+        *self = next;
+        Ok(json)
+    }
+
+    fn update(&mut self, scene: &Arc<CanvasScene>) -> Result<String> {
         let CanvasScene {
             header,
             elements,
             files,
             had_files,
         } = scene.as_ref();
-        // If building this encoding fails, the next save has no source
-        // and must regenerate every slot. Never trust a partial update.
         let previous = self.source.take();
         self.header.clone_from(header);
         self.had_files = *had_files;
         self.elements.truncate(elements.len());
+        // Release obsolete storage after a large deletion. Keep the normal
+        // geometric growth allowance for incremental edits.
+        if elements.len() < self.elements.capacity() / 2 {
+            self.elements.shrink_to_fit();
+        }
         for (i, element) in elements.iter().enumerate() {
             if previous
                 .as_ref()
                 .and_then(|old| old.elements.get(i))
-                .is_some_and(|old| ptr::eq(&**old, &**element))
+                .is_some_and(|old| old.shares_fields(element))
             {
                 continue;
             }

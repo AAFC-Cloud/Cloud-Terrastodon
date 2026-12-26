@@ -127,6 +127,7 @@ mod tests {
     use std::io::ErrorKind;
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::panic;
     use std::path::Path;
     use std::thread;
     use std::time::Duration;
@@ -191,20 +192,25 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("head.json");
         fs::write(&path, b"old")?;
-        let denied = Error::from_raw_os_error(5);
+        let denied = || Error::from_raw_os_error(5);
         // An existing export commonly reports AlreadyExists. Check the
         // access-denied decision separately without depending on a
         // machine-specific ACL or changing the directory's permissions.
-        assert!(!retryable_rename(&denied, &path, false));
+        assert!(!retryable_rename(&denied(), &path, false));
 
         let original = path.metadata()?.permissions();
         let mut readonly = original.clone();
         readonly.set_readonly(true);
         fs::set_permissions(&path, readonly)?;
-        let would_retry = retryable_rename(&denied, &path, true);
-        let replacement = publish_atomic(&path, true, |file| Ok(file.write_all(b"new")?));
-        let after = path.metadata();
-        fs::set_permissions(&path, original)?;
+        let result = panic::catch_unwind(|| {
+            let would_retry = retryable_rename(&denied(), &path, true);
+            let replacement = publish_atomic(&path, true, |file| Ok(file.write_all(b"new")?));
+            (would_retry, replacement, path.metadata())
+        });
+        let restored = fs::set_permissions(&path, original);
+        let (would_retry, replacement, after) =
+            result.unwrap_or_else(|cause| panic::resume_unwind(cause));
+        restored?;
         assert!(!would_retry);
         assert!(after?.permissions().readonly());
         let refused = replacement.unwrap_err();

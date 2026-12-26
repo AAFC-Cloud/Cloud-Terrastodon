@@ -27,6 +27,8 @@ use uuid::Uuid;
 /// CT's revision payload. Asset bytes are never serialized into the edit log.
 /// Wire fields are kept separately from the typed, render-ready projection
 /// so updates touch only properties owned by the requested operation.
+/// Keep the field order and Facet attributes in sync with CanvasSceneEncoding.
+/// Every managed save must be byte-identical to serializing this value.
 #[derive(Clone, Debug, Facet, PartialEq)]
 pub struct CanvasScene {
     pub(super) header: SceneFields,

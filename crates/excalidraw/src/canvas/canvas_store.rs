@@ -101,7 +101,7 @@ impl CanvasStore {
         change: &str,
     ) -> Result<CanvasSnapshot> {
         document.viewport.validate()?;
-        document.selection.clear();
+        document.start_history();
         let id = CanvasId::new();
         let directory = self.document_dir(id);
         fs::create_dir_all(self.directory.join("documents"))?;

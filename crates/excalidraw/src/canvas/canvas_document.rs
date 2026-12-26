@@ -36,7 +36,12 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::TryLockError;
 use uuid::Uuid;
+
+#[cfg(test)]
+#[path = "canvas_document_encoding_tests.rs"]
+mod encoding_tests;
 
 /// A point-in-time editor session. Document geometry and opaque fields stay in
 /// sync through a single mutation boundary. View changes share both payloads.
@@ -71,12 +76,29 @@ impl CanvasDocument {
         &self.scene
     }
 
+    /// A new drawing may share immutable records with another drawing,
+    /// but its own saves must never displace or retain the other history.
+    pub(super) fn start_history(&mut self) {
+        self.selection.clear();
+        self.encoding = Arc::default();
+    }
+
     pub(super) fn revision_json(&self) -> Result<String> {
-        match self.encoding.try_lock() {
-            Ok(mut encoding) => encoding.encode(&self.scene),
-            // Concurrent copies can always use the canonical serializer.
-            Err(_) => Ok(facet_json::to_string(self.scene())?),
-        }
+        let mut encoding = match self.encoding.try_lock() {
+            Ok(encoding) => encoding,
+            // Concurrent snapshots can always use the canonical serializer.
+            Err(TryLockError::WouldBlock) => return Ok(facet_json::to_string(self.scene())?),
+            Err(TryLockError::Poisoned(error)) => {
+                tracing::warn!(
+                    "Rebuilding the canvas revision cache after an interrupted encoding"
+                );
+                let mut encoding = error.into_inner();
+                *encoding = CanvasSceneEncoding::default();
+                self.encoding.clear_poison();
+                encoding
+            }
+        };
+        encoding.encode(&self.scene)
     }
 
     pub fn drawing(&self) -> &CanvasDrawing {

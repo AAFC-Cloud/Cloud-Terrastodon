@@ -28,6 +28,11 @@ impl Deref for CanvasRecord {
 }
 
 impl CanvasRecord {
+    /// Reuse an encoding only while the two immutable records share storage.
+    pub fn shares_fields(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// A versioned edit also validates element metadata. Replace the
     /// record only when the change succeeds and actually changes a field.
     pub fn edit(&mut self, change: impl FnOnce(&mut SceneFields) -> Result<()>) -> Result<()> {
