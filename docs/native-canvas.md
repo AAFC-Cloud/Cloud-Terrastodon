@@ -227,7 +227,7 @@ A JSON Canvas export of a CT reference uses a standard text node with its comple
 
 ## Move a selection between drawings
 
-Select elements, then press **Ctrl+C** to copy or **Ctrl+X** to cut. In the destination drawing, move the pointer to the desired center and press **Ctrl+V**. CT uses the Excalidraw clipboard JSON format. Ordinary text pastes as text. Pasted IDs are new. Labels, images and connections within the selection travel with it. External arrow endpoints detach. Include both endpoint nodes when copying a JSON Canvas edge.
+Select elements, then press **Ctrl+C** to copy or **Ctrl+X** to cut. In the destination drawing, move the pointer to the desired center and press **Ctrl+V**. CT uses the Excalidraw clipboard JSON format. Ordinary text pastes as text. Pasted IDs are new. Labels, images and connections within the selection travel with it. External arrow endpoints detach. Include both endpoint nodes when copying a JSON Canvas edge. CT fits overflowing pasted labels where possible. When fitting could move a locked or fixed connector or its locked label, CT keeps the sender’s box and text layout. Such a label may still extend outside its box.
 
 The CLI can transfer the same selection through a new file. These commands leave the OS clipboard alone.
 

@@ -506,11 +506,31 @@ impl CanvasDocument {
     /// original wording, and use the normal edit path for connected arrows.
     pub(super) fn fit_clipboard(scene: CanvasScene) -> Result<(CanvasScene, [f64; 2])> {
         let mut incoming = Self::open(scene)?;
+        // Reflow is optional when placing a copy. Keep the sender's label
+        // geometry if expanding a box could displace a protected connector
+        // or its locked label. Explicit edits still enforce all locks.
+        let mut fixed = incoming
+            .drawing
+            .elements
+            .iter()
+            .filter(|e| e.locked)
+            .filter_map(|e| e.label.as_ref().map(|label| &label.container_id))
+            .collect::<HashSet<_>>();
+        for edge in incoming
+            .drawing
+            .elements
+            .iter()
+            .filter(|item| item.kind == CanvasElementKind::Arrow)
+        {
+            if edge.locked || edge.fixed_route || edge.angle != 0. || fixed.contains(&edge.id) {
+                fixed.extend(edge.bindings.iter().flatten().map(|b| &b.element_id));
+            }
+        }
         let owners = incoming
             .drawing
             .elements
             .iter()
-            .filter(|item| item.can_label() && !item.locked)
+            .filter(|item| item.can_label() && !item.locked && !fixed.contains(&item.id))
             .map(|item| (&item.id, item))
             .collect::<HashMap<_, _>>();
         let changes = incoming

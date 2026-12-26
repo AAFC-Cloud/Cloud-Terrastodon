@@ -864,6 +864,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - egui 0.36.2 applies its focus filter only after a full frame of ownership. Clear queued vertical focus movement when the bar consumes Up or Down. Keep focus on the keyboard-activated button. Only pointer activation sends it back to the query. Let Shift+Enter go to the previous match on every button. A failed route leaves the prior query in place and leaving the drawing still discards it.
 - The new replay skips the extra idle frame, presses Enter and Space twice on Previous, then exercises Next, Shift+Enter, Close, Ctrl+F and Esc. The two focused failures now pass, along with 114 focused egui tests and scoped Clippy. The route test distinguishes rejecting a request from a successful navigation away.
 
+### Keep protected connectors in pasted scenes
+
+- Reproduced an actual paste rejection in the native clipboard path after Neon's review. Externally supplied scenes can contain a locked arrow even though the CT copy command excludes locked elements. When the first label needed more room, reflow tried to resize the box, changing the arrow and failing the locked-element check.
+- Keep the incoming box and text geometry wherever automatic fitting could move a protected arrow or an arrow with a locked label. A label may remain oversized, as documented in the guide. Lock checks remain in force for explicit edits. The paste still remaps IDs and translates the scene to the insertion point.
+- Pasting the same content with a locked arrow, a fixed elbow and a locked arrow label now preserves relative vertices, label source, remapped attachment and full drawing equality on reopen. The original upstream ellipse fitting test, all 242 active core tests, 114 focused UI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

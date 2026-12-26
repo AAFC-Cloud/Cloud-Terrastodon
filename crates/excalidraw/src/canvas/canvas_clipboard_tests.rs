@@ -507,6 +507,63 @@ fn null_counterparts_keep_json_canvas_connections() -> Result<()> {
 }
 
 #[test]
+fn pasted_labels_do_not_move_protected_connectors() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let blank = CanvasDocument::open(CanvasScene::blank()?)?;
+    for (index, key) in [(2, "locked"), (2, "elbowed"), (3, "locked")] {
+        let mut source = diagram()?.scene().clone();
+        // An external authoring tool left less room than the first line.
+        set(source.elements[0].make_mut(), "height", &14.)?;
+        set(source.elements[index].make_mut(), key, &true)?;
+        let original = CanvasDocument::open(source)?;
+        let wire = original.scene().excalidraw_json(&assets)?;
+        let pasted = CanvasClipboard::read(&wire, &assets)?
+            .unwrap()
+            .paste(&blank, [500., 260.])?;
+        let owner = &pasted.drawing().elements[0];
+        let arrow = &pasted.drawing().elements[2];
+        assert_eq!(owner.bounds.height, 14.);
+        assert_eq!(
+            pasted
+                .drawing()
+                .label_for(&owner.id)
+                .unwrap()
+                .label
+                .as_ref()
+                .unwrap()
+                .original,
+            "Ready?"
+        );
+        assert!(
+            arrow.locked
+                || arrow.fixed_route
+                || pasted.drawing().label_for(&arrow.id).unwrap().locked
+        );
+        assert_eq!(arrow.bindings[0].as_ref().unwrap().element_id, owner.id);
+        assert_ne!(owner.id, original.drawing().elements[0].id);
+        assert_eq!(
+            arrow.points.len(),
+            original.drawing().elements[2].points.len()
+        );
+        for (before, after) in original.drawing().elements[2]
+            .points
+            .iter()
+            .zip(&arrow.points)
+        {
+            assert!(
+                (after[0] - owner.bounds.x - before[0])
+                    .hypot(after[1] - owner.bounds.y - before[1])
+                    < 1e-7
+            );
+        }
+        let reopened = CanvasDocument::open(pasted.scene().clone())?;
+        assert_eq!(pasted.drawing(), reopened.drawing());
+    }
+    Ok(())
+}
+
+#[test]
 fn upstream_clipboard_ellipse_reflows_overflowing_words_without_losing_the_source() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
