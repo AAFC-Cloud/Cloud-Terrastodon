@@ -1256,6 +1256,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Kept the known local path list and added Noto locations for two more Linux distributions. Use normal system links on Unix. Windows skips placeholder files and does not follow symlinked fonts. No external font is packaged with a drawing. Only Windows was available for this test.
 - The four focused glyph checks, all 275 active model tests, the cold font editor test in a fresh process, all 171 active editor checks and scoped Clippy passed. The preceding workspace gate on `8e1a4430` also passed and reported six existing Cargo manifest warnings.
 
+### Reclaim unused pages before shrinking visible images
+
+- Verified Neon’s idle-page finding after the simultaneous paste case. Hide both grids and open two new 512 × 512 images while the 29 native images remain visible at reduced zoom. The editor requested ten levels for two new images. Eight replacements were avoidable.
+- Account for retained detail when deciding whether pages should yield. Retire idle slots first, then optional filtered overviews if still necessary. Replan on the next root frame after an actual retirement, when egui can release the page. If every page is still in use, the existing pressure path can still reduce levels.
+- Made the real two-grid regression part of the active suite. Only the two new images are requested, all 29 sharper images remain and the final allocation is 118 MiB. Passed 172 active editor tests, including this case and the provisional square estimates, plus three separately invoked pressure scenarios, six CLI tests and scoped Clippy. The six-source split again peaked at 123.078 MiB without evicting a visible neighbor.
+- Replayed all 20 processes after this change. Checked 104 view rows and 12 zoom sequences against their raw output. The 1,392 zoom frames again showed no misses, reads, decodes or uploads. The largest single frame upload in the other views was 7.998 MiB. At 1×, 1,024 shared thumbnails were ready in 91.42 and 89.06 ms, with warm frame p95 of 2.75 and 2.64 ms. The individual runs took 87.03 and 88.52 ms to fill, with warm p95 of 4.46 and 4.44 ms. System load was 13% at both ends.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

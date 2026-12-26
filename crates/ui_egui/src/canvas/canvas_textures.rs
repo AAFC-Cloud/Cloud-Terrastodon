@@ -218,7 +218,18 @@ impl CanvasTextures {
             self.plan
                 .resolve(&mut self.loaded, self.tick, sheets, target);
         if pressure && sheets > 0 {
-            self.retire_thumbnails(ctx, true);
+            // Whole pages release their allocation at the next frame.
+            // Wait for that before replacing any visible native images.
+            // An idle drawing yields before a visible filtered overview.
+            self.retire_thumbnails(ctx, false);
+            if self.retired_slots != Some(true) {
+                self.retire_thumbnails(ctx, true);
+            }
+            if self.retired_slots == Some(true) {
+                self.deferred = true;
+                self.plan.finish(self.tick);
+                return;
+            }
         }
         let mut reclaiming = false;
         self.pending.retain(|key, job| {
@@ -767,7 +778,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "Keep 116 MiB of visible detail during a two-grid paste burst."]
     async fn retained_detail_and_simultaneous_pastes_share_the_working_set() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let assets = CanvasStore::new(temp.path().to_owned()).assets();
@@ -776,21 +786,14 @@ mod tests {
         let large = thumbnail_grid(&assets, 16, 128, 128., |_| 128, 8)?;
         let ctx = Context::default();
         let mut textures = CanvasTextures::default();
-        let paint = |textures: &mut CanvasTextures, zoom_out| {
+        let paint = |textures: &mut CanvasTextures, panes: &[(&CanvasDocument, f64, usize)]| {
             let mut output = ctx.run_ui(Default::default(), |_| {
-                let mut pane = |doc: &CanvasDocument, side, queued| {
+                for &(doc, side, queued) in panes {
                     for item in &doc.drawing().elements {
                         let file = doc.scene().asset(item.file_id.as_deref().unwrap()).unwrap();
                         textures.sample(file, [side; 2], 2048, Duration::ZERO);
                     }
                     textures.note_pending_pastes(doc, queued);
-                };
-                if zoom_out {
-                    pane(&large, 128., 16);
-                    pane(&small, 64., 64);
-                    pane(&detail, 512., 0);
-                } else {
-                    pane(&detail, 1024., 0);
                 }
                 textures.finish_pass(&ctx, &assets);
             });
@@ -806,38 +809,43 @@ mod tests {
             assert_eq!(bytes, textures.bytes());
             assert!(bytes <= CanvasTextures::BUDGET);
         };
-        timeout(Duration::from_secs(45), async {
-            loop {
-                paint(&mut textures, false);
-                if textures.settled() {
-                    break;
+        let settle = async |textures: &mut CanvasTextures,
+                            panes: &[(&CanvasDocument, f64, usize)]| {
+            timeout(Duration::from_secs(45), async {
+                loop {
+                    paint(textures, panes);
+                    if textures.settled() {
+                        break;
+                    }
+                    wait_for_tiles(textures).await?;
                 }
-                wait_for_tiles(&mut textures).await?;
-            }
-            eyre::Ok(())
-        })
-        .await??;
+                eyre::Ok(())
+            })
+            .await?
+        };
+        settle(&mut textures, &[(&detail, 1024., 0)]).await?;
         assert_eq!(textures.bytes(), 116 * 1024 * 1024);
 
         // Keep the 29 sharper levels. Two MiB of arriving tiles fit, but
         // doubling both pages for speculative arrivals would cost 4.19 MiB.
+        let panes = [(&large, 128., 16), (&small, 64., 64), (&detail, 512., 0)];
         let before = textures.requests();
-        paint(&mut textures, true);
+        paint(&mut textures, &panes);
         assert_eq!(textures.pending.len(), 80);
         wait_for_tiles(&mut textures).await?;
-        paint(&mut textures, true);
-        paint(&mut textures, true);
+        paint(&mut textures, &panes);
+        paint(&mut textures, &panes);
         assert!(textures.settled());
         assert_eq!(textures.requests() - before, 80);
         assert_eq!(textures.loaded.len(), 109);
-        assert_eq!(
+        let sharp = |textures: &CanvasTextures| {
             textures
                 .loaded
                 .values()
                 .filter(|r| r.size == [1024; 2])
-                .count(),
-            29
-        );
+                .count()
+        };
+        assert_eq!(sharp(&textures), 29);
         let packed = textures
             .loaded
             .values()
@@ -855,6 +863,16 @@ mod tests {
             textures.bytes()
         );
         assert_eq!((packed, pages), (80, 2));
+        // Hide both grids and ask for 2 MiB of new pixels. Those can fit
+        // beside the original detail if the now-idle pages yield first.
+        let replacement = thumbnail_grid(&assets, 2, 512, 512., |_| 512, 9)?;
+        let before = textures.requests();
+        let panes = [(&detail, 512., 0), (&replacement, 512., 0)];
+        settle(&mut textures, &panes).await?;
+        assert_eq!(textures.requests() - before, 2, "Reloaded visible detail");
+        assert_eq!(sharp(&textures), 29);
+        assert_eq!(textures.loaded.len(), 31);
+        assert_eq!(textures.bytes(), 118 * 1024 * 1024);
         Ok(())
     }
 

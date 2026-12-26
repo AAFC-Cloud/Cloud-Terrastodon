@@ -257,6 +257,8 @@ impl CanvasTexturePlan {
                 demand.wait = !demand.shrink;
             }
         }
-        (visible_bytes, pressure)
+        // A fitted set may still retain more native detail than it
+        // requests after a zoom-out. Let idle pages yield to that detail.
+        (visible_bytes, pressure || peak > Self::WORKING)
     }
 }

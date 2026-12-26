@@ -99,11 +99,11 @@ To check allocation for mixed native sizes and more than one open drawing, run t
 cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- a_single_different_native_size two_overview_panes --nocapture --test-threads=1
 ```
 
-To check switching drawings and pasting beside retained detail, run the pressure cases separately. The two-grid test keeps 29 native textures at 116 MiB, zooms out and admits 80 new thumbnails. It compares the cache to egui’s allocation records on each pass and checks that the arrivals share two textures. The other cases include split views and four overlapping 4K upgrades.
+To check switching drawings and pasting beside retained detail, run the pressure cases separately. The two-grid test keeps 29 native textures at 116 MiB, zooms out and admits 80 new thumbnails. It compares the cache to egui’s allocation records on each pass and checks that the arrivals share two textures. It then leaves both grids, adds two new images and verifies that all 29 sharper images stay resident without a reload. The other cases include split views and four overlapping 4K upgrades.
 
 ```powershell
-cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- provisional_square_estimates a_partial_thumbnail_pool --test-threads=1
-cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::pressure retained_detail_and_simultaneous_pastes --ignored --nocapture --test-threads=1
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- provisional_square_estimates a_partial_thumbnail_pool retained_detail_and_simultaneous_pastes --test-threads=1
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::pressure --ignored --nocapture --test-threads=1
 ```
 
 ## Measure portable transfers
