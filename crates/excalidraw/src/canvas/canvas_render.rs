@@ -52,7 +52,6 @@ impl CanvasAssets {
         doc: &CanvasDocument,
         scope: &CancellationScope,
     ) -> Result<CanvasRaster> {
-        scope.bail_if_cancelled()?;
         ensure!(!doc.drawing().elements.is_empty(), "The drawing is empty");
         let options = CanvasExportOptions {
             selection_only: !doc.selection.is_empty(),
@@ -65,6 +64,7 @@ impl CanvasAssets {
             .wrap_err(
                 "Too large for a clipboard image. Select fewer elements or export a PNG file.",
             )?;
+        scope.bail_if_cancelled()?;
         let mut available = BAND_BYTES as usize;
         let pixels = render.paint_band(0..h, &mut HashMap::new(), &mut available, scope)?;
         CanvasRaster::from_rgba(w, h, pixels.take())
@@ -269,6 +269,7 @@ impl<'a> CanvasRender<'a> {
         // If a source cannot fit, render this strip and release it immediately.
         let mut layers = HashMap::<usize, CanvasPngLayer>::new();
         for top in (0..h).step_by(height as usize) {
+            scope.bail_if_cancelled()?;
             let rows = height.min(h - top);
             let band = self.paint_band(top..top + rows, &mut layers, &mut available, scope)?;
             stream.write_all(band.data())?;
@@ -285,7 +286,6 @@ impl<'a> CanvasRender<'a> {
         available: &mut usize,
         scope: &CancellationScope,
     ) -> Result<Pixmap> {
-        scope.bail_if_cancelled()?;
         let [w, h] = self.size;
         let top = scanlines.start;
         let rows = scanlines.end - top;

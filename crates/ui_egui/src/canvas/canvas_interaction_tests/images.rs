@@ -146,6 +146,22 @@ async fn copy_as_png_flushes_selection_without_a_revision_or_desktop_write() -> 
                 );
                 assert!(!canvas.editor.busy);
             }
+            canvas.editor.path.push([14., 19.]);
+            canvas.clipboard_frame(vec![key(copy, true), key(copy, false)], |_, _, _| {
+                panic!("Unexpected paste")
+            });
+            assert!(
+                !canvas.editor.busy,
+                "An unfinished path cannot be copied as pixels"
+            );
+            assert!(
+                canvas
+                    .editor
+                    .error
+                    .take()
+                    .is_some_and(|message| message.contains("Press Enter"))
+            );
+            canvas.editor.path.clear();
             // egui marks subsequent presses as repeats until C is released.
             canvas.clipboard_frame(
                 vec![key(Modifiers::ALT, true), key(copy, true), key(copy, false)],

@@ -40,6 +40,7 @@ impl CanvasRaster {
             "Unsupported raster image"
         );
         let (width, height) = reader.into_dimensions()?;
+        ensure!(width > 0 && height > 0, "The image has an empty extent");
         Ok([width, height])
     }
 
@@ -115,7 +116,8 @@ impl CanvasRaster {
             .decode()
             .wrap_err("Decoding canvas image")?
             .into_rgba8();
-        Ok((Self { pixels }, mime))
+        let raster = Self::from_rgba(pixels.width(), pixels.height(), pixels.into_raw())?;
+        Ok((raster, mime))
     }
 
     pub(super) fn tree(svg: &[u8]) -> Result<usvg::Tree> {
@@ -338,6 +340,24 @@ mod tests {
         let small = image.reduce([2, 1]);
         assert_eq!(small.bytes(), &[0, 100, 60, 255, 8, 18, 240, 128]);
         assert_eq!(image.reduce([1, 1]).bytes(), &[4, 59, 150, 170]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_gif_screen_is_not_a_valid_crop_extent() -> Result<()> {
+        // Keep the 1×1 frame intact but corrupt a logical screen dimension.
+        let gif = *b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
+        assert_eq!(CanvasRaster::encoded_size(&gif)?, [1, 1]);
+        assert_eq!(CanvasRaster::decode(&gif)?.0.size(), [1, 1]);
+        for offset in [6, 8] {
+            let mut broken = gif;
+            broken[offset] = 0;
+            assert!(
+                CanvasRaster::encoded_size(&broken).is_err(),
+                "Byte {offset}"
+            );
+            assert!(CanvasRaster::decode(&broken).is_err(), "Byte {offset}");
+        }
         Ok(())
     }
 
