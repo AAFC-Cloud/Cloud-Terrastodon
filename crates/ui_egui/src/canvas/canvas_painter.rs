@@ -412,21 +412,19 @@ impl CanvasPainter {
         let mut segments = Vec::new();
         let radius = stroke.width * 0.5;
         let screen = |&p: &[f64; 2]| self.pos(item.rotate(p, false));
+        let dotted = item.stroke_style == Some(ExcalidrawStrokeStyle::Dotted);
         pattern.runs(path, |run| match run {
+            // One dot can cross several sampled vertices on a curve.
+            // Drawing their polyline instead would give it square caps.
+            [a, .., b] if dotted => segments.push(Shape::circle_filled(
+                screen(a).lerp(screen(b), 0.5),
+                radius,
+                stroke.color,
+            )),
             [a, b] => {
                 let [from, to] = [screen(a), screen(b)];
-                if item.stroke_style == Some(ExcalidrawStrokeStyle::Dotted)
-                    && from.distance_sq(to) <= stroke.width * stroke.width
-                {
-                    segments.push(Shape::circle_filled(
-                        from.lerp(to, 0.5),
-                        radius,
-                        stroke.color,
-                    ));
-                } else {
-                    let cap = (to - from).normalized() * radius;
-                    segments.push(Shape::line_segment([from - cap, to + cap], stroke));
-                }
+                let cap = (to - from).normalized() * radius;
+                segments.push(Shape::line_segment([from - cap, to + cap], stroke));
             }
             [a, _, _, ..] => {
                 let mut points: Vec<_> = run.iter().map(screen).collect();

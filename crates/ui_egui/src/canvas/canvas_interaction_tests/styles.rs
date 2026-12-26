@@ -65,6 +65,50 @@ async fn style_changes_paint_real_dashes_and_dots_and_undo_one_choice() -> Resul
 }
 
 #[tokio::test]
+async fn a_dot_straddling_a_path_vertex_stays_round() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            // The fifth dot starts at 44 and turns halfway through its 1.5-unit run.
+            canvas.editor.actions(&[
+                CanvasAction::Path {
+                    kind: CanvasElementKind::Line,
+                    points: vec![[-100., 0.], [-55.25, 0.], [-55.25, 100.]],
+                    curved: false,
+                    bind: false,
+                },
+                CanvasAction::Style {
+                    stroke: Some("#00876f".into()),
+                    fill: None,
+                    weight: Some(3.5),
+                    pattern: Some(ExcalidrawStrokeStyle::Dotted),
+                    rounded: None,
+                    opacity: None,
+                },
+            ]);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            let output = canvas.frame(Vec::new());
+            let corner = canvas.area.center() + eframe::egui::vec2(-55.25, 0.);
+            let corner_dots = output
+                .shapes
+                .iter()
+                .filter(|part| {
+                    matches!(
+                        &part.shape,
+                        Shape::Circle(dot) if dot.center.distance(corner) < 1.
+                            && (dot.radius - 2.).abs() < 0.01
+                    )
+                })
+                .count();
+            assert_eq!(corner_dots, 1, "a dot changed shape across the bend");
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn wide_translucent_dashes_have_one_stroke_per_run_even_across_a_corner() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {
