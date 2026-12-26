@@ -33,6 +33,7 @@ use eyre::bail;
 use eyre::ensure;
 use eyre::eyre;
 use jiff::Timestamp;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -144,10 +145,16 @@ impl CanvasDocument {
 
     /// Return a complete new state or leave the old one untouched on failure.
     pub fn apply(&self, actions: &[CanvasAction]) -> Result<Self> {
-        let mut next = self.clone();
+        // Compare each action with the projection it starts from. For
+        // instance, grouping a sheet and then annotating it should only
+        // decode that new group once. Check locks for the whole batch.
+        let mut current = Cow::Borrowed(self);
         for action in actions {
-            next.apply_one(action, self)?;
+            let mut next = current.as_ref().clone();
+            next.apply_one(action, &current)?;
+            current = Cow::Owned(next);
         }
+        let next = current.into_owned();
         if !Arc::ptr_eq(&self.scene, &next.scene) && self.drawing.elements.iter().any(|e| e.locked)
         {
             self.check_locked(&next)?;
@@ -240,14 +247,14 @@ impl CanvasDocument {
             .filter(|item| item.label.is_none() && !item.locked)
             .map(|item| item.id.clone())
             .collect();
-        self.merge_pasted_nodes(first, &base)
+        self.merge_pasted_nodes(first)
     }
 
     /// JSON Canvas stores nodes and edges in distinct arrays. When both
     /// inputs have that layout, put the new nodes atop the existing nodes
     /// and preserve the edge order. Never restack a mixed drawing or a
     /// deliberate interleaving from a previous layer edit.
-    fn merge_pasted_nodes(&mut self, first: usize, base: &Self) -> Result<()> {
+    fn merge_pasted_nodes(&mut self, first: usize) -> Result<()> {
         fn node_count(items: &[CanvasElement]) -> Option<usize> {
             let count = items.iter().take_while(|e| e.json_node.is_some()).count();
             items[count..].iter().all(|e| e.json_edge).then_some(count)
@@ -260,6 +267,7 @@ impl CanvasDocument {
         let Some(added) = node_count(pasted).filter(|&n| n > 0) else {
             return Ok(());
         };
+        let base = self.clone();
         let scene = Arc::make_mut(&mut self.scene);
         let live = scene
             .elements
@@ -270,7 +278,7 @@ impl CanvasDocument {
         let start = live[edge];
         let end = live[first + added - 1];
         scene.elements[start..=end].rotate_left(live[first] - start);
-        self.rebuild(base, false)
+        self.rebuild(&base, false)
     }
 
     fn push(&mut self, fields: SceneFields) -> Result<()> {

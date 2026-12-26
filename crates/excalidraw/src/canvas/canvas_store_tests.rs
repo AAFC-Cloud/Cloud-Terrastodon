@@ -528,7 +528,6 @@ fn measure_drawing_edits() -> Result<()> {
     use crate::CanvasDrawing;
     use crate::CanvasLayerMove;
     use crate::JsonCanvas;
-    use std::slice;
     use std::time::Instant;
 
     let imported = JsonCanvas::import(include_str!(
@@ -559,7 +558,7 @@ fn measure_drawing_edits() -> Result<()> {
             bind: true,
             curved: false,
         };
-        for (case, base, action) in [
+        let singles = [
             ("shape", &doc, box_action()),
             (
                 "label",
@@ -581,17 +580,42 @@ fn measure_drawing_edits() -> Result<()> {
                     direction: CanvasLayerMove::Front,
                 },
             ),
-        ] {
+        ];
+        // Group a sheet, add a separate annotation and position it as
+        // one CLI transaction. Earlier actions must not keep forcing a
+        // full read of every new group while editing just the annotation.
+        let batch = vec![
+            CanvasAction::Group,
+            box_action(),
+            CanvasAction::Label {
+                text: "Summary".into(),
+            },
+            CanvasAction::Move { delta: [420., 40.] },
+        ];
+        for (case, base, actions) in singles
+            .into_iter()
+            .map(|(name, base, action)| (name, base, vec![action]))
+            .chain([("batch", &all, batch)])
+        {
             let mut apply = vec![];
             let mut compare = vec![];
             for _ in 0..9 {
                 let start = Instant::now();
-                let changed = base.apply(slice::from_ref(&action))?;
+                let changed = base.apply(&actions)?;
                 apply.push(start.elapsed().as_secs_f64() * 1000.);
                 let start = Instant::now();
                 let same = base.same_content(&changed);
                 compare.push(start.elapsed().as_secs_f64() * 1000.);
                 assert!(!same);
+                if case == "batch" {
+                    assert_eq!(changed.selected().unwrap().bounds.x, 420.);
+                    assert_eq!(changed.find_text("Summary").len(), 1);
+                    assert!(
+                        changed.drawing().elements[..n as usize]
+                            .iter()
+                            .all(|image| image.group_ids.len() == 1)
+                    );
+                }
                 if case == "arrow" {
                     assert!(
                         changed

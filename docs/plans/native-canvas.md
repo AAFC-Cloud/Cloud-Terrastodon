@@ -870,6 +870,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Keep the incoming box and text geometry wherever automatic fitting could move a protected arrow or an arrow with a locked label. A label may remain oversized, as documented in the guide. Lock checks remain in force for explicit edits. The paste still remaps IDs and translates the scene to the insertion point.
 - Pasting the same content with a locked arrow, a fixed elbow and a locked arrow label now preserves relative vertices, label source, remapped attachment and full drawing equality on reopen. The original upstream ellipse fitting test, all 242 active core tests, 114 focused UI tests and scoped Clippy passed.
 
+### Reuse the previous action's state within a transaction
+
+- Verified Neon's batch-cost concern at 75f199ac. Extend the geometry fixture with one CLI-style batch that groups a sheet, creates a box, labels it and moves the new annotation. The initial implementation kept comparing every subsequent action to the ungrouped sheet. At 1,024 managed sources, two median runs took 168.54 and 169.36 ms.
+- Each step now borrows the document immediately before it. JSON Canvas paste similarly takes the post-insertion projection as the base for restacking. Lock checks still compare the final transaction to the original document. The same synthetic batch now took 59.35 and 59.87 ms. This is end-to-end geometry processing for four actions, excluding the executable startup, disk and display.
+- The four timing runs validated 1,800 drawings against full reads, including the new annotation, selection and group checks. All 242 core tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
