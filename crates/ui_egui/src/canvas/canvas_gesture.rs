@@ -88,6 +88,9 @@ impl CanvasGesture {
     /// Project a drag directly into the painter. Only its release rewrites
     /// the editable record and creates a durable revision.
     pub fn preview(&self, doc: &CanvasDocument, item: &CanvasElement) -> Option<CanvasElement> {
+        if item.locked {
+            return None;
+        }
         let mut preview = self.project(doc, item)?;
         if let Err(error) = preview.layout_preview(item) {
             tracing::warn!(%error, element = %item.id.0, "Could not lay out a canvas drag preview");

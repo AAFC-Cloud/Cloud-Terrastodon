@@ -137,6 +137,119 @@ fn aligning_shapes_moves_labels_and_bound_tips_without_detaching_bends() -> Resu
 }
 
 #[test]
+fn locked_bindings_reject_dependent_edits_atomically() -> Result<()> {
+    let built = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0., 0., 100., 80.),
+        rectangle(200., 180., 100., 80.),
+        rectangle(600., 520., 100., 80.),
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[301., 220.], [410., 100.], [491., 220.]],
+            curved: true,
+            bind: true,
+        },
+    ])?;
+    let items = &built.drawing().elements;
+    assert!(items[3].bindings[0].is_some());
+    let only = |i: usize| CanvasAction::Select {
+        ids: vec![items[i].id.clone()],
+    };
+    let shift = CanvasAction::Move { delta: [15., 10.] };
+    let remove = CanvasAction::Delete;
+    for malformed in [false, true] {
+        let mut scene = built.scene().clone();
+        if malformed {
+            set(&mut scene.elements[3], "groupIds", &42)?;
+        } else {
+            set(&mut scene.elements[3], "locked", &true)?;
+        }
+        let base = CanvasDocument::open(scene.clone())?;
+        assert!(base.drawing().elements[3].locked);
+        for (select, edit) in [
+            (CanvasAction::SelectAll, align(CanvasAlignment::Left)),
+            (
+                CanvasAction::SelectAll,
+                CanvasAction::Distribute {
+                    direction: CanvasDistribution::Vertical,
+                },
+            ),
+            (only(1), shift.clone()),
+            (
+                only(1),
+                CanvasAction::Resize {
+                    bounds: items[1].bounds.translated([30., 5.]),
+                },
+            ),
+            (only(1), remove.clone()),
+        ] {
+            let error = base
+                .apply(&[only(0), shift.clone(), select, edit.clone()])
+                .err()
+                .ok_or_else(|| eyre::eyre!("Allowed {edit:?} to rewrite a locked arrow"))?;
+            assert!(error.to_string().contains("locked"), "{edit:?}: {error:#}");
+            assert_eq!(base.scene(), &scene);
+        }
+        let free = base.apply(&[only(0), shift.clone(), remove.clone()])?;
+        assert_eq!(free.scene().elements[3], scene.elements[3]);
+        let stationary = base.apply(&[only(1), CanvasAction::Move { delta: [0., 0.] }])?;
+        assert_eq!(stationary.scene().elements[3], scene.elements[3]);
+    }
+
+    // Removing an arrow must not rewrite a locked owner's reciprocal list.
+    let mut scene = built.scene().clone();
+    set(&mut scene.elements[1], "locked", &true)?;
+    let target_locked = CanvasDocument::open(scene.clone())?;
+    for edit in [remove, shift] {
+        let error = target_locked
+            .apply(&[only(3), edit])
+            .err()
+            .ok_or_else(|| eyre::eyre!("Allowed a locked connection to change"))?;
+        assert!(error.to_string().contains("locked"), "{error:#}");
+        assert_eq!(target_locked.scene(), &scene);
+    }
+    Ok(())
+}
+
+#[test]
+fn locked_json_edge_rejects_detaching_or_deleting_either_endpoint() -> Result<()> {
+    let mut scene = JsonCanvas::import(include_str!(
+        "../../tests/fixtures/jsoncanvas/sample.canvas"
+    ))?;
+    let edge_index = scene.elements.len() - 1;
+    set(&mut scene.elements[edge_index], "locked", &true)?;
+    let doc = CanvasDocument::open(scene.clone())?;
+    let items = &doc.drawing().elements;
+    assert!(items[edge_index].json_edge && items[edge_index].locked);
+    for i in [2, 3] {
+        for edit in [
+            CanvasAction::Move { delta: [10., 0.] },
+            CanvasAction::Delete,
+        ] {
+            let selected = CanvasAction::Select {
+                ids: vec![items[i].id.clone()],
+            };
+            let error = doc
+                .apply(&[selected, edit])
+                .err()
+                .ok_or_else(|| eyre::eyre!("Allowed a locked connection to change"))?;
+            assert!(error.to_string().contains("locked"), "{error:#}");
+            assert_eq!(doc.scene(), &scene);
+        }
+    }
+    let free = doc.apply(&[
+        CanvasAction::Select {
+            ids: vec![items[0].id.clone()],
+        },
+        CanvasAction::Move { delta: [0., 50.] },
+    ])?;
+    assert_eq!(
+        free.scene().elements[edge_index],
+        scene.elements[edge_index]
+    );
+    Ok(())
+}
+
+#[test]
 fn rotated_ellipses_and_diamonds_ignore_stroke_and_empty_corners() -> Result<()> {
     for (kind, half_width) in [
         (CanvasElementKind::Ellipse, 60_f64.hypot(40.) / 2_f64.sqrt()),

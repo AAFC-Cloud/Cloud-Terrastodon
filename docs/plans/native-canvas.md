@@ -687,6 +687,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The focused editor tests exercise **?** plus its printable text event, Shift+Slash, search, Enter, Ctrl+A, a miss, the menu and return to an unfinished arrow. Checked 890 × 650 and 392 × 380 with actual text clip bounds. The conditional menu now offers **Align** or **Align & distribute** and uses platform modifier names.
 - Windows checks passed 216 active core tests, 106 focused UI tests and four-package Clippy. The rebuilt CLI found the CT icon shortcut, both spacing actions and the three freehand drawing aliases through `tools/verify-canvas.ps1`. The unfiltered command listed 56 actions and gestures.
 
+### Protect locked records during related edits
+
+- Reproduced two failures from the independent Neon review at `bfde3bb1`. Aligning a target rewrote a locked arrow. Moving a node in the JSON Canvas sample rewrote a locked edge. Following the same code revealed the reverse problem when detaching a tip from a locked owner.
+- Check the complete transaction, including reciprocal lists and indirect connections, against the original live locked records. Reject the whole batch on a difference or a missing record. Selection and viewport changes still share the scene. Drawings without locked elements skip the record comparison. A drag preview leaves locked elements in place.
+- Tests cover explicitly locked arrows, unreadable numeric group IDs, alignment, spacing, move, resize, delete, locked owners, either endpoint of a locked JSON Canvas edge, and unaffected edits. Windows checks passed 218 active core tests, 106 focused editor tests and Clippy across four packages.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

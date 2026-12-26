@@ -392,6 +392,9 @@ async fn connections_follow_live_drags_and_ctrl_releases_an_endpoint() -> Result
             canvas.frame(vec![Event::PointerMoved(moved)]);
             let doc = &canvas.editor.doc;
             let gesture = canvas.editor.gesture.as_ref().unwrap();
+            let mut locked = doc.drawing().elements[2].clone();
+            locked.locked = true;
+            assert!(gesture.preview(doc, &locked).is_none());
             let predicted = gesture.preview(doc, &doc.drawing().elements[2]).unwrap();
             assert_eq!(predicted.points[0], [start[0] + 25., start[1] + 40.]);
             assert_eq!(predicted.points[1], end);

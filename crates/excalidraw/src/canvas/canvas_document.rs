@@ -112,7 +112,43 @@ impl CanvasDocument {
         for action in actions {
             next.apply_one(action)?;
         }
+        if !Arc::ptr_eq(&self.scene, &next.scene) && self.drawing.elements.iter().any(|e| e.locked)
+        {
+            self.check_locked(&next)?;
+        }
         Ok(next)
+    }
+
+    /// Selecting only unlocked shapes is insufficient. Moving a target can
+    /// reroute an arrow, and detaching a tip can rewrite its owner's list of
+    /// bindings. Check the entire transaction, including both directions of
+    /// those links, JSON Canvas edges, and records locked on import.
+    fn check_locked(&self, next: &Self) -> Result<()> {
+        let mut protected = self
+            .drawing
+            .elements
+            .iter()
+            .zip(self.scene.elements.iter().filter(|fields| !deleted(fields)))
+            .filter_map(|(item, fields)| item.locked.then_some((&item.id, fields)))
+            .collect::<HashMap<_, _>>();
+        for (item, fields) in next
+            .drawing
+            .elements
+            .iter()
+            .zip(next.scene.elements.iter().filter(|fields| !deleted(fields)))
+        {
+            if let Some(original) = protected.remove(&item.id) {
+                ensure!(
+                    original == fields,
+                    "This edit would change locked element {}. Leave its connections in place.",
+                    item.id.0
+                );
+            }
+        }
+        if let Some(id) = protected.keys().next() {
+            bail!("This edit would remove locked element {}", id.0);
+        }
+        Ok(())
     }
 
     pub fn insert_image(
