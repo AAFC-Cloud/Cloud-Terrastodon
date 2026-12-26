@@ -6,6 +6,7 @@ use super::canvas_keyboard::distribution_shortcuts;
 use super::canvas_keyboard::flip_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
 use super::canvas_shortcut_section::CanvasShortcutSection;
+use super::canvas_style_command::CanvasStyleCommand;
 use super::canvas_tool::CanvasTool;
 use eframe::egui::Align;
 use eframe::egui::Key;
@@ -243,6 +244,13 @@ impl CanvasShortcut {
             "Paste image, text or elements",
             &Self::command_key(Key::V),
         );
+        for command in CanvasStyleCommand::ALL {
+            add(
+                CanvasShortcutSection::Edit,
+                command.name(),
+                &Self::binding(command.shortcut()),
+            );
+        }
         add(
             CanvasShortcutSection::Edit,
             "Duplicate",

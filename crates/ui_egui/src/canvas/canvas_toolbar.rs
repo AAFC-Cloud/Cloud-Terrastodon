@@ -15,6 +15,7 @@ use super::canvas_painter::ink;
 use super::canvas_painter::paint_arrowhead;
 use super::canvas_painter::zoom_label;
 use super::canvas_shortcut::CanvasShortcut;
+use super::canvas_style_command::CanvasStyleCommand;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_visible_images::CanvasVisibleImages;
@@ -52,6 +53,7 @@ use eframe::egui::WidgetType;
 use eframe::egui::emath::format_with_decimals_in_range;
 use eframe::egui::vec2;
 use std::collections::HashSet;
+use std::time::Instant;
 
 impl CanvasEditor {
     pub fn toolbar(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
@@ -506,6 +508,12 @@ impl CanvasEditor {
                     } else {
                         "Drag an edge · Enter to finish".to_owned()
                     }
+                } else if self
+                    .copied_style_until
+                    .is_some_and(|until| Instant::now() < until)
+                {
+                    let paste = CanvasShortcut::binding(CanvasStyleCommand::Paste.shortcut());
+                    format!("Style copied  ·  {paste} to paste")
                 } else if self.tool == CanvasTool::Draw(CanvasElementKind::Arrow) {
                     format!("Drag to connect · {command} for a free arrow")
                 } else if self.saving {
@@ -640,6 +648,22 @@ impl CanvasEditor {
     }
 
     fn style_menu(&mut self, ui: &mut Ui) {
+        for command in CanvasStyleCommand::ALL {
+            let hint = CanvasShortcut::binding(command.shortcut());
+            if ui
+                .add_enabled(
+                    self.can_start_input() && command.available(ui),
+                    Button::new(command.name()).shortcut_text(hint),
+                )
+                .clicked()
+            {
+                command.perform(self, ui);
+                self.focus = true;
+                ui.close();
+                return;
+            }
+        }
+        ui.separator();
         let mut edit = None;
         let arrow = self.doc.selected_arrowheads();
         for (fill, label) in [(false, "Stroke"), (true, "Fill")] {

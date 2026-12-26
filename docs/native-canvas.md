@@ -81,6 +81,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Reposition or restore | Drag inside the crop to slide the image. Hold Shift to move on one axis. Double-click a handle to restore that edge or corner. Hold Alt during the double-click to restore the opposite side too |
 | Finish cropping | Release the pointer to save one edit. Press Esc during a drag to cancel just that drag. Enter, Esc, **Done**, or a click outside the image leaves crop mode |
 | Flip an image | Shift+H mirrors horizontally. Shift+V mirrors vertically. In a narrow crop toolbar, open **Flip** for both actions |
+| Copy or paste style | **Ctrl+Alt+C** copies the first selected element’s paint. **Ctrl+Alt+V** applies it to the current selection in any open drawing. Both commands are in **Style** |
 | Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
 | Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. The menu shows the shared percentage or **Mixed**. Use 100% to restore full opacity |
 | Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |
@@ -157,7 +158,9 @@ Labels move and duplicate with their owner. Select a label by its ID to select i
 
 ### Reuse a style
 
-Select a source and a destination in their respective drawings. This example applies the paint to the current destination selection in one undoable edit. PowerShell's `Out-String` keeps the JSON array together.
+Select the source and choose **Style → Copy style**. Select the destination in this drawing or another one and choose **Style → Paste style**. The style lasts for this app session. Your system clipboard stays unchanged. Paste style does nothing until you copy a style.
+
+For the CLI, select a source and a destination in their respective drawings. This example applies the paint to the current destination selection in one undoable edit. PowerShell's `Out-String` keeps the JSON array together.
 
 ```powershell
 $style = ct --output-format json excalidraw copy-style $sourceId | Out-String

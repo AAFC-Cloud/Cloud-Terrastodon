@@ -105,6 +105,32 @@ impl Drawing {
         output
     }
 
+    /// Run the normal input hooks without publishing clipboard writes or
+    /// reading the desktop. Call finish explicitly to save an intended edit.
+    fn clipboard_frame(
+        &mut self,
+        events: Vec<Event>,
+        mut fallback: impl FnMut(&mut CanvasEditor, &CanvasWorker, [f64; 2]),
+    ) {
+        use eframe::egui::Sense;
+        let ctx = &self.worker.ctx;
+        let id = ctx.memory(|m| m.focused()).unwrap();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            events,
+            ..Default::default()
+        };
+        AgentChatAttachment::note_paste_shortcut(ctx, &input);
+        let mut output = ctx.run_ui(input, |ui| {
+            let response = ui.interact(self.area, id, Sense::click_and_drag());
+            let surface = CanvasPainter::new(id, ui.painter(), self.area, self.editor.doc.viewport);
+            self.editor
+                .keys_with_fallback(ui, &response, &surface, &self.worker, &mut fallback);
+            assert!(!AgentChatAttachment::take_paste_shortcut(ui, id));
+        });
+        output.textures_delta.clear();
+    }
+
     fn key(&mut self, key: Key, mods: Modifiers) {
         self.frame(
             [true, false]

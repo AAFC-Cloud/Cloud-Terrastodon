@@ -2,6 +2,8 @@ use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::CanvasPainter;
+use super::canvas_style_command::CanvasStyleCommand;
+use super::canvas_style_keys::CanvasStyleKeys;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use crate::agent_chat::AgentChatAttachment;
@@ -158,13 +160,21 @@ pub(super) fn layer_shortcuts() -> [(CanvasLayerMove, &'static str, KeyboardShor
 }
 
 /// Some backends send a resolved command and its physical shortcut in either
-/// order. Keep the resolved command and remove only its duplicate key press.
+/// order. Prefer the resolved command, except when a style chord supplies
+/// the Alt modifier that the resolved event would lose.
 /// Leave ordinary letters, releases and unrelated shortcuts for their owners.
 fn resolve_clipboard_keys(events: &mut Vec<Event>) {
     let mut copy = false;
     let mut cut = false;
     let mut paste = false;
+    let mut style_copy = false;
+    let mut style_paste = false;
     for event in events.iter() {
+        match CanvasStyleKeys::explicit(event) {
+            Some(CanvasStyleCommand::Copy) => style_copy = true,
+            Some(CanvasStyleCommand::Paste) => style_paste = true,
+            None => {}
+        }
         match event {
             Event::Copy => copy = true,
             Event::Cut => cut = true,
@@ -172,10 +182,15 @@ fn resolve_clipboard_keys(events: &mut Vec<Event>) {
             _ => {}
         }
     }
-    if !copy && !cut && !paste {
+    if !copy && !cut && !paste && !style_paste {
         return;
     }
     events.retain(|event| {
+        if (style_copy && matches!(event, Event::Copy))
+            || (style_paste && matches!(event, Event::Paste(_)))
+        {
+            return false;
+        }
         let Event::Key {
             key,
             pressed: true,
@@ -217,7 +232,21 @@ impl CanvasEditor {
         fallback: impl FnOnce(&mut Self, &CanvasWorker, [f64; 2]),
     ) {
         if !response.has_focus() || self.dialog.is_some() {
+            self.style_keys = CanvasStyleKeys::default();
             return;
+        }
+        if response.gained_focus() {
+            self.style_keys = CanvasStyleKeys::default();
+            ui.input(|i| {
+                // A tab can gain focus while Command and Alt are already down.
+                if !i
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::ModifiersChanged(_)))
+                {
+                    self.style_keys.modifiers_at_focus(i.modifiers);
+                }
+            });
         }
         let target = ui
             .input(|i| i.pointer.hover_pos())
@@ -235,6 +264,7 @@ impl CanvasEditor {
                     | Event::Cut
                     | Event::Key { .. }
                     | Event::WindowFocused(false)
+                    | Event::PointerButton { .. }
                     | Event::ModifiersChanged(_) => Some(e.clone()),
                     _ => None,
                 })
@@ -243,7 +273,15 @@ impl CanvasEditor {
         let text_paste = events
             .iter()
             .any(|e| matches!(e, Event::Paste(text) if !text.trim().is_empty()));
+        let mut unmatched = AgentChatAttachment::take_paste_shortcut(ui, response.id);
         for event in events {
+            if let Some(command) = self.style_keys.resolve(&event, &mut unmatched) {
+                command.perform(self, ui);
+                if let Event::Key { key, modifiers, .. } = event {
+                    ui.input_mut(|i| i.consume_key(modifiers, key));
+                }
+                continue;
+            }
             match event {
                 Event::Copy => self.copy_selection(false),
                 Event::Cut => self.copy_selection(true),
@@ -326,7 +364,7 @@ impl CanvasEditor {
         // A text event can also originate from a menu or Shift+Insert.
         // Only consume the release for the focused editor. A later command
         // must never depend on the state of a previous paste gesture.
-        if AgentChatAttachment::take_paste_shortcut(ui, response.id) && !text_paste {
+        if unmatched && !text_paste {
             fallback(self, worker, target);
         }
     }
@@ -607,6 +645,30 @@ mod tests {
                 let mut keys = vec![shortcut.clone()];
                 resolve_clipboard_keys(&mut keys);
                 assert_eq!(keys, [shortcut]);
+            }
+        }
+    }
+
+    #[test]
+    fn physical_paint_shortcuts_keep_their_modifiers_when_a_resolved_command_is_also_present() {
+        for (key, event, expected) in [
+            (Key::C, Event::Copy, CanvasStyleCommand::Copy),
+            (
+                Key::V,
+                Event::Paste("ordinary content".into()),
+                CanvasStyleCommand::Paste,
+            ),
+        ] {
+            let raw = press(key, Modifiers::CTRL | Modifiers::ALT);
+            for mut events in [
+                vec![event.clone(), raw.clone()],
+                vec![raw.clone(), event.clone()],
+            ] {
+                resolve_clipboard_keys(&mut events);
+                assert_eq!(events.len(), 1);
+                let mut input = CanvasStyleKeys::default();
+                let mut unmatched = false;
+                assert_eq!(input.resolve(&events[0], &mut unmatched), Some(expected));
             }
         }
     }

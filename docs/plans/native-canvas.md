@@ -997,6 +997,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Reveal a hidden selection once, after laying out the crop toolbar in the active pane. Preserve later panning. Give the pixel count a stable column and hover detail. Report the original loading failure alongside the retry instruction.
 - All ten active crop checks passed, including those three, plus 131 active focused UI tests and scoped Clippy. On a warmed 4K crop drag, 240 frames at each of 12.5%, 25%, 100% and 200% zoom made zero new requests, decodes or uploads. CPU p95 ranged from 0.85 to 1.09 ms. This is a headless editor measurement including egui tessellation.
 
+### Copy and paste style across open drawings
+
+- Added the Style menu commands, searchable shortcuts and brief copy confirmation. Ctrl+Alt+C and Ctrl+Alt+V share the session's paint snapshot. Paste submits the same action as the CLI. Empty style paste leaves the drawing alone, matching Excalidraw.
+- In egui-winit 0.36, Command+C/V can turn into Copy/Paste even with Alt held. An image-only clipboard can produce just a V release. The focused canvas tracks that sequence, including when both modifiers lift first. The platform does not expose the exact V press in this case. A new modifier press or unrelated input ends the pending gesture.
+- A headless test moves paint between two drawings using resolved events, undoes the change, applies it again on a textless V release and then inserts one synthetic image with ordinary paste. The existing spacing test caught a visible error when no paint had been copied. Keeping the no-op behavior fixed that conflict. Ten focused shortcut, menu and paste checks, all 134 active focused UI tests and scoped Clippy passed. No system clipboard was used in the tests.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

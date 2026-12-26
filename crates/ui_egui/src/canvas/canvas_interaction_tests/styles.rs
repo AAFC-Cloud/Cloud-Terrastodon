@@ -119,3 +119,168 @@ async fn wide_translucent_dashes_have_one_stroke_per_run_even_across_a_corner() 
         })
         .await
 }
+
+fn style_source() -> Result<Vec<CanvasAction>> {
+    Ok(vec![
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: cloud_terrastodon_excalidraw::CanvasRect::between([-240., -80.], [-90., 60.]),
+        },
+        CanvasAction::Style {
+            stroke: Some("#217e78".into()),
+            fill: Some("#d0f3e9".into()),
+            weight: Some(4.),
+            pattern: Some(ExcalidrawStrokeStyle::Dotted),
+            rounded: Some(true),
+            opacity: Some(64u8.try_into()?),
+        },
+    ])
+}
+
+fn destination() -> CanvasAction {
+    CanvasAction::Shape {
+        kind: CanvasElementKind::Diamond,
+        bounds: cloud_terrastodon_excalidraw::CanvasRect::between([42., -85.], [242., 85.]),
+    }
+}
+
+fn clipboard_key(key: Key, modifiers: Modifiers, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        modifiers,
+        pressed,
+        repeat: false,
+    }
+}
+
+#[tokio::test]
+async fn style_menu_reuses_paint_without_changing_the_target_geometry() -> Result<()> {
+    use crate::canvas::CanvasShortcut;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.actions(&style_source()?);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            for name in ["Copy style", "Paste style"] {
+                let menu = canvas.menu_position("Style");
+                canvas.click(menu);
+                let command = canvas.menu_position(name);
+                canvas.click(command);
+                canvas.drain().await?;
+                let shortcuts = CanvasShortcut::search(name);
+                assert_eq!(shortcuts.len(), 1);
+                assert_eq!(CanvasShortcut::search(&shortcuts[0].keys), shortcuts);
+                if name == "Copy style" {
+                    assert_eq!(canvas.editor.summary.revision.number, 1);
+                    canvas.editor.act(destination());
+                    canvas.frame(Vec::new());
+                    canvas.drain().await?;
+                }
+            }
+            let selected = canvas.editor.doc.selected().unwrap();
+            assert_eq!(selected.kind, CanvasElementKind::Diamond);
+            assert_eq!(selected.bounds.center(), [142., 0.]);
+            assert_eq!(selected.stroke, "#217e78");
+            assert_eq!(selected.opacity, 0.64);
+            assert_eq!(canvas.editor.summary.revision.number, 3);
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 2);
+            assert_ne!(canvas.editor.doc.selected().unwrap().stroke, "#217e78");
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn resolved_style_shortcuts_cross_documents_and_do_not_eat_the_next_screenshot() -> Result<()>
+{
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let store = CanvasStore::new(temp.path().to_owned());
+            let mut canvas = Drawing::new(&scope, store.clone())?;
+            canvas.editor.actions(&style_source()?);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            let chord = Modifiers::COMMAND | Modifiers::ALT;
+            let clear = Event::ModifiersChanged(Modifiers::NONE);
+            let release = clipboard_key(Key::V, Modifiers::NONE, false);
+            let unexpected = |_: &mut CanvasEditor, _: &CanvasWorker, _: [f64; 2]| {
+                panic!("unexpected image paste")
+            };
+            canvas.clipboard_frame(
+                vec![Event::ModifiersChanged(chord), Event::Copy, clear.clone()],
+                unexpected,
+            );
+            assert!(!canvas.editor.busy);
+            assert!(canvas.editor.copied_style_until.is_some());
+            canvas.editor =
+                CanvasEditor::new(store.create("Second".parse()?, None, CanvasScene::blank()?)?);
+            canvas.editor.act(destination());
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            canvas.frame(Vec::new());
+            let id = canvas.editor.doc.selected().unwrap().id.clone();
+
+            // The text could be a large clipboard scene. It must never
+            // reach the ordinary paste path or create another element.
+            canvas.clipboard_frame(
+                vec![
+                    Event::ModifiersChanged(chord),
+                    Event::Paste("Unrelated clipboard".into()),
+                    clear.clone(),
+                ],
+                unexpected,
+            );
+            canvas.clipboard_frame(vec![release.clone()], unexpected);
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 1);
+            assert_eq!(canvas.editor.doc.selected().unwrap().stroke, "#217e78");
+            canvas.editor.finish(&canvas.worker);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.summary.revision.number, 2);
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            canvas.frame(Vec::new());
+            assert_ne!(canvas.editor.doc.selected().unwrap().stroke, "#217e78");
+
+            // Image-only clipboard: winit emits no key press or Paste.
+            // Both modifiers can be released first, in a separate frame.
+            canvas.clipboard_frame(vec![Event::ModifiersChanged(chord)], unexpected);
+            canvas.clipboard_frame(
+                vec![Event::ModifiersChanged(Modifiers::ALT), clear.clone()],
+                unexpected,
+            );
+            canvas.clipboard_frame(vec![release.clone()], unexpected);
+            assert_eq!(canvas.editor.doc.selected().unwrap().id, id);
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().stroke_style,
+                Some(ExcalidrawStrokeStyle::Dotted)
+            );
+            canvas.editor.finish(&canvas.worker);
+            canvas.drain().await?;
+
+            // A fresh Command+V still inserts the screenshot once.
+            let mut captures = 0;
+            canvas.clipboard_frame(
+                vec![Event::ModifiersChanged(Modifiers::COMMAND), clear, release],
+                |editor, worker, at| {
+                    captures += 1;
+                    editor.paste_from(worker, at, || CanvasRaster::from_rgba(4, 4, vec![42; 64]));
+                },
+            );
+            assert_eq!(captures, 1);
+            canvas.editor.finish(&canvas.worker);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 2);
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().kind,
+                CanvasElementKind::Image
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}

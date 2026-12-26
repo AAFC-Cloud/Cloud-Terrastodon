@@ -7,6 +7,7 @@ use super::canvas_gesture::CanvasGesture;
 use super::canvas_history_hint::CanvasHistoryHint;
 use super::canvas_paste::CanvasPaste;
 use super::canvas_refresh::CanvasRefresh;
+use super::canvas_style_keys::CanvasStyleKeys;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_timeline::CanvasTimeline;
 use super::canvas_tool::CanvasTool;
@@ -49,6 +50,8 @@ pub(super) struct CanvasEditor {
     pub gesture_seen: bool,
     pub dialog: Option<CanvasDialog>,
     pub find: CanvasFind,
+    pub style_keys: CanvasStyleKeys,
+    pub copied_style_until: Option<Instant>,
     pub focus: bool,
     pub busy: bool,
     pub saving: bool,
@@ -85,6 +88,8 @@ impl CanvasEditor {
             gesture_seen: false,
             dialog: None,
             find: CanvasFind::default(),
+            style_keys: CanvasStyleKeys::default(),
+            copied_style_until: None,
             focus: true,
             busy: false,
             saving: false,
