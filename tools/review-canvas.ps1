@@ -13,14 +13,15 @@ param(
     [switch] $References,
     [switch] $Bends,
     [switch] $Arrowheads,
-    [switch] $Groups
+    [switch] $Groups,
+    [switch] $Flow
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
 if (($Include256 -or $Include1024 -or $FullColor) -and !$ImageBenchmark) {throw 'Use -Include256, -Include1024 and -FullColor only with -ImageBenchmark.'}
-if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads, $Groups | Where-Object { $_ }).Count -gt 1) {
+if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads, $Groups, $Flow | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
@@ -66,7 +67,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
-            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads -or $Groups) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads -or $Groups -or $Flow) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
                 # Use the viewport the editor just recorded. Put the first
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
@@ -119,6 +120,61 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
 }
 
 try {
+    if ($Flow) {
+        # Make both tiers with the same branch action as the keyboard.
+        # Derive the child IDs from each response, never from record names.
+        $board = (Invoke-ReviewCanvasCommand new 'Ticket triage').id
+        $seed = ConvertTo-Json -InputObject @(
+            @{op='shape'; kind='rectangle'; bounds=@{x=-98; y=-36; width=196; height=72}}
+            @{op='style'; stroke='#344767'; fill='#edf2fa'; rounded=$true; weight=2.5}
+            @{op='label'; text='New ticket'}
+            @{op='branch'; direction='down'; count=3}
+        ) -Depth 5 -Compress
+        $null = Invoke-ReviewCanvasCommand edit $board --actions $seed
+        $nodes = @((Invoke-ReviewCanvasCommand show $board).drawing.elements |
+            Where-Object { $_.kind -eq 'rectangle' -and $_.bounds.y -gt 0 } | Sort-Object { $_.bounds.x })
+        if ($nodes.Count -ne 3) {throw 'Missing ticket types.'}
+        $paths = @(
+            @{Name='Bug report'; Next='Reproduce'; Stroke='#b54708'; Fill='#fff4de'}
+            @{Name='Feature idea'; Next='Review scope'; Stroke='#6741d9'; Fill='#f3f0ff'}
+            @{Name='Question'; Next='Send a reply'; Stroke='#087f5b'; Fill='#e6fcf5'}
+        )
+        $actions = @(
+            for ($i=0; $i -lt $nodes.Count; $i++) {
+                $path = $paths[$i]
+                @{op='select'; ids=@($nodes[$i].id)}
+                @{op='style'; stroke=$path.Stroke; fill=$path.Fill}
+                @{op='label'; text=$path.Name}
+                @{op='branch'; direction='down'}
+                @{op='style'; fill='#ffffff'}
+                @{op='label'; text=$path.Next}
+            }
+            @{op='select'; ids=@($nodes[1].id)}
+            @{op='fit'}
+        )
+        $result = Invoke-ReviewCanvasCommand edit $board --actions (ConvertTo-Json -InputObject $actions -Depth 6 -Compress)
+        $items = (Invoke-ReviewCanvasCommand show $board).drawing.elements
+        if ($result.selection[0] -ne $nodes[1].id -or $items.Count -ne 20 -or
+                @($items | Where-Object { $_.kind -eq 'arrow' -and $_.bindings[0] -and $_.bindings[1] }).Count -ne 6) {
+            throw 'Each of the six children needs a bound connector.'
+        }
+        $portable = Join-Path $root 'CT-Ticket-Triage.excalidraw'
+        $null = Invoke-ReviewCanvasCommand export $board $portable
+        foreach ($extension in 'png','svg') {
+            $path = Join-Path $root "CT-Ticket-Triage.$extension"
+            $null = Invoke-ReviewCanvasCommand export $board $path --embed-scene
+            $reopened = Invoke-ReviewCanvasCommand import $path
+            $roundtrip = Join-Path $root "CT-Ticket-Triage-$extension.excalidraw"
+            $null = Invoke-ReviewCanvasCommand export $reopened.id $roundtrip
+            if ((Get-FileHash -LiteralPath $roundtrip).Hash -ne (Get-FileHash -LiteralPath $portable).Hash) {
+                throw "Reopening the branch $extension changed the editable scene."
+            }
+        }
+        $pages = [ordered]@{Flow="excalidraw/$board"}
+        foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
+        [pscustomobject]@{Root=$root; Canvas=$board}
+        return
+    }
     if ($Groups) {
         # Each tile has an outline, a labeled area and an independent registry
         # image. Deliberately offset both axes before aligning and spacing.

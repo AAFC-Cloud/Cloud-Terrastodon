@@ -32,6 +32,10 @@ try {
             $drawingHelp.Count -ne 1 -or $drawingHelp[0].keys -cne 'P / X / 7') {
         throw 'The keyboard guide must find actual tool aliases, icon insertion and both spacing commands'
     }
+    $branchHelp = @(Invoke-CanvasFixture shortcuts branch)
+    if ($branchHelp.Count -ne 2 -or !($branchHelp.keys -match '\+Arrow$') -or !($branchHelp.keys -match 'repeat')) {
+        throw 'Branching should explain both a single child and multiple siblings'
+    }
     # Invalid explicit titles fail before publication or even looking up a source.
     foreach ($command in 'new', 'copy', 'rename') {
         $arguments = @($command)
@@ -463,14 +467,39 @@ try {
     if ($fromCard.card.kind -ne 'resource' -or $fromCard.reference -cne $address -or $fromCard.id -ne $reference.id) {
         throw 'The portable card lost its identity or address'
     }
+    # Use a separate document to test branch selection, history and the
+    # portable arrow bindings. Multi-child creation is one edit.
+    $tree = (Invoke-CanvasFixture new 'Triage flow').id
+    $parent = Invoke-CanvasFixture edit $tree --actions '[{"op":"shape","kind":"rectangle","bounds":{"x":0,"y":0,"width":160,"height":64}}]'
+    $row = Invoke-CanvasFixture edit $tree --actions '[{"op":"branch","direction":"down","count":3}]'
+    $treeItems = (Invoke-CanvasFixture show $tree).drawing.elements
+    if ($row.elements -ne 7 -or $row.selection.Count -ne 1 -or $row.selection[0] -ne $treeItems[1].id -or
+            $row.revision.number -ne $parent.revision.number+1 -or $treeItems[1].bounds.x -ne -260 -or
+            @($treeItems | Where-Object { $_.kind -eq 'arrow' -and $_.bindings[0].elementId -eq $parent.selection[0] }).Count -ne 3) {
+        throw 'Branching requires three linked siblings with the first child selected'
+    }
+    $treeFile = Join-Path $root 'tree.excalidraw'
+    $null = Invoke-CanvasFixture export $tree $treeFile
+    $treeData = (Get-Content -LiteralPath $treeFile -Raw | ConvertFrom-Json).elements
+    foreach ($index in 2,4,6) {
+        $link = $treeData[$index]
+        $child = $treeData[$index-1]
+        if ($link.startBinding.elementId -ne $parent.selection[0] -or $link.endBinding.elementId -ne $child.id -or
+                $treeData[0].boundElements.id -notcontains $link.id -or $child.boundElements.id -notcontains $link.id) {
+            throw 'The exported branch requires reciprocal bindings at both ends'
+        }
+    }
+    if ((Invoke-CanvasFixture undo $tree).elements -ne 1 -or (Invoke-CanvasFixture redo $tree).elements -ne 7) {
+        throw 'The entire branch must undo and redo together'
+    }
     $library = Invoke-CanvasFixture list
-    if ($library.errors.Count -or $library.documents.Count -ne 11) {throw 'Unexpected drawing inventory'}
+    if ($library.errors.Count -or $library.documents.Count -ne 12) {throw 'Unexpected drawing inventory'}
     $damagedId = [guid]::NewGuid()
     $damaged = Join-Path $env:CLOUD_TERRASTODON_PROFILE "config/canvases/documents/$damagedId"
     $null = New-Item -ItemType Directory -Path $damaged
     Set-Content -LiteralPath (Join-Path $damaged 'head.json') -Value '{'
     $partial = Invoke-CanvasFixture list
-    if ($partial.documents.Count -ne 11 -or $partial.errors.Count -ne 1 -or !$partial.errors[0].Contains("$damagedId")) {
+    if ($partial.documents.Count -ne 12 -or $partial.errors.Count -ne 1 -or !$partial.errors[0].Contains("$damagedId")) {
         throw 'A broken head should be reported separately from readable drawings'
     }
     $null = Invoke-CanvasFixture show $id

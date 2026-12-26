@@ -888,6 +888,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Inspected egui-winit 0.36.2 modifier delivery and repaint behavior. Process releases in order so a second command arriving in the same frame starts at the new child. Keep each visible pane's dimensions for the shared preview.
 - Four new headless tests exercise the pressed and released states, changed direction, siblings, cancellation, back-to-back gestures, one undo and redo, visible count, menu and help. All 118 active focused UI tests passed, as did scoped Clippy. Cargo still warns about the existing HCL and zombies dependencies.
 
+### Rehearse branch edits, export and discovery with the CT executable
+
+- Built the Windows debug executable at 0e21f389. In a new local profile the real CLI checked the shortcut guide, created three siblings, confirmed selection and binding IDs at both ends in the exported document, undid and redid one revision and completed the broader twelve-document smoke test. The existing CSS renderer warned about unsupported animation keyframes and nth-child in the icon sample.
+- Added the Flow option to the layout review. Six branch arrows link seven labeled boxes made only through semantic CLI actions. Imported both embedded PNG and SVG and re-exported their editable scenes byte for byte. Verified the separate Groups release pipeline still round trips, opens Find and shows the title and saved viewport in Overview.
+- Captured the actual hidden CT window at 1,420 × 860, 980 × 650 and 760 × 550 logical points. The triage diagram fitted at 100%, 65% and 40%. At the smallest size the tool row wraps, all three columns fit, and the selection stays visible. Checked the narrow Find capture and the 57% Overview thumbnail. No accounts or input injection.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
