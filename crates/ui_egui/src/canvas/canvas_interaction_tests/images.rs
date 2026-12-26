@@ -122,6 +122,19 @@ async fn copy_as_png_flushes_selection_without_a_revision_or_desktop_write() -> 
             }
             assert!(widths[0] > 770 && widths[1] < 200, "{widths:?}");
 
+            // Validate before even checking the system clipboard sequence.
+            assert!(!canvas.editor.doc.selection.is_empty());
+            canvas.editor.path.push([14., 19.]);
+            assert!(!canvas.editor.ready_to_copy());
+            assert!(
+                canvas
+                    .editor
+                    .error
+                    .take()
+                    .is_some_and(|e| e.contains("Press Enter"))
+            );
+            canvas.editor.path.clear();
+
             // Run the focused editor input hook without submitting any
             // operating-system transfer. No selection means copy all.
             canvas.click(pos2(460., 370.));

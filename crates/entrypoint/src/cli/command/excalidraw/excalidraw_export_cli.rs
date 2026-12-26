@@ -61,3 +61,34 @@ impl ExcalidrawExportArgs {
 }
 
 register_canvas_operation!(ExcalidrawExportArgs, CanvasExport, [Read, Write]);
+
+#[test]
+fn incompatible_image_areas_fail_before_opening_a_document() -> Result<()> {
+    use cloud_terrastodon_command::CancellationToken;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("library");
+    let path = temp.path().join("selection.png");
+    let store = CanvasStore::new(root.clone());
+    let args = ExcalidrawExportArgs {
+        id: CanvasId::new(),
+        path: path.clone(),
+        revision: None,
+        allow_lossy: false,
+        embed_scene: false,
+        current_view: true,
+        selection: true,
+        scale: None,
+    };
+    let error = CancellationToken::new()
+        .with_scope(|scope| args.perform(&store, &scope))
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Choose either --selection or --current-view")
+    );
+    assert!(!path.try_exists()?);
+    assert!(!root.try_exists()?);
+    Ok(())
+}

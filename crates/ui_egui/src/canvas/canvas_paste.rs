@@ -55,7 +55,7 @@ impl CanvasPaste {
 
 impl CanvasEditor {
     fn ready_to_publish(&mut self) -> bool {
-        if self.conflict.is_some() {
+        if !self.ready_for_transfer() {
             return false;
         }
         if self.busy {

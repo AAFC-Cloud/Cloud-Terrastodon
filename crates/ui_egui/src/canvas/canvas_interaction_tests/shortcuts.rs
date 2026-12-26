@@ -310,6 +310,7 @@ async fn zen_gives_space_back_and_keeps_editing_and_undo_available() -> Result<(
                 assert!(expanded.height() > normal.height());
                 assert_eq!(canvas.editor.summary.revision.number, 0);
                 canvas.key(Key::R, Modifiers::NONE);
+                canvas.menu_position("Rectangle");
                 let from = canvas.area.center();
                 canvas.drag(from, from + vec2(68., 41.), PointerButton::Primary);
                 canvas.drain().await?;

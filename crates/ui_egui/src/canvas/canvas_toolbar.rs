@@ -78,8 +78,8 @@ impl CanvasEditor {
                         self.crop_toolbar(ui);
                         return;
                     }
-                    for (tool, name, key) in CanvasTool::ITEMS {
-                        if tool_button(ui, tool, self.tool == tool, name, key, width) {
+                    for (tool, key) in CanvasTool::ITEMS {
+                        if tool_button(ui, tool, self.tool == tool, key, width) {
                             self.choose(tool);
                         }
                     }
@@ -498,10 +498,7 @@ impl CanvasEditor {
                 let tool = if self.crop.is_some() {
                     "Crop"
                 } else {
-                    CanvasTool::ITEMS
-                        .iter()
-                        .find_map(|(tool, name, _)| (*tool == self.tool).then_some(*name))
-                        .unwrap_or("Draw")
+                    self.tool.label()
                 };
                 ui.strong(tool);
             } else {
@@ -1001,14 +998,7 @@ fn arrowhead_picker(
     edit
 }
 
-fn tool_button(
-    ui: &mut Ui,
-    tool: CanvasTool,
-    active: bool,
-    name: &str,
-    keys: &[Key],
-    side: f32,
-) -> bool {
+fn tool_button(ui: &mut Ui, tool: CanvasTool, active: bool, keys: &[Key], side: f32) -> bool {
     let (r, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let p = ui.painter();
     let dark = ui.visuals().dark_mode;
@@ -1118,7 +1108,7 @@ fn tool_button(
                 line(&[(-7., 4.), (-3., 0.), (0., 3.), (3., -1.), (8., 4.)]);
                 p.circle_filled(at(-3., -3.), 1.45, color);
             }
-            _ => {}
+            CanvasElementKind::Unknown => {}
         },
     }
     if side >= 31.
@@ -1136,7 +1126,11 @@ fn tool_button(
     response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_ui(|ui| {
-            ui.label(format!("{name}  ·  {}", CanvasTool::key_names(keys)));
+            ui.label(format!(
+                "{}  ·  {}",
+                tool.label(),
+                CanvasTool::key_names(keys)
+            ));
         })
         .clicked()
 }

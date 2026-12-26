@@ -83,10 +83,10 @@ impl CanvasShortcut {
         };
         let cmd = Self::command_name();
         let alt = Self::alt_name();
-        for (_, name, keys) in CanvasTool::ITEMS {
+        for (tool, keys) in CanvasTool::ITEMS {
             add(
                 CanvasShortcutSection::Tools,
-                name,
+                tool.label(),
                 &CanvasTool::key_names(keys),
             );
         }

@@ -1198,6 +1198,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Follow a partial or reversed edge from the last sample. When it continues beyond an existing endpoint, clip the covered section of the temporary paint path and keep the rest for the next edge or the new stroke. Only free ends receive dash caps. The stored geometry stays intact.
 - Checked the actual egui triangles on the covered sections and their extensions, including a partial reversal and a return to the first point. All five targeted tests, 166 active canvas UI tests and scoped Clippy passed.
 
+### Check copy eligibility before consulting the clipboard
+
+- Reproduced Neon’s copy-guard finding with a selected element and unfinished path. The later transfer check already stopped a write. Copy, cut and Copy as PNG now reject the gesture before even taking a clipboard sequence number. The test uses an in-memory recipient.
+- Added a CLI regression for competing image areas. It checks that choosing both flags fails before opening a drawing or creating an output. Moved tool labels to an exhaustive match shared by the toolbar, Zen and shortcut list. Checked the visible Rectangle label in both Zen layouts.
+- Verified that the frame begins by polling canvas results before resource navigation. Export options are a request, outside saved drawing or tab state. No data migration is needed. Three focused editor checks, 271 core tests, 166 active UI tests, six CLI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
