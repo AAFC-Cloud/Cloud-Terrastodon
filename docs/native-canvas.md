@@ -96,6 +96,12 @@ For the offscreen CLI review, run `./tools/review-canvas.ps1 -ImageBenchmark -In
 cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::thousand_4k_screenshots --ignored --nocapture --test-threads=1
 ```
 
+To isolate the cost of saving a revision from image processing, use the command below. It builds up to 1,024 distinct one-pixel sources. Each of nine edits per size adds a new image to the same starting document. The test compares every saved scene with direct Facet output and reopens it. Times are in milliseconds. The scene file includes the asset references. The separate revision and head writes are outside this measurement.
+
+```powershell
+cargo test --offline --locked --quiet -p cloud_terrastodon_excalidraw --lib -- canvas::canvas_store::tests::measure_managed_image_revisions --ignored --exact --nocapture --test-threads=1
+```
+
 ## Start a drawing
 
 ```powershell

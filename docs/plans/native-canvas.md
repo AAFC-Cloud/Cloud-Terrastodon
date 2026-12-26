@@ -783,6 +783,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Removed implicit mutable dereferencing. A versioned edit now constructs the candidate fields once, validates metadata and replaces the record only on change. Clipboard remapping leaves matching IDs and untouched links in their original representation. Fresh paste IDs, cross-selection detachment and colliding file IDs still require an explicit update. Test setups that insert raw vendor fields use the same explicit boundary.
 - The four focused cases passed again, including unchanged earlier revision bytes, cut and undo, independent pasted connections, tombstones and stationary fractional indices. All 231 active library tests passed with core Clippy and a separate formatting check. No revision schema change.
 
+### Isolate the cost of a durable scene snapshot
+
+- New opt-in core benchmark prepares distinct one-pixel PNGs so no 4K decode or encode is included. At 1, 16, 64, 256 and 1,024 existing images, it saves an initial scene, then times nine fresh placements with new element IDs. Each edited snapshot must match Facet JSON byte for byte and reopen with identical fields and drawing. The original must remain unchanged.
+- Windows debug baseline at 1,024 images was a 782,332 byte scene. Median placement took 0.94 ms, a fresh scene file including sync and publication took 54.00 ms, separate Facet conversion took 58.52 ms and reopening took 180.28 ms. These independent samples include scheduling noise. The scene write excludes the separate revision and head writes. All 231 active core tests, core Clippy and the opt-in measurement passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

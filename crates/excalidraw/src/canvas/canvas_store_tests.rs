@@ -378,3 +378,88 @@ fn reverse_curved_arrow_hit_test_and_edit_survive_export() -> Result<()> {
     assert!(exported.drawing().elements[0].rounded);
     Ok(())
 }
+
+/// Isolate revision cost from 4K encoding. Each prepared image has a
+/// distinct, valid one-pixel PNG with the same metadata shape as a paste.
+#[test]
+#[ignore = "Measure editing and saving complete managed revisions. See docs/native-canvas.md."]
+fn measure_managed_image_revisions() -> Result<()> {
+    use crate::CanvasImage;
+    use crate::CanvasImageMime;
+    use crate::CanvasRaster;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let temp = tempfile::tempdir()?;
+    let store = CanvasStore::new(temp.path().to_owned());
+    let assets = store.assets();
+    let mut scene = CanvasScene::blank()?;
+    let image = |n: u32| {
+        let [r, g, b, _] = n.to_le_bytes();
+        CanvasImage::paste(&assets, &CanvasRaster::from_rgba(1, 1, vec![r, g, b, 255])?)
+    };
+    let next = image(0)?;
+    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1000.;
+    for n in 1..=1024 {
+        let source = image(n)?;
+        let x = f64::from(n) * 820.;
+        let bounds = CanvasRect::between([x, 0.], [x + 800., 450.]);
+        let fields = scene.image_record(*source.digest(), CanvasImageMime::Png, bounds)?;
+        scene.elements.push(fields.into());
+        if ![1, 16, 64, 256, 1024].contains(&n) {
+            continue;
+        }
+        let doc = CanvasDocument::open(scene.clone())?;
+        let json = facet_json::to_string(doc.scene())?;
+        let path = temp.path().join("scene.json");
+        let mut placement = Vec::new();
+        let mut encoding = Vec::new();
+        let mut saving = Vec::new();
+        let mut reopening = Vec::new();
+        let mut release = Vec::new();
+        // Measure a real edit of an already saved document. Each placement
+        // has a new element ID. The previous snapshot stays unchanged.
+        let start = Instant::now();
+        save(&path, doc.scene())?;
+        let initial = ms(start);
+        assert_eq!(fs::read(&path)?, json.as_bytes());
+        for _ in 0..9 {
+            let start = Instant::now();
+            let placed = next.place(&doc, [0., 0.], None)?;
+            placement.push(ms(start));
+            assert_eq!(placed.drawing().elements.len(), n as usize + 1);
+            let start = Instant::now();
+            save(&path, placed.scene())?;
+            saving.push(ms(start));
+
+            let start = Instant::now();
+            let encoded = facet_json::to_string(black_box(placed.scene()))?;
+            encoding.push(ms(start));
+            assert_eq!(fs::read(&path)?, encoded.as_bytes());
+            let start = Instant::now();
+            let loaded = CanvasDocument::open(read(&path)?)?;
+            reopening.push(ms(start));
+            assert_eq!(loaded.scene(), placed.scene());
+            assert_eq!(loaded.drawing(), placed.drawing());
+            let start = Instant::now();
+            drop(placed);
+            release.push(ms(start));
+        }
+        assert_eq!(json, facet_json::to_string(doc.scene())?);
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        println!(
+            "CTCANVAS managed={n} scene_bytes={} initial_ms={initial:.3} placement_ms={:.3} \
+             release_ms={:.3} facet_json_ms={:.3} save_ms={:.3} reopen_ms={:.3}",
+            json.len(),
+            median(placement),
+            median(release),
+            median(encoding),
+            median(saving),
+            median(reopening)
+        );
+    }
+    Ok(())
+}
