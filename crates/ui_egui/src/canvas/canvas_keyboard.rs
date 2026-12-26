@@ -182,6 +182,8 @@ fn resolve_clipboard_keys(events: &mut Vec<Event>) {
             _ => {}
         }
     }
+    // An empty Paste does not count as ordinary text, but still
+    // accompanies a physical style shortcut on some backends.
     if !copy && !cut && !paste && !style_paste {
         return;
     }
@@ -274,8 +276,8 @@ impl CanvasEditor {
             .iter()
             .any(|e| matches!(e, Event::Paste(text) if !text.trim().is_empty()));
         let mut unmatched = AgentChatAttachment::take_paste_shortcut(ui, response.id);
-        for event in events {
-            if let Some(command) = self.style_keys.resolve(&event, &mut unmatched) {
+        for mut event in events {
+            if let Some(command) = self.style_keys.resolve(&mut event, &mut unmatched) {
                 command.perform(self, ui);
                 if let Event::Key { key, modifiers, .. } = event {
                     ui.input_mut(|i| i.consume_key(modifiers, key));
@@ -652,6 +654,11 @@ mod tests {
     #[test]
     fn physical_paint_shortcuts_keep_their_modifiers_when_a_resolved_command_is_also_present() {
         for (key, event, expected) in [
+            (
+                Key::V,
+                Event::Paste(String::new()),
+                CanvasStyleCommand::Paste,
+            ),
             (Key::C, Event::Copy, CanvasStyleCommand::Copy),
             (
                 Key::V,
@@ -668,7 +675,52 @@ mod tests {
                 assert_eq!(events.len(), 1);
                 let mut input = CanvasStyleKeys::default();
                 let mut unmatched = false;
-                assert_eq!(input.resolve(&events[0], &mut unmatched), Some(expected));
+                assert_eq!(
+                    input.resolve(&mut events[0], &mut unmatched),
+                    Some(expected)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn held_style_paste_owns_its_release_once_including_resolved_repeats() {
+        let chord = Modifiers::CTRL | Modifiers::ALT;
+        let down = press(Key::V, chord);
+        let mut repeat = down.clone();
+        if let Event::Key { repeat, .. } = &mut repeat {
+            *repeat = true;
+        }
+        let up = Event::Key {
+            key: Key::V,
+            physical_key: Some(Key::V),
+            modifiers: Modifiers::NONE,
+            pressed: false,
+            repeat: false,
+        };
+        for start in [down, Event::Paste("clipboard".into())] {
+            for held in [
+                None,
+                Some(repeat.clone()),
+                Some(Event::Paste("clipboard".into())),
+            ] {
+                let mut keys = CanvasStyleKeys::default();
+                let events = [Event::ModifiersChanged(chord), start.clone()]
+                    .into_iter()
+                    .chain(held)
+                    .chain([Event::ModifiersChanged(Modifiers::NONE), up.clone()]);
+                let mut unmatched = true;
+                let commands = events
+                    .filter_map(|mut event| {
+                        let command = keys.resolve(&mut event, &mut unmatched);
+                        if let Event::Paste(text) = event {
+                            assert!(text.is_empty(), "style paste leaked ordinary text");
+                        }
+                        command
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(commands, [CanvasStyleCommand::Paste], "{start:?}");
+                assert!(!unmatched, "style release leaked to screenshot paste");
             }
         }
     }

@@ -393,6 +393,15 @@ impl CanvasEditor {
         images: &CanvasVisibleImages,
         textures: &mut CanvasTextures,
     ) {
+        if let Some(until) = self.copied_style_until {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.copied_style_until = None;
+            } else {
+                // egui can wake slightly before a scheduled deadline.
+                ui.ctx().request_repaint_after(remaining);
+            }
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             // Reading a diagnostic or retrying a texture never edits the scene.
@@ -508,10 +517,7 @@ impl CanvasEditor {
                     } else {
                         "Drag an edge · Enter to finish".to_owned()
                     }
-                } else if self
-                    .copied_style_until
-                    .is_some_and(|until| Instant::now() < until)
-                {
+                } else if self.copied_style_until.is_some() {
                     let paste = CanvasShortcut::binding(CanvasStyleCommand::Paste.shortcut());
                     format!("Style copied  ·  {paste} to paste")
                 } else if self.tool == CanvasTool::Draw(CanvasElementKind::Arrow) {

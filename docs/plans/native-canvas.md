@@ -1013,6 +1013,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The 980×650 CT capture revealed occasional square dashes on the dotted connector. Reproduced in a focused headless test by turning halfway through the fifth mark. The original painter drew zero circles there. It now emits one circle per dotted run independent of how many vertices the sampler visited.
 - All five style tests, 135 active focused UI checks and scoped Clippy passed. Rebuilt the Windows debug executable and inspected three new CT captures at 46%, 74% and 100%. The dots stay consistent through both bends. Both image exports again recovered the exact scene.
 
+### Keep shortcut ownership through a key release
+
+- Checked Neon’s review of `9ac9cd03..10a0fecd` against the shared input hook. Releasing Alt while still holding Ctrl after Copy style really swallowed the next screenshot. The injected capture callback ran zero times before the fix and once afterward. The keyboard resolver also returned two paste commands for one press and a flagged unmatched release. Ordinary matched V presses do not set that flag, and an unchanged repeat would be a no-op in storage.
+- The editor now remembers resolved and physical style presses, consumes repeats and handles a logical or physical V release. Consuming a command disarms its pending release. The two-second confirmation schedules its remaining time if egui wakes early. Kept Shift permissive to match upstream `actionStyles.ts`. Kept the clipboard filter for an empty Paste paired with a style press, covered in both event orders. A chord with no C or V event at all before Alt lifts remains ambiguous on egui-winit.
+- Thirteen focused checks, all 137 active focused UI tests and scoped Clippy passed. Used synthetic clipboard events and pixels.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

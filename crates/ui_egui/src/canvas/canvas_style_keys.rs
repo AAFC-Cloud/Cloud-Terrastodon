@@ -43,7 +43,11 @@ impl CanvasStyleKeys {
             .find(|command| command.shortcut().logical_key == code)
     }
 
-    pub fn resolve(&mut self, event: &Event, unmatched: &mut bool) -> Option<CanvasStyleCommand> {
+    pub fn resolve(
+        &mut self,
+        event: &mut Event,
+        unmatched: &mut bool,
+    ) -> Option<CanvasStyleCommand> {
         match event {
             Event::ModifiersChanged(next) => {
                 let old = self.modifiers;
@@ -55,29 +59,40 @@ impl CanvasStyleKeys {
                     self.pasted = false;
                 }
                 self.modifiers = *next;
-                self.possible_release |= Self::active(old) || Self::active(*next);
+                // A consumed Copy or Paste must stay consumed when Alt
+                // goes up but Command remains down for a normal paste.
+                self.possible_release |= !Self::active(old) && Self::active(*next);
             }
             Event::Key {
-                key: Key::V,
+                key,
+                physical_key,
                 pressed: false,
                 modifiers,
                 ..
-            } => {
+            } if *key == Key::V || *physical_key == Some(Key::V) => {
                 let pending = std::mem::take(&mut self.possible_release);
                 let handled = std::mem::take(&mut self.pasted);
-                if *unmatched && (handled || pending || Self::active(*modifiers)) {
+                // The shared clipboard hook tracks logical V releases.
+                if *key == Key::V && *unmatched && (handled || pending || Self::active(*modifiers))
+                {
                     *unmatched = false;
                     return (!handled).then_some(CanvasStyleCommand::Paste);
                 }
             }
             Event::Copy if Self::active(self.modifiers) => {
                 self.possible_release = false;
+                self.pasted = false;
                 return Some(CanvasStyleCommand::Copy);
             }
-            Event::Paste(_) if Self::active(self.modifiers) => {
+            Event::Paste(text) if Self::active(self.modifiers) => {
                 self.possible_release = false;
-                self.pasted = true;
-                return Some(CanvasStyleCommand::Paste);
+                // A held chord can produce repeated Paste events. Never
+                // let their clipboard payload turn into ordinary text.
+                text.clear();
+                if !self.pasted {
+                    self.pasted = true;
+                    return Some(CanvasStyleCommand::Paste);
+                }
             }
             Event::Key {
                 pressed: true,
@@ -85,9 +100,14 @@ impl CanvasStyleKeys {
                 ..
             } => {
                 self.possible_release = false;
-                self.pasted = false;
-                if !repeat {
-                    return Self::explicit(event);
+                let pressed_once = !*repeat;
+                let command = Self::explicit(event);
+                if pressed_once {
+                    self.pasted = command == Some(CanvasStyleCommand::Paste);
+                    return command;
+                }
+                if command != Some(CanvasStyleCommand::Paste) {
+                    self.pasted = false;
                 }
             }
             Event::WindowFocused(false) => *self = Self::default(),

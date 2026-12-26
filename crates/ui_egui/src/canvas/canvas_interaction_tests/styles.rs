@@ -240,6 +240,51 @@ async fn style_menu_reuses_paint_without_changing_the_target_geometry() -> Resul
 }
 
 #[tokio::test]
+async fn releasing_alt_after_copy_style_keeps_the_next_ctrl_v_for_the_screenshot() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.actions(&style_source()?);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            let chord = Modifiers::COMMAND | Modifiers::ALT;
+            canvas.clipboard_frame(
+                vec![
+                    Event::ModifiersChanged(chord),
+                    Event::Copy,
+                    clipboard_key(Key::C, chord, false),
+                ],
+                |_, _, _| panic!("copy triggered a paste"),
+            );
+            assert!(canvas.editor.copied_style_until.is_some());
+            // Keep Ctrl down after copying. winit sends no V press
+            // for the following image-only clipboard.
+            canvas.clipboard_frame(
+                vec![Event::ModifiersChanged(Modifiers::COMMAND)],
+                |_, _, _| panic!("modifier release triggered a paste"),
+            );
+            let mut captures = 0;
+            canvas.clipboard_frame(
+                vec![clipboard_key(Key::V, Modifiers::COMMAND, false)],
+                |editor, worker, at| {
+                    captures += 1;
+                    editor.paste_from(worker, at, || CanvasRaster::from_rgba(4, 4, vec![42; 64]));
+                },
+            );
+            assert_eq!(captures, 1, "style copy swallowed Ctrl+V");
+            canvas.editor.finish(&canvas.worker);
+            canvas.drain().await?;
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().kind,
+                CanvasElementKind::Image
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn resolved_style_shortcuts_cross_documents_and_do_not_eat_the_next_screenshot() -> Result<()>
 {
     CancellationToken::new()
