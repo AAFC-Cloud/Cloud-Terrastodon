@@ -87,7 +87,7 @@ fn changing_a_card_preserves_opaque_data_and_unchanged_edits_are_free() -> Resul
         .apply(&[insert()?])?
         .scene()
         .clone();
-    let fields = &mut scene.elements[0];
+    let fields = scene.elements[0].make_mut();
     let mut data = custom_data(fields)?.unwrap();
     set(&mut data, "foreign", &u64::MAX)?;
     set(fields, "customData", &data)?;
@@ -154,7 +154,7 @@ fn foreign_text_links_files_and_conflicting_metadata_stay_untouched() -> Result<
         ("text", "ct\n\nexcalidraw list"),
     ] {
         let mut scene = doc.scene().clone();
-        set(&mut scene.elements[0], key, &value)?;
+        set(scene.elements[0].make_mut(), key, &value)?;
         let foreign = CanvasDocument::open(scene.clone())?;
         assert!(!foreign.drawing().elements[0].can_edit_reference());
         assert!(
@@ -192,7 +192,7 @@ fn retained_boolean_padding_keeps_locks_and_fixed_widths() -> Result<()> {
         .apply(&[insert()?])?
         .scene()
         .clone();
-    let fields = &mut scene.elements[0];
+    let fields = scene.elements[0].make_mut();
     fields.insert("locked".into(), RawJson::new(" \ntrue \t"));
     fields.insert("autoResize".into(), RawJson::new("\r false \n"));
     let locked = CanvasDocument::open(scene.clone())?;
@@ -202,7 +202,7 @@ fn retained_boolean_padding_keeps_locks_and_fixed_widths() -> Result<()> {
             .apply(&[CanvasAction::SelectAll, change("ct")?])
             .is_err()
     );
-    set(&mut scene.elements[0], "locked", &false)?;
+    set(scene.elements[0].make_mut(), "locked", &false)?;
     let doc = CanvasDocument::open(scene)?;
     let next = doc.apply(&[CanvasAction::SelectAll, change("ct")?])?;
     assert_eq!(
@@ -279,7 +279,7 @@ fn marked_json_text_preserves_the_whole_address_through_edits() -> Result<()> {
     assert!(!saved.contains(&long));
     let mut conflict = edited.scene().clone();
     set(
-        &mut conflict.elements[0],
+        conflict.elements[0].make_mut(),
         "text",
         &"changed in another editor",
     )?;

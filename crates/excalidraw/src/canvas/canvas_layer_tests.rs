@@ -9,6 +9,7 @@ use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
+use std::ptr;
 
 fn box_action() -> CanvasAction {
     CanvasAction::Shape {
@@ -69,9 +70,10 @@ fn stepping_past_a_label_preserves_unmoved_indices_and_deleted_records() -> Resu
     let deleted = scene.elements.remove(4);
     scene.elements.insert(1, deleted);
     for i in [1, 4] {
-        set(&mut scene.elements[i], "isDeleted", &true)?;
+        set(scene.elements[i].make_mut(), "isDeleted", &true)?;
     }
     for (i, row) in scene.elements.iter_mut().enumerate() {
+        let row = row.make_mut();
         set(row, "index", &format!("a{i}"))?;
         set(row, "vendor", &u64::MAX)?;
     }
@@ -80,9 +82,19 @@ fn stepping_past_a_label_preserves_unmoved_indices_and_deleted_records() -> Resu
         ids: vec![original[2].clone()],
     }])?;
     assert!(selected.same_content(&selected.apply(&[layer(CanvasLayerMove::Front)])?));
+    let original_wire = facet_json::to_string(selected.scene())?;
     let lower = selected.apply(&[layer(CanvasLayerMove::Backward)])?;
+    assert_eq!(facet_json::to_string(selected.scene())?, original_wire);
     let rows = &lower.scene().elements;
     assert_eq!(&rows[1..4], &scene.elements[..3]);
+    for (was, now) in [(0, 1), (1, 2), (2, 3), (4, 4)] {
+        assert!(
+            ptr::eq(&*scene.elements[was], &*rows[now]),
+            "Layer change copied stationary element {was}"
+        );
+    }
+    assert_eq!(string(&scene.elements[3], "index").as_deref(), Some("a3"));
+    assert!(!ptr::eq(&*scene.elements[3], &*rows[0]));
     assert_eq!(rows[4], scene.elements[4]);
     assert!(!rows[0].contains_key("index"));
     assert_eq!(rows[0]["vendor"], scene.elements[3]["vendor"]);
@@ -115,10 +127,14 @@ fn groups_and_frames_are_single_steps_and_partial_moves_are_atomic() -> Result<(
     let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&vec![box_action(); 5])?;
     let original = ids(&doc);
     let mut scene = doc.scene().clone();
-    set(&mut scene.elements[1], "groupIds", &vec!["nested", "pair"])?;
-    set(&mut scene.elements[2], "groupIds", &vec!["pair"])?;
-    set(&mut scene.elements[3], "frameId", &original[4])?;
-    set(&mut scene.elements[4], "type", &"frame")?;
+    set(
+        scene.elements[1].make_mut(),
+        "groupIds",
+        &vec!["nested", "pair"],
+    )?;
+    set(scene.elements[2].make_mut(), "groupIds", &vec!["pair"])?;
+    set(scene.elements[3].make_mut(), "frameId", &original[4])?;
+    set(scene.elements[4].make_mut(), "type", &"frame")?;
     let doc = CanvasDocument::open(scene)?;
     let step = doc.apply(&[
         CanvasAction::Select {

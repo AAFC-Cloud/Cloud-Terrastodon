@@ -117,7 +117,7 @@ fn aligning_shapes_moves_labels_and_bound_tips_without_detaching_bends() -> Resu
     assert_eq!(after[3].points[0][1], before[3].points[0][1] + 100.);
 
     let mut fixed = base.scene().clone();
-    set(&mut fixed.elements[3], "elbowed", &true)?;
+    set(fixed.elements[3].make_mut(), "elbowed", &true)?;
     let rigid = CanvasDocument::open(fixed.clone())?.apply(&[CanvasAction::SelectAll])?;
     let failure = rigid.apply(&[align(CanvasAlignment::Bottom)]).unwrap_err();
     assert!(failure.to_string().contains("fixed or rotated route"));
@@ -159,9 +159,9 @@ fn locked_bindings_reject_dependent_edits_atomically() -> Result<()> {
     for malformed in [false, true] {
         let mut scene = built.scene().clone();
         if malformed {
-            set(&mut scene.elements[3], "groupIds", &42)?;
+            set(scene.elements[3].make_mut(), "groupIds", &42)?;
         } else {
-            set(&mut scene.elements[3], "locked", &true)?;
+            set(scene.elements[3].make_mut(), "locked", &true)?;
         }
         let base = CanvasDocument::open(scene.clone())?;
         assert!(base.drawing().elements[3].locked);
@@ -197,7 +197,7 @@ fn locked_bindings_reject_dependent_edits_atomically() -> Result<()> {
 
     // Removing an arrow must not rewrite a locked owner's reciprocal list.
     let mut scene = built.scene().clone();
-    set(&mut scene.elements[1], "locked", &true)?;
+    set(scene.elements[1].make_mut(), "locked", &true)?;
     let target_locked = CanvasDocument::open(scene.clone())?;
     for edit in [remove, shift] {
         let error = target_locked
@@ -221,7 +221,7 @@ fn locked_json_edge_rejects_detaching_or_deleting_either_endpoint() -> Result<()
     let mut scene = JsonCanvas::import(&facet_json::to_string(&sample)?)?;
     let edge_index = sample.nodes.len();
     for fields in &mut scene.elements[edge_index..] {
-        set(fields, "locked", &true)?;
+        set(fields.make_mut(), "locked", &true)?;
     }
     let doc = CanvasDocument::open(scene.clone())?;
     let items = &doc.drawing().elements;
@@ -280,7 +280,7 @@ fn selected_single_ended_arrows_move_as_part_of_their_owner() -> Result<()> {
         ])?;
         for fixed in [false, true] {
             let mut scene = drawing.scene().clone();
-            set(&mut scene.elements[1], "elbowed", &fixed)?;
+            set(scene.elements[1].make_mut(), "elbowed", &fixed)?;
             let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
             let before = &doc.drawing().elements;
             let arrow = &before[1];
@@ -358,11 +358,11 @@ fn rotated_ellipses_and_diamonds_ignore_stroke_and_empty_corners() -> Result<()>
         ])?;
         let mut scene = base.scene().clone();
         set(
-            &mut scene.elements[0],
+            scene.elements[0].make_mut(),
             "angle",
             &std::f64::consts::FRAC_PI_4,
         )?;
-        set(&mut scene.elements[0], "strokeWidth", &12.)?;
+        set(scene.elements[0].make_mut(), "strokeWidth", &12.)?;
         let aligned = CanvasDocument::open(scene)?
             .apply(&[CanvasAction::SelectAll, align(CanvasAlignment::Left)])?;
         let left = aligned.drawing().elements[1].bounds.x;
@@ -464,6 +464,7 @@ fn centering_mixed_odd_and_even_nodes_does_not_require_a_second_edit() -> Result
     for origin in [10, -112] {
         let mut scene = sample.clone();
         for (i, fields) in scene.elements[..2].iter_mut().enumerate() {
+            let fields = fields.make_mut();
             let offset = i32::from(i != 0);
             for key in ["x", "y"] {
                 set(fields, key, &(origin + offset))?;
@@ -547,7 +548,7 @@ fn rotated_path_layout_uses_the_rendered_line_instead_of_empty_corners() -> Resu
         ])?;
         let mut scene = doc.scene().clone();
         set(
-            &mut scene.elements[1],
+            scene.elements[1].make_mut(),
             "angle",
             &std::f64::consts::FRAC_PI_4,
         )?;
@@ -571,10 +572,10 @@ fn mixed_layout_selection(origin: f64, size: f64) -> Result<CanvasDocument> {
         "../../tests/fixtures/jsoncanvas/sample.canvas"
     ))?;
     for key in ["x", "y"] {
-        set(&mut scene.elements[0], key, &1)?;
+        set(scene.elements[0].make_mut(), key, &1)?;
     }
     for key in ["width", "height"] {
-        set(&mut scene.elements[0], key, &100)?;
+        set(scene.elements[0].make_mut(), key, &100)?;
     }
     let doc = CanvasDocument::open(scene)?.apply(&[rectangle(origin, origin, size, size)])?;
     doc.apply(&[CanvasAction::Select {

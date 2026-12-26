@@ -2,7 +2,6 @@ use super::CanvasDrawing;
 use super::CanvasScene;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::deleted;
-use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::non_null;
 use eyre::Context;
 use eyre::Result;
@@ -88,7 +87,7 @@ impl CanvasLayerMove {
             if slot != i && moving[i] == Some(true) && row.contains_key("index") {
                 // Upstream restore synchronizes missing fractional indices
                 // from array order. Leave every stationary key intact.
-                edit(&mut row, |fields| {
+                row.edit(|fields| {
                     fields.remove("index");
                     Ok(())
                 })?;

@@ -12,7 +12,6 @@ use super::canvas_record::CanvasRecord;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
-use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
@@ -46,10 +45,14 @@ impl CanvasElement {
             return Ok(());
         }
         match action {
-            CanvasAction::Delete => {
-                edit(fields, |fields| {
-                    self.detach(fields, |id| selected.contains(id))
-                })?;
+            CanvasAction::Delete
+                if self
+                    .bindings
+                    .iter()
+                    .flatten()
+                    .any(|b| selected.contains(b.element_id.0.as_str())) =>
+            {
+                fields.edit(|fields| self.detach(fields, |id| selected.contains(id)))?;
             }
             CanvasAction::Move { delta } => {
                 self.move_connections(fields, drawing, false, |target| {
@@ -67,7 +70,7 @@ impl CanvasElement {
                 } else if let Some(arrow) = drawing.follow_targets(self, |target, _| {
                     selected.contains(target.0.as_str()).then_some(*bounds)
                 }) {
-                    edit(fields, |fields| path_geometry(fields, &arrow.points))?;
+                    fields.edit(|fields| path_geometry(fields, &arrow.points))?;
                 }
             }
             _ => {}
@@ -95,14 +98,14 @@ impl CanvasElement {
         }
         let rigid = self.fixed_route || self.angle != 0.;
         if start == end && (rigid || carry_bends) {
-            edit(fields, |fields| translate(fields, start))?;
+            fields.edit(|fields| translate(fields, start))?;
             return Ok(());
         }
         ensure!(!rigid, "{FIXED_ROUTE_MESSAGE}");
         if let Some(arrow) = drawing.follow_targets(self, |target, bounds| {
             movement(target).map(|delta| bounds.translated(delta))
         }) {
-            edit(fields, |fields| path_geometry(fields, &arrow.points))?;
+            fields.edit(|fields| path_geometry(fields, &arrow.points))?;
         }
         Ok(())
     }
@@ -187,7 +190,7 @@ pub(super) fn reconcile(
                 refs.push(entry);
             }
         }
-        edit(fields, |fields| set(fields, "boundElements", &refs))?;
+        fields.edit(|fields| set(fields, "boundElements", &refs))?;
     }
     Ok(())
 }

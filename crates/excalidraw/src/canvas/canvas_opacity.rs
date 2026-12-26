@@ -72,7 +72,7 @@ mod tests {
         }])?;
         for (percent, rendered) in [(42.5, 0.425), (150., 1.), (-20., 0.)] {
             let mut scene = doc.scene().clone();
-            set(&mut scene.elements[0], "opacity", &percent)?;
+            set(scene.elements[0].make_mut(), "opacity", &percent)?;
             let imported = CanvasDocument::open(scene.clone())?;
             assert_eq!(imported.selected_opacity(), None);
             let selected = imported.apply(&[CanvasAction::SelectAll])?;

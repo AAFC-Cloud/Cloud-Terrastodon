@@ -17,8 +17,6 @@ mod canvas_card;
 mod canvas_card_kind;
 mod canvas_card_line;
 mod canvas_clipboard;
-#[cfg(test)]
-mod canvas_clipboard_tests;
 mod canvas_connections;
 mod canvas_coordinate;
 mod canvas_data_url_span;

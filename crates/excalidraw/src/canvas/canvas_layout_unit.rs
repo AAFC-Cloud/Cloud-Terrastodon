@@ -7,7 +7,6 @@ use super::CanvasScene;
 use super::canvas_document::translate;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::deleted;
-use crate::interactive_scene_fields::edit;
 use eyre::Result;
 use eyre::ensure;
 use std::collections::HashMap;
@@ -100,7 +99,7 @@ impl CanvasLayoutUnit<'_> {
             .zip(&drawing.elements)
         {
             if let Some(&delta) = shifts.get(&item.id) {
-                edit(fields, |fields| translate(fields, delta))?;
+                fields.edit(|fields| translate(fields, delta))?;
             } else if !item.json_edge && item.bindings.iter().any(Option::is_some) {
                 item.move_connections(fields, drawing, chosen.contains(&item.id), |id| {
                     shifts.get(id).copied()

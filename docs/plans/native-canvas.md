@@ -777,6 +777,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The short destination hold used to start before temporary-file creation. It could finish before the first rename on a busy disk. The regression now requires a real refused rename, confirms the original bytes and retries publication of that same prepared file. The decision to retry an error is shared with the save path.
 - A synthetic read-only head refused replacement and kept its contents and read-only attribute. The access-denied decision also rejected a retry for a create-only export to a writable path. A concurrent writer still wins without overwrite. Core Clippy and 230 active library tests passed. Five further runs with five parallel Windows publication cases each all passed. Other platforms were not exercised.
 
+### Keep shared records intact when editing links
+
+- Neon flagged implicit mutable access. Three new assertions failed before the fix. Deleting an unrelated shape copied a connected arrow. Copying the whole diagram detached records despite identity mappings. Copying only its arrow also detached the unchanged label. Stationary layer records already shared their original maps.
+- Removed implicit mutable dereferencing. A versioned edit now constructs the candidate fields once, validates metadata and replaces the record only on change. Clipboard remapping leaves matching IDs and untouched links in their original representation. Fresh paste IDs, cross-selection detachment and colliding file IDs still require an explicit update. Test setups that insert raw vendor fields use the same explicit boundary.
+- The four focused cases passed again, including unchanged earlier revision bytes, cut and undo, independent pasted connections, tombstones and stationary fractional indices. All 231 active library tests passed with core Clippy and a separate formatting check. No revision schema change.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

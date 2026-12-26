@@ -1,7 +1,8 @@
 use crate::interactive_scene_fields::SceneFields;
+use crate::interactive_scene_fields::edited;
+use eyre::Result;
 use facet::Facet;
 use std::ops::Deref;
-use std::ops::DerefMut;
 use std::sync::Arc;
 
 /// An element or file's editable wire fields. Revisions and clipboard
@@ -26,8 +27,19 @@ impl Deref for CanvasRecord {
     }
 }
 
-impl DerefMut for CanvasRecord {
-    fn deref_mut(&mut self) -> &mut Self::Target {
+impl CanvasRecord {
+    /// A versioned edit also validates element metadata. Replace the
+    /// record only when the change succeeds and actually changes a field.
+    pub fn edit(&mut self, change: impl FnOnce(&mut SceneFields) -> Result<()>) -> Result<()> {
+        if let Some(updated) = edited(self, change)? {
+            *self = updated.into();
+        }
+        Ok(())
+    }
+
+    /// Detach only when replacing an unversioned field, for example
+    /// assigning fresh IDs to a clipboard selection or an image file.
+    pub fn make_mut(&mut self) -> &mut SceneFields {
         Arc::make_mut(&mut self.0)
     }
 }

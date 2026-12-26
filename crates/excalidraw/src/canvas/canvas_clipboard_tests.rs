@@ -1,13 +1,13 @@
-use super::CanvasAction;
-use super::CanvasClipboard;
-use super::CanvasDocument;
-use super::CanvasElementKind;
-use super::CanvasHistoryAction;
-use super::CanvasImageMime;
-use super::CanvasRect;
-use super::CanvasScene;
-use super::CanvasStore;
-use super::JsonCanvas;
+use crate::CanvasAction;
+use crate::CanvasClipboard;
+use crate::CanvasDocument;
+use crate::CanvasElementKind;
+use crate::CanvasHistoryAction;
+use crate::CanvasImageMime;
+use crate::CanvasRect;
+use crate::CanvasScene;
+use crate::CanvasStore;
+use crate::JsonCanvas;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::set;
@@ -15,6 +15,7 @@ use crate::interactive_scene_fields::string;
 use eyre::Result;
 use std::collections::HashMap;
 use std::fs;
+use std::ptr;
 use teamy_cancellation::CancellationToken;
 
 fn diagram() -> Result<CanvasDocument> {
@@ -59,7 +60,17 @@ fn selection_excludes_unrelated_assets_tombstones_and_outgoing_links() -> Result
     let selected = doc.apply(&[CanvasAction::Select {
         ids: vec![arrow.clone()],
     }])?;
-    let json = CanvasClipboard::copy(&selected)?.to_text(&assets)?;
+    let clip = CanvasClipboard::copy(&selected)?;
+    let source = &selected.scene().elements;
+    assert!(
+        !ptr::eq(&*source[2], &*clip.scene.elements[0]),
+        "The arrow needs its outgoing reference removed"
+    );
+    assert!(
+        ptr::eq(&*source[3], &*clip.scene.elements[1]),
+        "The bound label still belongs to the same arrow"
+    );
+    let json = clip.to_text(&assets)?;
     assert!(json.contains("excalidraw/clipboard"));
     for private in [
         &owner.0[..],
@@ -180,6 +191,21 @@ fn failed_delivery_never_cuts_and_successful_transfer_is_undoable() -> Result<()
     let store = CanvasStore::new(dir.path().join("profile"));
     let src = store.save_copy("Source".parse()?, &diagram()?)?;
     let src = store.apply(&src, &[CanvasAction::SelectAll])?;
+    let original = facet_json::to_string(src.document.scene())?;
+    let clip = CanvasClipboard::copy(&src.document)?;
+    for (before, copy) in src
+        .document
+        .scene()
+        .elements
+        .iter()
+        .zip(&clip.scene.elements)
+    {
+        assert!(
+            ptr::eq(&**before, &**copy),
+            "Copying a complete diagram detached a record"
+        );
+    }
+    assert_eq!(clip.scene.elements.len(), 4);
     assert!(
         store
             .copy_elements(&src, true, |_, _| Err(eyre::eyre!("Clipboard busy")))
@@ -219,6 +245,7 @@ fn failed_delivery_never_cuts_and_successful_transfer_is_undoable() -> Result<()
     })?;
     assert_eq!(wire, fs::read_to_string(path)?);
     assert_eq!(cut.summary.elements, 0);
+    assert_eq!(facet_json::to_string(src.document.scene())?, original);
     let restored = store.change_history(&cut, CanvasHistoryAction::Undo)?;
     assert_eq!(restored.document.drawing(), src.document.drawing());
     let cancelled = CancellationToken::new().with_scope(|scope| {
@@ -234,6 +261,8 @@ fn failed_delivery_never_cuts_and_successful_transfer_is_undoable() -> Result<()
     assert_eq!(store.open(restored.summary.id)?.summary, restored.summary);
     let pasted = CancellationToken::new()
         .with_scope(|scope| store.paste_elements(&restored, &wire, [10., 80.], &scope))?;
+    assert_eq!(facet_json::to_string(restored.document.scene())?, original);
+    assert_eq!(facet_json::to_string(src.document.scene())?, original);
     assert_eq!(pasted.document.selection.len(), 2);
     let items = &pasted.document.drawing().elements;
     assert_eq!(items.len(), 8);
@@ -318,6 +347,7 @@ fn unrelated_json_is_text_and_unknown_element_fields_survive_a_scene_paste() -> 
         let mut scene = diagram()?.scene().clone();
         set(&mut scene.header, "type", &name)?;
         for fields in &mut scene.elements {
+            let fields = fields.make_mut();
             set(fields, "groupIds", &vec!["sample"])?;
             set(fields, "future", &u64::MAX)?;
         }
@@ -385,7 +415,9 @@ fn padded_null_relations_stay_absent_during_duplication_and_copy() -> Result<()>
     let mut scene = arrow.scene().clone();
     let keys = ["startBinding", "endBinding", "boundElements", "groupIds"];
     for name in keys {
-        scene.elements[0].insert(name.into(), RawJson::from_owned(" \r\nnull\t".into()));
+        scene.elements[0]
+            .make_mut()
+            .insert(name.into(), RawJson::from_owned(" \r\nnull\t".into()));
     }
     let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
     assert!(doc.drawing().warnings.is_empty());
@@ -417,7 +449,7 @@ fn null_extensions_survive_copy_paste_without_creating_a_json_canvas_graph() -> 
     set(&mut data, "ctJsonEdge", &None::<u8>)?;
     set(&mut data, "future", &u64::MAX)?;
     for fields in &mut scene.elements {
-        set(fields, "customData", &data)?;
+        set(fields.make_mut(), "customData", &data)?;
     }
     set(&mut scene.header, "ctJsonCanvas", &None::<u8>)?;
     let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
@@ -453,7 +485,7 @@ fn null_counterparts_keep_json_canvas_connections() -> Result<()> {
             "ctJsonEdge"
         };
         set(&mut data, absent, &None::<u8>)?;
-        set(fields, "customData", &data)?;
+        set(fields.make_mut(), "customData", &data)?;
     }
     let doc = CanvasDocument::open(scene)?.apply(&[
         CanvasAction::SelectAll,

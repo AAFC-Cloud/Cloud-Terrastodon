@@ -210,7 +210,7 @@ fn moving_an_existing_ct_label_preserves_its_inset_frame_and_unknown_fields() ->
         .iter_mut()
         .find(|f| string(f, "id").as_deref() == Some("log-selector-label"))
         .unwrap();
-    set(fields, "futureProperty", &"preserved")?;
+    set(fields.make_mut(), "futureProperty", &"preserved")?;
     let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::Select {
         ids: vec![ExcalidrawElementId("log-selector-label".into())],
     }])?;

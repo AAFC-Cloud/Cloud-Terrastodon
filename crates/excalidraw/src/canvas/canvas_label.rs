@@ -9,7 +9,6 @@ use super::canvas_text_layout::CanvasTextLayout;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
-use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
@@ -300,7 +299,7 @@ impl CanvasDrawing {
                 "Unlock the attached label before moving its container"
             );
             let next = item.follow_container(was, now)?;
-            edit(fields, |row| next.write_label(row))?;
+            fields.edit(|row| next.write_label(row))?;
             self.elements[i] = next;
         }
         Ok(())

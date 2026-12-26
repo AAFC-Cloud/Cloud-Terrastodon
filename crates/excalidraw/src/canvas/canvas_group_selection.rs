@@ -5,7 +5,6 @@ use super::CanvasGroupId;
 use super::CanvasScene;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::deleted;
-use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use eyre::Result;
@@ -201,7 +200,7 @@ impl<'a> CanvasGroupSelection<'a> {
             } else {
                 groups.pop();
             }
-            edit(fields, |fields| {
+            fields.edit(|fields| {
                 if reordered {
                     // Upstream derives missing fractional indices from the array.
                     fields.remove("index");

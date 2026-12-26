@@ -41,11 +41,12 @@ fn grouping_keeps_labels_tombstones_and_unknown_fields_at_the_top_selected_layer
     let before = ids(&original);
     let mut scene = original.scene().clone();
     for (i, fields) in scene.elements.iter_mut().enumerate() {
+        let fields = fields.make_mut();
         set(fields, "index", &format!("a{i}"))?;
         set(fields, "extra", &u64::MAX)?;
     }
     let mut tombstone = scene.elements.pop().unwrap();
-    set(&mut tombstone, "isDeleted", &true)?;
+    set(tombstone.make_mut(), "isDeleted", &true)?;
     scene.elements.insert(2, tombstone.clone());
     let base = CanvasDocument::open(scene)?;
     let grouped = base.apply(&[
@@ -151,7 +152,7 @@ fn grouping_never_rewrites_locked_members_unreadable_ids_or_a_different_frame() 
         rectangle(400.),
     ])?;
     let mut scene = base.scene().clone();
-    set(&mut scene.elements[1], "frameId", &"frame")?;
+    set(scene.elements[1].make_mut(), "frameId", &"frame")?;
     let framed = CanvasDocument::open(scene.clone())?;
     assert!(
         framed
@@ -160,14 +161,14 @@ fn grouping_never_rewrites_locked_members_unreadable_ids_or_a_different_frame() 
     );
     assert_eq!(framed.scene(), &scene);
     let mut scene = base.scene().clone();
-    set(&mut scene.elements[0], "groupIds", &["plan"])?;
-    set(&mut scene.elements[1], "groupIds", &["plan"])?;
-    set(&mut scene.elements[1], "locked", &true)?;
+    set(scene.elements[0].make_mut(), "groupIds", &["plan"])?;
+    set(scene.elements[1].make_mut(), "groupIds", &["plan"])?;
+    set(scene.elements[1].make_mut(), "locked", &true)?;
     let locked = CanvasDocument::open(scene.clone())?.apply(&[CanvasAction::SelectAll])?;
     assert!(locked.apply(&[CanvasAction::Group]).is_err());
     assert!(locked.apply(&[CanvasAction::Ungroup]).is_err());
     assert_eq!(locked.scene(), &scene);
-    set(&mut scene.elements[0], "groupIds", &42)?;
+    set(scene.elements[0].make_mut(), "groupIds", &42)?;
     let unknown = CanvasDocument::open(scene.clone())?;
     assert!(unknown.drawing().elements[0].locked);
     assert!(
@@ -191,7 +192,7 @@ fn unreadable_membership_does_not_block_other_layers_or_rewrite_the_source() -> 
     ])?;
     let ids = ids(&base);
     let mut scene = base.scene().clone();
-    set(&mut scene.elements[1], "groupIds", &42)?;
+    set(scene.elements[1].make_mut(), "groupIds", &42)?;
     let original = scene.elements[1].clone();
     let loaded = CanvasDocument::open(scene)?;
     assert!(loaded.drawing().elements[1].locked);
@@ -243,7 +244,7 @@ fn invalid_group_names_stay_opaque_and_new_labels_inherit_existing_groups() -> R
     );
     for broken in ["", "  "] {
         let mut scene = base.scene().clone();
-        set(&mut scene.elements[0], "groupIds", &[broken])?;
+        set(scene.elements[0].make_mut(), "groupIds", &[broken])?;
         let loaded = CanvasDocument::open(scene.clone())?;
         assert!(loaded.drawing().elements[0].locked);
         assert!(loaded.drawing().elements[0].group_ids.is_empty());
@@ -273,9 +274,9 @@ fn area_selection_preserves_opaque_group_ids_and_skips_locked_owners() -> Result
     let ids = ids(&base);
     let mut scene = base.scene().clone();
     for (i, group) in [" g ", "g", " g "].iter().enumerate() {
-        set(&mut scene.elements[i], "groupIds", &[*group])?;
+        set(scene.elements[i].make_mut(), "groupIds", &[*group])?;
     }
-    set(&mut scene.elements[3], "locked", &true)?;
+    set(scene.elements[3].make_mut(), "locked", &true)?;
     let doc = CanvasDocument::open(scene.clone())?;
     let first = CanvasRect::between([11., 3.], [85., 23.]);
     let area = |bounds, extend, individual| CanvasAction::SelectArea {

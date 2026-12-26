@@ -132,10 +132,23 @@ pub(crate) fn edit(
     element: &mut SceneFields,
     change: impl FnOnce(&mut SceneFields) -> Result<()>,
 ) -> Result<bool> {
+    if let Some(updated) = edited(element, change)? {
+        *element = updated;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Build the next version once. Callers that share prior revisions can
+/// replace the record directly without first copying its old fields.
+pub(crate) fn edited(
+    element: &SceneFields,
+    change: impl FnOnce(&mut SceneFields) -> Result<()>,
+) -> Result<Option<SceneFields>> {
     let mut updated = element.clone();
     change(&mut updated)?;
     if updated == *element {
-        return Ok(false);
+        return Ok(None);
     }
     let version = element
         .get("version")
@@ -157,8 +170,7 @@ pub(crate) fn edit(
         "versionNonce",
         &((now.as_nanos() as u32 ^ version as u32) & 0x7fff_ffff),
     )?;
-    *element = updated;
-    Ok(true)
+    Ok(Some(updated))
 }
 
 #[cfg(test)]

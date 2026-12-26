@@ -16,7 +16,6 @@ use super::json_canvas_companions::JsonCanvasCompanions;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
-use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
@@ -101,7 +100,7 @@ impl JsonCanvas {
             let mut points = CanvasElement::read(fields)?.points;
             ensure!(points.len() >= 2, "Invalid JSON Canvas edge {}", edge.id.0);
             if !nodes.contains_key(&edge.from_node) || !nodes.contains_key(&edge.to_node) {
-                edit(fields, |fields| set(fields, "isDeleted", &true))?;
+                fields.edit(|fields| set(fields, "isDeleted", &true))?;
                 continue;
             }
             let anchors = edge.points(&nodes)?;
@@ -116,7 +115,7 @@ impl JsonCanvas {
                     *last = *end;
                 }
             }
-            edit(fields, |fields| path_geometry(fields, &points))?;
+            fields.edit(|fields| path_geometry(fields, &points))?;
         }
         Ok(())
     }
@@ -577,7 +576,7 @@ mod tests {
         input.nodes[0].color = Some("vendor-color".into());
         let mut scene = JsonCanvas::import(&facet_json::to_string(&input)?)?;
         let edge = input.nodes.len();
-        set(&mut scene.elements[edge], "strokeColor", &"#a5c")?;
+        set(scene.elements[edge].make_mut(), "strokeColor", &"#a5c")?;
         let export = |scene: &CanvasScene, lossy| -> Result<JsonCanvas> {
             let document = CanvasDocument::open(scene.clone())?;
             let json = JsonCanvas::export(&document, &HashMap::new(), lossy)?;
@@ -586,12 +585,12 @@ mod tests {
         let changed = export(&scene, false)?;
         assert_eq!(changed.nodes[0].color, input.nodes[0].color);
         assert_eq!(changed.edges[0].color.as_deref(), Some("#aa55cc"));
-        set(&mut scene.elements[0], "strokeColor", &"red")?;
+        set(scene.elements[0].make_mut(), "strokeColor", &"red")?;
         assert_eq!(
             export(&scene, false)?.nodes[0].color.as_deref(),
             Some("#ff0000")
         );
-        set(&mut scene.elements[edge], "strokeColor", &"#12345680")?;
+        set(scene.elements[edge].make_mut(), "strokeColor", &"#12345680")?;
         assert!(
             export(&scene, false)
                 .unwrap_err()
@@ -602,7 +601,7 @@ mod tests {
             export(&scene, true)?.edges[0].color.as_deref(),
             Some("#123456")
         );
-        set(&mut scene.elements[edge], "strokeColor", &"unknown")?;
+        set(scene.elements[edge].make_mut(), "strokeColor", &"unknown")?;
         assert!(export(&scene, false).is_err());
         assert!(export(&scene, true)?.edges[0].color.is_none());
         Ok(())
@@ -664,7 +663,7 @@ mod tests {
         ])?;
         let mut scene = doc.scene().clone();
         set(
-            &mut scene.elements[0],
+            scene.elements[0].make_mut(),
             "startArrowhead",
             &"unfamiliar_marker",
         )?;

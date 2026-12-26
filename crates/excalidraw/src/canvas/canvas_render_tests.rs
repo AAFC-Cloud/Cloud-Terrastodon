@@ -123,9 +123,9 @@ fn older_and_unknown_markers_survive_unrelated_edits() -> Result<()> {
         bind: false,
     }])?;
     let mut scene = doc.scene().clone();
-    set(&mut scene.elements[0], "startArrowhead", &"dot")?;
+    set(scene.elements[0].make_mut(), "startArrowhead", &"dot")?;
     set(
-        &mut scene.elements[0],
+        scene.elements[0].make_mut(),
         "endArrowhead",
         &"crowfoot_one_or_many",
     )?;
@@ -135,7 +135,11 @@ fn older_and_unknown_markers_survive_unrelated_edits() -> Result<()> {
     assert_eq!(arrow.arrowheads(&arrow.path()).len(), 3);
     assert_eq!(arrow.start_arrowhead, Some(ExcalidrawArrowhead::Circle));
 
-    set(&mut scene.elements[0], "endArrowhead", &"future_marker")?;
+    set(
+        scene.elements[0].make_mut(),
+        "endArrowhead",
+        &"future_marker",
+    )?;
     let changed = CanvasDocument::open(scene.clone())?.apply(&[
         CanvasAction::SelectAll,
         CanvasAction::Move { delta: [10., 5.] },
@@ -269,7 +273,7 @@ fn cropped_mirrored_image_uses_original_pixels_and_preserves_the_source() -> Res
         .place(&base.document, [0., 0.], Some(20.0.try_into()?))?
         .scene()
         .clone();
-    let fields = &mut scene.elements[0];
+    let fields = scene.elements[0].make_mut();
     set(fields, "scale", &[-1, 1])?;
     set(fields, "height", &10)?;
     set(fields, "y", &-5)?;
@@ -412,7 +416,7 @@ fn bowed_segment_remains_pickable_and_visible_beyond_the_vertices() -> Result<()
     assert!(fit.bounds().contains([0., 0.]));
     assert_eq!(doc.drawing().hit([0., 0.], 1.), Some(item));
     let mut raw = doc.scene().clone();
-    set(&mut raw.elements[0], "angle", &FRAC_PI_2)?;
+    set(raw.elements[0].make_mut(), "angle", &FRAC_PI_2)?;
     let rotated = CanvasDocument::open(raw)?;
     let turned = &rotated.drawing().elements[0];
     let at = turned.rotate([0., 0.], false);
@@ -443,7 +447,7 @@ fn a_rotated_mirrored_vector_clips_to_an_asymmetric_crop() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().join("library")).assets();
     let mut scene = striped_vector(&assets, CanvasRect::between([-16., -12.], [16., 12.]))?;
-    let item = &mut scene.elements[0];
+    let item = scene.elements[0].make_mut();
     let mut crop = SceneFields::new();
     for (key, value) in [
         ("naturalWidth", 32),
@@ -486,7 +490,7 @@ fn a_rotated_layer_ending_on_a_strip_boundary_is_not_read_again() -> Result<()> 
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
     let mut scene = striped_vector(&assets, CanvasRect::between([-8., -4.], [8., 4.]))?;
-    set(&mut scene.elements[0], "angle", &FRAC_PI_2)?;
+    set(scene.elements[0].make_mut(), "angle", &FRAC_PI_2)?;
     let doc = CanvasDocument::open(scene)?;
     let end = doc.drawing().elements[0].visible_bounds().end()[1];
     let doc = doc.apply(&[CanvasAction::View {

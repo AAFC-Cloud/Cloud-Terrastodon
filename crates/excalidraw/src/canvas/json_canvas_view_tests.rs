@@ -40,7 +40,7 @@ fn warn_on_malformed_optional_values_but_keep_them_in_editable_scenes() -> Resul
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().to_owned());
     let mut scene = JsonCanvas::import(SAMPLE)?;
-    let edge = scene.elements.last_mut().unwrap();
+    let edge = scene.elements.last_mut().unwrap().make_mut();
     edge.remove("customData");
     set(edge, "startBinding", &"future binding")?;
     set(edge, "endBinding", &Option::<u8>::None)?;
@@ -128,7 +128,7 @@ fn moving_an_attached_edge_only_through_its_nodes_keeps_the_curve_and_ids() -> R
         // The edge record still identifies both endpoint nodes.
         let mut scene = changed.scene().clone();
         scene.header.remove("ctJsonCanvas");
-        let arrow = scene.elements.last_mut().unwrap();
+        let arrow = scene.elements.last_mut().unwrap().make_mut();
         arrow.remove("startBinding");
         arrow.remove("endBinding");
         changed = CanvasDocument::open(scene)?.apply(&[
@@ -155,7 +155,7 @@ fn rotated_card_edits_sync_metadata_and_invalid_metrics_cannot_reach_paint() -> 
     let dir = tempfile::tempdir()?;
     let store = CanvasStore::new(dir.path().to_owned());
     let mut scene = JsonCanvas::import(SAMPLE)?;
-    set(&mut scene.elements[3], "angle", &0.125)?;
+    set(scene.elements[3].make_mut(), "angle", &0.125)?;
     let doc = CanvasDocument::open(scene.clone())?;
     let text = &doc.drawing().elements[3];
     assert!(text.card.is_none());
@@ -176,14 +176,14 @@ fn rotated_card_edits_sync_metadata_and_invalid_metrics_cannot_reach_paint() -> 
     );
     assert!(JsonCanvas::export(&edited, &HashMap::new(), false).is_err());
     let mut malformed = scene.clone();
-    set(&mut malformed.elements[2], "strokeWidth", &-1.)?;
+    set(malformed.elements[2].make_mut(), "strokeWidth", &-1.)?;
     assert!(CanvasDocument::open(malformed).is_err());
     let mut invalid = scene.clone();
-    set(&mut invalid.elements[0], "angle", &"not a number")?;
+    set(invalid.elements[0].make_mut(), "angle", &"not a number")?;
     assert!(CanvasDocument::open(invalid).is_err());
     let mut data = SceneFields::new();
     set(&mut data, "ctJsonNode", &"damaged")?;
-    set(&mut scene.elements[3], "customData", &data)?;
+    set(scene.elements[3].make_mut(), "customData", &data)?;
     let error = CanvasDocument::open(scene).unwrap_err();
     assert!(format!("{error:#}").contains("CT JSON Canvas node"));
     Ok(())

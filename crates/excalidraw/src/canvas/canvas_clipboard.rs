@@ -14,6 +14,7 @@ use super::canvas_portable_json::CanvasPortableJson;
 use super::canvas_publish::publish_output;
 use super::canvas_publish::publish_when_ready;
 use super::canvas_publish::stage_output;
+use super::canvas_record::CanvasRecord;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
@@ -202,20 +203,21 @@ impl CanvasClipboard {
         }
         let mut groups = HashMap::new();
         let now = Timestamp::now().as_millisecond();
-        for mut fields in self.scene.elements {
+        for mut element in self.scene.elements {
             let source =
-                string(&fields, "id").ok_or_else(|| eyre!("Missing original element ID"))?;
+                string(&element, "id").ok_or_else(|| eyre!("Missing original element ID"))?;
             let id = ids
                 .get(&source)
                 .ok_or_else(|| eyre!("Missing target element ID"))?;
-            let json_edge = remap_links(&mut fields, &ids)?;
-            set(&mut fields, "id", id)?;
-            set(&mut fields, "created", &now)?;
-            set(&mut fields, "updated", &now)?;
-            set(&mut fields, "version", &1)?;
-            set(&mut fields, "versionNonce", &nonce())?;
+            let json_edge = remap_links(&mut element, &ids)?;
+            let fields = element.make_mut();
+            set(fields, "id", id)?;
+            set(fields, "created", &now)?;
+            set(fields, "updated", &now)?;
+            set(fields, "version", &1)?;
+            set(fields, "versionNonce", &nonce())?;
             fields.remove("index");
-            let mut row = CanvasGroupId::read(&fields)?;
+            let mut row = CanvasGroupId::read(fields)?;
             if !row.is_empty() {
                 for old in &mut row {
                     *old = groups
@@ -223,16 +225,16 @@ impl CanvasClipboard {
                         .or_insert_with(CanvasGroupId::fresh)
                         .clone();
                 }
-                set(&mut fields, "groupIds", &row)?;
+                set(fields, "groupIds", &row)?;
             }
-            if let Some(file) = string(&fields, "fileId").and_then(|key| images.get(&key)) {
-                set(&mut fields, "fileId", file)?;
+            if let Some(file) = string(fields, "fileId").and_then(|key| images.get(&key)) {
+                set(fields, "fileId", file)?;
             }
             if json_edge && !target.header.contains_key("ctJsonCanvas") {
                 set(&mut target.header, "ctJsonCanvas", &SceneFields::new())?;
             }
-            translate(&mut fields, delta)?;
-            target.elements.push(fields);
+            translate(fields, delta)?;
+            target.elements.push(element);
         }
         Ok(())
     }
@@ -247,55 +249,76 @@ fn fresh() -> String {
 /// the destination. A JSON Canvas edge needs both of its endpoint nodes.
 /// Return whether this record carries a JSON Canvas edge.
 fn remap_links(
-    fields: &mut SceneFields,
+    fields: &mut CanvasRecord,
     ids: &HashMap<String, ExcalidrawElementId>,
 ) -> Result<bool> {
     let id = string(fields, "id")
         .and_then(|s| ids.get(&s))
         .ok_or_else(|| eyre!("Missing element ID"))?;
     for key in ["containerId", "frameId"] {
-        if let Some(parent) = string(fields, key) {
-            set(fields, key, &ids.get(&parent).cloned())?;
+        if let Some(parent) = string(fields, key)
+            && ids.get(&parent).is_none_or(|to| to.0 != parent)
+        {
+            set(fields.make_mut(), key, &ids.get(&parent).cloned())?;
         }
     }
     for key in BINDING_KEYS {
         if let Some(raw) = non_null(fields, key) {
             let mut record: SceneFields = facet_json::from_str(raw)?;
-            if let Some(target) = string(&record, "elementId").and_then(|s| ids.get(&s)) {
-                set(&mut record, "elementId", target)?;
-                set(fields, key, &record)?;
+            if let Some(old) = string(&record, "elementId")
+                && let Some(target) = ids.get(&old)
+            {
+                if target.0 != old {
+                    set(&mut record, "elementId", target)?;
+                    set(fields.make_mut(), key, &record)?;
+                }
             } else {
-                set(fields, key, &Option::<u8>::None)?;
+                set(fields.make_mut(), key, &Option::<u8>::None)?;
             }
         }
     }
     if let Some(raw) = non_null(fields, "boundElements") {
         let mut records = Vec::new();
+        let mut changed = false;
         for mut entry in facet_json::from_str::<Vec<SceneFields>>(raw)? {
-            if let Some(member) = string(&entry, "id").and_then(|s| ids.get(&s)) {
-                set(&mut entry, "id", member)?;
+            if let Some(old) = string(&entry, "id")
+                && let Some(member) = ids.get(&old)
+            {
+                if member.0 != old {
+                    set(&mut entry, "id", member)?;
+                    changed = true;
+                }
                 records.push(entry);
+            } else {
+                changed = true;
             }
         }
-        set(fields, "boundElements", &records)?;
+        if changed {
+            set(fields.make_mut(), "boundElements", &records)?;
+        }
     }
     if let Some(mut custom) = custom_data(fields)? {
         for key in ["ctJsonNode", "ctJsonEdge"] {
             if let Some(raw) = non_null(&custom, key) {
                 let mut record: SceneFields = facet_json::from_str(raw)?;
-                set(&mut record, "id", id)?;
+                let mut changed = string(&record, "id").as_deref() != Some(&id.0);
                 if key == "ctJsonEdge" {
                     for endpoint in ["fromNode", "toNode"] {
-                        let node = string(&record, endpoint)
-                            .and_then(|s| ids.get(&s))
-                            .ok_or_else(|| {
-                                eyre!("Select both nodes when copying a JSON Canvas edge")
-                            })?;
-                        set(&mut record, endpoint, node)?;
+                        let old = string(&record, endpoint);
+                        let node = old.as_ref().and_then(|s| ids.get(s)).ok_or_else(|| {
+                            eyre!("Select both nodes when copying a JSON Canvas edge")
+                        })?;
+                        if old.as_deref() != Some(&node.0) {
+                            set(&mut record, endpoint, node)?;
+                            changed = true;
+                        }
                     }
                 }
-                set(&mut custom, key, &record)?;
-                set(fields, "customData", &custom)?;
+                if changed {
+                    set(&mut record, "id", id)?;
+                    set(&mut custom, key, &record)?;
+                    set(fields.make_mut(), "customData", &custom)?;
+                }
             }
         }
         return Ok(non_null(&custom, "ctJsonEdge").is_some());
@@ -413,3 +436,7 @@ impl CanvasStore {
 }
 
 cloud_terrastodon_registry::register_thing!(CanvasClipboard);
+
+#[cfg(test)]
+#[path = "canvas_clipboard_tests.rs"]
+mod canvas_clipboard_tests;

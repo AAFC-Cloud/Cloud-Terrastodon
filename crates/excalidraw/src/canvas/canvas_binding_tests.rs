@@ -9,6 +9,7 @@ use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::string;
 use eyre::Result;
+use std::ptr;
 use std::slice::from_ref;
 
 fn diagram() -> Result<CanvasDocument> {
@@ -46,7 +47,7 @@ fn backrefs(doc: &CanvasDocument, i: usize) -> Result<Vec<ExcalidrawElementId>> 
 fn bends_preserve_attached_endpoints_label_and_foreign_metadata() -> Result<()> {
     use crate::interactive_scene_fields::set;
     let mut source = diagram()?.scene().clone();
-    set(&mut source.elements[2], "vendorBendStyle", &"wave")?;
+    set(source.elements[2].make_mut(), "vendorBendStyle", &"wave")?;
     let doc = CanvasDocument::open(source)?;
     let doc = doc.apply(&[
         select(&doc, 2),
@@ -143,7 +144,7 @@ fn ordinary_paths_remain_editable_with_an_empty_segment_list() -> Result<()> {
 
     for empty in ["[]", " \n[ \t\r\n ] \t"] {
         let mut scene = diagram()?.scene().clone();
-        let record = &mut scene.elements[2];
+        let record = scene.elements[2].make_mut();
         record.insert("fixedSegments".into(), RawJson::new(empty));
         let doc = CanvasDocument::open(scene)?;
         let path = &doc.drawing().elements[2];
@@ -225,8 +226,12 @@ fn moving_boxes_preserves_local_elbow_geometry_and_segment_constraints() -> Resu
         },
     ])?;
     let mut scene = original.scene().clone();
-    set(&mut scene.elements[2], "elbowed", &true)?;
-    set(&mut scene.elements[2], "fixedSegments", &[fixed_segment()])?;
+    set(scene.elements[2].make_mut(), "elbowed", &true)?;
+    set(
+        scene.elements[2].make_mut(),
+        "fixedSegments",
+        &[fixed_segment()],
+    )?;
     let doc = CanvasDocument::open(scene)?;
     let arrow = &doc.drawing().elements[2];
     assert!(arrow.bindings.iter().all(Option::is_some));
@@ -265,7 +270,7 @@ fn elbows_cut_only_the_local_corner_even_with_empty_constraints() -> Result<()> 
 
     for segments in [vec![], vec![fixed_segment()]] {
         let mut scene = elbow_fixture()?;
-        let record = &mut scene.elements[0];
+        let record = scene.elements[0].make_mut();
         set(record, "elbowed", &true)?;
         set(record, "fixedSegments", &segments)?;
         let doc = CanvasDocument::open(scene)?;
@@ -328,10 +333,10 @@ fn invalid_or_constrained_bends_leave_the_original_path_intact() -> Result<()> {
     for key in ["elbowed", "fixedSegments", "angle", "locked", "type"] {
         let mut scene = base.clone();
         match key {
-            "fixedSegments" => set(&mut scene.elements[0], key, &[fixed_segment()])?,
-            "type" => set(&mut scene.elements[0], key, &"freedraw")?,
-            "angle" => set(&mut scene.elements[0], key, &0.2)?,
-            _ => set(&mut scene.elements[0], key, &true)?,
+            "fixedSegments" => set(scene.elements[0].make_mut(), key, &[fixed_segment()])?,
+            "type" => set(scene.elements[0].make_mut(), key, &"freedraw")?,
+            "angle" => set(scene.elements[0].make_mut(), key, &0.2)?,
+            _ => set(scene.elements[0].make_mut(), key, &true)?,
         }
         let doc = CanvasDocument::open(scene)?;
         assert!(doc.drawing().elements[0].bend_handles(0.).next().is_none());
@@ -421,6 +426,36 @@ fn loops_follow_their_box_and_keep_their_label_on_the_curve() -> Result<()> {
             [90., 14.]
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn unrelated_edits_keep_connected_records_shared_and_older_revisions_intact() -> Result<()> {
+    let doc = diagram()?.apply(&[CanvasAction::Shape {
+        kind: CanvasElementKind::Rectangle,
+        bounds: CanvasRect::between([700., 0.], [900., 100.]),
+    }])?;
+    let original = facet_json::to_string(doc.scene())?;
+    let fields = &doc.scene().elements;
+    let move_by = CanvasAction::Move { delta: [0., 23.] };
+    for action in [move_by.clone(), CanvasAction::Delete] {
+        let next = doc.apply(&[action])?;
+        for (i, row) in fields[..3].iter().enumerate() {
+            assert!(
+                ptr::eq(&**row, &*next.scene().elements[i]),
+                "Unrelated edit copied connected record {i}"
+            );
+        }
+        assert_ne!(fields[3], next.scene().elements[3]);
+    }
+    let moved = doc.apply(&[select(&doc, 0), move_by])?;
+    let after = &moved.scene().elements;
+    assert_ne!(fields[0], after[0]);
+    assert_ne!(fields[2], after[2]);
+    for i in [1, 3] {
+        assert!(ptr::eq(&*fields[i], &*after[i]));
+    }
+    assert_eq!(original, facet_json::to_string(doc.scene())?);
     Ok(())
 }
 

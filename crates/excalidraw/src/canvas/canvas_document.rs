@@ -22,7 +22,6 @@ use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
-use crate::interactive_scene_fields::edit;
 use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::set;
 use crate::interactive_scene_fields::string;
@@ -511,14 +510,14 @@ impl CanvasDocument {
                 .find(|f| !deleted(f) && string(f, "id").as_ref() == Some(&item.id.0))
                 .ok_or_else(|| eyre!("Missing label"))?;
             if value.is_none() {
-                edit(row, |fields| {
+                row.edit(|fields| {
                     item.write_label(fields)?;
                     set(fields, "containerId", &Option::<String>::None)?;
                     set(fields, "labelPosition", &Option::<f64>::None)
                 })?;
                 self.selection = vec![item.id];
             } else {
-                edit(row, |fields| set(fields, "isDeleted", &true))?;
+                row.edit(|fields| set(fields, "isDeleted", &true))?;
             }
             return Ok(());
         };
@@ -559,7 +558,7 @@ impl CanvasDocument {
                 .iter_mut()
                 .find(|f| !deleted(f) && string(f, "id").as_ref() == Some(&item.id.0))
                 .ok_or_else(|| eyre!("Missing label"))?;
-            edit(fields, write)?;
+            fields.edit(write)?;
         } else {
             let index = scene
                 .elements
@@ -657,7 +656,7 @@ impl CanvasDocument {
             }
             ensure!(!item.locked, "Cannot edit a locked element");
             found += 1;
-            edit(fields, |fields| match action {
+            fields.edit(|fields| match action {
                 CanvasAction::Move { delta } => {
                     if *delta != [0., 0.] {
                         item.detach(fields, |target| !selected.contains(target))?;

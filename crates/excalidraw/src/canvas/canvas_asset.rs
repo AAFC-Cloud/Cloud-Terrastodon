@@ -67,7 +67,7 @@ impl CanvasAsset {
     }
 
     pub(super) fn remap_id(&mut self, id: &str) -> Result<()> {
-        set(&mut self.metadata, "id", &id)
+        set(self.metadata.make_mut(), "id", &id)
     }
 
     pub(super) fn extract(
