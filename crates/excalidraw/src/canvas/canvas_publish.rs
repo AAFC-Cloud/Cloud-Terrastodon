@@ -1,5 +1,6 @@
 use eyre::Context;
 use eyre::Result;
+use std::io::Error;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -47,6 +48,24 @@ pub(super) fn publish_output(file: TempPath, path: &Path) -> Result<()> {
     publish(file, path, false)
 }
 
+fn retryable_rename(error: &Error, path: &Path, replace: bool) -> bool {
+    // Win32 [ERROR_SHARING_VIOLATION](https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-).
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    // MoveFileExW reports a reader of the temporary sibling as 32,
+    // but can report 5 for a reader of the existing destination.
+    // Only retry 5 when replacing a writable CT-managed record.
+    // Never change permissions or retry a denied export this way.
+    cfg!(windows)
+        && match error.raw_os_error() {
+            Some(ERROR_SHARING_VIOLATION) => true,
+            Some(ERROR_ACCESS_DENIED) if replace => path
+                .metadata()
+                .is_ok_and(|m| m.is_file() && !m.permissions().readonly()),
+            _ => false,
+        }
+}
+
 /// On Windows a reader that does not share deletion can briefly prevent
 /// a rename. Keep ownership of the prepared sibling and retry only the
 /// move. Never replay the write or change a create-only export to replace.
@@ -55,9 +74,6 @@ pub(super) fn publish_output(file: TempPath, path: &Path) -> Result<()> {
 /// Back off for about half a second in total. Longer locks must surface
 /// the final I/O error so the user can recover.
 fn publish(mut file: TempPath, path: &Path, replace: bool) -> Result<()> {
-    // Win32 [ERROR_SHARING_VIOLATION](https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-).
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    const ERROR_ACCESS_DENIED: i32 = 5;
     let mut delays = [4, 8, 16, 32, 64, 128, 256].into_iter();
     loop {
         let result = if replace {
@@ -66,19 +82,9 @@ fn publish(mut file: TempPath, path: &Path, replace: bool) -> Result<()> {
             file.persist_noclobber(path)
         };
         let Err(error) = result else { return Ok(()) };
-        // MoveFileExW reports a reader of the temporary sibling as 32,
-        // but can report 5 for a reader of the existing destination.
-        // Only retry 5 when replacing a writable CT-managed record.
-        // Never change permissions or retry a denied export this way.
-        let retry = cfg!(windows)
-            && match error.error.raw_os_error() {
-                Some(ERROR_SHARING_VIOLATION) => true,
-                Some(ERROR_ACCESS_DENIED) if replace => path
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && !m.permissions().readonly()),
-                _ => false,
-            };
-        if retry && let Some(ms) = delays.next() {
+        if retryable_rename(&error.error, path, replace)
+            && let Some(ms) = delays.next()
+        {
             tracing::debug!(
                 os_error = ?error.error.raw_os_error(),
                 replace,
@@ -108,8 +114,10 @@ pub(super) fn publish_atomic(
 
 #[cfg(all(test, windows))]
 mod tests {
+    use super::publish;
     use super::publish_atomic;
     use super::publish_output;
+    use super::retryable_rename;
     use super::stage_output;
     use eyre::Result;
     use std::fs;
@@ -160,15 +168,43 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("head.json");
         fs::write(&path, b"old")?;
+        let output = stage_output(&path, |file| Ok(file.write_all(b"new")?))?;
         let reader = hold_rename(&path)?;
+        // Observe an actual refused rename before starting the timer.
+        // Slow temporary file creation cannot hide an unlocked destination.
+        let refused = output.persist(&path).unwrap_err();
+        assert!(retryable_rename(&refused.error, &path, true), "{refused}");
+        assert_eq!(fs::read(&path)?, b"old");
         thread::scope(|scope| {
             scope.spawn(move || {
                 thread::sleep(Duration::from_millis(60));
                 drop(reader);
             });
-            publish_atomic(&path, true, |file| Ok(file.write_all(b"new")?))
+            publish(refused.path, &path, true)
         })?;
         assert_eq!(fs::read(&path)?, b"new");
+        Ok(())
+    }
+
+    #[test]
+    fn access_denied_does_not_retry_a_read_only_head_or_a_create_only_export() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("head.json");
+        fs::write(&path, b"old")?;
+        let denied = Error::from_raw_os_error(5);
+        assert!(!retryable_rename(&denied, &path, false));
+
+        let original = path.metadata()?.permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly)?;
+        assert!(!retryable_rename(&denied, &path, true));
+        let refused = publish_atomic(&path, true, |file| Ok(file.write_all(b"new")?)).unwrap_err();
+        assert!(path.metadata()?.permissions().readonly());
+        fs::set_permissions(&path, original)?;
+        let error = refused.downcast_ref::<Error>().unwrap();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{refused:#}");
+        assert_eq!(fs::read(&path)?, b"old");
         Ok(())
     }
 

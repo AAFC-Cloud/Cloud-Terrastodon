@@ -772,6 +772,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Four-package Clippy, 109 focused UI tests and both pressure runs passed. For both palettes at 1, 16, 64 and 256 sources, verified each newly flushed row while the file was still open, every returned field against the final CSV and both outlier records. Startup was slowest in all eight. At 256 full-color images the first frame took 11.97 ms while frame 1,227 took 6.04 ms with 256 images saved.
 - With 1,024 captures, the slowest indexed frame was 2,269 at 21.57 ms, after 987 saves. It used 1.89 ms for polling, 8.26 for painting, 4.66 for texture work and 5.73 for tessellation with zero upload. This was the only frame above 16.67 ms out of 2,395. Full color reached 14.87 ms at frame 3,868 of 4,037 and 8.71 ms p95, with a first preview at 51 ms and last save at 98.90 s. A later frame was slowest in both runs, so both breakdowns matched exactly.
 
+### Exercise refused Windows renames
+
+- The short destination hold used to start before temporary-file creation. It could finish before the first rename on a busy disk. The regression now requires a real refused rename, confirms the original bytes and retries publication of that same prepared file. The decision to retry an error is shared with the save path.
+- A synthetic read-only head refused replacement and kept its contents and read-only attribute. The access-denied decision also rejected a retry for a create-only export to a writable path. A concurrent writer still wins without overwrite. Core Clippy and 230 active library tests passed. Five further runs with five parallel Windows publication cases each all passed. Other platforms were not exercised.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
