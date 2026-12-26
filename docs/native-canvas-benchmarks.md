@@ -1,0 +1,79 @@
+# Canvas performance and visual checks
+
+Use these fixtures from the repository root with PowerShell 7.3 or later. They work on local synthetic drawings. Captures and transfers keep their temporary profiles so you can compare results. Check disk space before a large run. For the editor itself, see the [canvas guide](native-canvas.md).
+
+## Check a native window
+
+```powershell
+cargo build --locked --offline --bin cloud_terrastodon
+./tools/verify-canvas.ps1
+./tools/review-canvas.ps1 -Flow -Sizes 1420x860,980x650,760x550
+```
+
+The [CLI checks](../tools/verify-canvas.ps1) create a fresh profile and verify edits, discovery, history and file exchange. The window commands use the debug executable produced by the build above. Each capture targets only the process the script started, with authentication disabled.
+
+For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles. Use `-Groups` to review aligned cards made from shapes, labels and registry icons, then see Find highlight the source label. Use `-Flow` to create a two-tier ticket flowchart from the branch action and check the editable PNG and SVG against the original Excalidraw export.
+
+## Read the measurements
+
+These are individual Windows development runs. A frame measures the headless egui pass including tessellation. It excludes operating system clipboard reads, GPU presentation and the display refresh. Paste times include lossless encoding and saving. Import, first display and reopen are separate operations. Timings depend on the build, hardware, image content and background load.
+
+| Synthetic case | Observed result |
+| --- | --- |
+| 1,024 distinct full-color 4K images at 1.055% fit | At 1× and 2× scale, 9 and 36 MiB of textures. Warm frame p95 of 5.97 and 6.03 ms |
+| Same grid at 100%, four images meeting in the viewport | First preview in 46 ms, full detail in 705 ms, 104.2 MiB of textures |
+| 3,014 MiB portable file, then the managed copy | 64.72 s for import and 11.78 s for all previews. Reopen took 261 ms and previews another 146 ms with no original decodes |
+| Two bursts of 1,024 full-color images | Final save after 24.57 and 25.72 s. CPU frame p95 of 10.01 and 9.85 ms |
+| One 4K asset repeated 1,024 times in a selected group | Warm drag p95 of 5.25 and 4.67 ms. Median release took 28.45 and 28.54 ms. Median time through save was 100.53 and 102.08 ms |
+
+The [implementation ledger](plans/native-canvas.md) records the run conditions and earlier results, including slower outliers. The drag case isolates geometry costs. A release can still miss a 60 Hz frame even when the live drag is smooth.
+
+The editor shares image levels between visible panes. It submits at most 8 MiB of canvas pixels per egui frame, including repeated layout passes. Large levels upload a few rows at a time with overlapping source pixels for smooth filtering. A complete preview stays visible while finer pixels arrive. If two levels cannot fit together, CT temporarily uses a smaller cached preview. Other visible images stay resident. The 128 MiB texture budget keeps 120 MiB for complete images and reserves 8 MiB for replacements, even as you switch tabs. Provisional paste previews use up to 8 MiB separately while originals are being saved. Worker memory, driver allocations, source files and the disposable on-disk previews are separate from that budget.
+
+## Measure zoom, pan and reload
+
+To measure and inspect the exact same synthetic images, run `./tools/review-canvas.ps1 -ImageBenchmark -Sizes 1640x900` after a debug build. This runs the ignored 4K benchmark, keeps its three drawings in a fresh temporary profile, captures each fitted to the actual editor viewport and takes a 100% detail view crossing an upload boundary and a 100% view of four neighboring screenshots. The final Overview capture shows those two details next to the 16-image drawing at its fitted zoom. The script checks the saved centers, sizes and zoom levels again after returning to Overview. The terminal prints the profile location, cold and warm timings, original decodes, bytes submitted and resident textures. Timing is CPU time in headless egui including tessellation. GPU presentation and OS clipboard latency are outside this test.
+
+The same benchmark opens a portable copy in an empty library. Its first view decodes visible original images and builds reusable previews. The `portable-reopen` case uses a fresh egui context to show the effect of those previews. CT normally uses three image readers. On computers with more CPU cores, up to five additional readers can load small previews. Each extra reader checks the original PNG dimensions and encoded size against a 40 MiB source buffer allowance. Larger images and other formats still load through the regular readers.
+
+For a longer 16 × 16 grid run, use the ignored test below. It prepares 256 different 3840 × 2160 screenshots, measures multiple zoom levels and display scales, and checks a cold portable import followed by a managed reopen. It only generates synthetic data. The default test uses an isolated temporary directory. Add `-Include256` to `./tools/review-canvas.ps1 -ImageBenchmark` to capture all four sizes in the real editor, including the fitted 256-image drawing and the 100% junction. The transfer script recognizes this set of fixtures. With `-StaticExports` it also verifies the original bytes of each image embedded in the SVG. Full-resolution PNG exports can take several minutes on the largest grid.
+
+```powershell
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::large_4k_contact_sheet --ignored --nocapture --test-threads=1
+```
+
+To test a 32 × 32 grid, use the command below. It measures 1, 16, 64, 256 and 1,024 distinct screenshots. Each size includes a portable import into a second library and a managed reopen. Allow several minutes and at least 5 GiB of temporary space for limited colors. For full color, replace `thousand_4k_screenshots` with `thousand_full_color_4k_screenshots` and allow at least 12 GiB.
+
+For the offscreen CLI review, run `./tools/review-canvas.ps1 -ImageBenchmark -Include1024 -FullColor -Sizes 1640x900,980x650`. This keeps the five synthetic drawings with their shared originals and previews. The optional transfer script recognizes all five drawings. It keeps several additional copies of the portable files and images in a separate directory, so check available space before starting it.
+
+```powershell
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::thousand_4k_screenshots --ignored --nocapture --test-threads=1
+```
+
+## Measure portable transfers
+
+To measure the real CLI with those fixtures, use PowerShell 7.3 or later to run `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory>`. Supply the directory containing the review's `profile` folder. It reports wall time, CPU time and sampled process memory for each command. It also verifies the original image files, a copy and paste between temporary libraries, undo and redo. The printed transfer directory contains the exports and `measurements.csv`.
+
+For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script checks dimensions and writes sizes and SHA-256 hashes to `exports.csv`. Compare those receipts across builds using the same review directory. Full-size exports can take a minute or longer on a debug build.
+
+## Measure concurrent pastes
+
+Use `./tools/measure-canvas-transfer.ps1 -PasteBurst` to time concurrent pastes and saves. Supply `-Counts 1,16,16,16,64` to include repeat runs. Each count runs the headless desktop test in a fresh process with distinct synthetic 4K images. Open `measurements.csv` during a run to see each completed trial. It records the first visible image, halfway and final save times, frame percentiles and memory.
+
+Frame numbers start at one. The `slowest_*` columns describe the slowest frame of the entire run. The `later_*` columns report the slowest frame after the first, even if startup took longer. A zero `later_frame` means there was only one frame. Each group reports the egui pass before tessellation, committed images, submitted texture bytes and timings for polling, painting, texture preparation and tessellation. The editor draws first, then the texture queue runs. Total frame time also includes egui overhead. Nearest-rank percentiles include startup. Clipboard capture and GPU presentation are excluded.
+
+For full-color images, add `-FullColor` to `./tools/review-canvas.ps1 -ImageBenchmark` or `./tools/measure-canvas-transfer.ps1 -PasteBurst`. Each dashboard includes four dithered heat maps. The view benchmark reports how many source PNGs are indexed and how many are full color. It checks the image hashes on a portable round trip and compares a decoded image with the original pixels at each count. With `-Include256` the review keeps all four drawings. Use `-Counts 1,16,64,256` to measure the matching paste bursts.
+
+## Isolate encoding, revision and edit costs
+
+Development builds optimize the canvas library, PNG 0.18, fdeflate, simd-adler32 and crc32fast. This adds compilation work on the first build and on changes to the library. The release profile is unchanged. To isolate encoding and decoding from frame times, run `cargo test --locked --offline -p cloud_terrastodon_excalidraw --lib -- canvas_raster::tests::palette_costs --ignored --nocapture --test-threads=1`. It checks the decoded pixels against five synthetic originals. To compare the previous development settings, insert `--config 'profile.dev.package.simd-adler32.opt-level=0' --config 'profile.dev.package.crc32fast.opt-level=0'` before the `--` test separator. These settings affect the build of other crates that use those PNG dependencies as well.
+
+To isolate the cost of saving a revision from image processing, use the command below. It builds up to 1,024 distinct one-pixel sources. Each of nine edits per size adds a new image to the same starting document. The test compares every saved scene with direct Facet output and reopens it. Times are in milliseconds. The scene file includes the asset references. The separate revision and head writes are outside this measurement.
+
+```powershell
+cargo test --offline --locked --quiet -p cloud_terrastodon_excalidraw --lib -- canvas::canvas_store::tests::measure_managed_image_revisions --ignored --exact --nocapture --test-threads=1
+```
+
+Measure the edit itself with `cargo test --quiet --offline --locked -p cloud_terrastodon_excalidraw --lib -- canvas::canvas_store::tests::measure_drawing_edits --ignored --exact --nocapture --test-threads=1`. At each image count, the fixture applies nine fresh instances of each edit and times the content comparison separately. It checks every result by rebuilding the drawing from the in-memory scene. The **mixed** case moves a node from the official JSON Canvas sample among the images. The **last** case moves a box above the images. The **batch** case groups the sheet, adds a separate box, labels it and moves it, all as one undo step. These measurements exclude disk writes, image decoding, paint and GPU presentation.
+
+Use `cargo test --quiet --locked --offline -p cloud_terrastodon_ui_egui --lib -- dragging_selected_4k_copies --ignored --nocapture --test-threads=1` to measure a selected group in the fitted 1024 × 760 editor. This test reuses one 4K asset at 16, 64, 256 and 1,024 placements to isolate selection and geometry work. At each size, it samples 100 warm frames and cancels that drag. Nine more drags commit. The release time includes egui tessellation. The through-save time includes the release and waiting for persistence. The test also reopens the drawing and checks undo and redo.

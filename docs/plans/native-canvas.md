@@ -2,6 +2,15 @@
 
 Work in progress on `feature/ctmp`, starting at `15c4efed`. Review locally before publication. Scope covers local drawings only. No cloud calls, agent execution, grants or changes to the permission system.
 
+## Start here
+
+- [Draw, search and exchange files](../native-canvas.md) includes the keyboard controls and the matching CLI action fields. [Visual checks and timing](../native-canvas-benchmarks.md) has commands and measured costs for 1 to 1,024 synthetic 4K screenshots.
+- **Where the work lives.** The Rust canvas model, codecs and local history live in [excalidraw](../../crates/excalidraw/src/canvas/). [The editor](../../crates/ui_egui/src/canvas/) and [CLI](../../crates/entrypoint/src/cli/command/excalidraw/) share the model. Exports always need a fresh destination. CT keeps undo history and managed assets in the profile, outside portable documents.
+- **What to try.** [The CLI smoke test](../../tools/verify-canvas.ps1) exercises import, search, edit, branch, revision, image and folder operations in a fresh profile. [The capture script](../../tools/review-canvas.ps1) uses the same executable and a PID-specific hidden window. Use `-Flow`, `-Groups`, `-JsonCanvas`, `-Bends`, `-Arrowheads`, `-References` or `-ImageBenchmark` separately.
+- **Known tradeoffs.** Large portable imports decode originals before the smaller managed previews become available. A large group release is slower than a warm drag. The renderer approximates fonts, hand-drawn strokes and some embedded images. JSON Canvas conversion reports projected losses, and a CT reference remains inert text. CPU frame measurements exclude the system clipboard and GPU presentation.
+
+The ledger below records decisions and measurements in development order. Later measurements supersede earlier ones for the same fixture and build profile.
+
 ## Implementation and verification ledger
 
 1. **Scene and codec foundation** — extend the existing Excalidraw crate. Preserve opaque fields, IDs, order, tombstones and original image bytes. Exercise real upstream files, malformed input, legacy and compressed image metadata. Compare JSON Canvas node and edge semantics against the [1.0 spec](https://jsoncanvas.org/spec/1.0/).

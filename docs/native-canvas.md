@@ -2,19 +2,53 @@
 
 Use `ct excalidraw` for local drawings. The CLI and desktop editor share a managed library in the active CT profile. An import creates a new document with its own history. It never edits the selected file. An export needs a new destination. No cloud account is needed.
 
+## Try it in a minute
+
+1. Choose **Excalidraw → Overview → New canvas**. Press **R**, drag a box, press **Enter**, type a label and press **Enter** again to save.
+2. With the box selected, hold **Ctrl**, press **Down** three times and release **Ctrl**. Press **Ctrl+Z** to undo all three branches together.
+3. Press **A** to draw an arrow. Press **A** again for a curve, click several points and press **Enter**. Use **Ctrl+V** for a screenshot or **Alt+Q** to search for an icon.
+4. Press **Shift+1** to fit the drawing. Pan or zoom to the area you want to see in **Overview**. Open **Export** and choose a new filename to share a copy.
+
+**Sharing a detail?** Choose a PNG of the current view with the scene embedding option off. An editable export can include deleted records, complete source images and content outside the viewport.
+
+[Keyboard controls](#keyboard-controls) · [CLI example](#start-a-drawing) · [Action fields](#semantic-actions) · [Images and icons](#images-and-icons) · [Formats and discovery](#find-and-exchange-drawings) · [Benchmarks](native-canvas-benchmarks.md)
+
 ## Open the desktop editor
 
-Select **Excalidraw** in the main navigation. **Overview** lists recently edited drawings. Each row shows the last zoom level and a preview of the area you left open. Hover over the thumbnail to enlarge that same view, including its empty space. Use **Folders** to configure discovery roots, then **Scan folders**. New drawings and imported copies open in **Editor**. If you navigate away before the operation finishes, CT opens the result in a background tab. When two panes show the same drawing, the selected pane sets the saved viewport. Both panes share the center and zoom. **Export** creates a separate file. **History** previews any saved revision without replacing the drawing. Choose **Saved viewport** to compare the same location across revisions. **Restore** adds another undoable edit.
+Select **Excalidraw** in the main navigation. **Overview** lists recently edited drawings. Each row shows the last zoom level and a preview of the area you left open. Hover over the thumbnail to enlarge that same view, including its empty space.
 
-Where you drop a file determines its use. Drop one drawing on **Overview** to import an editable copy. PNG or SVG imports require a valid embedded scene. Drop a folder on **Folders** to fill the path, then choose **Add folder** and **Scan folders** separately. Drop PNG, JPEG, GIF, WebP, BMP or ICO files on **Editor** to place them as images, including when a PNG happens to contain a drawing. Multiple images form a grid with a separate undo step per file. When CT cannot read one of those files, it reports each failure and continues with the remaining images. Each insertion uses the same placement and original-byte storage as `ct excalidraw image`.
+Use **Folders** to configure discovery roots, then **Scan folders**. New drawings and imported copies open in **Editor**. If you navigate away before the operation finishes, CT opens the result in a background tab. When two panes show the same drawing, the selected pane sets the saved viewport. Both panes share the center and zoom.
+
+**Export** creates a separate file. **History** previews any saved revision without replacing the drawing. Choose **Saved viewport** to compare the same location across revisions. **Restore** adds another undoable edit.
+
+### Drop a file
+
+- Drop one drawing on **Overview** to import an editable copy. PNG or SVG imports require a valid embedded scene.
+- Drop a folder on **Folders** to fill the path, then choose **Add folder** and **Scan folders** separately.
+- Drop PNG, JPEG, GIF, WebP, BMP or ICO files on **Editor** to place them as images, including when a PNG happens to contain a drawing. Multiple images form a grid with a separate undo step per file. When CT cannot read one of those files, it reports each failure and continues with the remaining images. Each insertion uses the same placement and original-byte storage as `ct excalidraw image`.
+
+### Save, recover and reopen
 
 The **CLI** address follows your view. Choose a past revision to copy its inspection command. Enter a matching destination on **Export** to copy a command with that exact revision and the selected options. The viewport is always the latest one saved for the drawing. Copying a command leaves it up to you when to run it.
 
 If you edit the drawing from the CLI, CT checks for changes as you use the window. Use **Refresh** for an immediate reload of a saved drawing. Offscreen windows launched with `--background-size` also check for changes while waiting for commands. Your export path, History selection and undismissed messages stay in this CT session when a drawing reloads. Restarting CT resets those temporary choices. Your drawings, selection, history, viewports and discovery folders remain available.
 
-The editor saves gestures automatically. Selection and view changes are saved separately from content edits. Undo and redo keep the current selection wherever its elements are still editable. Restoring an older revision starts with no selection. A concurrent edit from another window or the CLI can interrupt saving. If that happens, CT stops the queue and reports how many later actions were skipped. **Keep these changes in a new drawing** saves what you see, including an image, icon or cut that was ready to save when the conflict occurred. An unfinished label, text edit or multi-click path reopens on the recovered copy. Finish it to save a separate undoable edit. **Discard unsaved changes and reload** opens the newer version and drops any unfinished input. Repeat any skipped actions on your chosen copy. Normal window close waits for queued writes and flushes a recent pan or zoom immediately. If an unfinished path, changed text or save conflict needs attention, CT returns to the drawing. If a paste or export fails after you request close, CT shows the error before the window can close. If you cancel a save from CT’s background work list, a write already in progress finishes. Later actions stop. Keep a copy if CT offers recovery, then repeat any interrupted commands. A forced stop or crash can still lose in-flight work.
+The editor saves gestures automatically. Selection and view changes are saved separately from content edits. Undo and redo keep the current selection wherever its elements are still editable. Restoring an older revision starts with no selection.
+
+A concurrent edit from another window or the CLI can interrupt saving. If that happens, CT stops the queue and reports how many later actions were skipped.
+
+- **Keep these changes in a new drawing** saves what you see, including an image, icon or cut that was ready to save when the conflict occurred. An unfinished label, text edit or multi-click path reopens on the recovered copy. Finish it to save a separate undoable edit.
+- **Discard unsaved changes and reload** opens the newer version and drops any unfinished input. Repeat any skipped actions on your chosen copy.
+
+Normal window close waits for queued writes and flushes a recent pan or zoom immediately. If an unfinished path, changed text or save conflict needs attention, CT returns to the drawing. If a paste or export fails after you request close, CT shows the error before the window can close.
+
+If you cancel a save from CT’s background work list, a write already in progress finishes. Later actions stop. Keep a copy if CT offers recovery, then repeat any interrupted commands. A forced stop or crash can still lose in-flight work.
 
 While images are being saved you can pan, zoom, fit the current drawing and paste more images or text. Other edits are unavailable until the operation finishes. Undo and redo ignore unfinished paths, drags and open dialogs. Finish a path before pasting. Switching tools commits a path with at least two points.
+
+## Keyboard controls
+
+Click inside the editor before using its shortcuts. Press **?** to search the list.
 
 | Task | Controls |
 | --- | --- |
@@ -50,6 +84,8 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Frame content | Shift+1 for the drawing, Shift+2 for the selection or Shift+3 to allow zooming in on the selection |
 | Undo or redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
 
+### Navigate a running window
+
 Use the process ID from your own running CT window for scripted navigation. The following commands target the current tab. Omit `--current` to open a new tab.
 
 ```powershell
@@ -61,53 +97,7 @@ ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
 
-For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles. Use `-Groups` to review aligned cards made from shapes, labels and registry icons, then see Find highlight the source label. Use `-Flow` to create a two-tier ticket flowchart from the branch action and check the editable PNG and SVG against the original Excalidraw export.
-
-When opening an image-heavy drawing, the editor footer counts how many images in the current view have appeared. A repeated image counts once for each visible placement. A preview stays visible as finer detail loads. The image issues menu lists any failures and lets you retry them.
-
-The first open after a preview format update may rebuild reduced images from the originals. CT keeps older previews separate. A detected read error or damaged preview triggers a fallback to verified original pixels. Zooming beyond the original resolution reuses the available pixels.
-
-The editor shares image levels between visible panes. It submits at most 8 MiB of canvas pixels per egui frame, including repeated layout passes. Large levels upload a few rows at a time with overlapping source pixels for smooth filtering. A complete preview stays visible while finer pixels arrive. If two levels cannot fit together, CT temporarily uses a smaller cached preview. Other visible images stay resident. The 128 MiB texture budget keeps 120 MiB for complete images and reserves 8 MiB for replacements, even as you switch tabs. Provisional paste previews use up to 8 MiB separately while originals are being saved. Worker memory, driver allocations, source files and the disposable on-disk previews are separate from that budget.
-
-Development builds optimize the canvas library, PNG 0.18, fdeflate, simd-adler32 and crc32fast. This adds compilation work on the first build and on changes to the library. The release profile is unchanged. To isolate encoding and decoding from frame times, run `cargo test --locked --offline -p cloud_terrastodon_excalidraw --lib -- canvas_raster::tests::palette_costs --ignored --nocapture --test-threads=1`. It checks the decoded pixels against five synthetic originals. To compare the previous development settings, insert `--config 'profile.dev.package.simd-adler32.opt-level=0' --config 'profile.dev.package.crc32fast.opt-level=0'` before the `--` test separator. These settings affect the build of other crates that use those PNG dependencies as well.
-
-To measure and inspect the exact same synthetic images, run `./tools/review-canvas.ps1 -ImageBenchmark -Sizes 1640x900` after a debug build. This runs the ignored 4K benchmark, keeps its three drawings in a fresh temporary profile, captures each fitted to the actual editor viewport and takes a 100% detail view crossing an upload boundary and a 100% view of four neighboring screenshots. The final Overview capture shows those two details next to the 16-image drawing at its fitted zoom. The script checks the saved centers, sizes and zoom levels again after returning to Overview. The terminal prints the profile location, cold and warm timings, original decodes, bytes submitted and resident textures. Timing is CPU time in headless egui including tessellation. GPU presentation and OS clipboard latency are outside this test.
-
-The same benchmark opens a portable copy in an empty library. Its first view decodes visible original images and builds reusable previews. The `portable-reopen` case uses a fresh egui context to show the effect of those previews. CT normally uses three image readers. On computers with more CPU cores, up to five additional readers can load small previews. Each extra reader checks the original PNG dimensions and encoded size against a 40 MiB source buffer allowance. Larger images and other formats still load through the regular readers.
-
-For a longer 16 × 16 grid run, use the ignored test below. It prepares 256 different 3840 × 2160 screenshots, measures multiple zoom levels and display scales, and checks a cold portable import followed by a managed reopen. It only generates synthetic data. The default test uses an isolated temporary directory. Add `-Include256` to `./tools/review-canvas.ps1 -ImageBenchmark` to capture all four sizes in the real editor, including the fitted 256-image drawing and the 100% junction. The transfer script recognizes this set of fixtures. With `-StaticExports` it also verifies the original bytes of each image embedded in the SVG. Full-resolution PNG exports can take several minutes on the largest grid.
-
-```powershell
-cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::large_4k_contact_sheet --ignored --nocapture --test-threads=1
-```
-
-To measure the real CLI with those fixtures, use PowerShell 7.3 or later to run `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory>`. Supply the directory containing the review's `profile` folder. It reports wall time, CPU time and sampled process memory for each command. It also verifies the original image files, a copy and paste between temporary libraries, undo and redo. The printed transfer directory contains the exports and `measurements.csv`.
-
-For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script checks dimensions and writes sizes and SHA-256 hashes to `exports.csv`. Compare those receipts across builds using the same review directory. Full-size exports can take a minute or longer on a debug build.
-
-Use `./tools/measure-canvas-transfer.ps1 -PasteBurst` to time concurrent pastes and saves. Supply `-Counts 1,16,16,16,64` to include repeat runs. Each count runs the headless desktop test in a fresh process with distinct synthetic 4K images. Open `measurements.csv` during a run to see each completed trial. It records the first visible image, halfway and final save times, frame percentiles and memory.
-
-Frame numbers start at one. The `slowest_*` columns describe the slowest frame of the entire run. The `later_*` columns report the slowest frame after the first, even if startup took longer. A zero `later_frame` means there was only one frame. Each group reports the egui pass before tessellation, committed images, submitted texture bytes and timings for polling, painting, texture preparation and tessellation. The editor draws first, then the texture queue runs. Total frame time also includes egui overhead. Nearest-rank percentiles include startup. Clipboard capture and GPU presentation are excluded.
-
-For full-color images, add `-FullColor` to `./tools/review-canvas.ps1 -ImageBenchmark` or `./tools/measure-canvas-transfer.ps1 -PasteBurst`. Each dashboard includes four dithered heat maps. The view benchmark reports how many source PNGs are indexed and how many are full color. It checks the image hashes on a portable round trip and compares a decoded image with the original pixels at each count. With `-Include256` the review keeps all four drawings. Use `-Counts 1,16,64,256` to measure the matching paste bursts.
-
-To test a 32 × 32 grid, use the command below. It measures 1, 16, 64, 256 and 1,024 distinct screenshots. Each size includes a portable import into a second library and a managed reopen. Allow several minutes and at least 5 GiB of temporary space for limited colors. For full color, replace `thousand_4k_screenshots` with `thousand_full_color_4k_screenshots` and allow at least 12 GiB.
-
-For the offscreen CLI review, run `./tools/review-canvas.ps1 -ImageBenchmark -Include1024 -FullColor -Sizes 1640x900,980x650`. This keeps the five synthetic drawings with their shared originals and previews. The optional transfer script recognizes all five drawings. It keeps several additional copies of the portable files and images in a separate directory, so check available space before starting it.
-
-```powershell
-cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::thousand_4k_screenshots --ignored --nocapture --test-threads=1
-```
-
-To isolate the cost of saving a revision from image processing, use the command below. It builds up to 1,024 distinct one-pixel sources. Each of nine edits per size adds a new image to the same starting document. The test compares every saved scene with direct Facet output and reopens it. Times are in milliseconds. The scene file includes the asset references. The separate revision and head writes are outside this measurement.
-
-```powershell
-cargo test --offline --locked --quiet -p cloud_terrastodon_excalidraw --lib -- canvas::canvas_store::tests::measure_managed_image_revisions --ignored --exact --nocapture --test-threads=1
-```
-
-Measure the edit itself with `cargo test --quiet --offline --locked -p cloud_terrastodon_excalidraw --lib -- canvas::canvas_store::tests::measure_drawing_edits --ignored --exact --nocapture --test-threads=1`. At each image count, the fixture applies nine fresh instances of each edit and times the content comparison separately. It checks every result by rebuilding the drawing from the in-memory scene. The **mixed** case moves a node from the official JSON Canvas sample among the images. The **last** case moves a box above the images. The **batch** case groups the sheet, adds a separate box, labels it and moves it, all as one undo step. These measurements exclude disk writes, image decoding, paint and GPU presentation.
-
-Use `cargo test --quiet --locked --offline -p cloud_terrastodon_ui_egui --lib -- dragging_selected_4k_copies --ignored --nocapture --test-threads=1` to measure a selected group in the fitted 1024 × 760 editor. This test reuses one 4K asset at 16, 64, 256 and 1,024 placements to isolate selection and geometry work. At each size, it samples 100 warm frames and cancels that drag. Nine more drags commit. The release time includes egui tessellation. The through-save time includes the release and waiting for persistence. The test also reopens the drawing and checks undo and redo.
+See [visual checks and performance fixtures](native-canvas-benchmarks.md) to run the same commands in an isolated offscreen window and capture layouts.
 
 ## Start a drawing
 
@@ -135,6 +125,8 @@ ct excalidraw export $id ./first-pass.excalidraw --revision 1
 ct excalidraw export $id ./request-flow.excalidraw
 ```
 
+### Connect, arrange and style elements
+
 Set `"bind":true` on an arrow or moved endpoint to snap to nearby, unlocked, unrotated shapes and images already in the drawing. CLI coordinates stay exact by default. The editor enables snapping by default. Moving a bound shape adjusts the tip and keeps intermediate bends in place. Moving the arrow alone detaches it. If an edit would change a locked element or its connections, CT rejects the entire edit and identifies the locked element. Duplicate an arrow with its targets to copy the connections too. JSON Canvas edges stay attached to their nodes. Move a connected node to reposition the edge. In the editor, dragging and resizing imported nodes snaps to integer coordinates for JSON Canvas export.
 
 Select one unlocked, unrotated rectangle, ellipse or diamond. Run `ct excalidraw edit $id --actions '[{"op":"branch","direction":"down","count":3}]'` to add three children with attached arrows. The directions are `up`, `down`, `left` and `right`. Omit `count` for a single child. CT selects the first child so you can label it or keep branching. Children inherit the shape and paint. They start with empty labels and their own IDs. A branch uses editable bends, so moving a child can make the last segment diagonal.
@@ -153,6 +145,8 @@ For a faint background, select a screenshot and run `ct excalidraw edit $id --ac
 
 Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.
 
+### Revisions and copies
+
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
 
 Use **More → Rename drawing** or `ct excalidraw rename ID TITLE` to change the name in your library. The address, original source file, last-edit time, current view and drawing history stay the same. Undo still applies to the previous drawing edit.
@@ -160,6 +154,8 @@ Use **More → Rename drawing** or `ct excalidraw rename ID TITLE` to change the
 Use **Export → Copy in CT** or `ct excalidraw copy ID TITLE` to make an independent drawing inside the current library. A copy starts at revision zero with the same viewport and original image data. Its edits and history stay separate.
 
 The **Revision** selector in **Export** follows the version selected in **History**. Choose **Use current** to return to the latest version. Earlier versions share the last saved viewport of this drawing. The undo timeline records changes to content, so there is no separate historical camera position. Exporting an earlier revision leaves the current drawing and redo chain intact.
+
+### Change the ends of an arrow
 
 For an account with zero or more orders, draw an arrow from Account to Order. Select it and set its two ends in a single edit.
 
@@ -223,6 +219,8 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `reveal` | `id` of a live element | Bring a label, caption or element into the viewport |
 | `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |
 
+### Reference cards
+
 CT never runs an address in a drawing. The reference dialog trims surrounding horizontal spaces and preserves spaces inside the address. Pasting multiple lines keeps them visible for correction. The CLI requires the exact single-line address without surrounding whitespace.
 
 CT saves the full text in an ordinary Excalidraw text element with `customData.ctReference`. The editor and static exports shorten long addresses to fit their cards. Narrow, short or rotated elements may display as text. If another editor changes the wording independently of the stored address, CT disables reference editing to preserve both.
@@ -260,11 +258,11 @@ ct excalidraw export $id ./diagram.svg --embed-scene
 
 Paste a screenshot with `Ctrl+V` over the editor or choose **More → Paste image**. The image appears as a preview while CT saves its pixels. You can pan, zoom or queue more images while it works. Finish saving before changing a shape. Undo follows the order in which you pasted. If your clipboard contains both text and an image, choose **More → Paste image** for the picture. CT can encode three images and capture one more at the same time. If Windows reports that the clipboard changed during capture, copy the intended image and paste it again. When the Windows change counter is unavailable, keep the clipboard unchanged until the preview appears.
 
-Large clipboard images with up to 256 distinct colors can use a lossless PNG palette. Transparency is part of the color, including RGB values under fully transparent pixels. If a new color exceeds the palette, CT keeps all four channels for every pixel. Dropped and imported files keep their exact original bytes. To compare the two encodings on synthetic text, charts, gradients, transparency and dithering, run the following command.
+When opening an image-heavy drawing, the editor footer counts how many images in the current view have appeared. A repeated image counts once for each visible placement. A preview stays visible as finer detail loads. The image issues menu lists any failures and lets you retry them.
 
-```powershell
-cargo test --locked --offline -p cloud_terrastodon_excalidraw --lib -- palette_costs --ignored --nocapture --test-threads=1
-```
+The first open after a preview format update may rebuild reduced images from the originals. CT keeps older previews separate. A detected read error or damaged preview triggers a fallback to verified original pixels. Zooming beyond the original resolution reuses the available pixels.
+
+Large clipboard images with up to 256 distinct colors can use a lossless PNG palette. Transparency is part of the color, including RGB values under fully transparent pixels. If a new color exceeds the palette, CT keeps all four channels for every pixel. Dropped and imported files keep their exact original bytes.
 
 `image` accepts PNG, JPEG (including JFIF), GIF, WebP, BMP and ICO. CT checks the file contents before inserting the image. Animated images display and flatten to a still. The editable Excalidraw export, embedded scene and JSON Canvas asset folder retain the original bytes, including animation. AVIF and arbitrary SVG file insertion are unsupported. You can still use SVG icons and import SVG drawings with embedded scenes.
 
@@ -273,6 +271,8 @@ cargo test --locked --offline -p cloud_terrastodon_excalidraw --lib -- palette_c
 Use `icons` for fuzzy search and pass the exact returned key to `icon`. Image and icon widths must be positive and finite, in world units. The optional `--x` and `--y` coordinates can be negative. Each omitted coordinate defaults to that axis of the saved viewport center. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
 
 If an image fails to load, open the **image issues** menu at the bottom of Editor. **Preview only** means CT could show a reduced image while the original failed to load. The menu identifies each affected element and explains the problem. After correcting the source, choose **Retry visible images**. A preview cannot replace a missing original during export.
+
+### Export an image
 
 PNG and SVG draw the complete scene by default. Use `--current-view` for the saved viewport and `--scale` for the output size. PNG produces visible pixels. CT renders it in strips, reusing image readers and processed pixels within a shared 64 MiB allowance. Images too large to retain can take longer to export. SVG clipping can leave an entire source image inside the file. Both approximate hand-drawn strokes, fonts, complex SVGs and bindings.
 
