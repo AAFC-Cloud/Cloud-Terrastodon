@@ -743,14 +743,17 @@ async fn measure_grids(
         while images.len() < count {
             let raw = generate(images.len())?;
             let start = Instant::now();
-            let image = CanvasImageInput::from(raw).save_with_preview(&assets, |pixels| {
+            let input = CanvasImageInput::from(raw);
+            {
+                let pixels = input.preview(CanvasRaster::PASTE_SIDE);
                 let preview = eframe::egui::ColorImage::from_rgba_unmultiplied(
                     pixels.size().map(|n| n as usize),
                     pixels.bytes(),
                 );
                 black_box(preview);
                 display_ms.push(start.elapsed().as_secs_f64() * 1000.);
-            })?;
+            }
+            let image = input.save(&assets)?;
             paste_ms.push(start.elapsed().as_secs_f64() * 1000.);
             let encoded = assets.read(image.digest())?;
             compressed += encoded.len();

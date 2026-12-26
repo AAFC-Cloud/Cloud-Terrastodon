@@ -15,6 +15,7 @@ use eyre::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -31,10 +32,8 @@ pub(super) struct CanvasPaste {
 
 impl CanvasPaste {
     #[cfg(test)]
-    pub fn visible(&self) -> bool {
-        self.preview
-            .as_ref()
-            .is_some_and(|preview| preview.texture.is_some())
+    pub fn preview_size(&self) -> Option<[usize; 2]> {
+        Some(self.preview.as_ref()?.texture.as_ref()?.size())
     }
 
     pub fn paint(&mut self, surface: &CanvasPainter, textures: &mut CanvasTextures) {
@@ -164,6 +163,12 @@ impl CanvasEditor {
         }
     }
 
+    pub(super) fn observe_paste_scale(&self, view: CanvasViewport, pixels_per_point: f32) {
+        let scale = view.zoom * f64::from(pixels_per_point);
+        // The value is only a hint. It does not publish any other data.
+        self.paste_scale.store(scale.to_bits(), Ordering::Relaxed);
+    }
+
     fn prepare_image(
         &mut self,
         worker: &CanvasWorker,
@@ -176,6 +181,8 @@ impl CanvasEditor {
         }
         let assets = worker.store.assets();
         let ctx = worker.ctx.clone();
+        self.observe_paste_scale(view, ctx.pixels_per_point());
+        let latest_scale = Arc::clone(&self.paste_scale);
         let (preview, received) = mpsc::sync_channel(1);
         let (complete, result) = oneshot::channel();
         let digest = Arc::new(OnceLock::new());
@@ -202,13 +209,13 @@ impl CanvasEditor {
                     },
                     move |raw| {
                         let bounds = CanvasImage::placement(raw.size(), view, at, None)?;
-                        let image = raw.save_with_preview(&assets, |pixels| {
-                            if let Some(sample) = CanvasPastePreview::prepare(bounds, pixels)
-                                && preview.send(sample).is_ok()
-                            {
-                                ctx.request_repaint_of(ViewportId::ROOT);
-                            }
-                        })?;
+                        let scale = f64::from_bits(latest_scale.load(Ordering::Relaxed));
+                        if let Some(sample) = CanvasPastePreview::prepare(bounds, scale, &raw)
+                            && preview.send(sample).is_ok()
+                        {
+                            ctx.request_repaint_of(ViewportId::ROOT);
+                        }
+                        let image = raw.save(&assets)?;
                         let _ = key.set(*image.digest());
                         Ok((image, bounds))
                     },

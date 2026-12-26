@@ -275,13 +275,13 @@ impl CanvasRaster {
     /// A provisional clipboard image, replaced by a coverage-filtered mip at
     /// commit. Sample nine positions per block so first feedback is bounded
     /// by the screen preview dimensions even for very large input rasters.
-    pub(super) fn paste_preview(&self) -> Self {
-        const SIDE: u32 = CanvasRaster::PASTE_SIDE;
+    pub(super) fn paste_preview(&self, side: u32) -> Self {
+        let side = side.clamp(1, Self::PASTE_SIDE);
         let [w, h] = self.size();
-        if w.max(h) <= SIDE * 3 {
-            return self.shrink(SIDE);
+        if w.max(h) <= side * 3 {
+            return self.shrink(side);
         }
-        let [width, height] = Self::dimensions([w, h], SIDE);
+        let [width, height] = Self::dimensions([w, h], side);
         let positions = |count: u32, source: u32| {
             (0..count).map(move |i| {
                 [1, 3, 5].map(|offset| {
@@ -477,13 +477,15 @@ mod tests {
         let mut bytes = [255, 0, 0, 0].repeat(3840);
         bytes[..1920 * 4].copy_from_slice(&[8, 112, 216, 255].repeat(1920));
         let pixels = CanvasRaster::from_rgba(3840, 1, bytes)?;
-        let preview = pixels.paste_preview();
+        assert_eq!(pixels.paste_preview(32).size(), [32, 1]);
+        assert_eq!(pixels.paste_preview(0).size(), [1, 1]);
+        let preview = pixels.paste_preview(CanvasRaster::PASTE_SIDE);
         assert_eq!(preview.size(), [256, 1]);
         let row = preview.bytes().as_chunks::<4>().0;
         assert!(row[..128].iter().all(|v| *v == [8, 112, 216, 255]));
         assert!(row[128..].iter().all(|v| *v == [0; 4]));
-        let tall =
-            CanvasRaster::from_rgba(1, 2160, [28, 90, 82, 100].repeat(2160))?.paste_preview();
+        let tall = CanvasRaster::from_rgba(1, 2160, [28, 90, 82, 100].repeat(2160))?
+            .paste_preview(CanvasRaster::PASTE_SIDE);
         assert_eq!(tall.size(), [1, 256]);
         assert!(
             tall.bytes()

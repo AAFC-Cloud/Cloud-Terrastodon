@@ -18,17 +18,27 @@ async fn independent_image_preparation_preserves_paste_order_and_the_original_vi
                 wait.recv_timeout(Duration::from_secs(12))?;
                 CanvasRaster::from_rgba(1280, 720, colors[0].repeat(1280 * 720))
             });
+            let (capture, ready) = mpsc::sync_channel(1);
             canvas.editor.paste_from(&canvas.worker, at[1], move || {
+                ready.recv_timeout(Duration::from_secs(12))?;
                 CanvasRaster::from_rgba(1280, 720, colors[1].repeat(1280 * 720))
             });
             canvas.editor.finish(&canvas.worker);
-            canvas.editor.zoom(2., None);
+            canvas.editor.zoom(1. / 32., None);
+            canvas.frame(Vec::new());
+            capture.send(())?;
             // The first capture is held back. The second can already be drawn
             // while the writer waits to commit in gesture order.
             timeout(Duration::from_secs(10), async {
                 loop {
                     canvas.frame(vec![]);
-                    if canvas.editor.pastes.get(1).is_some_and(|p| p.visible()) {
+                    if let Some([width, height]) =
+                        canvas.editor.pastes.get(1).and_then(|p| p.preview_size())
+                    {
+                        assert!(
+                            width <= 32 && height <= 18,
+                            "Oversized preview {width} × {height}"
+                        );
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(4)).await;
@@ -36,6 +46,7 @@ async fn independent_image_preparation_preserves_paste_order_and_the_original_vi
             })
             .await?;
             assert!(canvas.editor.doc.drawing().elements.is_empty());
+            canvas.editor.zoom(64., None);
             assert_eq!(canvas.editor.doc.viewport.zoom, 2.);
             release.send(())?;
             canvas.drain().await?;

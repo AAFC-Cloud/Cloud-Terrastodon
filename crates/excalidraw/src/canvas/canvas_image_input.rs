@@ -47,12 +47,7 @@ impl CanvasImageInput {
 
     /// Display an inexpensive preview before encoding or writing levels.
     /// Both durable images and all mip levels use the original pixels.
-    pub fn save_with_preview(
-        self,
-        assets: &CanvasAssets,
-        preview: impl FnOnce(&CanvasRaster),
-    ) -> Result<CanvasImage> {
-        preview(&self.pixels.paste_preview());
-        self.save(assets)
+    pub fn preview(&self, side: u32) -> CanvasRaster {
+        self.pixels.paste_preview(side)
     }
 }

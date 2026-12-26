@@ -1,5 +1,6 @@
 use super::canvas_resident::CanvasResident;
 use super::canvas_texture_demand::CanvasTextureDemand;
+use super::canvas_textures::CanvasTextures;
 use super::canvas_thumbnail_layout::CanvasThumbnailLayout;
 
 /// Count neighboring images that can share a physical thumbnail page.
@@ -12,6 +13,7 @@ pub(super) struct CanvasThumbnailGroup {
     // Only jobs still waiting for pixels in this pass can use new slots.
     // Old, offscreen or unrelated pages must not change this estimate.
     remaining: usize,
+    queued_pastes: usize,
     widest: f64,
     tallest: f64,
 }
@@ -38,6 +40,7 @@ impl CanvasThumbnailGroup {
         self.count += 1;
         if loaded.is_none_or(|image| !image.sufficient(demand.side, demand.shrink)) {
             self.remaining += 1;
+            self.queued_pastes = self.queued_pastes.max(demand.queued_pastes);
         }
         let [w, h] = demand
             .raster_size
@@ -46,24 +49,35 @@ impl CanvasThumbnailGroup {
         self.tallest = self.tallest.max(h / w);
     }
 
+    pub fn assigned(&mut self) {
+        // A deferred tile still needs a slot. Only publication removes it
+        // from the outstanding count for this pass.
+        self.remaining = self.remaining.saturating_sub(1);
+        self.queued_pastes = 0;
+    }
+
     pub fn layout(
-        &mut self,
+        &self,
         (group, side): (usize, u32),
         continuation: bool,
         [w, h]: [usize; 2],
-    ) -> CanvasThumbnailLayout {
+        max_side: usize,
+    ) -> Option<CanvasThumbnailLayout> {
         let columns = Self::columns(side);
         // Continue a full homogeneous page when a paste burst crosses
         // its boundary one image at a time. Reuse also works for a smaller
         // group that would no longer justify a new page.
         let slots = if self.count >= Self::MIN_IMAGES || continuation {
-            self.remaining
+            // A queue can outlive this pass and future images may differ.
+            // Reserve at most one doubling within this page, once per pass.
+            let ahead = self
+                .queued_pastes
+                .min(self.count)
+                .min(columns * columns - self.count);
+            self.remaining + ahead
         } else {
             0
         };
-        // There is one attempt per source and pass. A deferred image will
-        // be counted again when the next set of visible panes is planned.
-        self.remaining = self.remaining.saturating_sub(1);
 
         // Size the cell from actual pixels. Never upscale a small native
         // image to its display size. Mixed shapes share the square stride.
@@ -76,11 +90,58 @@ impl CanvasThumbnailGroup {
         } else {
             [long; 2]
         };
-        CanvasThumbnailLayout {
+        CanvasThumbnailLayout::with_limits(
             group,
             columns,
-            cell: stride.map(|n| n + 2),
-            rows: slots.div_ceil(columns),
-        }
+            stride.map(|n| n + 2),
+            slots,
+            max_side,
+            CanvasTextures::PER_FRAME,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deferred_thumbnail_still_needs_a_slot_this_pass() {
+        let mut group = CanvasThumbnailGroup {
+            count: 17,
+            remaining: 17,
+            ..Default::default()
+        };
+        let rows = |group: &CanvasThumbnailGroup| {
+            group.layout((0, 64), false, [64, 36], 2048).unwrap().rows
+        };
+        assert_eq!(rows(&group), 2);
+        assert_eq!(rows(&group), 2);
+        group.assigned();
+        assert_eq!(rows(&group), 1);
+    }
+
+    #[test]
+    fn only_a_live_paste_queue_can_grow_a_partial_page() {
+        let rows = |count, remaining, queued_pastes| {
+            let mut group = CanvasThumbnailGroup {
+                count,
+                remaining,
+                queued_pastes,
+                ..Default::default()
+            };
+            let first = group.layout((0, 64), false, [64, 36], 2048).unwrap().rows;
+            group.assigned();
+            (
+                first,
+                group.layout((0, 64), false, [64, 36], 2048).unwrap().rows,
+            )
+        };
+        assert_eq!(rows(16, 2, 0), (1, 1));
+        assert_eq!(rows(16, 2, 2), (1, 1));
+        assert_eq!(rows(16, 2, 1024), (2, 1));
+        assert_eq!(rows(144, 128, 0), (8, 8));
+        assert_eq!(rows(255, 2, usize::MAX), (1, 1));
+        assert_eq!(rows(256, 256, usize::MAX), (16, 16));
     }
 }

@@ -450,6 +450,10 @@ impl CanvasEditor {
         } else {
             surface.scene(&self.doc, textures, self.gesture.as_ref())
         };
+        if !self.pastes.is_empty() {
+            self.observe_paste_scale(surface.view, ui.ctx().pixels_per_point());
+            textures.note_pending_pastes(&self.doc, self.pastes.len());
+        }
         for paste in &mut self.pastes {
             paste.paint(&surface, textures);
         }

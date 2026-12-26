@@ -10,6 +10,7 @@ use super::canvas_thumbnail_upload::CanvasThumbnailUpload;
 use cloud_terrastodon_excalidraw::CanvasAsset;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
+use cloud_terrastodon_excalidraw::CanvasDocument;
 use eframe::egui::ColorImage;
 use eframe::egui::Context;
 use eframe::egui::TextureHandle;
@@ -118,6 +119,19 @@ impl CanvasTextures {
 
     pub fn observe(&mut self, surface: &CanvasPainter) -> Duration {
         self.plan.observe(surface)
+    }
+
+    /// Only a visible paste preview at the end of this drawing can
+    /// anticipate the next insertion. The hint expires with this pass.
+    pub fn note_pending_pastes(&mut self, doc: &CanvasDocument, pending: usize) {
+        if let Some(last) = doc.drawing().elements.last()
+            && let Some(file) = last.file_id.as_deref()
+            && let Some(key) = doc.scene().asset(file).and_then(CanvasAsset::digest)
+            && let Some(demand) = self.plan.visible.get_mut(key)
+            && self.loaded.get(key).is_some_and(|level| level.side == 0)
+        {
+            demand.queued_pastes = demand.queued_pastes.max(pending);
+        }
     }
 
     /// Collect demand as each visible image is drawn. A cropped or mirrored
@@ -403,21 +417,22 @@ impl CanvasTextures {
         image: &ColorImage,
         level: &mut CanvasResident,
         target: u64,
+        max_side: usize,
     ) -> CanvasThumbnailUpload {
-        let Some(layout) = self.plan.thumbnail_layout(key, image.size, &self.loaded) else {
+        let Some(layout) = self
+            .plan
+            .thumbnail_layout(key, image.size, &self.loaded, max_side)
+        else {
             return CanvasThumbnailUpload::Dedicated;
         };
         let remaining = Self::PER_FRAME - self.upload_bytes;
         if let Some(upload) = self.thumbnails.reuse(layout, image, level, remaining) {
             return upload;
         }
-        if !layout.can_allocate(ctx.input(|i| i.max_texture_side)) {
+        if layout.rows == 0 {
             return CanvasThumbnailUpload::Dedicated;
         }
         let allocation = layout.bytes();
-        if allocation > Self::PER_FRAME {
-            return CanvasThumbnailUpload::Dedicated;
-        }
         if allocation > self.thumbnails.available()
             || target + (self.thumbnails.bytes() + allocation) as u64
                 > CanvasTexturePlan::WORKING as u64
@@ -445,6 +460,7 @@ impl CanvasTextures {
     }
 
     fn receive(&mut self, ctx: &Context, target: u64) {
+        let max_side = ctx.input(|i| i.max_texture_side);
         let mut ready = Vec::new();
         for (&key, job) in &mut self.pending {
             if let Some(result) = job.poll() {
@@ -492,7 +508,8 @@ impl CanvasTextures {
                 && texture.remaining.len() == 1
                 && let Some(image) = texture.remaining.front()
             {
-                match self.pack_thumbnail(ctx, &key, image, &mut texture.resident, target) {
+                match self.pack_thumbnail(ctx, &key, image, &mut texture.resident, target, max_side)
+                {
                     CanvasThumbnailUpload::Packed(bytes) => {
                         self.upload_bytes += bytes;
                         texture.remaining.clear();
@@ -540,6 +557,7 @@ impl CanvasTextures {
                 if overview {
                     self.keep_overview(key, texture.resident);
                 } else {
+                    self.plan.assigned(&key);
                     self.publish(key, texture.resident);
                 }
                 ctx.request_repaint();
