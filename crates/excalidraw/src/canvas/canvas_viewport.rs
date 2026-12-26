@@ -1,5 +1,6 @@
 use super::CanvasCoordinate;
 use super::CanvasElement;
+use super::CanvasElementKind;
 use super::CanvasRect;
 use eyre::Result;
 use eyre::ensure;
@@ -111,7 +112,19 @@ impl CanvasViewport {
     pub(super) fn reveal(&mut self, element: &CanvasElement) -> Result<()> {
         let target = element.reveal_bounds();
         let view = self.bounds();
-        let minimum = (14. / element.font_size).min(64.);
+        // A non-text shape can have a default font size on the wire.
+        // Preserve its surroundings when it is already fully visible.
+        let font = element
+            .card
+            .as_ref()
+            .and_then(|card| card.lines.first().map(|l| l.size))
+            .or_else(|| {
+                (element.kind == CanvasElementKind::Text || element.edge_caption.is_some())
+                    .then_some(element.font_size)
+            });
+        let minimum = font
+            .filter(|size| size.is_finite() && *size > 0.)
+            .map_or(0., |size| (14. / size).min(64.));
         if view.contains([target.x, target.y])
             && view.contains(target.end())
             && self.zoom >= minimum

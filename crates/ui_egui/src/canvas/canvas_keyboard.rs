@@ -233,6 +233,7 @@ impl CanvasEditor {
                     if repeat && !repeatable {
                         continue;
                     }
+                    let find_open = self.find.open;
                     let mut handled = self.key(binding, modifiers, target, worker);
                     if !handled
                         && !repeat
@@ -246,6 +247,10 @@ impl CanvasEditor {
                     }
                     if handled {
                         ui.input_mut(|i| i.consume_key(modifiers, key));
+                        // Keyboard commands run after the Find bar's layout.
+                        if self.find.open != find_open || self.find.focusing {
+                            ui.ctx().request_repaint();
+                        }
                         if self.dialog.is_some() || self.find.focusing {
                             return;
                         }

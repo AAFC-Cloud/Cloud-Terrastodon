@@ -44,6 +44,10 @@ pub struct CanvasElement {
     pub weight: f64,
     pub opacity: f64,
     pub text: Option<String>,
+    /// Original wording before automatic wrapping, or a named frame's
+    /// title. Plain text already contains its complete source in `text`.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub source_text: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub card: Option<Box<CanvasCard>>,
     pub font_size: f64,
@@ -137,6 +141,19 @@ impl CanvasElement {
         );
         let opacity = metric("opacity", 100.)?.clamp(0., 100.) / 100.;
         let reference = string(&custom, "ctReference");
+        let text = string(fields, "text").or_else(|| string(&custom, "ctCaption"));
+        let label = if kind == CanvasElementKind::Text {
+            CanvasLabel::read(fields)
+        } else {
+            None
+        };
+        let source_text = match name.as_str() {
+            "frame" | "magicframe" => string(fields, "name"),
+            "text" if label.is_none() => {
+                string(fields, "originalText").filter(|s| !s.is_empty() && Some(s) != text.as_ref())
+            }
+            _ => None,
+        };
         let mut item = Self {
             id: ExcalidrawElementId(id),
             group_ids: Vec::new(),
@@ -159,18 +176,15 @@ impl CanvasElement {
             fill: string(fields, "backgroundColor").unwrap_or_else(|| "transparent".into()),
             weight,
             opacity,
-            text: string(fields, "text").or_else(|| string(&custom, "ctCaption")),
+            text,
+            source_text,
             font_size: number(fields, "fontSize")
                 .filter(|n| *n > 0. && n.is_finite())
                 .unwrap_or(20.),
             line_height: number(fields, "lineHeight")
                 .filter(|n| *n > 0. && n.is_finite())
                 .unwrap_or(1.25),
-            label: if kind == CanvasElementKind::Text {
-                CanvasLabel::read(fields)
-            } else {
-                None
-            },
+            label,
             uv: Self::read_uv(fields, kind)?,
             file_id: string(fields, "fileId"),
             rounded: has("roundness") || token(fields, "strokeSharpness") == Some("\"round\""),

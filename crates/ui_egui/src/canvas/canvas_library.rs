@@ -23,6 +23,8 @@ use cloud_terrastodon_excalidraw::CanvasSummary;
 use cloud_terrastodon_excalidraw::CanvasTitle;
 use eframe::egui::Context;
 use eyre::Result;
+use eyre::bail;
+use eyre::ensure;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -116,6 +118,48 @@ impl CanvasLibrary {
         if self.textures.has_work() {
             self.textures.finish_pass(ctx, &self.store.assets());
         }
+    }
+
+    /// A route can arrive before the editor. Forget an unconsumed query
+    /// when the active tab leaves that drawing, including ordinary UI
+    /// navigation and switching to pages outside the canvas library.
+    fn retain_find(&mut self, active: &PortalTabTarget) {
+        self.pending_find
+            .take_if(|(id, _)| *active != CanvasView::Editor.target(*id));
+    }
+
+    pub(crate) fn window_route(&mut self, route: &str) -> Result<PortalTabTarget> {
+        self.pending_find = None;
+        if route == "folders" {
+            return Ok(PortalTabTarget::CanvasFolders);
+        }
+        let (id, section) = route.split_once('/').unwrap_or((route, ""));
+        let id = id.parse()?;
+        if let ("find", query) = section.split_once('/').unwrap_or((section, "")) {
+            ensure!(
+                !query
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+                "Use a single line for a canvas search"
+            );
+            if let Some(editor) = self.editors.get(&id) {
+                ensure!(
+                    editor.can_start_input(),
+                    "Finish the current canvas action before searching"
+                );
+            }
+            self.pending_find = Some((id, query.trim().to_owned()));
+            return Ok(CanvasView::Editor.target(id));
+        }
+        let view = match section {
+            "" | "editor" => CanvasView::Editor,
+            "history" => CanvasView::History,
+            "export" => CanvasView::Export,
+            _ => {
+                bail!("Unknown canvas view {section}");
+            }
+        };
+        Ok(view.target(id))
     }
 
     pub(crate) fn title(&self, id: CanvasId) -> Option<&str> {
@@ -427,6 +471,7 @@ impl CanvasLibrary {
 }
 
 pub(crate) fn poll(app: &mut MyApp, ctx: &Context) {
+    app.canvases.retain_find(app.tabs.active());
     if app.canvases.editors.is_empty()
         && !app.canvases.inventory.pending()
         && !app.canvases.roots.pending()
@@ -447,5 +492,67 @@ pub(crate) fn poll(app: &mut MyApp, ctx: &Context) {
         } else {
             app.open_background_tab(target);
         }
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn window_routes_open_managed_drawings_only() -> Result<()> {
+        let id = CanvasId::new();
+        let temp = tempfile::tempdir()?;
+        let mut library = CanvasLibrary::new(CanvasStore::new(temp.path().to_owned()));
+        for view in [CanvasView::Editor, CanvasView::Export, CanvasView::History] {
+            let target = library.window_route(&format!("{id}/{}", view.label().to_lowercase()))?;
+            assert_eq!(target, view.target(id));
+            assert_eq!(target.page(), PortalPage::Excalidraw);
+            let restored: PortalTabTarget = facet_json::from_str(&facet_json::to_string(&target)?)?;
+            assert_eq!(restored, target);
+        }
+        let query = "Review design/Plan";
+        let target = library.window_route(&format!("{id}/find/{query}"))?;
+        assert_eq!(target, CanvasView::Editor.target(id));
+        assert!(!facet_json::to_string(&target)?.contains(query));
+        assert_eq!(library.pending_find, Some((id, query.into())));
+        library.window_route("folders")?;
+        assert!(library.pending_find.is_none());
+        assert!(library.window_route("../not-a-document").is_err());
+        assert!(library.window_route(&format!("{id}/open.exe")).is_err());
+        assert!(
+            library
+                .window_route(&format!("{id}/find/bad\nquery"))
+                .is_err()
+        );
+        assert!(library.pending_find.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn leaving_a_loading_drawing_drops_the_pending_jump() -> Result<()> {
+        let id = CanvasId::new();
+        let temp = tempfile::tempdir()?;
+        let mut library = CanvasLibrary::new(CanvasStore::new(temp.path().to_owned()));
+        let mut tabs = PortalTabs::default();
+        for next in [
+            PortalTabTarget::Page(PortalPage::Home),
+            CanvasView::Export.target(id),
+            CanvasView::Editor.target(CanvasId::new()),
+        ] {
+            let target = library.window_route(&format!("{id}/find/Release"))?;
+            tabs.open(target.clone());
+            library.retain_find(tabs.active());
+            assert!(library.pending_find.is_some());
+            let background = tabs.open_background(next);
+            library.retain_find(tabs.active());
+            assert!(library.pending_find.is_some());
+            tabs.select(tabs.index_of(background).unwrap());
+            library.retain_find(tabs.active());
+            tabs.open(target);
+            library.retain_find(tabs.active());
+            assert!(library.pending_find.is_none());
+        }
+        Ok(())
     }
 }

@@ -102,6 +102,66 @@ async fn find_cycles_from_the_visible_match_and_keeps_focus_out_of_the_drawing()
 }
 
 #[tokio::test]
+async fn find_buttons_keep_keyboard_navigation_until_the_user_leaves_the_bar() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.actions(&[
+                CanvasAction::Text {
+                    at: [0., 0.],
+                    text: "Data alpha".into(),
+                },
+                CanvasAction::Text {
+                    at: [3000., 2000.],
+                    text: "Data beta".into(),
+                },
+                CanvasAction::Text {
+                    at: [6000., 4000.],
+                    text: "Data gamma".into(),
+                },
+            ]);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            let before = canvas.editor.doc.clone();
+            let command = Modifiers::CTRL | Modifiers::COMMAND;
+            canvas.key(Key::F, command);
+            canvas.frame(vec![Event::Text("data".into())]);
+            let field = canvas.worker.ctx.memory(|m| m.focused()).unwrap();
+            let tab = |canvas: &mut Drawing| {
+                canvas.key(Key::Tab, Modifiers::NONE);
+                canvas.frame(Vec::new());
+                assert_ne!(canvas.worker.ctx.memory(|m| m.focused()).unwrap(), field);
+            };
+            tab(&mut canvas);
+            canvas.key(Key::ArrowDown, Modifiers::NONE);
+            let hits = before.find_text("data");
+            assert_eq!(canvas.editor.doc.viewport.center, hits[1].bounds.center());
+            // Tab reaches Previous. Activating that button must go backwards,
+            // including when Enter would go forwards in the field.
+            for (key, which) in [(Key::Enter, 0), (Key::Space, 2)] {
+                tab(&mut canvas);
+                canvas.key(key, Modifiers::NONE);
+                assert_eq!(
+                    canvas.editor.doc.viewport.center,
+                    hits[which].bounds.center()
+                );
+            }
+            tab(&mut canvas);
+            canvas.key(Key::F, command);
+            canvas.frame(vec![Event::Text("alpha".into())]);
+            assert_eq!(canvas.editor.find.query, "alpha");
+            tab(&mut canvas);
+            canvas.key(Key::Escape, Modifiers::NONE);
+            assert!(!canvas.editor.find.open);
+            assert_eq!(before.selection, canvas.editor.doc.selection);
+            assert!(before.same_content(&canvas.editor.doc));
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn search_tracks_an_edit_and_undo_then_reopens_with_a_pinned_cli_address() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

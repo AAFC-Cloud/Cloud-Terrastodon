@@ -166,7 +166,7 @@ To review a generated example in the real app and compare the PNG and SVG export
 
 ## Find a label or reference
 
-Find ignores case and treats punctuation literally. It starts at a visible match when possible. Named Excalidraw frames come first, then text and captions from top to bottom. A wrapped label still matches the original phrase. Each matching element is one stop. Hover over the count to read the original wording and see repeated occurrences. CT searches local text, including JSON Canvas captions and the displayed address of a CT reference. It never visits a link, runs the command or reads text inside an image.
+Find ignores case and treats punctuation literally. It starts at a visible match when possible. Named Excalidraw frames come first, then text and captions from top to bottom. Within a row CT moves from left to right. A wrapped label still matches the original phrase. Each matching element is one stop. Hover over the count to read the original wording and see repeated occurrences. CT searches local text, including JSON Canvas captions and the displayed address of a CT reference. It never visits a link, runs the command or reads text inside an image.
 
 ```powershell
 $hits = @(ct --output-format json excalidraw find $id 'new request' | ConvertFrom-Json)
@@ -179,7 +179,7 @@ ct excalidraw find $id 'new request' --revision 1
 
 For text starting with a dash, put the options first and separate the text with `--`. For example, `ct excalidraw find --revision 1 $id -- '--review'` searches for the literal word `--review`. The CLI address inserts the separator automatically.
 
-`find` returns the element ID, wording, occurrence count and bounds. It does not change the view. In the editor or with `reveal`, a legible match already in view stays put. A distant or tiny match moves into view without changing the selection or adding an undo step. CT saves that viewport. A match from an older revision can be revealed in the current drawing only if its element still exists. The window route opens Find in a managed drawing and takes the rest of the route as a single line of text, including any slashes. The query stays out of saved tab routes.
+`find` returns the element ID, wording, occurrence count and bounds. It does not change the view. In the editor or with `reveal`, a legible match already in view stays put. A distant or tiny match moves into view without changing the selection or adding an undo step. CT saves that viewport. A match from an older revision can be revealed in the current drawing only if its element still exists. The window route opens Find in a managed drawing and takes the rest of the route as a single line of text, including any slashes. If you leave the drawing before it finishes loading, CT cancels the pending jump. The query stays out of saved tab routes.
 
 ## Semantic actions
 

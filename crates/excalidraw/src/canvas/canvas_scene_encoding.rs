@@ -65,9 +65,9 @@ impl CanvasSceneEncoding {
         self.header.clone_from(header);
         self.had_files = *had_files;
         self.elements.truncate(elements.len());
-        // Release obsolete storage after a large deletion. Keep the normal
-        // geometric growth allowance for incremental edits.
-        if elements.len() < self.elements.capacity() / 2 {
+        // Release excess storage after a large deletion. Vec can double
+        // on a push, so wait for a 4x gap to avoid repeated reallocations.
+        if elements.len() < self.elements.capacity() / 4 {
             self.elements.shrink_to_fit();
         }
         for (i, element) in elements.iter().enumerate() {

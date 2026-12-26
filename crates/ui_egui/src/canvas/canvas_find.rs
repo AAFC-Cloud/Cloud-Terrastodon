@@ -24,6 +24,7 @@ pub(super) struct CanvasFind {
     pub query: String,
     pub focusing: bool,
     dirty: bool,
+    buttons: Option<[Id; 3]>,
     matches: Vec<CanvasTextMatch>,
     index: usize,
 }
@@ -39,6 +40,7 @@ impl CanvasFind {
         self.open = false;
         self.focusing = false;
         self.matches.clear();
+        self.buttons = None;
         self.index = 0;
     }
 
@@ -73,9 +75,15 @@ impl CanvasFind {
     fn navigation(&mut self, ui: &Ui, id: Id) -> (bool, isize) {
         let mut close = false;
         let mut step = 0;
-        let focused =
-            ui.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
-        if focused || self.focusing {
+        let (field, button) = ui.memory(|m| {
+            let active =
+                |key| m.has_focus(key) || (m.focused().is_none() && m.had_focus_last_frame(key));
+            (
+                active(id),
+                self.buttons.is_some_and(|ids| ids.into_iter().any(active)),
+            )
+        });
+        if field || button || self.focusing {
             ui.input_mut(|input| {
                 input.events.retain(|event| {
                     let Event::Key {
@@ -92,6 +100,8 @@ impl CanvasFind {
                             self.focusing = true
                         }
                         Key::Escape if !m.any() => close = true,
+                        // Enter and Space activate a focused button in egui.
+                        Key::Enter if button => return true,
                         Key::Enter if m.shift_only() => step -= 1,
                         Key::ArrowUp if !m.any() => step -= 1,
                         Key::Enter | Key::ArrowDown if !m.any() => step += 1,
@@ -149,18 +159,16 @@ impl CanvasFind {
             self.refresh(doc, field.changed());
             let count = self.matches.len();
             reveal |= field.changed();
-            if ui
+            let previous = ui
                 .add_enabled(count > 0, Button::new("↑"))
-                .on_hover_text("Previous match (Shift+Enter or Up)")
-                .clicked()
-            {
+                .on_hover_text("Previous match (Shift+Enter or Up)");
+            let next = ui
+                .add_enabled(count > 0, Button::new("↓"))
+                .on_hover_text("Next match (Enter or Down)");
+            if previous.clicked() {
                 step = -1;
             }
-            if ui
-                .add_enabled(count > 0, Button::new("↓"))
-                .on_hover_text("Next match (Enter or Down)")
-                .clicked()
-            {
+            if next.clicked() {
                 step = 1;
             }
             if step != 0 && count > 0 {
@@ -171,10 +179,25 @@ impl CanvasFind {
                     field.request_focus();
                 }
             }
-            close |= ui
-                .button("Close")
-                .on_hover_text("Close Find (Esc)")
-                .clicked();
+            let dismiss = ui.button("Close").on_hover_text("Close Find (Esc)");
+            close |= dismiss.clicked();
+            self.buttons = Some([previous.id, next.id, dismiss.id]);
+            for button in [&previous, &next, &dismiss] {
+                if button.has_focus() {
+                    typing = true;
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            button.id,
+                            EventFilter {
+                                tab: false,
+                                horizontal_arrows: false,
+                                vertical_arrows: true,
+                                escape: true,
+                            },
+                        )
+                    });
+                }
+            }
             if let Some(current) = self.matches.get(self.index) {
                 ui.label(format!("{} / {count}", self.index + 1))
                     .on_hover_ui(|ui| {
@@ -192,6 +215,7 @@ impl CanvasFind {
         });
         if close {
             self.dismiss();
+            ui.ctx().request_repaint();
             return (true, None);
         }
         let action = self

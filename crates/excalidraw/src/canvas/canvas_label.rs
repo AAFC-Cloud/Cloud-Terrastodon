@@ -248,7 +248,13 @@ impl CanvasDrawing {
                 .filter(|&&index| used.insert(index))
             else {
                 self.warnings.push(format!("Text {} has an unsupported or ambiguous container. Its original fields are retained.", self.elements[i].id.0));
-                self.elements[i].label = None;
+                let item = &mut self.elements[i];
+                if let Some(label) = item.label.take()
+                    && !label.original.is_empty()
+                    && Some(&label.original) != item.text.as_ref()
+                {
+                    item.source_text = Some(label.original);
+                }
                 continue;
             };
             if self.elements[j].kind == CanvasElementKind::Arrow {
