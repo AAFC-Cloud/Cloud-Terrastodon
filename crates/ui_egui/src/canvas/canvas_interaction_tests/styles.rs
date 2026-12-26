@@ -149,6 +149,51 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                     vec![[0., 0.], [2.5, 0.], [2.5, 1.4], [2.5, 0.], [0., 0.]],
                 ),
                 (
+                    "back through two bends",
+                    vec![
+                        [0., 1.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                    ],
+                ),
+                (
+                    "forward through two bends",
+                    vec![
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [0., 1.],
+                    ],
+                ),
+                (
+                    "offset return through two bends",
+                    vec![
+                        [0., 1.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.505, 0.],
+                        [0.005, 0.],
+                    ],
+                ),
+                (
+                    "middle branch",
+                    vec![
+                        [0., 0.5],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [-0.5, 0.],
+                    ],
+                ),
+                (
                     "acute closed tip",
                     vec![
                         [0., 0.],
@@ -161,9 +206,6 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                 ),
             ] {
                 for pattern in [ExcalidrawStrokeStyle::Dashed, ExcalidrawStrokeStyle::Solid] {
-                    if name == "acute closed tip" && pattern == ExcalidrawStrokeStyle::Dashed {
-                        continue;
-                    }
                     let axis = vec2(points[1][0] as f32, points[1][1] as f32).normalized();
                     let temp = tempfile::tempdir()?;
                     let mut canvas =
@@ -204,7 +246,17 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                         "return across closing point" => samples[0] = origin + vec2(8.25, 2.5),
                         "return before corner" => samples.push(origin + vec2(2.25, 3.5)),
                         "out and back through bend" => samples[0] = origin + vec2(6.25, 2.5),
-                        "acute closed tip" => samples.push(origin + vec2(-3.25, -4.5)),
+                        "back through two bends"
+                        | "forward through two bends"
+                        | "offset return through two bends"
+                        | "middle branch" => {
+                            samples[0] = origin + vec2(10.25, 2.5);
+                        }
+                        // The dashed version starts with an open eight-unit
+                        // run. Only the solid version has a closing miter.
+                        "acute closed tip" if pattern == ExcalidrawStrokeStyle::Solid => {
+                            samples.push(origin + vec2(-3.25, -4.5));
+                        }
                         _ => {}
                     }
                     let meshes = canvas

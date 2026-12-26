@@ -33,7 +33,7 @@ fn prepare_loop(points: &mut [Pos2]) -> bool {
             seam = Some(if prev.length_sq() < next.length_sq() {
                 before
             } else {
-                i + 1
+                (i + 1) % last
             });
             break;
         }
@@ -49,6 +49,28 @@ fn prepare_loop(points: &mut [Pos2]) -> bool {
         return false;
     }
     true
+}
+
+/// Match the return leg on both sides of a tip before folding a straight
+/// interval. Never compare beyond the current run. The caller consumes
+/// every pair we match, so a long backtrack costs one pass.
+fn bent_return(points: &[Pos2], first: usize, tip: usize, axis: Vec2) -> Option<(usize, usize)> {
+    let mut left = tip - 1;
+    let mut right = tip + 1;
+    if points[left].distance(points[right]) > TOLERANCE {
+        return None;
+    }
+    let off_axis = |p: Pos2| axis.rot90().dot(p - points[tip]).abs() > TOLERANCE;
+    let mut bent = false;
+    while left > first
+        && right + 1 < points.len()
+        && points[left - 1].distance(points[right + 1]) <= TOLERANCE
+    {
+        left -= 1;
+        right += 1;
+        bent |= off_axis(points[left]) || off_axis(points[right]);
+    }
+    bent.then_some((left, right))
 }
 
 fn open(mut run: Vec<Pos2>, stroke: Stroke, start: f32, end: f32) -> Shape {
@@ -102,6 +124,21 @@ pub(super) fn stroke_path(
             i += 1;
             continue;
         };
+        if let Some((left, right)) = bent_return(&points, first, i, axis) {
+            if first == left {
+                // Keep the returning leg connected to the following corner.
+                first = i;
+                start_cap = cap;
+                i = right;
+            } else {
+                // Keep the outward leg connected to the preceding corner.
+                draw(open(points[first..=i].to_vec(), stroke, start_cap, cap));
+                first = right;
+                start_cap = 0.;
+                i = right + 1;
+            }
+            continue;
+        }
         let near = |p: Pos2| axis.rot90().dot(p - tip).abs() <= TOLERANCE;
         let (mut left, mut right) = (i - 1, i + 1);
         while left > first && near(points[left - 1]) {
@@ -119,8 +156,9 @@ pub(super) fn stroke_path(
         let a = tip + axis * low;
         let b = tip + axis * high;
         let at = |p: Pos2, q: Pos2| p.distance(q) <= TOLERANCE;
-        let opposite = |p| {
-            if at(p, a) {
+        // At low zoom both endpoints can fall within the tolerance.
+        let opposite = |p: Pos2| {
+            if at(p, a) && p.distance_sq(a) <= p.distance_sq(b) {
                 Some(b)
             } else if at(p, b) {
                 Some(a)
@@ -132,6 +170,9 @@ pub(super) fn stroke_path(
             && right < last
             && let Some(end) = opposite(points[right])
         {
+            if !at(end, points[first]) {
+                start_cap = cap;
+            }
             first = right - 1;
             points[first] = end;
             i = right;
@@ -141,9 +182,14 @@ pub(super) fn stroke_path(
             && right == last
             && let Some(end) = opposite(points[left])
         {
+            let end_cap = if closed && at(end, points[last]) {
+                0.
+            } else {
+                cap
+            };
             points.truncate(left + 2);
             points[left + 1] = end;
-            draw(open(points.split_off(first), stroke, start_cap, cap));
+            draw(open(points.split_off(first), stroke, start_cap, end_cap));
             return;
         }
 
@@ -172,5 +218,64 @@ pub(super) fn stroke_path(
             points.split_off(first)
         };
         draw(open(run, stroke, start_cap, if closed { 0. } else { cap }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::Color32;
+    use eframe::egui::pos2;
+
+    #[test]
+    fn a_subpixel_fold_keeps_its_free_dash_cap_before_a_turn() {
+        let a = pos2(0., 0.);
+        let b = pos2(0.05, 0.);
+        for reversed in [false, true] {
+            let mut path = vec![a, b, a, b, pos2(0.05, 10.)];
+            if reversed {
+                path.reverse();
+            }
+            let mut strokes = Vec::new();
+            stroke_path(path, Stroke::new(2., Color32::BLACK), 1., |s| {
+                strokes.push(s)
+            });
+            let [Shape::Path(stroke)] = strokes.as_slice() else {
+                panic!("Expected a continuous corner");
+            };
+            assert!(stroke.points.windows(2).all(|edge| edge[0] != edge[1]));
+            let bounds = eframe::egui::Rect::from_points(&stroke.points);
+            assert!(
+                bounds.left() <= -0.99 && bounds.bottom() >= 10.99,
+                "{bounds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folded_loop_extends_its_dash_cap_at_the_free_tip() {
+        let a = pos2(0., 0.);
+        for reversed in [false, true] {
+            let mut path = vec![
+                a,
+                pos2(30., 0.),
+                pos2(-5., 0.),
+                pos2(-5., 20.),
+                pos2(0., 20.),
+                a,
+            ];
+            if reversed {
+                path.reverse();
+            }
+            let mut strokes = Vec::new();
+            stroke_path(path, Stroke::new(2., Color32::BLACK), 1., |s| {
+                strokes.push(s)
+            });
+            let [Shape::Path(stroke)] = strokes.as_slice() else {
+                panic!("Expected one open stroke");
+            };
+            assert_eq!(eframe::egui::Rect::from_points(&stroke.points).right(), 31.);
+            assert!(stroke.points.first() == Some(&a) || stroke.points.last() == Some(&a));
+        }
     }
 }

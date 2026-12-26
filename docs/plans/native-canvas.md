@@ -1138,6 +1138,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Replayed 104 views of 1, 16, 64, 256 and 1,024 older screenshots in 20 fresh processes. Matched each of the 12 new `transitions.csv` rows to six views by trial number and checked all fields against stdout. No missing frames, image reads, decodes or uploads during 1,392 rapid zoom frames. Grid diagnostics identify the failed condition or image index. With 1,024 visible at 2×, page sharing used 16 meshes and 37.58 MiB. Warm frame p95 was 3.12–3.44 ms. Cold p95 was 15.86 and 19.46 ms. Processor load rose from 14% to 94% during the replay. These are debug CPU measurements including tessellation, excluding GPU presentation.
 - Ran the 64- and 1,024-image full-color paste comparison. All shared runs showed and saved every image without decoding originals. At 1,024, first previews took 51 and 62 ms, saves finished in 30.5 and 31.1 s and two of 2,634 frames exceeded 16.67 ms. Shared p95 was 10.38–10.39 ms versus 11.49–12.10 ms for individual images. Incremental arrivals ended with 83–85 meshes versus 34 with speculative page growth. Investigate keeping contiguous bursts together without undoing the two-pane allocation fix.
 
+### Preserve a translucent return through a bend
+
+- Verified three Neon findings before changing the painter. A 0.05-point fold before a corner produced duplicate vertices, an opened loop stopped at 30 instead of 31 with a one-point dash cap and a dashed return through a bend had two opaque-interior triangles at 50% opacity where only one should cover the sample.
+- Choose the closest end of a folded interval. Move the dash cap with the free tip. Look for locally matching bends around a reversal, consume each pair once and keep the surviving leg connected to a neighboring corner. The tolerance is in screen points. This leaves the serialized points intact.
+- The three regressions pass. Mesh samples cover both travel directions, a slightly offset return, a branch in the middle and solid and dashed acute tips. The closing miter applies only to the solid loop. Verified epaint 0.36.2 handles interior acute joins of an open path separately. 158 active UI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
