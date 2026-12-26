@@ -1,3 +1,4 @@
+use super::canvas_crop_drag::CanvasCropDrag;
 use super::canvas_resize_handle::CanvasResizeHandle;
 use cloud_terrastodon_excalidraw::CanvasBranchCount;
 use cloud_terrastodon_excalidraw::CanvasBranchDirection;
@@ -49,6 +50,7 @@ pub(super) enum CanvasGesture {
         targets: HashSet<ExcalidrawElementId>,
         bounds: Option<CanvasRect>,
     },
+    Crop(Box<CanvasCropDrag>),
     Resize {
         origin: Pos2,
         handle: CanvasResizeHandle,
@@ -151,6 +153,7 @@ impl CanvasGesture {
                     Self::Move {
                         delta, copy: false, ..
                     } => Some(bounds.translated(*delta)),
+                    Self::Crop(drag) => drag.preview.as_ref().map(|(_, frame)| frame.bounds()),
                     Self::Resize { bounds, .. } => Some(*bounds),
                     _ => None,
                 }
@@ -166,6 +169,7 @@ impl CanvasGesture {
                 }
                 Some(preview)
             }
+            Self::Crop(drag) => drag.preview.as_ref().map(|(_, frame)| frame.preview(item)),
             Self::Resize { bounds, .. } => Some(CanvasElement {
                 bounds: *bounds,
                 ..item.clone()

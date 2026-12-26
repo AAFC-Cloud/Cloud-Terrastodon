@@ -76,6 +76,10 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Edit a CT reference | Select a card and press Enter or double-click it. Use Ctrl+A and Ctrl+C in the field to copy the complete address. Escape cancels |
 | Keep drawing with the chosen tool | Q |
 | Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize. Alt keeps the center fixed. Shift keeps the proportions of shapes and frees the proportions of images |
+| Crop a screenshot | Select it and press Enter, double-click the image, or choose **Crop**. Drag a handle to trim or extend the frame. Hold Shift to keep the proportions, or Alt to keep the center fixed |
+| Reposition or restore | Drag inside the crop to slide the image. Hold Shift to move on one axis. Double-click a handle to restore that edge or corner. Hold Alt during the double-click to restore the opposite side too |
+| Finish cropping | Release the pointer to save one edit. Press Esc during a drag to cancel just that drag. Enter, Esc, **Done**, or a click outside the image leaves crop mode |
+| Flip an image | Shift+H mirrors horizontally. Shift+V mirrors vertically |
 | Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
 | Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. The menu shows the shared percentage or **Mixed**. Use 100% to restore full opacity |
 | Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |

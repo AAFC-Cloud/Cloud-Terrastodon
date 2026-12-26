@@ -69,6 +69,7 @@ impl CanvasEditor {
             return;
         }
         self.clear_bend();
+        self.crop = None;
         if tool == CanvasTool::Draw(CanvasElementKind::Arrow) && self.tool == tool {
             self.curved = !self.curved;
             return;

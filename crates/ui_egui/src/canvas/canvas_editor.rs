@@ -1,4 +1,5 @@
 use super::canvas_change::CanvasChange;
+use super::canvas_crop_mode::CanvasCropMode;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_export_form::CanvasExportForm;
 use super::canvas_find::CanvasFind;
@@ -42,6 +43,7 @@ pub(super) struct CanvasEditor {
     /// An interior vertex selected in the current path. This transient
     /// selection never changes the document or enters its undo history.
     bend: Option<(ExcalidrawElementId, usize)>,
+    pub crop: Option<CanvasCropMode>,
     pub gesture: Option<CanvasGesture>,
     pub gesture_surface: Option<Id>,
     pub gesture_seen: bool,
@@ -77,6 +79,7 @@ impl CanvasEditor {
             curved: false,
             path: Vec::new(),
             bend: None,
+            crop: None,
             gesture: None,
             gesture_surface: None,
             gesture_seen: false,
@@ -156,7 +159,13 @@ impl CanvasEditor {
             self.error = Some("Finish the pending operation before editing. You can pan, zoom or paste another image.".into());
             return;
         }
-        match self.doc.apply(actions) {
+        let result = match &self.crop {
+            Some(mode) => self
+                .doc
+                .apply_with_image_sizes(actions, |asset| mode.source_size(asset)),
+            None => self.doc.apply(actions),
+        };
+        match result {
             Ok(next) => {
                 let same_content = next.same_content(&self.doc);
                 let selection_changed = next.selection != self.doc.selection;
@@ -172,7 +181,14 @@ impl CanvasEditor {
                         )
                     })
                 {
-                    self.reset_edit_targets();
+                    let cropping = matches!(
+                        actions,
+                        [CanvasAction::Crop { .. }
+                            | CanvasAction::ResetCrop
+                            | CanvasAction::PanCrop { .. }
+                            | CanvasAction::FlipImage { .. }]
+                    );
+                    self.reset_edit_targets(cropping);
                 }
                 if same_content {
                     if next.viewport != self.doc.viewport || selection_changed {
@@ -219,7 +235,10 @@ impl CanvasEditor {
         !matches!(self.gesture, None | Some(CanvasGesture::Pan { .. }))
     }
 
-    fn reset_edit_targets(&mut self) {
+    fn reset_edit_targets(&mut self, keep_crop: bool) {
+        if !keep_crop {
+            self.crop = None;
+        }
         self.clear_bend();
         if self.editing_gesture() {
             self.gesture = None;
@@ -320,7 +339,7 @@ impl CanvasEditor {
             self.changes.push(CanvasChange::View(self.doc.clone()));
         }
         if change.replaces_document() {
-            self.reset_edit_targets();
+            self.reset_edit_targets(false);
             self.history_hint = Some(match change {
                 CanvasChange::History(CanvasHistoryAction::Undo | CanvasHistoryAction::Redo) => {
                     CanvasHistoryHint::Traversing
@@ -421,7 +440,7 @@ impl CanvasEditor {
         drop(writer);
         if replaced {
             self.find.invalidate();
-            self.reset_edit_targets();
+            self.reset_edit_targets(false);
         }
         if !notices.is_empty() {
             self.unseen_failure = true;

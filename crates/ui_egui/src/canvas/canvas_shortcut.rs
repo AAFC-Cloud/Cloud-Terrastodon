@@ -3,6 +3,7 @@ use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::UNGROUP_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
+use super::canvas_keyboard::flip_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
 use super::canvas_shortcut_section::CanvasShortcutSection;
 use super::canvas_tool::CanvasTool;
@@ -131,6 +132,38 @@ impl CanvasShortcut {
             "Resize image freely",
             "Shift+drag",
         );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Crop a screenshot",
+            "Enter or double-click image",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Crop from center",
+            &format!("{alt}+drag handle"),
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Keep crop proportions",
+            "Shift+drag handle",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Slide image inside crop",
+            "Drag image",
+        );
+        add(
+            CanvasShortcutSection::Drawing,
+            "Restore crop edge",
+            "Double-click handle",
+        );
+        for (_, label, shortcut) in flip_shortcuts() {
+            add(
+                CanvasShortcutSection::Drawing,
+                &format!("{label} on image"),
+                &Self::binding(shortcut),
+            );
+        }
         add(
             CanvasShortcutSection::Drawing,
             "Leave arrow end free",

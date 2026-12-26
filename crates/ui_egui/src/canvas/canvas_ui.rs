@@ -359,6 +359,7 @@ impl CanvasEditor {
         textures: &mut CanvasTextures,
         owns: bool,
     ) -> Rect {
+        self.refresh_crop(textures);
         let editable = self.conflict.is_none();
         ui.add_enabled_ui(editable, |ui| self.toolbar(ui, worker));
         let interactive = owns && editable;
@@ -444,7 +445,11 @@ impl CanvasEditor {
         if interactive && self.dialog.is_none() {
             self.find.highlight(&surface);
         }
-        self.overlay(&surface, pointer);
+        if self.crop.is_some() {
+            self.crop_overlay(&surface, textures);
+        } else {
+            self.overlay(&surface, pointer);
+        }
         ui.painter().rect_stroke(
             area,
             2,

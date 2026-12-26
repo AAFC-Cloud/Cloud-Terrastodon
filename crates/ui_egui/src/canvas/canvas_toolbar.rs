@@ -1,3 +1,4 @@
+use super::canvas_crop_mode::CanvasCropMode;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_gesture::CanvasGesture;
@@ -6,6 +7,7 @@ use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::branch_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
+use super::canvas_keyboard::flip_shortcuts;
 use super::canvas_keyboard::group_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
 use super::canvas_painter::ACCENT;
@@ -64,6 +66,10 @@ impl CanvasEditor {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(2., 3.);
+                    if self.crop.is_some() {
+                        self.crop_toolbar(ui);
+                        return;
+                    }
                     for (tool, name, key) in CanvasTool::ITEMS {
                         if tool_button(ui, tool, self.tool == tool, name, key, width) {
                             self.choose(tool);
@@ -122,6 +128,16 @@ impl CanvasEditor {
                     }
                     if !self.path.is_empty() && ui.button("Finish").clicked() {
                         self.end_path(ui.input(|i| !i.modifiers.command && !i.modifiers.ctrl));
+                    }
+                    if self.tool == CanvasTool::Select
+                        && !self.busy
+                        && CanvasCropMode::target(&self.doc).is_some()
+                        && ui
+                            .button("Crop")
+                            .on_hover_text("Crop this image  ·  Enter or double-click")
+                            .clicked()
+                    {
+                        self.start_crop();
                     }
                     ui.menu_button("More", |ui| {
                         if ui
@@ -191,6 +207,13 @@ impl CanvasEditor {
                             if !self.busy {
                                 ui.menu_button("Style", |ui| self.style_menu(ui));
                                 if self.path.is_empty() && !self.editing_gesture() {
+                                    if self
+                                        .doc
+                                        .selected()
+                                        .is_some_and(|item| item.kind == CanvasElementKind::Image)
+                                    {
+                                        self.flip_buttons(ui, true);
+                                    }
                                     if self.doc.branch_source().is_some() {
                                         ui.menu_button("Add branch", |ui| {
                                             for (direction, name, shortcut) in branch_shortcuts() {
@@ -474,6 +497,14 @@ impl CanvasEditor {
                     "Processing · pan or zoom".to_owned()
                 } else if !self.path.is_empty() {
                     "Click to bend · Enter to finish".to_owned()
+                } else if let Some(mode) = &self.crop {
+                    if mode.source.is_none() {
+                        "Waiting for image dimensions…".to_owned()
+                    } else if ui.available_width() > 395. {
+                        "Drag edges to crop · Shift keeps proportions · Alt keeps center".to_owned()
+                    } else {
+                        "Drag an edge · Enter to finish".to_owned()
+                    }
                 } else if self.tool == CanvasTool::Draw(CanvasElementKind::Arrow) {
                     format!("Drag to connect · {command} for a free arrow")
                 } else if self.saving {
@@ -501,6 +532,8 @@ impl CanvasEditor {
                     e.card.as_ref().is_some_and(|card| card.abbreviated) && e.can_edit_text()
                 }) {
                     "Enter to see the original text".to_owned()
+                } else if CanvasCropMode::target(&self.doc).is_some() {
+                    "Enter to crop  ·  Shift+H or Shift+V to flip".to_owned()
                 } else if self.doc.branch_source().is_some() {
                     format!("Enter to label  ·  {command}+Arrow to branch")
                 } else if self.doc.selected().is_some_and(|e| e.can_label()) {
@@ -524,6 +557,66 @@ impl CanvasEditor {
                 ui.add(Label::new(RichText::new(hint).weak().small()).truncate());
             }
         });
+    }
+
+    fn crop_toolbar(&mut self, ui: &mut Ui) {
+        let idle = self.gesture.is_none();
+        if ui
+            .add_enabled(idle, Button::new("Done").selected(true))
+            .on_hover_text("Leave crop mode  ·  Enter or Esc")
+            .clicked()
+        {
+            self.crop = None;
+            self.focus = true;
+            return;
+        }
+        ui.add_space(6.);
+        if let Some(info) = self.crop_dimensions() {
+            ui.strong(info);
+            ui.separator();
+        }
+        let clipped = self
+            .doc
+            .selected()
+            .is_some_and(|item| (0..2).any(|i| (item.uv[1][i] - item.uv[0][i]).abs() < 1.));
+        if ui
+            .add_enabled(
+                idle && clipped && self.crop.as_ref().is_some_and(|mode| mode.source.is_some()),
+                Button::new("Reset crop"),
+            )
+            .on_hover_text("Restore the entire image at its current scale")
+            .clicked()
+        {
+            self.act(CanvasAction::ResetCrop);
+            self.focus = true;
+        }
+        self.flip_buttons(ui, false);
+        if ui.available_width() > 176. {
+            ui.separator();
+            ui.weak("Drag the image to reposition");
+        }
+    }
+
+    fn flip_buttons(&mut self, ui: &mut Ui, menu: bool) {
+        for (axis, label, shortcut) in flip_shortcuts() {
+            let hint = CanvasShortcut::binding(shortcut);
+            let button = if menu {
+                Button::new(label).shortcut_text(&hint)
+            } else {
+                Button::new(label)
+            };
+            if ui
+                .add_enabled(self.gesture.is_none(), button)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                self.act(CanvasAction::FlipImage { axis });
+                self.focus = true;
+                if menu {
+                    ui.close();
+                }
+            }
+        }
     }
 
     fn style_menu(&mut self, ui: &mut Ui) {

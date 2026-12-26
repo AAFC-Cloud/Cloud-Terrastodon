@@ -11,7 +11,9 @@ use cloud_terrastodon_excalidraw::CanvasBranchCount;
 use cloud_terrastodon_excalidraw::CanvasBranchDirection;
 use cloud_terrastodon_excalidraw::CanvasDistribution;
 use cloud_terrastodon_excalidraw::CanvasDocument;
+use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
+use cloud_terrastodon_excalidraw::CanvasImageFlip;
 use cloud_terrastodon_excalidraw::CanvasLayerMove;
 use eframe::egui::Event;
 use eframe::egui::Key;
@@ -90,6 +92,21 @@ pub(super) fn align_shortcuts() -> [(CanvasAlignment, &'static str, Option<Keybo
         (CanvasAlignment::Top, "Top", shortcut(Key::ArrowUp)),
         (CanvasAlignment::VerticalCenter, "Center vertically", None),
         (CanvasAlignment::Bottom, "Bottom", shortcut(Key::ArrowDown)),
+    ]
+}
+
+pub(super) fn flip_shortcuts() -> [(CanvasImageFlip, &'static str, KeyboardShortcut); 2] {
+    [
+        (
+            CanvasImageFlip::Horizontal,
+            "Flip horizontal",
+            KeyboardShortcut::new(Modifiers::SHIFT, Key::H),
+        ),
+        (
+            CanvasImageFlip::Vertical,
+            "Flip vertical",
+            KeyboardShortcut::new(Modifiers::SHIFT, Key::V),
+        ),
     ]
 }
 
@@ -435,6 +452,22 @@ impl CanvasEditor {
                 self.act(CanvasAction::Distribute { direction });
             }
             _ if m.alt => return false,
+            Key::H | Key::V
+                if m.shift
+                    && !cmd
+                    && self.path.is_empty()
+                    && self
+                        .doc
+                        .selected()
+                        .is_some_and(|item| item.kind == CanvasElementKind::Image) =>
+            {
+                if let Some((axis, _, _)) = flip_shortcuts()
+                    .into_iter()
+                    .find(|(_, _, shortcut)| shortcut.logical_key == key)
+                {
+                    self.act(CanvasAction::FlipImage { axis });
+                }
+            }
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
                 if cmd && m.shift && self.path.is_empty() && self.doc.can_align() =>
             {
@@ -486,7 +519,8 @@ impl CanvasEditor {
                 zoom_in: key == Key::Num3,
             }),
             Key::Escape => {
-                if self.gesture.take().is_some() || self.clear_bend() {
+                if self.gesture.take().is_some() || self.crop.take().is_some() || self.clear_bend()
+                {
                     return true;
                 }
                 if !self.path.is_empty() {
@@ -502,7 +536,9 @@ impl CanvasEditor {
                 }
                 self.tool = CanvasTool::Select;
             }
-            Key::Enter => return self.edit_text(at),
+            Key::Enter => {
+                return self.crop.take().is_some() || self.start_crop() || self.edit_text(at);
+            }
             Key::Delete | Key::Backspace if !self.path.is_empty() => {
                 self.path.pop();
             }

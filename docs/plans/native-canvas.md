@@ -930,6 +930,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Five new regressions check crop geometry, a rotated mirror, out-of-range rejection, metadata, resizing an attached tip, rollback with a locked arrow, undo and redo, and image output. Compared PNG color samples with the embedded PNG bytes, clipping path and absolute transform in the parsed SVG. CT's pinned resvg build omits raster rendering in SVG, so this last check uses its parser directly.
 - 253 active core tests, five entrypoint tests and Clippy on both crates passed. The portal checks immediately before the change passed 27 tests across tabs, typography and shell.
 
+### Crop and reposition screenshots on the native surface
+
+- Enter, double-click, or use Crop on one selected raster. Eight edge and corner handles stay aligned through flips and rotation. Shift constrains the aspect or slide axis. Alt keeps the center fixed. Double-click a handle to restore the corresponding sides, with Alt to include opposite sides. Shift+H and Shift+V mirror one image. Controls and the searchable CLI shortcut list use the same keys.
+- The crop remains attached to its image and source digest. Preview dimensions come from the resident level, with no original read in the pointer handler. Show a third-by-third grid and faint outside strips without compositing over the kept pixels. Arrow previews follow the new frame. Each release uses the typed action, and Esc cancels the drag. Done or an outside click just leaves crop mode.
+- The headless tests caught a lost double-click after a drag. Count pairs per canvas, item and crop handle, independent of egui's global click count. All three new gesture tests and 122 active focused UI tests passed, including release, undo, redo and reopen. Scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

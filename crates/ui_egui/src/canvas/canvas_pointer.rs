@@ -1,3 +1,4 @@
+use super::canvas_crop_handle::CanvasCropHandle;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::CanvasPainter;
@@ -6,8 +7,8 @@ use super::canvas_tool::CanvasTool;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
-use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use eframe::egui::CursorIcon;
+use eframe::egui::Id;
 use eframe::egui::Key;
 use eframe::egui::Modifiers;
 use eframe::egui::PointerButton;
@@ -56,6 +57,21 @@ impl CanvasEditor {
                 (Some(CanvasGesture::Bend { .. } | CanvasGesture::Vertex { .. }), _) => {
                     CursorIcon::Grabbing
                 }
+                (Some(CanvasGesture::Crop(drag)), _) => {
+                    self.doc.selected().map_or(CursorIcon::Default, |item| {
+                        match drag.handle.cursor(item) {
+                            CursorIcon::Grab => CursorIcon::Grabbing,
+                            other => other,
+                        }
+                    })
+                }
+                _ if self.crop.is_some() => self
+                    .doc
+                    .selected()
+                    .and_then(|item| {
+                        CanvasCropHandle::at(surface, item, pos).map(|h| h.cursor(item))
+                    })
+                    .unwrap_or(CursorIcon::Default),
                 (Some(CanvasGesture::Move { .. }), _) => CursorIcon::Move,
                 (Some(CanvasGesture::Resize { handle, .. }), _) => handle.cursor(),
                 (_, CanvasTool::Draw(CanvasElementKind::Text)) => CursorIcon::Text,
@@ -94,6 +110,8 @@ impl CanvasEditor {
                     origin,
                     view: self.doc.viewport,
                 });
+            } else if self.crop.is_some() {
+                self.crop_press(surface, origin);
             } else if !self.busy && self.conflict.is_none() {
                 self.begin(surface, origin, m);
             }
@@ -170,6 +188,13 @@ impl CanvasEditor {
                     }
                     *bind = !m.command && !m.ctrl;
                 }
+                CanvasGesture::Crop(drag) => {
+                    if let Some(item) = self.doc.selected()
+                        && let Err(error) = drag.update(surface, item, pos, m)
+                    {
+                        self.error = Some(format!("{error:#}"));
+                    }
+                }
                 CanvasGesture::Resize {
                     origin,
                     handle,
@@ -216,15 +241,24 @@ impl CanvasEditor {
         pos: Pos2,
     ) -> bool {
         let key = response.id.with(("canvas-primary-click", self.summary.id));
-        let last = ui.data_mut(|d| d.remove_temp::<(Option<ExcalidrawElementId>, Pos2, f64)>(key));
+        let last = ui.data_mut(|d| d.remove_temp::<(Option<Id>, Pos2, f64)>(key));
         let target = match gesture {
-            CanvasGesture::Move { target, .. } => Some(target.clone()),
+            CanvasGesture::Move { target, .. } => Some(response.id.with(target)),
             CanvasGesture::Box { .. } => None,
+            CanvasGesture::Crop(drag) => {
+                let Some(mode) = &self.crop else {
+                    return false;
+                };
+                if drag.preview.is_some() {
+                    return false;
+                }
+                Some(response.id.with((&mode.id, drag.handle)))
+            }
             _ => return ui.input(|i| i.pointer.button_double_clicked(PointerButton::Primary)),
         };
         let Some(now) = ui.input(|i| {
             (i.pointer.primary_clicked()
-                && !i.modifiers.alt
+                && (!i.modifiers.alt || matches!(gesture, CanvasGesture::Crop(_)))
                 && !i.modifiers.shift
                 && !i.modifiers.command
                 && !i.modifiers.ctrl)
@@ -435,7 +469,7 @@ impl CanvasEditor {
                             .is_some_and(|hit| !hit.group_ids.is_empty())
                     {
                         self.act(CanvasAction::Select { ids: vec![target] });
-                    } else {
+                    } else if !self.start_crop() {
                         self.edit_text(at);
                     }
                 }
@@ -449,6 +483,13 @@ impl CanvasEditor {
                     });
                 } else if double && !m.shift {
                     self.text(at, false);
+                }
+            }
+            CanvasGesture::Crop(drag) => {
+                if let Some(item) = self.doc.selected()
+                    && let Some(change) = drag.finish(item, double, m)
+                {
+                    self.act(change);
                 }
             }
             CanvasGesture::Resize { bounds, .. } => {
