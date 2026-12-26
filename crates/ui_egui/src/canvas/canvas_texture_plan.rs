@@ -111,18 +111,18 @@ impl CanvasTexturePlan {
     ) -> Option<Duration> {
         self.fit(loaded);
         let mut wake = Duration::MAX;
+        let mut active = 0;
+        let mut peak = 0;
+        let mut largest = 0;
         for (key, demand) in &mut self.visible {
-            if demand.failed {
-                continue;
-            }
-            let resident = loaded.get(key);
-            if let Some(image) = resident
-                && image.sufficient(demand.side, false)
+            let resident = loaded.get_mut(key);
+            if !demand.failed
+                && demand.settled < demand.side
+                && resident
+                    .as_ref()
+                    .is_none_or(|image| !image.sufficient(demand.side, false))
             {
-                continue;
-            }
-            if demand.settled < demand.side {
-                let current = resident.map_or(0, |r| r.side);
+                let current = resident.as_ref().map_or(0, |r| r.side);
                 let side = demand.settled.max(current).max(if current == 0 {
                     CanvasRaster::PREVIEW_SIDE
                 } else {
@@ -133,18 +133,20 @@ impl CanvasTexturePlan {
                     wake = wake.min(demand.delay);
                 }
             }
-        }
-        let mut active = 0;
-        let mut peak = 0;
-        for (key, demand) in &self.visible {
-            let current = loaded.get_mut(key);
-            let wanted = demand.bytes(current.as_deref());
-            let bytes = current.map_or(0, |image| {
+            let wanted = demand.bytes(resident.as_deref());
+            let bytes = resident.map_or(0, |image| {
                 image.seen = tick;
                 image.bytes
             });
             active += bytes;
             peak += bytes.max(wanted);
+            largest = largest.max(bytes);
+        }
+        let wake = (wake != Duration::MAX).then_some(wake);
+        // If the whole visible set fits even while replacing its largest
+        // resident, no image needs to yield resolution to a neighbor.
+        if peak <= Self::WORKING && peak + largest <= CanvasTextures::BUDGET {
+            return wake;
         }
         // If a predecessor and its replacement would overlap the budget,
         // first narrow that one source to its cached detail. Avoid evicting
@@ -176,6 +178,6 @@ impl CanvasTexturePlan {
                 demand.wait = !demand.shrink;
             }
         }
-        (wake != Duration::MAX).then_some(wake)
+        wake
     }
 }

@@ -146,16 +146,20 @@ impl CanvasTextures {
         self.begin_frame(ctx);
         self.tick = ctx.cumulative_pass_nr_for(ViewportId::ROOT);
         self.deferred = false;
+        let mut needs_overview = false;
         if self.pending.is_empty()
             && self.failed.is_empty()
             && self.plan.visible.iter().all(|(key, demand)| {
                 self.loaded.get_mut(key).is_some_and(|image| {
                     image.seen = self.tick;
+                    needs_overview |= demand.needs_overview(image);
                     image.sufficient(demand.side, false)
                 })
             })
         {
-            self.prepare_overviews(ctx, assets);
+            if needs_overview {
+                self.prepare_overviews(ctx, assets);
+            }
             self.plan.finish(self.tick);
             return;
         }
@@ -211,24 +215,37 @@ impl CanvasTextures {
             .sum();
         // Fill gaps before refining details. A frame of small mips can be
         // read ahead, but large jobs must not flood the upload queue.
-        for first in [true, false] {
-            if !first && published {
+        let mut needs_refinement = false;
+        for target in [
+            CanvasTextureTarget::FirstPaint,
+            CanvasTextureTarget::Replacement,
+        ] {
+            if target == CanvasTextureTarget::Replacement && (published || !needs_refinement) {
                 break;
             }
             for (key, demand) in &self.plan.visible {
-                let loaded = self.loaded.get(key);
-                if loaded.is_some_and(|entry| entry.side != 0) == first {
-                    continue;
-                }
                 if demand.wait {
                     reclaiming = true;
                     continue;
                 }
                 let side = demand.side;
-                if self.failed.contains_key(key)
+                let loaded = self.loaded.get(key);
+                if loaded.is_some_and(|r| r.sufficient(side, demand.shrink))
+                    || self.failed.contains_key(key)
                     || self.pending.contains_key(key)
-                    || loaded.is_some_and(|r| r.sufficient(side, demand.shrink))
                 {
+                    continue;
+                }
+                // A paste or a pan usually exposes a handful of gaps in a
+                // complete grid. Skip revisiting every ready source unless
+                // some resident also needs a different resolution.
+                let next = if loaded.is_some_and(|entry| entry.side != 0) {
+                    CanvasTextureTarget::Replacement
+                } else {
+                    CanvasTextureTarget::FirstPaint
+                };
+                if next != target {
+                    needs_refinement |= next == CanvasTextureTarget::Replacement;
                     continue;
                 }
                 let cost = CanvasTextureRequest::reservation(side);
@@ -245,11 +262,7 @@ impl CanvasTextures {
                     key,
                     side,
                     demand.svg,
-                    if first {
-                        CanvasTextureTarget::FirstPaint
-                    } else {
-                        CanvasTextureTarget::Replacement
-                    },
+                    target,
                     Arc::clone(&self.source_decodes),
                 );
                 self.pending.insert(*key, job);
@@ -275,13 +288,13 @@ impl CanvasTextures {
         let mut wake = Duration::MAX;
         for (key, demand) in &self.plan.visible {
             let side = demand.smallest;
-            if demand.failed || side > CanvasAssets::MAX_CACHED_SIDE {
+            if demand.failed {
                 continue;
             }
             let Some(primary) = self.loaded.get(key) else {
                 continue;
             };
-            if primary.size.into_iter().max().unwrap_or_default() <= (side * 2) as usize
+            if !demand.needs_overview(primary)
                 || self
                     .overviews
                     .get(key)

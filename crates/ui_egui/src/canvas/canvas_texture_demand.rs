@@ -1,5 +1,6 @@
 use super::canvas_resident::CanvasResident;
 use super::canvas_texture_band::CanvasTextureBand;
+use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use std::time::Duration;
 
@@ -45,6 +46,16 @@ impl CanvasTextureDemand {
         } else {
             self.delay = self.delay.min(delay);
         }
+    }
+
+    /// An additional filtered level is useful only if the primary is
+    /// more than twice the smallest requested display size.
+    pub fn needs_overview(&self, primary: &CanvasResident) -> bool {
+        self.smallest <= CanvasAssets::MAX_CACHED_SIDE
+            && primary
+                .size
+                .iter()
+                .any(|&n| n > (self.smallest * 2) as usize)
     }
 
     pub fn bytes(&self, resident: Option<&CanvasResident>) -> usize {
