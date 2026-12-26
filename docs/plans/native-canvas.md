@@ -1025,6 +1025,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Upstream [typeChecks.ts](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/element/src/typeChecks.ts#L321-L373) gives ellipses and freehand strokes no corner option. A regression reproduced CT adding proportional rounding on style paste. The menu and direct corner action now require eligible geometry. Pasting a mixed selection skips unsupported corners, while a rounded rectangle can still curve a regular arrow. Image paint remains opacity only. Facet rejects invalid label and arrowhead combinations on style import.
 - The first test run failed on the fill diagnostic and extra roundness. After the changes 266 active core tests, 12 focused style tests, 137 active focused UI tests and scoped Clippy passed.
 
+### Tessellate a stroke that doubles back
+
+- Neon flagged an out-and-back dash. At 8× zoom the new test found nonfinite vertices in egui’s mesh for a three-point freehand stroke. A two-point closed loop has opposite normals at both ends. CT now collapses coincident samples, draws the hairpin once and avoids closed joins with zero normals. The test verifies finite positions and exactly one translucent triangle over an interior point.
+- The suggested PNG and SVG seam issue did not reproduce. PNG writes all runs to one path with a shared group opacity. SVG uses the native dash array. A two-by-two box covered by one complete dash kept the expected opacity at all four corners in both outputs. Kept the pixel test and left those renderers unchanged.
+- All 267 active core checks, 138 active focused UI checks and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

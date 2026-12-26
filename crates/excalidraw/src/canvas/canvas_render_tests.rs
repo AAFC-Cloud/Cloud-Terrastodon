@@ -472,6 +472,39 @@ fn thick_rotated_strokes_keep_one_opacity_across_corners_and_join_closed_outline
 }
 
 #[test]
+fn a_translucent_dash_covering_a_tiny_box_has_one_opacity_at_every_corner() -> Result<()> {
+    use crate::ExcalidrawStrokeStyle;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    // All four edges fit in one eight-unit dash, ending at the starting corner.
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([-1., -1.], [1., 1.]),
+        },
+        CanvasAction::Style {
+            stroke: Some("#000000".into()),
+            fill: Some("transparent".into()),
+            weight: Some(2.),
+            pattern: Some(ExcalidrawStrokeStyle::Dashed),
+            rounded: Some(false),
+            opacity: Some(50u8.try_into()?),
+        },
+    ])?;
+    for raster in static_views(&assets, doc.scene().clone(), [12., 12.])? {
+        for (x, y) in [(5, 5), (5, 6), (6, 6), (6, 5)] {
+            assert!(
+                (125..=130).contains(&pixel(&raster, x, y)[0]),
+                "corner at {x},{y}"
+            );
+        }
+        assert_eq!(pixel(&raster, 2, 2), [255; 4]);
+    }
+    Ok(())
+}
+
+#[test]
 fn long_hidden_spans_preserve_dash_phase_without_tessellating_the_whole_path() -> Result<()> {
     use crate::ExcalidrawStrokeStyle;
 

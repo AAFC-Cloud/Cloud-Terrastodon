@@ -109,6 +109,65 @@ async fn a_dot_straddling_a_path_vertex_stays_round() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_dashed_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
+    use eframe::egui::epaint::Primitive;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.actions(&[
+                CanvasAction::Path {
+                    kind: CanvasElementKind::Freedraw,
+                    points: vec![[0., 0.], [3., 0.], [0., 0.]],
+                    curved: false,
+                    bind: false,
+                },
+                CanvasAction::Style {
+                    stroke: Some("#000000".into()),
+                    fill: None,
+                    weight: Some(2.),
+                    pattern: Some(ExcalidrawStrokeStyle::Dashed),
+                    rounded: None,
+                    opacity: Some(50u8.try_into()?),
+                },
+            ]);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            canvas.editor.zoom(8., None);
+            let output = canvas.frame(Vec::new());
+            // An interior sample away from the mesh diagonal and the caps.
+            let sample = canvas.area.center() + vec2(9.25, 2.5);
+            let side = |p: Pos2, q: Pos2| (q - p).rot90().dot(sample - p);
+            let meshes = canvas
+                .worker
+                .ctx
+                .tessellate(output.shapes, output.pixels_per_point);
+            let mut layers = 0;
+            for part in meshes {
+                if let Primitive::Mesh(mesh) = part.primitive {
+                    assert!(
+                        mesh.vertices.iter().all(|v| v.pos.is_finite()),
+                        "nonfinite vertices at the turn"
+                    );
+                    for triangle in mesh.triangles() {
+                        let [a, b, c] = triangle.map(|i| mesh.vertices[i as usize]);
+                        let sides = [side(a.pos, b.pos), side(b.pos, c.pos), side(c.pos, a.pos)];
+                        if [a, b, c].iter().all(|v| v.color.a().abs_diff(128) <= 1)
+                            && (sides.iter().all(|v| *v > 0.) || sides.iter().all(|v| *v < 0.))
+                        {
+                            layers += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(layers, 1, "the stroke must cover its center once");
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn wide_translucent_dashes_have_one_stroke_per_run_even_across_a_corner() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

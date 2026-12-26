@@ -413,6 +413,13 @@ impl CanvasPainter {
         let radius = stroke.width * 0.5;
         let screen = |&p: &[f64; 2]| self.pos(item.rotate(p, false));
         let dotted = item.stroke_style == Some(ExcalidrawStrokeStyle::Dotted);
+        let segment = |from: Pos2, to: Pos2| {
+            if from == to {
+                return Shape::circle_filled(from, radius, stroke.color);
+            }
+            let cap = (to - from).normalized() * radius;
+            Shape::line_segment([from - cap, to + cap], stroke)
+        };
         pattern.runs(path, |run| match run {
             // One dot can cross several sampled vertices on a curve.
             // Drawing their polyline instead would give it square caps.
@@ -421,15 +428,25 @@ impl CanvasPainter {
                 radius,
                 stroke.color,
             )),
-            [a, b] => {
-                let [from, to] = [screen(a), screen(b)];
-                let cap = (to - from).normalized() * radius;
-                segments.push(Shape::line_segment([from - cap, to + cap], stroke));
-            }
-            [a, _, _, ..] => {
+            [a, b] => segments.push(segment(screen(a), screen(b))),
+            [_, _, _, ..] => {
                 let mut points: Vec<_> = run.iter().map(screen).collect();
+                // Distinct world vertices can coincide at this zoom.
+                points.dedup();
                 let last = points.len() - 1;
-                if run.last() == Some(a) {
+                let closed = points[0] == points[last];
+                if last <= 1 || (closed && last == 2) {
+                    // A path out and back covers one segment. A two-point
+                    // epaint loop divides by a zero join normal at each end.
+                    segments.push(segment(points[0], points[1.min(last)]));
+                } else if closed
+                    && (0..last).all(|i| {
+                        // Only close a loop if every join has a normal.
+                        let incoming = points[i] - points[(i + last - 1) % last];
+                        let outgoing = points[i + 1] - points[i];
+                        incoming.normalized() != -outgoing.normalized()
+                    })
+                {
                     points.pop();
                     segments.push(Shape::closed_line(points, stroke));
                 } else {
