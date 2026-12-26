@@ -256,6 +256,14 @@ fn invalid_group_names_stay_opaque_and_new_labels_inherit_existing_groups() -> R
                 .any(|item| item.contains("groupIds"))
         );
         assert_eq!(loaded.scene(), &scene);
+        let edited = loaded.apply(&[rectangle(400.)])?;
+        assert_eq!(edited.drawing().warnings, loaded.drawing().warnings);
+        assert!(edited.drawing().elements[0].locked);
+        assert_eq!(
+            edited.drawing().elements[1].group_ids,
+            base.drawing().elements[1].group_ids
+        );
+        assert_eq!(edited.scene().elements[0], scene.elements[0]);
     }
     Ok(())
 }

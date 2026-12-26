@@ -853,6 +853,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Extended the existing grouped image test. After the 100 warm frames and cancellation test, issue nine alternating pointer drags per size. Time egui through tessellation at release, then include the wait for revision publication separately. Assert that selection stays intact, the sheet moves, no extra texture uploads or asset reads occur and each drag makes one revision. Reopen, undo and redo through the same keyboard handling. The first test incorrectly expected undo to decrement the append-only revision number. Now check the restored scene and complete drawing both ways.
 - Two Windows debug runs at 1,024 placements of one shared 4K source in the 1024 × 760 editor gave 4.09 and 4.02 ms p95 during drag, 36.27 and 33.18 ms median on release, and 107.58 and 81.86 ms from release through the background save. Those last times include release. This isolates group handling and excludes the native clipboard, compositor and GPU presentation. Both runs, 114 focused UI tests and scoped Clippy passed.
 
+### Reuse validated group membership
+
+- A moved or unchanged element may already have a validated group list. Reuse that list only when the groupIds field is unchanged. Fresh, empty and invalid group lists follow the original read path. The regression edits an unrelated rectangle after import and verifies the opaque bad field, warning, locked element and valid neighbor all survive.
+- Two same-size reruns lowered median release time for 1,024 grouped placements from 36.27 and 33.18 ms to 28.45 and 28.54 ms. P95 during the 100 warm drag frames was 5.25 and 4.67 ms. Median elapsed time through the save was 100.53 and 102.08 ms. No asset reads or texture uploads during either phase. All 241 active core tests, 114 UI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

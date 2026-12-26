@@ -40,11 +40,16 @@ impl CanvasDrawing {
             let mut item = cache.project(fields)?;
             let id = &item.id.0;
             ensure!(ids.insert(id.clone()), "Repeated visible element ID {id}");
-            match CanvasGroupId::read(fields) {
-                Ok(groups) => item.group_ids = groups,
-                Err(error) => {
-                    item.locked = true;
-                    warnings.push(format!("Element {id} has unreadable groupIds and is locked. Its original data is retained. {error:#}"));
+            // Reused group membership was validated against the same
+            // groupIds field. Fresh and malformed records start empty,
+            // so unreadable groups still lock the item and warn on edits.
+            if item.group_ids.is_empty() {
+                match CanvasGroupId::read(fields) {
+                    Ok(groups) => item.group_ids = groups,
+                    Err(error) => {
+                        item.locked = true;
+                        warnings.push(format!("Element {id} has unreadable groupIds and is locked. Its original data is retained. {error:#}"));
+                    }
                 }
             }
             if item.kind == CanvasElementKind::Unknown {
