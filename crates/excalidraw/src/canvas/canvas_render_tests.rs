@@ -13,6 +13,49 @@ use std::io::Cursor;
 use teamy_cancellation::CancellationToken;
 
 #[test]
+fn clipboard_raster_and_static_png_agree_for_selection_and_full_drawing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let blank = CanvasDocument::open(CanvasScene::blank()?)?;
+    let pixels = CanvasRaster::from_rgba(4, 4, [205, 12, 147, 190].repeat(16))?;
+    let mixed = CanvasImage::paste(&assets, &pixels)?
+        .place(&blank, [50., 10.], Some(60.0.try_into()?))?
+        .apply(&[CanvasAction::Text {
+            at: [-109., 4.],
+            text: "Status".into(),
+        }])?;
+    let full = mixed.apply(&[CanvasAction::Select { ids: Vec::new() }])?;
+    let huge = full.apply(&[
+        CanvasAction::Text {
+            at: [-16000., 17000.],
+            text: "Far".into(),
+        },
+        CanvasAction::Select { ids: Vec::new() },
+    ])?;
+    CancellationToken::new().with_scope(|scope| {
+        assert!(assets.clipboard_image(&blank, &scope).is_err());
+        let Err(error) = assets.clipboard_image(&huge, &scope) else {
+            panic!("Should offer streaming PNG for a very large clipboard render");
+        };
+        assert!(error.to_string().contains("export a PNG"));
+        for (doc, selection_only) in [(&mixed, true), (&full, false)] {
+            let expected = CanvasExportOptions {
+                selection_only,
+                ..Default::default()
+            };
+            let renderer = CanvasRender::new(doc, &assets, expected)?;
+            let mut png = Vec::new();
+            renderer.png(&mut png, &scope)?;
+            let (png, _) = CanvasRaster::decode(&png)?;
+            let copy = assets.clipboard_image(doc, &scope)?;
+            assert_eq!(copy.size(), png.size());
+            assert_eq!(copy.bytes(), png.bytes());
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn selection_filters_overlapping_layers_before_opening_images_and_keeps_labels() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

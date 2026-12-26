@@ -52,10 +52,14 @@ impl CanvasFileCommand {
             .map(|(command, _)| command)
     }
 
+    pub fn shortcut_text(self) -> Option<String> {
+        self.shortcut().map(CanvasShortcut::binding)
+    }
+
     pub fn button(self) -> Button<'static> {
         let button = Button::new(format!("{}…", self.label()));
-        if let Some(shortcut) = self.shortcut() {
-            button.shortcut_text(CanvasShortcut::binding(shortcut))
+        if let Some(shortcut) = self.shortcut_text() {
+            button.shortcut_text(shortcut)
         } else {
             button
         }

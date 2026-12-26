@@ -1,4 +1,5 @@
 use super::canvas_file_command::CanvasFileCommand;
+use super::canvas_keyboard::COPY_IMAGE_KEY;
 use super::canvas_keyboard::GROUP_KEY;
 use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::UNGROUP_KEY;
@@ -234,6 +235,11 @@ impl CanvasShortcut {
             CanvasShortcutSection::Edit,
             "Copy",
             &Self::command_key(Key::C),
+        );
+        add(
+            CanvasShortcutSection::Edit,
+            "Copy as PNG",
+            &Self::binding(COPY_IMAGE_KEY),
         );
         add(
             CanvasShortcutSection::Edit,

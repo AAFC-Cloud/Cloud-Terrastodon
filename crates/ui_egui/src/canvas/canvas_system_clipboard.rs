@@ -1,4 +1,6 @@
 use arboard::Clipboard;
+use arboard::ImageData;
+use arboard::Set;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use eyre::Context;
 use eyre::Result;
@@ -42,18 +44,37 @@ impl CanvasSystemClipboard {
     }
 
     pub fn write(self, text: String) -> Result<()> {
+        self.publish(|writer| writer.text(text).wrap_err("Copying the selection"))
+    }
+
+    pub fn write_image(self, pixels: CanvasRaster) -> Result<()> {
+        let [width, height] = pixels.size();
+        let image = ImageData {
+            width: width.try_into()?,
+            height: height.try_into()?,
+            bytes: pixels.into_bytes().into(),
+        };
+        self.publish(|writer| {
+            writer
+                .image(image)
+                .wrap_err("Copying the drawing as an image")
+        })
+    }
+
+    fn publish(self, write: impl FnOnce(Set<'_>) -> Result<()>) -> Result<()> {
         let _lock = CLIPBOARD
             .lock()
             .map_err(|_| eyre!("Clipboard write interrupted"))?;
+        let mut clipboard = Clipboard::new().wrap_err("Opening the clipboard")?;
+        // With arboard 3.6 the Windows Set builder opens the clipboard.
+        // Check the sequence after its open retries and before writing.
+        let writer = clipboard.set();
         #[cfg(windows)]
         eyre::ensure!(
             self.unchanged(clipboard_win::seq_num()),
-            "Clipboard changed while preparing the selection. Copy again."
+            "Clipboard changed while preparing the copy. Copy again."
         );
-        Clipboard::new()
-            .wrap_err("Opening the clipboard")?
-            .set_text(text)
-            .wrap_err("Copying the selection")
+        write(writer)
     }
 
     /// egui-winit sends text on paste key-down, then an unmatched V release

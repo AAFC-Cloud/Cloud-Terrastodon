@@ -4,6 +4,7 @@ use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasIcon;
 use cloud_terrastodon_excalidraw::CanvasIconKey;
 use cloud_terrastodon_excalidraw::CanvasImage;
+use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasStore;
@@ -23,6 +24,7 @@ pub(super) enum CanvasChange {
         cut: bool,
         deliver: Box<dyn FnOnce(String) -> Result<()> + Send>,
     },
+    CopyImage(Box<dyn FnOnce(CanvasRaster) -> Result<()> + Send>),
     PasteSelection(String, [f64; 2]),
     Paste(PreparedPaste),
     Icon(CanvasIconKey, [f64; 2]),
@@ -39,7 +41,7 @@ impl CanvasChange {
         self.queued_command()
             && !matches!(
                 self,
-                Self::CopySelection { cut: false, .. } | Self::Rename(_)
+                Self::CopySelection { cut: false, .. } | Self::CopyImage(_) | Self::Rename(_)
             )
     }
 
@@ -64,6 +66,19 @@ impl CanvasChange {
             Self::CopySelection { cut, deliver } => Box::new(move || {
                 store.copy_elements(&base, cut, |clip, assets| deliver(clip.to_text(assets)?))
             }),
+            Self::CopyImage(deliver) => {
+                let preparation = scope.clone();
+                let doc = base.document.clone();
+                let pixels = tokio::task::spawn_blocking(move || {
+                    store.assets().clipboard_image(&doc, &preparation)
+                })
+                .await??;
+                scope.bail_if_cancelled()?;
+                Box::new(move || {
+                    deliver(pixels)?;
+                    Ok(base)
+                })
+            }
             Self::PasteSelection(text, at) => Box::new(move || store.paste_text(&base, text, at)),
             Self::History(action) => {
                 // Rapid shortcuts and a failed preceding operation can exhaust

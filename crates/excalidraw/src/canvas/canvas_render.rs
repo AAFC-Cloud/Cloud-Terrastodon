@@ -16,9 +16,12 @@ use super::canvas_png_layer::CanvasPngLayer;
 use super::canvas_rgba;
 use base64::engine::general_purpose::STANDARD;
 use base64::write::EncoderWriter;
+use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use image::ColorType;
+use image::Limits;
 use image::codecs::png::PngDecoder;
 use resvg::tiny_skia::Color;
 use resvg::tiny_skia::FillRule;
@@ -37,7 +40,38 @@ use std::fmt::Write as _;
 use std::io::BufWriter;
 use std::io::Cursor;
 use std::io::Write;
+use std::ops::Range;
 use teamy_cancellation::CancellationScope;
+
+impl CanvasAssets {
+    /// The clipboard accepts one contiguous RGBA buffer. Share the same
+    /// bounds, layer filter and compositor as static PNG export. Fall back
+    /// to the full drawing only when the user has made no selection.
+    pub fn clipboard_image(
+        &self,
+        doc: &CanvasDocument,
+        scope: &CancellationScope,
+    ) -> Result<CanvasRaster> {
+        scope.bail_if_cancelled()?;
+        ensure!(!doc.drawing().elements.is_empty(), "The drawing is empty");
+        let options = CanvasExportOptions {
+            selection_only: !doc.selection.is_empty(),
+            ..Default::default()
+        };
+        let render = CanvasRender::new(doc, self, options)?;
+        let [w, h] = render.size;
+        Limits::default()
+            .reserve_buffer(w, h, ColorType::Rgba8)
+            .wrap_err(
+                "Too large for a clipboard image. Select fewer elements or export a PNG file.",
+            )?;
+        let mut available = BAND_BYTES as usize;
+        let pixels = render.paint_band(0..h, &mut HashMap::new(), &mut available, scope)?;
+        CanvasRaster::from_rgba(w, h, pixels.take())
+    }
+}
+
+const BAND_BYTES: u32 = 64 * 1024 * 1024;
 
 /// Static views always use the source assets. Each PNG band has a bounded
 /// output buffer and visits only layers intersecting that portion of the view.
@@ -203,7 +237,6 @@ impl<'a> CanvasRender<'a> {
     pub fn png(&self, out: impl Write, scope: &CancellationScope) -> Result<()> {
         let w = self.size[0];
         // Downstream PNG filters and the compositor need complete scanlines.
-        const BAND_BYTES: u32 = 64 * 1024 * 1024;
         ensure!(
             w <= BAND_BYTES / 4,
             "Output scanline exceeds 64 MiB. Reduce the export scale or use SVG."
@@ -235,91 +268,103 @@ impl<'a> CanvasRender<'a> {
         // One shared allowance for retained image data and decoder state.
         // If a source cannot fit, render this strip and release it immediately.
         let mut layers = HashMap::<usize, CanvasPngLayer>::new();
-        let pixels = self.background();
-        let [r, g, b, a] = pixels;
-        let background = rgba(pixels);
         for top in (0..h).step_by(height as usize) {
-            scope.bail_if_cancelled()?;
             let rows = height.min(h - top);
-            let mut band =
-                Pixmap::new(w, rows).ok_or_else(|| eyre!("Could not allocate output band"))?;
-            band.fill(Color::from_rgba8(r, g, b, a));
-            let view = CanvasRect {
-                x: self.bounds.x,
-                y: self.bounds.y + f64::from(top) / self.scale,
-                width: f64::from(w) / self.scale,
-                height: f64::from(rows) / self.scale,
-            };
-            for (index, &item) in self.items.iter().enumerate() {
-                scope.bail_if_cancelled()?;
-                if item.kind == CanvasElementKind::Image {
-                    let Some(pixels) = self.image_pixels(item) else {
-                        continue;
-                    };
-                    // Use one half-open pixel interval for admission and
-                    // retention. A world-space intersection can round to the
-                    // other side of a strip edge or include a touching edge.
-                    let coverage = if item.angle == 0. {
-                        pixels
-                    } else {
-                        self.pixels(item.visible_bounds())
-                    };
-                    let [right, bottom] = coverage.end();
-                    if bottom <= f64::from(top)
-                        || coverage.y >= f64::from(top + rows)
-                        || right <= 0.
-                        || coverage.x >= f64::from(w)
-                    {
-                        continue;
-                    }
-                    let mut layer = match layers.remove(&index) {
-                        Some(layer) => {
-                            available += layer.cost();
-                            layer
-                        }
-                        None => {
-                            let (bytes, svg) = self.source(item)?;
-                            CanvasPngLayer::open(bytes, svg, item, pixels, available)?
-                        }
-                    };
-                    let last = top + rows == h;
-                    let continues = !last && bottom > f64::from(top + rows);
-                    let retain = match &mut layer {
-                        CanvasPngLayer::Rows(reader) => {
-                            reader.paint(&mut band, top, last, scope)?
-                        }
-                        CanvasPngLayer::Vector(bytes) => {
-                            self.png_vector(&mut band, item, view, bytes)?;
-                            continues
-                        }
-                        CanvasPngLayer::Bitmap { image, .. } => {
-                            self.png_raster(&mut band, item, view, image);
-                            continues
-                        }
-                    };
-                    if retain && layer.cost() <= available {
-                        available -= layer.cost();
-                        layers.insert(index, layer);
-                    }
-                } else if item.visible_bounds().intersects(view) {
-                    let xml = format!(
-                        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{rows}" viewBox="{} {} {} {}" preserveAspectRatio="none">{}</svg>"#,
-                        view.x,
-                        view.y,
-                        view.width,
-                        view.height,
-                        vector(item, Some((view, self.scale)), &background)?
-                    );
-                    let tree = CanvasRaster::tree(xml.as_bytes())?;
-                    resvg::render(&tree, Transform::identity(), &mut band.as_mut());
-                }
-            }
-            CanvasRaster::unpremultiply(band.data_mut());
+            let band = self.paint_band(top..top + rows, &mut layers, &mut available, scope)?;
             stream.write_all(band.data())?;
         }
         stream.finish()?;
         writer.finish()?;
         Ok(())
+    }
+
+    fn paint_band(
+        &self,
+        scanlines: Range<u32>,
+        layers: &mut HashMap<usize, CanvasPngLayer>,
+        available: &mut usize,
+        scope: &CancellationScope,
+    ) -> Result<Pixmap> {
+        scope.bail_if_cancelled()?;
+        let [w, h] = self.size;
+        let top = scanlines.start;
+        let rows = scanlines.end - top;
+        let pixels = self.background();
+        let [r, g, b, a] = pixels;
+        let background = rgba(pixels);
+        let mut band =
+            Pixmap::new(w, rows).ok_or_else(|| eyre!("Could not allocate output band"))?;
+        band.fill(Color::from_rgba8(r, g, b, a));
+        let view = CanvasRect {
+            x: self.bounds.x,
+            y: self.bounds.y + f64::from(top) / self.scale,
+            width: f64::from(w) / self.scale,
+            height: f64::from(rows) / self.scale,
+        };
+        for (index, &item) in self.items.iter().enumerate() {
+            scope.bail_if_cancelled()?;
+            if item.kind == CanvasElementKind::Image {
+                let Some(pixels) = self.image_pixels(item) else {
+                    continue;
+                };
+                // Use one half-open pixel interval for admission and
+                // retention. A world-space intersection can round to the
+                // other side of a strip edge or include a touching edge.
+                let coverage = if item.angle == 0. {
+                    pixels
+                } else {
+                    self.pixels(item.visible_bounds())
+                };
+                let [right, bottom] = coverage.end();
+                if bottom <= f64::from(top)
+                    || coverage.y >= f64::from(top + rows)
+                    || right <= 0.
+                    || coverage.x >= f64::from(w)
+                {
+                    continue;
+                }
+                let mut layer = match layers.remove(&index) {
+                    Some(layer) => {
+                        *available += layer.cost();
+                        layer
+                    }
+                    None => {
+                        let (bytes, svg) = self.source(item)?;
+                        CanvasPngLayer::open(bytes, svg, item, pixels, *available)?
+                    }
+                };
+                let last = top + rows == h;
+                let continues = !last && bottom > f64::from(top + rows);
+                let retain = match &mut layer {
+                    CanvasPngLayer::Rows(reader) => reader.paint(&mut band, top, last, scope)?,
+                    CanvasPngLayer::Vector(bytes) => {
+                        self.png_vector(&mut band, item, view, bytes)?;
+                        continues
+                    }
+                    CanvasPngLayer::Bitmap { image, .. } => {
+                        self.png_raster(&mut band, item, view, image);
+                        continues
+                    }
+                };
+                if retain && layer.cost() <= *available {
+                    *available -= layer.cost();
+                    layers.insert(index, layer);
+                }
+            } else if item.visible_bounds().intersects(view) {
+                let xml = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{rows}" viewBox="{} {} {} {}" preserveAspectRatio="none">{}</svg>"#,
+                    view.x,
+                    view.y,
+                    view.width,
+                    view.height,
+                    vector(item, Some((view, self.scale)), &background)?
+                );
+                let tree = CanvasRaster::tree(xml.as_bytes())?;
+                resvg::render(&tree, Transform::identity(), &mut band.as_mut());
+            }
+        }
+        CanvasRaster::unpremultiply(band.data_mut());
+        Ok(band)
     }
 
     fn png_raster(

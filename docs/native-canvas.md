@@ -90,6 +90,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Frame content | Shift+1 for the drawing, Shift+2 for the selection or Shift+3 to allow zooming in on the selection |
 | Open a drawing | Ctrl+O in Editor or Overview selects the local drawing path. You can also choose **More → Open drawing**. Type a path and press Enter to import a new managed copy |
 | Save an editable copy | Ctrl+S or **More → Export → Save Excalidraw copy** opens Export for the current drawing. Choose a new filename and confirm the export |
+| Copy as PNG | Shift+Alt+C or **More → Copy as PNG** copies the selected items and their labels. With no selection it copies the full drawing |
 | Export an image | Ctrl+Shift+E or **More → Export → Export PNG** opens PNG settings for the current drawing. Choose **Export SVG** for vector output |
 | Save JSON Canvas | **More → Export → Export JSON Canvas** opens conversion settings. Check any warnings before allowing a lossy conversion |
 | Undo or redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
@@ -279,6 +280,8 @@ A JSON Canvas export of a CT reference uses a standard text node with its comple
 ## Move a selection between drawings
 
 Select elements, then press **Ctrl+C** to copy or **Ctrl+X** to cut. In the destination drawing, move the pointer to the desired center and press **Ctrl+V**. CT uses the Excalidraw clipboard JSON format. Ordinary text pastes as text. Pasted IDs are new. Labels, images and connections within the selection travel with it. External arrow endpoints detach. Include both endpoint nodes when copying a JSON Canvas edge. CT fits overflowing pasted labels where possible. When fitting could move a locked or fixed connector or its locked label, CT keeps the sender’s box and text layout. Such a label may still extend outside its box.
+
+Use **Shift+Alt+C** to share visible pixels without editable data. This leaves the revision unchanged. A clipboard image requires a single pixel buffer. For a very large drawing use PNG export to a file instead. Run `ct excalidraw export $id ./selection.png --selection` for selected pixels or omit `--selection` for the whole drawing.
 
 The CLI can transfer the same selection through a new file. These commands leave the OS clipboard alone.
 

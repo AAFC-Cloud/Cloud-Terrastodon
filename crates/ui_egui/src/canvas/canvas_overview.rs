@@ -4,7 +4,6 @@ use super::canvas_painter::ACCENT;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_painter::zoom_label;
 use super::canvas_result::CanvasResult;
-use super::canvas_shortcut::CanvasShortcut;
 use super::canvas_view::CanvasView;
 use super::canvas_worker::CanvasWorker;
 use crate::format_timestamp::format_timestamp;
@@ -122,7 +121,7 @@ impl CanvasLibrary {
                 )
                 .on_hover_text(format!(
                     "Open a drawing  ·  {}\nPaste a local path and press Enter to import a copy.",
-                    CanvasShortcut::command_key(Key::O)
+                    CanvasFileCommand::Open.shortcut_text().unwrap_or_default()
                 ));
             if !self.import_path.trim().is_empty() {
                 if ui

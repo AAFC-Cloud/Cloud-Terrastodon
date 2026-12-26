@@ -56,8 +56,8 @@ impl CanvasPaste {
 }
 
 impl CanvasEditor {
-    pub(super) fn ready_to_copy(&mut self) -> bool {
-        if self.conflict.is_some() || self.doc.selection.is_empty() {
+    fn ready_to_publish(&mut self) -> bool {
+        if self.conflict.is_some() {
             return false;
         }
         if self.busy {
@@ -66,6 +66,20 @@ impl CanvasEditor {
             return false;
         }
         true
+    }
+
+    pub(super) fn ready_to_copy(&mut self) -> bool {
+        !self.doc.selection.is_empty() && self.ready_to_publish()
+    }
+
+    pub fn copy_image(&mut self) {
+        if self.doc.drawing().elements.is_empty() || !self.ready_to_publish() {
+            return;
+        }
+        let clipboard = CanvasSystemClipboard::current();
+        self.special(CanvasChange::CopyImage(Box::new(move |pixels| {
+            clipboard.write_image(pixels)
+        })));
     }
 
     pub fn copy_selection(&mut self, cut: bool) {

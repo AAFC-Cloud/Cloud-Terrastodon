@@ -75,6 +75,83 @@ async fn independent_image_preparation_preserves_paste_order_and_the_original_vi
 }
 
 #[tokio::test]
+async fn copy_as_png_flushes_selection_without_a_revision_or_desktop_write() -> Result<()> {
+    use crate::canvas::canvas_change::CanvasChange;
+    use std::sync::mpsc;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.editor.act(CanvasAction::Text {
+                at: [-500., 0.],
+                text: "Other".into(),
+            });
+            canvas.editor.act(CanvasAction::Text {
+                at: [270., 0.],
+                text: "Copy".into(),
+            });
+            let selected = canvas.editor.doc.selection.clone();
+            let mut widths = Vec::new();
+            for ids in [Vec::new(), selected.clone()] {
+                canvas.editor.act(CanvasAction::Select { ids: ids.clone() });
+                let (tx, rx) = mpsc::sync_channel(1);
+                canvas
+                    .editor
+                    .special(CanvasChange::CopyImage(Box::new(move |pixels| {
+                        tx.send(pixels.size())
+                            .map_err(|_| eyre::eyre!("Missing recipient"))
+                    })));
+                canvas.editor.finish(&canvas.worker);
+                canvas.drain().await?;
+                widths.push(rx.try_recv()?[0]);
+                assert_eq!(canvas.editor.summary.revision.number, 2);
+                assert_eq!(canvas.editor.doc.selection, ids);
+                assert_eq!(canvas.editor.summary.selection, ids);
+            }
+            assert!(widths[0] > 770 && widths[1] < 200, "{widths:?}");
+
+            // Run the focused editor input hook without submitting any
+            // operating-system transfer. No selection means copy all.
+            canvas.click(pos2(460., 370.));
+            canvas.drain().await?;
+            assert!(canvas.editor.doc.selection.is_empty());
+            let key = |modifiers, pressed| Event::Key {
+                key: Key::C,
+                pressed,
+                repeat: false,
+                modifiers,
+                physical_key: Some(Key::C),
+            };
+            let copy = Modifiers::ALT | Modifiers::SHIFT;
+            for modifiers in [
+                Modifiers::ALT,
+                Modifiers::SHIFT,
+                Modifiers::COMMAND | Modifiers::ALT,
+            ] {
+                canvas.clipboard_frame(
+                    vec![key(modifiers, true), key(modifiers, false)],
+                    |_, _, _| panic!("Unexpected paste"),
+                );
+                assert!(!canvas.editor.busy);
+            }
+            // egui marks subsequent presses as repeats until C is released.
+            canvas.clipboard_frame(
+                vec![key(Modifiers::ALT, true), key(copy, true), key(copy, false)],
+                |_, _, _| panic!("Unexpected paste"),
+            );
+            assert!(!canvas.editor.busy);
+            canvas.clipboard_frame(vec![key(copy, true), key(copy, false)], |_, _, _| {
+                panic!("Unexpected paste")
+            });
+            assert!(canvas.editor.busy);
+            assert!(!canvas.editor.saving);
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn portable_paste_and_failed_cut_use_the_editor_queue_without_os_clipboard_access()
 -> Result<()> {
     use crate::canvas::canvas_change::CanvasChange;

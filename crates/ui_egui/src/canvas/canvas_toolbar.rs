@@ -4,6 +4,7 @@ use super::canvas_editor::CanvasEditor;
 use super::canvas_file_command::CanvasFileCommand;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_image_issue::CanvasImageIssue;
+use super::canvas_keyboard::COPY_IMAGE_KEY;
 use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::branch_shortcuts;
@@ -162,6 +163,24 @@ impl CanvasEditor {
                             .clicked()
                         {
                             self.file_request = Some(CanvasFileCommand::Open);
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.can_start_input()
+                                    && !self.busy
+                                    && !self.doc.drawing().elements.is_empty(),
+                                Button::new("Copy as PNG")
+                                    .shortcut_text(CanvasShortcut::binding(COPY_IMAGE_KEY)),
+                            )
+                            .on_hover_text(if self.doc.selection.is_empty() {
+                                "Copy the entire drawing as an image."
+                            } else {
+                                "Copy only selected elements and attached labels."
+                            })
+                            .clicked()
+                        {
+                            self.copy_image();
                             ui.close();
                         }
                         ui.menu_button("Export", |ui| {

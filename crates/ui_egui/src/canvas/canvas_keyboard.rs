@@ -27,6 +27,8 @@ use eframe::egui::Ui;
 pub(super) const GROUP_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
 pub(super) const UNGROUP_KEY: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
+pub(super) const COPY_IMAGE_KEY: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::SHIFT.plus(Modifiers::ALT), Key::C);
 pub(super) const ICON_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Q);
 
 fn help_key(key: Key, m: Modifiers) -> bool {
@@ -160,6 +162,10 @@ pub(super) fn layer_shortcuts() -> [(CanvasLayerMove, &'static str, KeyboardShor
     ]
 }
 
+fn copy_image_key(key: Key, m: Modifiers) -> bool {
+    key == COPY_IMAGE_KEY.logical_key && m.matches_exact(COPY_IMAGE_KEY.modifiers)
+}
+
 /// Some backends send a resolved command and its physical shortcut in either
 /// order. Prefer the resolved command, except when a style chord supplies
 /// the Alt modifier that the resolved event would lose.
@@ -168,15 +174,21 @@ fn resolve_clipboard_keys(events: &mut Vec<Event>) {
     let mut copy = false;
     let mut cut = false;
     let mut paste = false;
-    let mut style_copy = false;
+    let mut explicit_copy = false;
     let mut style_paste = false;
     for event in events.iter() {
         match CanvasStyleKeys::explicit(event) {
-            Some(CanvasStyleCommand::Copy) => style_copy = true,
+            Some(CanvasStyleCommand::Copy) => explicit_copy = true,
             Some(CanvasStyleCommand::Paste) => style_paste = true,
             None => {}
         }
         match event {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if copy_image_key(*key, *modifiers) => explicit_copy = true,
             Event::Copy => copy = true,
             Event::Cut => cut = true,
             Event::Paste(text) if !text.trim().is_empty() => paste = true,
@@ -189,7 +201,7 @@ fn resolve_clipboard_keys(events: &mut Vec<Event>) {
         return;
     }
     events.retain(|event| {
-        if (style_copy && matches!(event, Event::Copy))
+        if (explicit_copy && matches!(event, Event::Copy))
             || (style_paste && matches!(event, Event::Paste(_)))
         {
             return false;
@@ -486,6 +498,7 @@ impl CanvasEditor {
                 self.act(CanvasAction::Layer { direction });
             }
             _ if help_key(key, m) => self.shortcuts(),
+            _ if copy_image_key(key, m) => self.copy_image(),
             _ if key == ICON_KEY.logical_key && m.alt && !cmd => self.icons(at),
             Key::H | Key::V
                 if m.alt && !cmd && self.path.is_empty() && self.doc.can_distribute() =>
@@ -659,6 +672,18 @@ mod tests {
                 resolve_clipboard_keys(&mut keys);
                 assert_eq!(keys, [shortcut]);
             }
+        }
+    }
+
+    #[test]
+    fn copy_as_png_retains_the_chord_when_a_backend_also_reports_copy() {
+        let key = press(Key::C, Modifiers::ALT | Modifiers::SHIFT);
+        for mut events in [
+            vec![Event::Copy, key.clone()],
+            vec![key.clone(), Event::Copy],
+        ] {
+            resolve_clipboard_keys(&mut events);
+            assert_eq!(events, std::slice::from_ref(&key));
         }
     }
 
