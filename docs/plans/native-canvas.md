@@ -745,6 +745,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The move is a synchronous commit step on the blocking worker. Tracked writes defer interruption during publication. The bounded backoff stays inside that step. Create-only exports still reject a competing destination.
 - All four Windows publication tests passed in five further parallel runs. Both persistent locks retain the previous bytes. A second writer that claims a create-only export still wins without its file being changed. Included in 229 active core tests and 109 focused egui tests with the four-package Clippy check.
 
+### Separate editor frame costs during a paste
+
+- Keep the measured dev optimizations across compatible PNG patch upgrades. This workspace resolves both PNG 0.17 and 0.18. Only 0.18 is the canvas encoder. Both share a single fdeflate package. No lockfile, release or dependency change.
+- Record p95 and the actual slowest frame for picking up commits, drawing, texture work and tessellation. Timing also covers egui overhead outside those sections. Each phase has its own distribution, so the phase percentiles do not add to the frame percentile.
+- Measured fresh 256 / 1,024 image runs in both palettes after Clippy, 229 core and 109 UI tests passed. At 1,024, the indexed run's slowest frame was 23.06 ms with 9.14 ms polling. Its p95 was 15.29 ms, with 61 of 2,490 frames over 16.67 ms. Full color peaked at 26.85 ms with 13.96 ms polling after 1,023 saves and no texture submission in that frame. Its p95 was 11.75 ms. Both runs reopened the last revision, verified distinct image digests and finished with all expected textures resident and zero original decodes.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

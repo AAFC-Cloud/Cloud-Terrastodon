@@ -506,10 +506,12 @@ opt-level = 3
 [profile.dev.package.cloud_terrastodon_excalidraw]
 opt-level = 2
 
-[profile.dev.package."png:0.18.1"]
+# The workspace also uses PNG 0.17. Follow patch releases of the 0.18
+# encoder used here. Both versions share the same fdeflate package.
+[profile.dev.package."png:0.18"]
 opt-level = 3
 
-[profile.dev.package."fdeflate:0.3.7"]
+[profile.dev.package.fdeflate]
 opt-level = 3
 
 # Optimize release builds for fast local iteration and `cargo install` turnaround:

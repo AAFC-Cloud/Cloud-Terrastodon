@@ -240,11 +240,17 @@ async fn run_image_burst(
     let mut first = None;
     let mut submitted = 0;
     let mut maximum = 0;
-    let mut slowest = Duration::ZERO;
-    let mut slowest_frame = 0;
-    let mut slowest_ui = Duration::ZERO;
-    let mut slowest_saved = 0;
-    let mut slowest_bytes = 0;
+    #[derive(Default)]
+    struct BurstFrame {
+        poll: Duration,
+        paint: Duration,
+        textures: Duration,
+        ui: Duration,
+        tessellate: Duration,
+        elapsed: Duration,
+        saved: usize,
+        submitted: usize,
+    }
     let mut frames = 0;
     for i in 0..count {
         let center = [(i % columns) as f64 * 808., (i / columns) as f64 * 460.];
@@ -269,6 +275,7 @@ async fn run_image_burst(
             ];
             canvas.editor.view(view);
         }
+        let mut frame = BurstFrame::default();
         let start = Instant::now();
         let mut output = canvas.worker.ctx.run_ui(
             RawInput {
@@ -276,33 +283,36 @@ async fn run_image_burst(
                 ..Default::default()
             },
             |ui| {
+                let step = Instant::now();
                 canvas.editor.poll(&mut canvas.textures);
+                frame.poll += step.elapsed();
+                let step = Instant::now();
                 canvas
                     .editor
                     .draw(ui, &canvas.worker, &mut canvas.textures, true);
+                frame.paint += step.elapsed();
+                let step = Instant::now();
                 canvas
                     .textures
                     .finish_pass(ui.ctx(), &canvas.worker.store.assets());
+                frame.textures += step.elapsed();
             },
         );
-        let ui_time = start.elapsed();
+        frame.ui = start.elapsed();
         let bytes = upload_bytes(&output);
         output.textures_delta.clear();
+        let tessellate = Instant::now();
         black_box(
             canvas
                 .worker
                 .ctx
                 .tessellate(output.shapes, output.pixels_per_point),
         );
-        let duration = start.elapsed();
-        if duration > slowest {
-            slowest = duration;
-            slowest_frame = frames + 1;
-            slowest_ui = ui_time;
-            slowest_saved = canvas.editor.summary.elements;
-            slowest_bytes = bytes;
-        }
-        samples.push(duration.as_secs_f64() * 1000.);
+        frame.tessellate = tessellate.elapsed();
+        frame.elapsed = start.elapsed();
+        frame.saved = canvas.editor.summary.elements;
+        frame.submitted = bytes;
+        samples.push(frame);
         submitted += bytes;
         maximum = maximum.max(bytes);
         assert!(bytes <= CanvasTextures::PER_FRAME);
@@ -356,22 +366,47 @@ async fn run_image_burst(
     }
     // Keep the first paste frame in the distribution. Report the maximum
     // after it separately so startup work cannot mask a later stall.
-    let first_frame = samples[0];
-    let later_max = samples[1..].iter().copied().fold(0., f64::max);
-    samples.sort_by(f64::total_cmp);
+    let ms = |duration: Duration| duration.as_secs_f64() * 1000.;
+    let first_frame = ms(samples[0].elapsed);
+    let later_max = samples[1..]
+        .iter()
+        .map(|s| ms(s.elapsed))
+        .fold(0., f64::max);
+    let (index, slowest) = samples
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, s)| s.elapsed)
+        .unwrap();
+    let slowest_frame = index + 1;
+    let slowest_saved = slowest.saved;
+    let slowest_bytes = slowest.submitted;
+    let mut durations = samples.iter().map(|s| ms(s.elapsed)).collect::<Vec<_>>();
+    durations.sort_by(f64::total_cmp);
+    let p95 = |phase: fn(&BurstFrame) -> Duration| {
+        let mut times = samples.iter().map(phase).collect::<Vec<_>>();
+        ms(*times.select_nth_unstable(frames * 95 / 100).1)
+    };
     println!(
-        "CTCANVAS burst={count} zoom={zoom:.4} enqueue_ms={:.2} first_visible_ms={:.2} half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} first_frame_ms={first_frame:.3} later_max_ms={later_max:.3} slowest_frame={slowest_frame} slowest_ui_ms={:.3} slowest_saved={slowest_saved} slowest_upload_bytes={slowest_bytes} over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2}",
+        "CTCANVAS burst={count} zoom={zoom:.4} enqueue_ms={:.2} first_visible_ms={:.2} half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} first_frame_ms={first_frame:.3} later_max_ms={later_max:.3} slowest_frame={slowest_frame} slowest_ui_ms={:.3} slowest_saved={slowest_saved} slowest_upload_bytes={slowest_bytes} poll_p95_ms={:.3} paint_p95_ms={:.3} textures_p95_ms={:.3} tessellate_p95_ms={:.3} slowest_poll_ms={:.3} slowest_paint_ms={:.3} slowest_textures_ms={:.3} slowest_tessellate_ms={:.3} over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2}",
         enqueue.as_secs_f64() * 1000.,
         first.unwrap().as_secs_f64() * 1000.,
         half.unwrap().as_secs_f64(),
         durable.unwrap().as_secs_f64(),
         total.as_secs_f64(),
-        samples[frames / 2],
-        samples[frames * 95 / 100],
-        samples[frames * 99 / 100],
-        samples[frames - 1],
-        slowest_ui.as_secs_f64() * 1000.,
-        samples.iter().filter(|&&ms| ms > 1000. / 60.).count(),
+        durations[frames / 2],
+        durations[frames * 95 / 100],
+        durations[frames * 99 / 100],
+        durations[frames - 1],
+        ms(slowest.ui),
+        p95(|frame| frame.poll),
+        p95(|frame| frame.paint),
+        p95(|frame| frame.textures),
+        p95(|frame| frame.tessellate),
+        ms(slowest.poll),
+        ms(slowest.paint),
+        ms(slowest.textures),
+        ms(slowest.tessellate),
+        durations.iter().filter(|&&ms| ms > 1000. / 60.).count(),
         submitted as f64 / 1048576.,
         maximum as f64 / 1048576.,
         peak_resident as f64 / 1048576.,
