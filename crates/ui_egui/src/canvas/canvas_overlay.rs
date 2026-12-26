@@ -24,6 +24,25 @@ impl CanvasEditor {
     pub fn overlay(&self, surface: &CanvasPainter, pointer: Option<Pos2>) {
         let painter = &surface.paint;
         let border = Stroke::new(1.25, ACCENT);
+        if let Some(CanvasGesture::Branch { preview, .. }) = &self.gesture {
+            for child in preview
+                .drawing()
+                .elements
+                .iter()
+                .skip(self.doc.drawing().elements.len())
+                .filter(|e| e.kind.is_shape())
+            {
+                surface.shape(
+                    child.kind,
+                    surface.rect(child.bounds).expand(4.),
+                    0.,
+                    child.rounded,
+                    ACCENT.gamma_multiply(0.06),
+                    border,
+                );
+            }
+            return;
+        }
         let draw = Stroke::new((2. * surface.view.zoom as f32).clamp(1., 18.), INK);
         let handle = |p: Pos2| {
             painter.rect(

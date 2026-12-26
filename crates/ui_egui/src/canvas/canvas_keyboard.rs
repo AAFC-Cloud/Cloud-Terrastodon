@@ -1,11 +1,14 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use crate::agent_chat::AgentChatAttachment;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasAlignment;
+use cloud_terrastodon_excalidraw::CanvasBranchCount;
+use cloud_terrastodon_excalidraw::CanvasBranchDirection;
 use cloud_terrastodon_excalidraw::CanvasDistribution;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
@@ -31,6 +34,32 @@ pub(super) fn group_shortcuts(doc: &CanvasDocument) -> [(CanvasAction, KeyboardS
     [
         (CanvasAction::Group, GROUP_KEY, selection.can_group()),
         (CanvasAction::Ungroup, UNGROUP_KEY, selection.can_ungroup()),
+    ]
+}
+
+pub(super) fn branch_shortcuts() -> [(CanvasBranchDirection, &'static str, KeyboardShortcut); 4] {
+    let with_command = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
+    [
+        (
+            CanvasBranchDirection::Up,
+            "Above",
+            with_command(Key::ArrowUp),
+        ),
+        (
+            CanvasBranchDirection::Right,
+            "To the right",
+            with_command(Key::ArrowRight),
+        ),
+        (
+            CanvasBranchDirection::Down,
+            "Below",
+            with_command(Key::ArrowDown),
+        ),
+        (
+            CanvasBranchDirection::Left,
+            "To the left",
+            with_command(Key::ArrowLeft),
+        ),
     ]
 }
 
@@ -177,9 +206,11 @@ impl CanvasEditor {
                 .iter_mut()
                 .filter_map(|e| match e {
                     Event::Paste(text) => Some(Event::Paste(std::mem::take(text))),
-                    Event::Copy | Event::Cut | Event::Key { .. } | Event::WindowFocused(false) => {
-                        Some(e.clone())
-                    }
+                    Event::Copy
+                    | Event::Cut
+                    | Event::Key { .. }
+                    | Event::WindowFocused(false)
+                    | Event::ModifiersChanged(_) => Some(e.clone()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -256,6 +287,11 @@ impl CanvasEditor {
                         }
                     }
                 }
+                // A quick release and another key press can land in one frame.
+                // Resolve in event order, before the next key sees the selection.
+                Event::ModifiersChanged(m) if !m.command && !m.ctrl => {
+                    self.handle_branch(ui, response, false);
+                }
                 Event::WindowFocused(false) => self.gesture = None,
                 _ => {}
             }
@@ -268,12 +304,93 @@ impl CanvasEditor {
         }
     }
 
+    /// A held command key owns the pending row. A different direction
+    /// starts over from the same selected source. Never publish a preview.
+    fn preview_branch(&mut self, direction: CanvasBranchDirection) {
+        let count = match &self.gesture {
+            Some(CanvasGesture::Branch {
+                direction: prior,
+                count,
+                ..
+            }) if *prior == direction => match count.increment() {
+                Ok(next) => next,
+                Err(error) => {
+                    self.error = Some(format!("{error:#}"));
+                    self.gesture = None;
+                    return;
+                }
+            },
+            _ => CanvasBranchCount::default(),
+        };
+        match self.doc.apply(&[CanvasAction::Branch { direction, count }]) {
+            Ok(preview) => {
+                self.gesture = Some(CanvasGesture::Branch {
+                    direction,
+                    count,
+                    preview: Box::new(preview),
+                })
+            }
+            Err(error) => {
+                self.gesture = None;
+                self.error = Some(format!("{error:#}"));
+            }
+        }
+    }
+
+    /// Keyboard releases are not pointer releases. Keep this gesture alive
+    /// without a pointer position and cancel on focus or surface changes.
+    pub(super) fn handle_branch(&mut self, ui: &Ui, response: &Response, held: bool) -> bool {
+        let Some(CanvasGesture::Branch {
+            direction, count, ..
+        }) = &self.gesture
+        else {
+            return false;
+        };
+        let cancel = ui.input(|i| {
+            !i.focused
+                || i.pointer.any_pressed()
+                || i.key_pressed(Key::Tab)
+                || i.events
+                    .iter()
+                    .any(|event| matches!(event, Event::WindowFocused(false)))
+        });
+        if cancel || !response.has_focus() || self.busy || self.dialog.is_some() {
+            self.gesture = None;
+        } else if !held {
+            let action = CanvasAction::Branch {
+                direction: *direction,
+                count: *count,
+            };
+            self.gesture = None;
+            self.act(action);
+        }
+        true
+    }
+
     fn key(&mut self, key: Key, m: Modifiers, at: [f64; 2], worker: &CanvasWorker) -> bool {
+        let cmd = m.command || m.ctrl;
+        if key == Key::Escape && matches!(self.gesture, Some(CanvasGesture::Branch { .. })) {
+            self.gesture = None;
+            return true;
+        }
+        if cmd
+            && !m.alt
+            && !m.shift
+            && !self.busy
+            && self.path.is_empty()
+            && matches!(self.gesture, None | Some(CanvasGesture::Branch { .. }))
+            && let Some((direction, _, _)) = branch_shortcuts()
+                .into_iter()
+                .find(|(_, _, k)| k.logical_key == key)
+            && self.doc.branch_source().is_some()
+        {
+            self.preview_branch(direction);
+            return true;
+        }
         // The drag owns its targets until release or cancellation.
         if self.editing_gesture() && key != Key::Escape {
             return false;
         }
-        let cmd = m.command || m.ctrl;
         let step = if m.shift { 10. } else { 1. };
         match key {
             Key::OpenBracket | Key::CloseBracket

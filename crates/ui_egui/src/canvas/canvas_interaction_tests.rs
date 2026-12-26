@@ -30,6 +30,7 @@ use tokio::time::timeout;
 
 mod alignment;
 mod bends;
+mod branches;
 mod find;
 mod groups;
 mod images;

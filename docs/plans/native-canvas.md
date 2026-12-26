@@ -882,6 +882,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - New children carry the source shape's paint without copying links, label text, frame membership, group IDs or metadata. Start with a single unrotated, editable box, ellipse or diamond. Imported JSON Canvas cards keep their type. CT draws regular editable bends at right angles initially. Dragging a child preserves the port but does not continuously solve an elbow route. Adjust the view just enough to keep the parent and new row visible.
 - Scoped Clippy and 246 active core tests passed. New cases exercise single and multiple children, repeat creation, connected siblings, styling, reciprocal attachment, move and history, and reject invalid counts, multi-selection, rotation and locked sources. Keyboard preview and a live CLI run follow separately.
 
+### Preview the branch before committing it
+
+- Ctrl or Command plus an arrow on one eligible shape previews a row. Repeat while holding the modifier to grow it, change direction to reset, or release to publish one action. Escape, pointer press, focus loss and departure from the active editor cancel the preview. The original viewport, selection and revision stay intact until commit. More → Add branch and the searchable shortcut guide expose the same action. Alt+Left and Alt+Right remain available to CT history navigation.
+- Inspected egui-winit 0.36.2 modifier delivery and repaint behavior. Process releases in order so a second command arriving in the same frame starts at the new child. Keep each visible pane's dimensions for the shared preview.
+- Four new headless tests exercise the pressed and released states, changed direction, siblings, cancellation, back-to-back gestures, one undo and redo, visible count, menu and help. All 118 active focused UI tests passed, as did scoped Clippy. Cargo still warns about the existing HCL and zombies dependencies.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

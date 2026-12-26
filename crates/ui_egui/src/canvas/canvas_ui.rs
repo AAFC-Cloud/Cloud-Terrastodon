@@ -1,4 +1,5 @@
 use super::canvas_editor::CanvasEditor;
+use super::canvas_gesture::CanvasGesture;
 use super::canvas_library::CanvasLibrary;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_result::CanvasResult;
@@ -397,7 +398,10 @@ impl CanvasEditor {
             if !searching {
                 self.keys(ui, &response, &surface, worker);
             }
-            self.pointer(ui, &response, &mut surface);
+            let held = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+            if !self.handle_branch(ui, &response, held) {
+                self.pointer(ui, &response, &mut surface);
+            }
             if self.dialog.is_some() {
                 self.gesture = None;
             } else if response.has_focus() {
@@ -423,7 +427,14 @@ impl CanvasEditor {
             self.gesture = None;
             self.gesture_surface = None;
         }
-        let images = surface.scene(&self.doc, textures, self.gesture.as_ref());
+        let images = if let Some(CanvasGesture::Branch { preview, .. }) = &self.gesture {
+            // Other panes can show the same live preview at a different size.
+            surface.view = preview.viewport;
+            surface.view.size = viewport.size;
+            surface.scene(preview, textures, None)
+        } else {
+            surface.scene(&self.doc, textures, self.gesture.as_ref())
+        };
         for paste in &mut self.pastes {
             paste.paint(&surface, textures);
         }

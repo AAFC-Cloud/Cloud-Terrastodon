@@ -26,6 +26,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 | Align a selection | Ctrl+Shift+Left, Right, Up or Down aligns the corresponding edge. **More → Align & distribute** also offers horizontal and vertical centering |
 | Space evenly | Alt+H for horizontal gaps or Alt+V for vertical gaps, also in **More → Align & distribute** |
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Alt to draw from the center, Shift for equal sides, or both |
+| Grow a flowchart | Select one box, ellipse or diamond. Hold Ctrl and press an arrow key. Repeat for siblings or change direction to start over. Release Ctrl to add them together, or press Esc to cancel. **More → Add branch** adds one child |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
@@ -194,6 +195,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `op` | Fields | Result |
 | --- | --- | --- |
 | `shape` | `kind` and `bounds` | Add a rectangle, ellipse or diamond |
+| `branch` | `direction`, optional `count` | Attach one or more child shapes to the selected box, diamond or ellipse in a single edit |
 | `path` | `kind`, `points`, optional `curved`, `bind` | Add an arrow, line or freedraw path using absolute point pairs |
 | `text` | `at`, `text` | Add independent multiline text |
 | `label` | `text` | Create or edit an attached label on the selected shape or arrow. An empty string removes the label |

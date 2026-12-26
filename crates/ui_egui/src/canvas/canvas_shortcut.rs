@@ -168,6 +168,16 @@ impl CanvasShortcut {
         );
         add(
             CanvasShortcutSection::Selection,
+            "Add a flowchart branch",
+            &format!("{cmd}+Arrow"),
+        );
+        add(
+            CanvasShortcutSection::Selection,
+            "Branch with multiple children",
+            &format!("Hold {cmd} and repeat an arrow"),
+        );
+        add(
+            CanvasShortcutSection::Selection,
             "Duplicate while moving",
             &format!("{alt}+drag"),
         );

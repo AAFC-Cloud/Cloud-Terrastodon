@@ -1,8 +1,10 @@
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_gesture::CanvasGesture;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::align_shortcuts;
+use super::canvas_keyboard::branch_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
 use super::canvas_keyboard::group_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
@@ -18,6 +20,7 @@ use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasArrowheadSelection;
 use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
+use cloud_terrastodon_excalidraw::CanvasBranchCount;
 use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
@@ -187,6 +190,24 @@ impl CanvasEditor {
                             if !self.busy {
                                 ui.menu_button("Style", |ui| self.style_menu(ui));
                                 if self.path.is_empty() && !self.editing_gesture() {
+                                    if self.doc.branch_source().is_some() {
+                                        ui.menu_button("Add branch", |ui| {
+                                            for (direction, name, shortcut) in branch_shortcuts() {
+                                                let hint = CanvasShortcut::binding(shortcut);
+                                                if ui
+                                                    .add(Button::new(name).shortcut_text(hint))
+                                                    .clicked()
+                                                {
+                                                    self.act(CanvasAction::Branch {
+                                                        direction,
+                                                        count: CanvasBranchCount::default(),
+                                                    });
+                                                    self.focus = true;
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    }
                                     for (action, shortcut, enabled) in group_shortcuts(&self.doc) {
                                         if !enabled {
                                             continue;
@@ -357,6 +378,18 @@ impl CanvasEditor {
                 return;
             }
             let command = CanvasShortcut::command_name();
+            if let Some(CanvasGesture::Branch { count, .. }) = &self.gesture {
+                let noun = if count.get() == 1 {
+                    "child"
+                } else {
+                    "children"
+                };
+                ui.strong(format!("{} {noun}", count.get()));
+                let hint =
+                    format!("Release {command} to add · Esc to cancel · Repeat arrow for more");
+                ui.add(eframe::egui::Label::new(hint).truncate());
+                return;
+            }
             let issues_first = ui.available_width() < 420.;
             if issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
                 self.focus = true;
@@ -467,6 +500,8 @@ impl CanvasEditor {
                     e.card.as_ref().is_some_and(|card| card.abbreviated) && e.can_edit_text()
                 }) {
                     "Enter to see the original text".to_owned()
+                } else if self.doc.branch_source().is_some() {
+                    format!("Enter to label  ·  {command}+Arrow to branch")
                 } else if self.doc.selected().is_some_and(|e| e.can_label()) {
                     format!("Enter to label  ·  r{}", self.summary.revision.number)
                 } else if self.doc.selection.is_empty() {

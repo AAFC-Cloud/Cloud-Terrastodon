@@ -143,7 +143,7 @@ impl CanvasEditor {
                         delta[usize::from(delta[0].abs() > delta[1].abs())] = 0.;
                     }
                 }
-                CanvasGesture::Text { .. } => {}
+                CanvasGesture::Text { .. } | CanvasGesture::Branch { .. } => {}
                 CanvasGesture::Box { end, .. } => *end = at,
                 CanvasGesture::Bend {
                     origin, at: point, ..
@@ -367,7 +367,7 @@ impl CanvasEditor {
     ) {
         let moved = |d: [f64; 2]| d[0].hypot(d[1]) * surface.view.zoom > 2.;
         match gesture {
-            CanvasGesture::Pan { .. } => {}
+            CanvasGesture::Pan { .. } | CanvasGesture::Branch { .. } => {}
             CanvasGesture::Text { at, free } => {
                 if !free
                     && let Some(owner) = self.doc.drawing().hit(at, surface.view.zoom)

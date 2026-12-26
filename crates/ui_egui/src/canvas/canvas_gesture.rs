@@ -1,4 +1,6 @@
 use super::canvas_resize_handle::CanvasResizeHandle;
+use cloud_terrastodon_excalidraw::CanvasBranchCount;
+use cloud_terrastodon_excalidraw::CanvasBranchDirection;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
@@ -10,6 +12,11 @@ use eframe::egui::Pos2;
 use std::collections::HashSet;
 
 pub(super) enum CanvasGesture {
+    Branch {
+        direction: CanvasBranchDirection,
+        count: CanvasBranchCount,
+        preview: Box<CanvasDocument>,
+    },
     Pan {
         button: PointerButton,
         origin: Pos2,
@@ -103,6 +110,7 @@ impl CanvasGesture {
         if matches!(
             self,
             Self::Pan { .. }
+                | Self::Branch { .. }
                 | Self::Box { .. }
                 | Self::Draw { .. }
                 | Self::Pencil(_)
