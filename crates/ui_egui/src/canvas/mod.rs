@@ -11,6 +11,7 @@ mod canvas_dialog;
 mod canvas_editor;
 mod canvas_editor_route;
 mod canvas_export_form;
+mod canvas_export_region;
 mod canvas_file_command;
 mod canvas_file_drop;
 #[cfg(test)]

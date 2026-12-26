@@ -1119,6 +1119,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The editor menu, shortcuts, route resolver and Export use the same four formats. Save an Excalidraw copy with Ctrl+S, export PNG with Ctrl+Shift+E, or choose JSON Canvas and SVG in More → Export. Choosing a format leaves destination, conversion choices and write confirmation with the user.
 - 267 core tests, five focused interaction checks and 151 UI tests passed. Headless input replaced the full Unicode path via both the shortcut and the window route without starting a job. Clicking each nested menu entry delivered the expected format. Scoped Clippy passed.
 
+### Share only selected layers and their labels
+
+- Added `ct excalidraw export ID FILE --selection` for PNG and SVG. All, View and Selection in Export share the same bounds and layer filter as the renderer. Selecting an owner includes its attached text. Selection rejects full scene embedding, viewport cropping, empty and historical selections and non-image formats. Choosing Selection clears any previous scene embedding choice. SVG still retains original pixels of included cropped images.
+- An overlapping unselected image with damaged bytes was never opened. Both formats matched the reference with the selected box and label alone. Clicked Selection with overlapping text and checked both the included and excluded labels. Verified the three explicit region routes in the portal and CLI mapping. 269 core tests, five focused interactions, 152 UI tests and scoped Clippy passed.
+- Ran the offline debug executable through `verify-canvas.ps1` in a fresh local profile. The child-only SVG measured 196 × 100 against 716 × 264 for the full branch. Embedded selection was refused without writing a file. Captured the editor, four formats and import at 760 × 550, 980 × 650 and 1420 × 860 using PID-targeted background navigation and capture. The 980 × 650 selection preview showed only Feature idea. The 760 × 550 SVG preview extended below the fold. Reproduced in the portal-font test at 338 × 334 available points and tightened the layout. All four formats now fit at all three tested panel sizes.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

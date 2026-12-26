@@ -28,6 +28,10 @@ pub struct ExcalidrawExportArgs {
     /// Render only the last saved viewport for PNG/SVG.
     #[facet(figue::named, default)]
     pub current_view: bool,
+    /// Render only selected elements and attached text to PNG/SVG. Requires
+    /// a current selection. Cannot combine with --current-view or --embed-scene.
+    #[facet(figue::named, default)]
+    pub selection: bool,
     /// Positive image scale multiplier for PNG/SVG.
     #[facet(figue::named)]
     pub scale: Option<f64>,
@@ -40,6 +44,7 @@ impl ExcalidrawExportArgs {
             allow_lossy: self.allow_lossy,
             embed_scene: self.embed_scene,
             current_view: self.current_view,
+            selection_only: self.selection,
             scale: self.scale,
         };
         store.export(&snapshot, &self.path, options, scope)

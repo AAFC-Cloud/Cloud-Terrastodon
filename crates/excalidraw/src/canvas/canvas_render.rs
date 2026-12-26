@@ -46,6 +46,7 @@ pub(super) struct CanvasRender<'a> {
     source_reads: Cell<usize>,
     assets: &'a CanvasAssets,
     doc: &'a CanvasDocument,
+    items: Vec<&'a CanvasElement>,
     bounds: CanvasRect,
     size: [u32; 2],
     scale: f64,
@@ -64,6 +65,10 @@ impl<'a> CanvasRender<'a> {
             source_reads: Cell::new(0),
             assets,
             doc,
+            items: doc
+                .drawing()
+                .elements_for(options.selection_only.then_some(doc.selection.as_slice()))
+                .collect(),
             bounds: frame.bounds(),
             size: frame.size.map(|d| d.ceil() as u32),
             scale: frame.zoom,
@@ -95,7 +100,7 @@ impl<'a> CanvasRender<'a> {
             r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{background}"/>"#,
             b.x, b.y, b.width, b.height
         )?;
-        for item in &self.doc.drawing().elements {
+        for &item in &self.items {
             scope.bail_if_cancelled()?;
             if !item.visible_bounds().intersects(b) {
                 continue;
@@ -245,7 +250,7 @@ impl<'a> CanvasRender<'a> {
                 width: f64::from(w) / self.scale,
                 height: f64::from(rows) / self.scale,
             };
-            for (index, item) in self.doc.drawing().elements.iter().enumerate() {
+            for (index, &item) in self.items.iter().enumerate() {
                 scope.bail_if_cancelled()?;
                 if item.kind == CanvasElementKind::Image {
                     let Some(pixels) = self.image_pixels(item) else {

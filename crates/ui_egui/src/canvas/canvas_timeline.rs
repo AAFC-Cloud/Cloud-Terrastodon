@@ -297,6 +297,7 @@ impl CanvasTimeline {
                 view,
                 doc,
                 textures,
+                None,
             );
             ui.add_space(6.);
             ui.weak(format!(

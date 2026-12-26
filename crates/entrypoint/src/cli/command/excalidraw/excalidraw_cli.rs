@@ -129,6 +129,7 @@ impl From<CanvasAddress> for ExcalidrawArgs {
                 allow_lossy: options.allow_lossy,
                 embed_scene: options.embed_scene,
                 current_view: options.current_view,
+                selection: options.selection_only,
                 scale: options.scale,
             }),
         };
@@ -292,6 +293,7 @@ mod tests {
                 scale: Some(1.75),
                 embed_scene: true,
                 current_view: true,
+                selection_only: false,
                 allow_lossy: false,
             },
         };

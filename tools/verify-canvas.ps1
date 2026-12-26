@@ -523,6 +523,21 @@ try {
             @($treeItems | Where-Object { $_.kind -eq 'arrow' -and $_.bindings[0].elementId -eq $parent.selection[0] }).Count -ne 3) {
         throw 'Branching requires three linked siblings with the first child selected'
     }
+    # The siblings and parent must stay out of the selected child's export.
+    $childSvg = Join-Path $root 'one-child.svg'
+    $treeSvg = Join-Path $root 'tree.svg'
+    $null = Invoke-CanvasFixture export $tree $childSvg --selection
+    $null = Invoke-CanvasFixture export $tree $treeSvg
+    $oneChild = ([xml][IO.File]::ReadAllText($childSvg)).DocumentElement
+    $allChildren = ([xml][IO.File]::ReadAllText($treeSvg)).DocumentElement
+    if ([int]$oneChild.width -ge [int]$allChildren.width / 2 -or [int]$oneChild.height -ge [int]$allChildren.height) {
+        throw 'Selection export included the rest of the branch'
+    }
+    $unsafePath = Join-Path $root 'forbidden.png'
+    $failure = & $Executable --output-format json excalidraw export $tree $unsafePath --selection --embed-scene 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Selection export cannot') -or (Test-Path -LiteralPath $unsafePath)) {
+        throw "Selection export must never include the complete scene. $failure"
+    }
     $treeFile = Join-Path $root 'tree.excalidraw'
     $null = Invoke-CanvasFixture export $tree $treeFile
     $treeData = (Get-Content -LiteralPath $treeFile -Raw | ConvertFrom-Json).elements

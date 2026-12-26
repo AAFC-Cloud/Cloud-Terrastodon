@@ -161,14 +161,25 @@ impl CanvasDrawing {
         owners.extend(extra);
     }
 
+    /// Keep paint order and include a selected owner's attached text. An
+    /// explicit empty selection paints nothing, even if the viewport is full.
+    pub fn elements_for<'a>(
+        &'a self,
+        selection: Option<&'a [ExcalidrawElementId]>,
+    ) -> impl Iterator<Item = &'a CanvasElement> {
+        let owners = selection.map(|ids| ids.iter().collect::<HashSet<_>>());
+        self.elements.iter().filter(move |item| {
+            owners
+                .as_ref()
+                .is_none_or(|set| set.contains(item.selection_id()))
+        })
+    }
+
     pub fn selected_bounds(&self, ids: &[ExcalidrawElementId]) -> Option<CanvasRect> {
         if ids.is_empty() {
             return None;
         }
-        let owners = ids.iter().collect::<HashSet<_>>();
-        self.elements
-            .iter()
-            .filter(|item| owners.contains(item.selection_id()))
+        self.elements_for(Some(ids))
             .map(CanvasElement::visible_bounds)
             .reduce(CanvasRect::union)
     }

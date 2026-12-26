@@ -49,8 +49,11 @@ impl CanvasStore {
         })?;
         ensure!(
             matches!(format, CanvasFormat::Png | CanvasFormat::Svg)
-                || (!options.embed_scene && !options.current_view && options.scale.is_none()),
-            "Scale, current view and embedded scenes apply only to PNG or SVG"
+                || (!options.embed_scene
+                    && !options.current_view
+                    && !options.selection_only
+                    && options.scale.is_none()),
+            "Scale, current view, selection and embedded scenes apply only to PNG or SVG"
         );
         ensure!(
             format == CanvasFormat::JsonCanvas || !allow_lossy,
@@ -215,6 +218,67 @@ mod tests {
     use crate::CanvasRect;
     use crate::CanvasScene;
     use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn selection_exports_never_fall_back_to_sharing_an_entire_document() -> Result<()> {
+        use crate::CanvasAction;
+
+        let dir = tempfile::tempdir()?;
+        let store = CanvasStore::new(dir.path().join("library"));
+        let blank = store.create("Release".parse()?, None, CanvasScene::blank()?)?;
+        let first = store.apply(
+            &blank,
+            &[CanvasAction::Text {
+                at: [0., 0.],
+                text: "Private draft".into(),
+            }],
+        )?;
+        let head = store.apply(
+            &first,
+            &[CanvasAction::Text {
+                at: [20., 20.],
+                text: "Public".into(),
+            }],
+        )?;
+        let old = store.open_at(head.summary.id, Some(first.summary.revision.number))?;
+        let deselected = store.apply(&head, &[CanvasAction::Select { ids: Vec::new() }])?;
+        let selected = CanvasExportOptions {
+            selection_only: true,
+            ..Default::default()
+        };
+        let out = dir.path().join("out");
+        fs::create_dir(&out)?;
+        CancellationToken::new().with_scope(|scope| {
+            for (snapshot, extension, options) in [
+                (&old, "png", selected),
+                (&deselected, "svg", selected),
+                (&head, "excalidraw", selected),
+                (&head, "canvas", selected),
+                (
+                    &head,
+                    "png",
+                    CanvasExportOptions {
+                        current_view: true,
+                        ..selected
+                    },
+                ),
+                (
+                    &head,
+                    "svg",
+                    CanvasExportOptions {
+                        embed_scene: true,
+                        ..selected
+                    },
+                ),
+            ] {
+                let path = out.join(format!("release.{extension}"));
+                assert!(store.export(snapshot, &path, options, &scope).is_err());
+                assert_eq!(fs::read_dir(&out)?.count(), 0);
+            }
+            store.export(&head, &out.join("release.png"), selected, &scope)?;
+            Ok(())
+        })
+    }
 
     #[test]
     fn broken_second_original_leaves_no_partial_folder_and_the_same_name_can_be_retried()

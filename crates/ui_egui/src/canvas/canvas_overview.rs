@@ -339,6 +339,7 @@ impl CanvasLibrary {
                         view,
                         &editor.doc,
                         &mut self.textures,
+                        None,
                     );
                     ui.weak(format!("Last view at {}", zoom_label(view.zoom)));
                 });
@@ -365,6 +366,7 @@ impl CanvasLibrary {
             editor.doc.viewport,
             &editor.doc,
             &mut self.textures,
+            None,
         );
     }
 

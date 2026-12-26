@@ -10,6 +10,7 @@ use facet::Facet;
 /// Use excalidraw/import to focus the local path field or excalidraw/folders to manage discovery.
 /// Open a managed drawing with excalidraw/ID[/editor|/export|/history].
 /// Add /excalidraw, /canvas, /png or /svg to the export route to prepare a copy of the latest revision.
+/// For PNG and SVG, append /all, /view or /selection to choose the exported region.
 /// Quote "excalidraw/ID/find/SEARCH TEXT" to bring a match into view in the editor.
 #[derive(Debug, Facet)]
 pub struct AgentWindowNavigateArgs {

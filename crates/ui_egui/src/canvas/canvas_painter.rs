@@ -12,6 +12,7 @@ use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasViewport;
+use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use cloud_terrastodon_excalidraw::ExcalidrawStrokeStyle;
 use cloud_terrastodon_excalidraw::canvas_rgba;
 use cloud_terrastodon_ui_shell::portal_typography::canvas_font_family;
@@ -80,6 +81,7 @@ impl CanvasPainter {
         viewport: CanvasViewport,
         doc: &CanvasDocument,
         textures: &mut CanvasTextures,
+        selection: Option<&[ExcalidrawElementId]>,
     ) {
         if !frame.is_positive() || !painter.clip_rect().intersects(frame) {
             return;
@@ -89,7 +91,7 @@ impl CanvasPainter {
             frame.center(),
             vec2(view.size[0] as f32, view.size[1] as f32),
         );
-        Self::new(id, painter, area, view).scene(doc, textures, None);
+        Self::new(id, painter, area, view).paint_layers(doc, textures, None, selection);
         painter.rect_stroke(
             area,
             3,
@@ -169,6 +171,16 @@ impl CanvasPainter {
         textures: &mut CanvasTextures,
         gesture: Option<&CanvasGesture>,
     ) -> CanvasVisibleImages {
+        self.paint_layers(doc, textures, gesture, None)
+    }
+
+    fn paint_layers(
+        &self,
+        doc: &CanvasDocument,
+        textures: &mut CanvasTextures,
+        gesture: Option<&CanvasGesture>,
+        selection: Option<&[ExcalidrawElementId]>,
+    ) -> CanvasVisibleImages {
         let mut images = CanvasVisibleImages::default();
         let drawing = doc.drawing();
         let bounds = self.view.bounds();
@@ -178,7 +190,7 @@ impl CanvasPainter {
         let scale = self.view.zoom * f64::from(self.paint.ctx().pixels_per_point());
         let max_side = self.paint.ctx().input(|i| i.max_texture_side);
         let mut batch = CanvasImageBatch::new(&self.paint);
-        for item in &drawing.elements {
+        for item in drawing.elements_for(selection) {
             let preview = gesture.and_then(|g| g.preview(doc, item));
             let item = preview.as_ref().unwrap_or(item);
             if !item.visible_bounds().intersects(bounds) {

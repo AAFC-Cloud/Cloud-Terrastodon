@@ -153,7 +153,7 @@ impl CanvasLibrary {
         match command {
             CanvasFileCommand::Open => self.import_target(),
             CanvasFileCommand::Export(format) => {
-                self.editor_target(id, CanvasEditorRoute::Export(format))
+                self.editor_target(id, CanvasEditorRoute::Export(format, None))
             }
         }
     }

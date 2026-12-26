@@ -1,3 +1,4 @@
+use super::canvas_export_region::CanvasExportRegion;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasExportOptions;
@@ -22,7 +23,7 @@ pub(super) struct CanvasExportForm {
     format: CanvasFormat,
     scale: f64,
     embed: bool,
-    current: bool,
+    region: CanvasExportRegion,
     allow_lossy: bool,
 }
 
@@ -34,7 +35,7 @@ impl Default for CanvasExportForm {
             format: CanvasFormat::Excalidraw,
             scale: 1.,
             embed: false,
-            current: false,
+            region: CanvasExportRegion::All,
             allow_lossy: false,
         }
     }
@@ -91,6 +92,7 @@ impl CanvasExportForm {
                     vec2(width, height),
                     Layout::top_down(Align::Min),
                     |ui| {
+                        ui.strong("File format");
                         let options = self.settings(ui);
                         let valid =
                             !self.is_image() || options.output_view(&source.document).is_ok();
@@ -107,7 +109,7 @@ impl CanvasExportForm {
             let options = self.settings(ui);
             let valid = !self.is_image() || options.output_view(&source.document).is_ok();
             let export = self.destination(ui, ready && valid, source.summary.revision.number);
-            ui.add_space(8.);
+            ui.add_space(4.);
             self.preview(ui, 212., source, textures);
             export.map(|path| (path, options))
         }
@@ -138,14 +140,8 @@ impl CanvasExportForm {
             ui.strong(format!("Preview  ·  r{}", source.summary.revision.number));
             if self.is_image() {
                 let [w, h] = view.size.map(|n| n.ceil() as u32);
-                ui.weak(format!(
-                    "{w} × {h} px  ·  {}",
-                    if self.current {
-                        "Saved viewport"
-                    } else {
-                        "Full drawing"
-                    }
-                ));
+                ui.weak(format!("{w} × {h} px"))
+                    .on_hover_text(self.region.description());
             } else if self.format == CanvasFormat::JsonCanvas {
                 ui.weak("Before JSON Canvas conversion");
             } else {
@@ -170,7 +166,15 @@ impl CanvasExportForm {
             view,
             doc,
             textures,
+            options.selection_only.then_some(doc.selection.as_slice()),
         );
+    }
+
+    pub fn choose_region(&mut self, region: CanvasExportRegion) {
+        self.region = region;
+        if region == CanvasExportRegion::Selection {
+            self.embed = false;
+        }
     }
 
     pub fn choose_format(&mut self, format: CanvasFormat) {
@@ -187,7 +191,6 @@ impl CanvasExportForm {
     }
 
     fn settings(&mut self, ui: &mut Ui) -> CanvasExportOptions {
-        ui.label(RichText::new("File format").strong());
         ui.horizontal_wrapped(|ui| {
             for format in CanvasFormat::ALL {
                 if ui
@@ -198,7 +201,7 @@ impl CanvasExportForm {
                 }
             }
         });
-        ui.add_space(10.);
+        ui.add_space(5.);
         match self.format {
             CanvasFormat::Excalidraw => {
                 ui.label("Editable scene with original images and hidden records. CT revision history stays in this profile.");
@@ -212,8 +215,16 @@ impl CanvasExportForm {
             }
             CanvasFormat::Png | CanvasFormat::Svg => {
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.current, "Saved viewport only");
-                    ui.add_space(8.);
+                    for region in CanvasExportRegion::ALL {
+                        if ui
+                            .selectable_label(self.region == region, region.label())
+                            .on_hover_text(region.description())
+                            .clicked()
+                        {
+                            self.choose_region(region);
+                        }
+                    }
+                    ui.add_space(2.);
                     ui.label("Scale");
                     ui.add(
                         DragValue::new(&mut self.scale)
@@ -222,13 +233,19 @@ impl CanvasExportForm {
                             .suffix("×"),
                     );
                 });
-                ui.checkbox(&mut self.embed, "Embed editable Excalidraw scene");
+                if self.region == CanvasExportRegion::Selection {
+                    ui.weak("Selected items and their labels only");
+                } else {
+                    ui.checkbox(&mut self.embed, "Embed editable Excalidraw scene");
+                }
                 if self.embed {
                     ui.colored_label(ui.visuals().warn_fg_color,"The complete drawing, deleted records, offscreen content and original assets will be included.");
                 } else if self.format == CanvasFormat::Svg {
-                    ui.label("The SVG can contain an entire image behind a crop. Choose a flat PNG to share just the visible pixels.");
+                    ui.label(
+                        "SVG can include cropped-out pixels. Use PNG for visible pixels only.",
+                    );
                 }
-                ui.weak("Fonts, complex SVGs, hand-drawn effects and unsupported elements may look different.");
+                ui.weak("Fonts and sketch effects may differ.").on_hover_text("Complex SVGs can also look different. Unsupported items appear as outlines.");
             }
         }
         self.options()
@@ -237,7 +254,8 @@ impl CanvasExportForm {
     fn options(&self) -> CanvasExportOptions {
         CanvasExportOptions {
             allow_lossy: self.format == CanvasFormat::JsonCanvas && self.allow_lossy,
-            current_view: self.is_image() && self.current,
+            current_view: self.is_image() && self.region == CanvasExportRegion::View,
+            selection_only: self.is_image() && self.region == CanvasExportRegion::Selection,
             embed_scene: self.is_image() && self.embed,
             scale: self.is_image().then_some(self.scale),
         }
@@ -257,7 +275,7 @@ impl CanvasExportForm {
     }
 
     fn destination(&mut self, ui: &mut Ui, ready: bool, revision: u64) -> Option<PathBuf> {
-        ui.add_space(10.);
+        ui.add_space(5.);
         ui.label(RichText::new("Destination").strong());
         let hint = format!("New file path ending in .{}", self.format.extension());
         ui.add(
@@ -295,7 +313,7 @@ mod tests {
             format: CanvasFormat::Png,
             scale: 1.5,
             embed: true,
-            current: true,
+            region: CanvasExportRegion::View,
             allow_lossy: true,
             ..Default::default()
         };
@@ -306,11 +324,17 @@ mod tests {
                 CanvasExportOptions {
                     embed_scene: true,
                     current_view: true,
+                    selection_only: false,
                     scale: Some(1.5),
                     allow_lossy: false,
                 }
             ))
         );
+        form.choose_region(CanvasExportRegion::Selection);
+        let selection = form.request().unwrap().1;
+        assert!(selection.selection_only && !selection.embed_scene && !selection.current_view);
+        form.choose_region(CanvasExportRegion::View);
+        assert!(!form.request().unwrap().1.embed_scene);
         form.format = CanvasFormat::JsonCanvas;
         assert_eq!(
             form.request(),

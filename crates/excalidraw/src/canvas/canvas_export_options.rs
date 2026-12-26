@@ -2,6 +2,7 @@ use super::CanvasDocument;
 use super::CanvasViewport;
 use eyre::Result;
 use eyre::ensure;
+use eyre::eyre;
 use facet::Facet;
 
 /// Explicit format tradeoffs. Images are flattened by default. Embedding
@@ -11,6 +12,9 @@ pub struct CanvasExportOptions {
     pub allow_lossy: bool,
     pub embed_scene: bool,
     pub current_view: bool,
+    /// Render selected owners and their labels without any scene metadata.
+    #[facet(default)]
+    pub selection_only: bool,
     pub scale: Option<f64>,
 }
 
@@ -19,15 +23,29 @@ impl CanvasExportOptions {
     /// exact saved size for current-view export, including at fractional zoom.
     /// Round only the final pixel dimensions to avoid a one-pixel overshoot.
     pub fn output_view(self, doc: &CanvasDocument) -> Result<CanvasViewport> {
+        ensure!(
+            !(self.selection_only && self.current_view),
+            "Choose either selection or saved viewport"
+        );
+        ensure!(
+            !(self.selection_only && self.embed_scene),
+            "Selection export cannot include the complete editable scene"
+        );
         let ratio = self.scale.unwrap_or(1.);
         let mut view = if self.current_view {
             doc.viewport
         } else {
-            let bounds = doc
-                .drawing()
-                .bounds()
-                .map(|b| b.expand(16.))
-                .unwrap_or_else(|| doc.viewport.bounds());
+            let bounds = if self.selection_only {
+                doc.drawing()
+                    .selected_bounds(&doc.selection)
+                    .ok_or_else(|| eyre!("Select elements in the current revision first"))?
+                    .expand(16.)
+            } else {
+                doc.drawing()
+                    .bounds()
+                    .map(|b| b.expand(16.))
+                    .unwrap_or_else(|| doc.viewport.bounds())
+            };
             CanvasViewport {
                 center: bounds.center(),
                 zoom: 1.,

@@ -1,6 +1,87 @@
 use super::*;
 
 #[test]
+fn clicking_selection_in_export_hides_overlapping_text_and_keeps_the_bound_label() -> Result<()> {
+    use crate::canvas::canvas_export_form::CanvasExportForm;
+    use cloud_terrastodon_excalidraw::CanvasFormat;
+    use cloud_terrastodon_excalidraw::CanvasRect;
+    use eframe::egui::Shape;
+
+    let temp = tempfile::tempdir()?;
+    let store = CanvasStore::new(temp.path().to_owned());
+    let source = store.create("Overlap".parse()?, None, CanvasScene::blank()?)?;
+    let source = store.apply(
+        &source,
+        &[
+            CanvasAction::Text {
+                at: [45., 34.],
+                text: "Exclude".into(),
+            },
+            CanvasAction::Shape {
+                kind: CanvasElementKind::Rectangle,
+                bounds: CanvasRect::between([20., 20.], [200., 90.]),
+            },
+            CanvasAction::Label {
+                text: "Include".into(),
+            },
+        ],
+    )?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let mut form = CanvasExportForm::default();
+    form.choose_format(CanvasFormat::Png);
+    let mut draw = |events| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(745., 480.))),
+                ..Default::default()
+            },
+            |ui| {
+                assert!(form.show(ui, true, &source, &mut textures).is_none());
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + vec2(4., 5.))),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let all = draw(vec![]);
+    assert!(all.iter().any(|(label, _)| label == "Exclude"));
+    let pos = all
+        .iter()
+        .find(|(label, _)| label == "Selection")
+        .unwrap()
+        .1;
+    for pressed in [true, false] {
+        draw(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+    let selected = draw(vec![]);
+    assert!(
+        selected.iter().any(|(label, _)| label == "Include"),
+        "{selected:?}"
+    );
+    assert!(
+        !selected.iter().any(|(label, _)| label == "Exclude"),
+        "{selected:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn compact_export_shows_whole_preview_alongside_destination() -> Result<()> {
     use crate::canvas::canvas_export_form::CanvasExportForm;
     use cloud_terrastodon_excalidraw::CanvasFormat;
@@ -20,8 +101,9 @@ fn compact_export_shows_whole_preview_alongside_destination() -> Result<()> {
     )?;
     // Remaining content after shell, title and revision picker.
     for size in [vec2(338., 334.), vec2(558., 430.), vec2(980., 620.)] {
-        for format in [CanvasFormat::Excalidraw, CanvasFormat::Png] {
+        for format in CanvasFormat::ALL {
             let ctx = Context::default();
+            cloud_terrastodon_ui_shell::portal_typography::install(&ctx);
             let mut textures = CanvasTextures::default();
             let mut form = CanvasExportForm::default();
             form.choose_format(format);
@@ -268,6 +350,34 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                         }
                     })
                 );
+                assert!(
+                    library
+                        .window_route(&format!("{id}/export/canvas/selection"))
+                        .is_err()
+                );
+                for (region, current_view, selection_only) in [
+                    ("view", true, false),
+                    ("selection", false, true),
+                    ("all", false, false),
+                ] {
+                    let target = library.window_route(&format!("{id}/export/svg/{region}"))?;
+                    let (_, request) = library.pending_route.take().unwrap();
+                    request.open(library.editors.get_mut(&id).unwrap())?;
+                    assert_eq!(
+                        library.address(&target),
+                        Some(CanvasAddress::Export {
+                            id,
+                            revision: head.summary.revision.number,
+                            path: "First draft.svg".into(),
+                            options: CanvasExportOptions {
+                                current_view,
+                                selection_only,
+                                scale: Some(1.),
+                                ..Default::default()
+                            }
+                        })
+                    );
+                }
                 assert_eq!(
                     store.open(id)?.summary.revision.number,
                     head.summary.revision.number

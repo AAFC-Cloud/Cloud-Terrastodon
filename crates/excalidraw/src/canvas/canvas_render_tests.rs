@@ -13,6 +13,55 @@ use std::io::Cursor;
 use teamy_cancellation::CancellationToken;
 
 #[test]
+fn selection_filters_overlapping_layers_before_opening_images_and_keeps_labels() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let owner = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([20., 20.], [200., 90.]),
+        },
+        CanvasAction::Label { text: "CT".into() },
+    ])?;
+    let pixels = CanvasRaster::from_rgba(4, 4, [174, 12, 245, 255].repeat(16))?;
+    let image = CanvasImage::paste(&assets, &pixels)?;
+    let mixed = image
+        .place(&owner, [110., 55.], Some(320.0.try_into()?))?
+        .apply(&[
+            CanvasAction::Text {
+                at: [50., 40.],
+                text: "Unselected".into(),
+            },
+            CanvasAction::Select {
+                ids: owner.selection.clone(),
+            },
+        ])?;
+    assert_eq!(owner.selection.len(), 1);
+    assert_eq!(owner.drawing().elements.len(), 2);
+    let render = |doc: &CanvasDocument, selection_only| -> Result<_> {
+        let options = CanvasExportOptions {
+            selection_only,
+            scale: Some(1.5),
+            ..Default::default()
+        };
+        let renderer = CanvasRender::new(doc, &assets, options)?;
+        let mut png = Vec::new();
+        let mut svg = Vec::new();
+        CancellationToken::new().with_scope(|scope| {
+            renderer.write_png(&mut png, 7, 4096, &scope)?;
+            renderer.svg(&mut svg, &scope)
+        })?;
+        Ok((png, svg, renderer.source_reads.get()))
+    };
+    let reference = render(&owner, false)?;
+    assert_eq!(reference.2, 0);
+    assert_ne!(render(&mixed, false)?.0, reference.0);
+    fs::write(assets.path(image.digest()), b"unreadable background")?;
+    assert_eq!(render(&mixed, true)?, reference);
+    Ok(())
+}
+
+#[test]
 fn arrowhead_paint_hit_test_and_terminal_length_agree() -> Result<()> {
     use crate::CanvasPathEnd;
     use crate::ExcalidrawArrowhead;

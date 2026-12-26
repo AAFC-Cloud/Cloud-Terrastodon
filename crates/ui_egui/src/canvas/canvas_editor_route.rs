@@ -1,5 +1,6 @@
 use super::canvas_crop_mode::CanvasCropMode;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_export_region::CanvasExportRegion;
 use super::canvas_view::CanvasView;
 use cloud_terrastodon_excalidraw::CanvasFormat;
 use eyre::Result;
@@ -12,26 +13,34 @@ use eyre::eyre;
 pub(super) enum CanvasEditorRoute {
     Find(String),
     Crop,
-    Export(CanvasFormat),
+    Export(CanvasFormat, Option<CanvasExportRegion>),
 }
 
 impl CanvasEditorRoute {
     pub fn view(&self) -> CanvasView {
         match self {
             Self::Find(_) | Self::Crop => CanvasView::Editor,
-            Self::Export(_) => CanvasView::Export,
+            Self::Export(..) => CanvasView::Export,
         }
     }
 
     pub fn parse(section: &str) -> Result<Option<Self>> {
-        if let Some(extension) = section.strip_prefix("export/") {
+        if let Some(suffix) = section.strip_prefix("export/") {
+            let (extension, region) = match suffix.split_once('/') {
+                Some((extension, area)) => (extension, Some(CanvasExportRegion::parse(area)?)),
+                None => (suffix, None),
+            };
             let format = CanvasFormat::from_extension(extension).ok_or_else(|| {
                 let choices = CanvasFormat::ALL
                     .map(|f| format!("export/{}", f.extension()))
                     .join(", ");
                 eyre!("Choose one of {choices}")
             })?;
-            return Ok(Some(Self::Export(format)));
+            ensure!(
+                region.is_none() || matches!(format, CanvasFormat::Png | CanvasFormat::Svg),
+                "Choose PNG or SVG to export part of a drawing"
+            );
+            return Ok(Some(Self::Export(format, region)));
         }
         if section == "crop" {
             return Ok(Some(Self::Crop));
@@ -78,9 +87,12 @@ impl CanvasEditorRoute {
                 editor.find.restore(query);
                 editor.find.activate();
             }
-            Self::Export(format) => {
+            Self::Export(format, region) => {
                 editor.timeline.return_to_head();
                 editor.export.choose_format(format);
+                if let Some(region) = region {
+                    editor.export.choose_region(region);
+                }
             }
             Self::Crop => {
                 ensure!(editor.start_crop(), "Image no longer available to crop");

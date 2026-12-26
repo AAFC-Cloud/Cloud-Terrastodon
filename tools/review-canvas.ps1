@@ -268,7 +268,9 @@ try {
         $pages = [ordered]@{
             Styles="excalidraw/$board"
             'Styles-PNG'="excalidraw/$board/export/png"
+            'Styles-Canvas'="excalidraw/$board/export/canvas"
             'Styles-Copy'="excalidraw/$board/export/excalidraw"
+            'Styles-Import'="excalidraw/import"
         }
         Save-EditableCanvasExports $board 'CT-Publishing-Workflow'
         foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
@@ -314,7 +316,11 @@ try {
             throw 'Each of the six children needs a bound connector.'
         }
         Save-EditableCanvasExports $board 'CT-Ticket-Triage'
-        $pages = [ordered]@{Flow="excalidraw/$board"}
+        $pages = [ordered]@{
+            Flow="excalidraw/$board"
+            'Flow-Selection'="excalidraw/$board/export/png/selection"
+            'Flow-SVG'="excalidraw/$board/export/svg/all"
+        }
         foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
         [pscustomobject]@{Root=$root; Canvas=$board}
         return
