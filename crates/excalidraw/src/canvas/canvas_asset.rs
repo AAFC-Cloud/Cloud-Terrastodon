@@ -5,6 +5,7 @@ use super::canvas_asset_payload::CanvasAssetPayload;
 use super::canvas_asset_record::CanvasAssetRecord;
 use super::canvas_portable_json::CanvasPortableJson;
 use super::canvas_publish::publish_when_ready;
+use super::canvas_record::CanvasRecord;
 use crate::interactive_scene_fields::SceneFieldViews;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::retain_fields;
@@ -32,7 +33,7 @@ use teamy_cancellation::CancellationScope;
 pub struct CanvasAsset {
     // A dataURL may be inline in older metadata or external, never both.
     // Restrict updates to ID remapping and construction at the wire boundary.
-    metadata: SceneFields,
+    metadata: CanvasRecord,
     payload: Option<CanvasAssetPayload>,
 }
 
@@ -85,7 +86,7 @@ impl CanvasAsset {
         } else {
             None
         };
-        let metadata = retain_fields(metadata);
+        let metadata = CanvasRecord::from(retain_fields(metadata));
         let Some(raw) = raw else {
             return Ok(Self {
                 metadata,
@@ -140,7 +141,7 @@ impl CanvasAsset {
         set(&mut metadata, "created", &Timestamp::now().as_millisecond())?;
         set(&mut metadata, "mimeType", &mime)?;
         Ok(Self {
-            metadata,
+            metadata: metadata.into(),
             payload: Some(CanvasAssetPayload::Base64 {
                 prefix: format!("data:{mime};base64"),
                 digest,
@@ -149,7 +150,7 @@ impl CanvasAsset {
     }
 
     pub(super) fn portable(&self, assets: &CanvasAssets) -> Result<SceneFields> {
-        let mut fields = self.metadata.clone();
+        let mut fields = (*self.metadata).clone();
         match &self.payload {
             Some(CanvasAssetPayload::Base64 { prefix, digest }) => {
                 let bytes = assets.read(digest)?;
@@ -235,6 +236,7 @@ fn decode_image(encoded: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CanvasAction;
     use crate::CanvasDocument;
     use crate::CanvasImage;
     use crate::CanvasRaster;
@@ -242,6 +244,7 @@ mod tests {
     use crate::CanvasStore;
     use std::collections::BTreeMap;
     use std::fs;
+    use std::ptr;
 
     #[test]
     fn wrapped_base64_preserves_the_original_bytes_and_opaque_urls_stay_out_of_revisions()
@@ -336,11 +339,33 @@ mod tests {
         let image = CanvasImage::paste(&assets, &CanvasRaster::from_rgba(2, 1, vec![55; 8])?)?;
         let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
         for x in [5., -16., 108.] {
-            doc = image.place(&doc, [x, 0.], None)?;
+            let before = doc;
+            doc = image.place(&before, [x, 0.], None)?;
+            let shared = |a: &SceneFields, b: &SceneFields| ptr::eq(a, b);
+            for (previous, now) in before.scene().elements.iter().zip(&doc.scene().elements) {
+                assert!(shared(previous, now), "Pasting copied a previous element");
+            }
+            for (id, previous) in &before.scene().files {
+                let now = &doc.scene().files[id];
+                assert!(
+                    shared(&previous.metadata, &now.metadata),
+                    "Pasting copied original image metadata"
+                );
+            }
             let reopened = CanvasDocument::open(doc.scene().clone())?;
             assert_eq!(reopened.drawing(), doc.drawing());
         }
         assert_eq!(doc.scene().files.len(), 1);
+        let saved = facet_json::to_string(doc.scene())?;
+        let moved = doc.apply(&[CanvasAction::Move { delta: [10., 5.] }])?;
+        assert_eq!(saved, facet_json::to_string(doc.scene())?);
+        assert_ne!(moved.scene().elements[2], doc.scene().elements[2]);
+        let before: &SceneFields = &doc.scene().elements[0];
+        let after: &SceneFields = &moved.scene().elements[0];
+        assert!(
+            ptr::eq(before, after),
+            "Moving an image copied an unrelated record"
+        );
         let record = doc
             .scene()
             .files

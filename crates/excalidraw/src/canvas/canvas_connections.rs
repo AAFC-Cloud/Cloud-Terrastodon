@@ -8,6 +8,7 @@ use super::CanvasScene;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::path_geometry;
 use super::canvas_document::translate;
+use super::canvas_record::CanvasRecord;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::deleted;
@@ -36,7 +37,7 @@ impl CanvasElement {
 
     pub(super) fn adjust_connections(
         &self,
-        fields: &mut SceneFields,
+        fields: &mut CanvasRecord,
         drawing: &CanvasDrawing,
         action: &CanvasAction,
         selected: &HashSet<&str>,
@@ -78,7 +79,7 @@ impl CanvasElement {
     /// Only a common displacement can carry a fixed route intact.
     pub(super) fn move_connections(
         &self,
-        fields: &mut SceneFields,
+        fields: &mut CanvasRecord,
         drawing: &CanvasDrawing,
         carry_bends: bool,
         movement: impl Fn(&ExcalidrawElementId) -> Option<[f64; 2]>,

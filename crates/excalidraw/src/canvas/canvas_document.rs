@@ -235,7 +235,7 @@ impl CanvasDocument {
     fn push(&mut self, fields: SceneFields) -> Result<()> {
         let id = string(&fields, "id").ok_or_else(|| eyre!("Missing new element ID"))?;
         self.selection = vec![ExcalidrawElementId(id)];
-        Arc::make_mut(&mut self.scene).elements.push(fields);
+        Arc::make_mut(&mut self.scene).elements.push(fields.into());
         Ok(())
     }
 
@@ -593,7 +593,7 @@ impl CanvasDocument {
                 set(&mut fields, "labelPosition", &0.5)?;
             }
             write(&mut fields)?;
-            scene.elements.insert(index + 1, fields);
+            scene.elements.insert(index + 1, fields.into());
         }
         Ok(())
     }

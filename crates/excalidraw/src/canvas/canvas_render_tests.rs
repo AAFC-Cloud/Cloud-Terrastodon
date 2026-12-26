@@ -371,7 +371,7 @@ fn striped_vector(assets: &CanvasAssets, bounds: CanvasRect) -> Result<CanvasSce
     let vector = CanvasImage::vector(assets, svg)?;
     let mut scene = CanvasScene::blank()?;
     let image = scene.image_record(*vector.digest(), CanvasImageMime::Svg, bounds)?;
-    scene.elements.push(image);
+    scene.elements.push(image.into());
     Ok(scene)
 }
 
@@ -537,7 +537,7 @@ fn fractional_coordinates_do_not_reopen_an_aligned_png_at_the_next_band() -> Res
             height: 1.1,
         },
     )?;
-    scene.elements.push(record);
+    scene.elements.push(record.into());
     let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
         viewport: CanvasViewport {
             size: [20., 20.],
@@ -770,7 +770,7 @@ fn transformed_images_share_the_reader_budget_across_png_strips() -> Result<()> 
         set(&mut item, "opacity", &75)?;
         set(&mut item, "angle", &0.23)?;
         set(&mut item, "scale", &[-1, 1])?;
-        scene.elements.push(item);
+        scene.elements.push(item.into());
     }
     let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
         viewport: CanvasViewport {
@@ -827,7 +827,7 @@ fn measure_transformed_4k_export() -> Result<()> {
     )?;
     set(&mut item, "angle", &0.061)?;
     set(&mut item, "opacity", &83)?;
-    scene.elements.push(item);
+    scene.elements.push(item.into());
     let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
         viewport: CanvasViewport {
             size: [4096., 2560.],
@@ -877,7 +877,7 @@ fn streaming_a_clipped_png_still_detects_a_truncated_source() -> Result<()> {
         CanvasImageMime::Png,
         CanvasRect::between([-16., -8.], [16., 56.]),
     )?;
-    scene.elements.push(image);
+    scene.elements.push(image.into());
     let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
         viewport: CanvasViewport {
             size: [12., 8.],

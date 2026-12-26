@@ -72,6 +72,7 @@ mod canvas_portable_json;
 mod canvas_publish;
 mod canvas_pyramid;
 mod canvas_raster;
+mod canvas_record;
 mod canvas_rect;
 mod canvas_reference;
 mod canvas_render;

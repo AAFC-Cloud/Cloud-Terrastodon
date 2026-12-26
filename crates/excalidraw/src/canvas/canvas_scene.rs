@@ -6,6 +6,7 @@ use super::CanvasImageMime;
 use super::CanvasRect;
 use super::canvas_document::new_record;
 use super::canvas_portable_json::CanvasPortableJson;
+use super::canvas_record::CanvasRecord;
 use crate::ExcalidrawAppState;
 use crate::excalidraw_scene_view::ExcalidrawSceneView;
 use crate::interactive_scene_fields::SceneFieldViews;
@@ -29,7 +30,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Facet, PartialEq)]
 pub struct CanvasScene {
     pub(super) header: SceneFields,
-    pub(super) elements: Vec<SceneFields>,
+    pub(super) elements: Vec<CanvasRecord>,
     pub(super) files: BTreeMap<String, CanvasAsset>,
     pub(super) had_files: bool,
 }
@@ -121,7 +122,7 @@ impl CanvasScene {
         }
         Ok(Self {
             header: retain_fields(header),
-            elements,
+            elements: elements.into_iter().map(CanvasRecord::from).collect(),
             files,
             had_files,
         })

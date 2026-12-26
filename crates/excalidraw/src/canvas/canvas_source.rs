@@ -64,11 +64,14 @@ impl CanvasSource {
             let Some(source) = Self::read(path, format, Some(scope))? else {
                 return Ok(None);
             };
-            let elements = match source {
-                Self::Drawing(input) => ExcalidrawSceneView::read(input.as_str())?.elements,
-                Self::JsonCanvas(scene) => scene.elements,
-            };
-            elements.iter().filter(|e| !deleted(e)).count()
+            match source {
+                Self::Drawing(input) => ExcalidrawSceneView::read(input.as_str())?
+                    .elements
+                    .iter()
+                    .filter(|e| !deleted(e))
+                    .count(),
+                Self::JsonCanvas(scene) => scene.elements.iter().filter(|e| !deleted(e)).count(),
+            }
         };
         Ok(Some(CanvasFile {
             path: path.to_owned(),

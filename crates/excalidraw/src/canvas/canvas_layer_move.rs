@@ -84,16 +84,16 @@ impl CanvasLayerMove {
         }
         let mut reordered = Vec::with_capacity(len);
         for (slot, i) in order.into_iter().enumerate() {
-            let row = &mut scene.elements[source(i)];
+            let mut row = scene.elements[source(i)].clone();
             if slot != i && moving[i] == Some(true) && row.contains_key("index") {
                 // Upstream restore synchronizes missing fractional indices
                 // from array order. Leave every stationary key intact.
-                edit(row, |fields| {
+                edit(&mut row, |fields| {
                     fields.remove("index");
                     Ok(())
                 })?;
             }
-            reordered.push(std::mem::take(row));
+            reordered.push(row);
         }
         if reverse {
             reordered.reverse();

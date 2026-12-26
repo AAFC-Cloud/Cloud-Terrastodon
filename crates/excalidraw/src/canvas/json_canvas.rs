@@ -65,7 +65,7 @@ impl JsonCanvas {
                 Some(assets) => assets.image(node, &mut scene)?,
                 None => None,
             };
-            scene.elements.push(node.record(&raw, image)?);
+            scene.elements.push(node.record(&raw, image)?.into());
         }
         for (edge, raw) in model.edges.iter().zip(edges) {
             ensure!(
@@ -73,7 +73,7 @@ impl JsonCanvas {
                 "Empty or duplicate edge ID {}",
                 edge.id.0
             );
-            scene.elements.push(edge.record(&raw, &bounds)?);
+            scene.elements.push(edge.record(&raw, &bounds)?.into());
         }
         Ok(scene)
     }

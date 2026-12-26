@@ -1,5 +1,5 @@
 use super::CanvasAssetDigest;
-use crate::interactive_scene_fields::SceneFields;
+use super::canvas_record::CanvasRecord;
 use facet::Facet;
 
 /// On-disk revision schema, including revisions written before opaque
@@ -7,7 +7,7 @@ use facet::Facet;
 /// of these fields before exposing an original to readers.
 #[derive(Facet)]
 pub(super) struct CanvasAssetRecord {
-    pub metadata: SceneFields,
+    pub metadata: CanvasRecord,
     pub prefix: Option<String>,
     pub digest: Option<CanvasAssetDigest>,
     #[facet(default)]
