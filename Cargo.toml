@@ -501,6 +501,17 @@ debug = 1
 [profile.dev.package."sha2:0.10.9"]
 opt-level = 3
 
+# Keep full-resolution screenshot encoding, filtering and preview generation
+# responsive in the native canvas editor. Tests exercise the same workers.
+[profile.dev.package.cloud_terrastodon_excalidraw]
+opt-level = 2
+
+[profile.dev.package."png:0.18.1"]
+opt-level = 3
+
+[profile.dev.package."fdeflate:0.3.7"]
+opt-level = 3
+
 # Optimize release builds for fast local iteration and `cargo install` turnaround:
 # - Workspace crates use incremental compilation (automatic 256 CGUs), `opt-level = 2`,
 #   and `lto = "off"` (disabling Cargo's default ThinLocal LTO pass, which otherwise
