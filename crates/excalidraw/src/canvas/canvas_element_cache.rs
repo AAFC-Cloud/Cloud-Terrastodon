@@ -92,6 +92,16 @@ mod tests {
         assert_eq!(after.drawing().label_for(&owner).unwrap().id, second);
         assert!(after.drawing().warnings.is_empty());
         assert_eq!(*after.drawing(), CanvasDrawing::read(after.scene())?);
+        // The first label's tombstone is still between the owner and
+        // the live label. Further updates must reach the latter.
+        let renamed = after.apply(&[CanvasAction::Label {
+            text: "Replacement".into(),
+        }])?;
+        let live = renamed.drawing().label_for(&owner).unwrap();
+        assert_eq!(live.id, second);
+        assert_eq!(live.text.as_deref(), Some("Replacement"));
+        assert_eq!(after.scene().elements[1], renamed.scene().elements[1]);
+        assert_eq!(*renamed.drawing(), CanvasDrawing::read(renamed.scene())?);
         assert_eq!(
             before.drawing().label_for(&owner).unwrap().text.as_deref(),
             Some("First")

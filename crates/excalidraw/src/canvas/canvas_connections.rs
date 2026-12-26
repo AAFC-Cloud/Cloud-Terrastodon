@@ -147,23 +147,27 @@ pub(super) fn reconcile(
     after: &CanvasDrawing,
     scene: &mut CanvasScene,
 ) -> Result<()> {
-    let before = pairs(before);
-    let after = pairs(after);
-    if before == after {
+    let prior = pairs(before);
+    let current = pairs(after);
+    if prior == current {
         return Ok(());
     }
     let mut changes = BTreeMap::new();
-    for &(target, id, kind) in before.symmetric_difference(&after) {
+    for &(target, id, kind) in prior.symmetric_difference(&current) {
         changes
             .entry(target)
             .or_insert_with(BTreeMap::new)
-            .insert(id, (kind, after.contains(&(target, id, kind))));
+            .insert(id, (kind, current.contains(&(target, id, kind))));
     }
-    for fields in scene.elements.iter_mut().filter(|f| !deleted(f)) {
-        let Some(id) = string(fields, "id") else {
-            continue;
-        };
-        let Some(mut updates) = changes.remove(id.as_str()) else {
+    // The just-built projection has exactly one element per live row.
+    // Use its validated ID and stop as soon as all changes are applied.
+    for (fields, item) in scene
+        .elements
+        .iter_mut()
+        .filter(|f| !deleted(f))
+        .zip(&after.elements)
+    {
+        let Some(mut updates) = changes.remove(item.id.0.as_str()) else {
             continue;
         };
         let mut refs: Vec<SceneFields> = non_null(fields, "boundElements")
@@ -191,6 +195,9 @@ pub(super) fn reconcile(
             }
         }
         fields.edit(|fields| set(fields, "boundElements", &refs))?;
+        if changes.is_empty() {
+            break;
+        }
     }
     Ok(())
 }

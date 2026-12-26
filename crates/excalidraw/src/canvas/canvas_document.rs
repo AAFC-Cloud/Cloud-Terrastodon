@@ -539,6 +539,19 @@ impl CanvasDocument {
         Ok((Arc::unwrap_or_clone(incoming.scene), center))
     }
 
+    /// Resolve a projected element back to its original row. Imported
+    /// tombstones stay in place and never claim a visible element's ID.
+    fn record_index(&self, id: &ExcalidrawElementId) -> Result<usize> {
+        self.scene
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !deleted(row))
+            .zip(&self.drawing.elements)
+            .find_map(|((index, _), item)| (item.id == *id).then_some(index))
+            .ok_or_else(|| eyre!("Missing visible element {}", id.0))
+    }
+
     fn change_label(&mut self, value: Option<&str>, base: &Self) -> Result<()> {
         let mut owner = self
             .selected()
@@ -552,11 +565,8 @@ impl CanvasDocument {
         );
         let Some(text) = value.filter(|v| !v.trim().is_empty()) else {
             let item = existing.ok_or_else(|| eyre!("This element has no label"))?;
-            let row = Arc::make_mut(&mut self.scene)
-                .elements
-                .iter_mut()
-                .find(|f| !deleted(f) && string(f, "id").as_ref() == Some(&item.id.0))
-                .ok_or_else(|| eyre!("Missing label"))?;
+            let index = self.record_index(&item.id)?;
+            let row = &mut Arc::make_mut(&mut self.scene).elements[index];
             if value.is_none() {
                 row.edit(|fields| {
                     item.write_label(fields)?;
@@ -589,7 +599,6 @@ impl CanvasDocument {
             self.rebuild(base, true)?;
             owner.bounds = bounds;
         }
-        let scene = Arc::make_mut(&mut self.scene);
         let write = |fields: &mut SceneFields| -> Result<()> {
             set(fields, "text", &layout.text)?;
             set(fields, "originalText", &value)?;
@@ -600,20 +609,11 @@ impl CanvasDocument {
             item.write_label(fields)
         };
         if let Some(item) = existing {
-            let fields = scene
-                .elements
-                .iter_mut()
-                .find(|f| !deleted(f) && string(f, "id").as_ref() == Some(&item.id.0))
-                .ok_or_else(|| eyre!("Missing label"))?;
-            fields.edit(write)?;
+            let index = self.record_index(&item.id)?;
+            Arc::make_mut(&mut self.scene).elements[index].edit(write)?;
         } else {
-            let index = scene
-                .elements
-                .iter()
-                .position(|fields| {
-                    !deleted(fields) && string(fields, "id").as_ref() == Some(&owner.id.0)
-                })
-                .ok_or_else(|| eyre!("Missing label container"))?;
+            let index = self.record_index(&owner.id)?;
+            let scene = Arc::make_mut(&mut self.scene);
             let mut fields = new_record(CanvasElementKind::Text, bounds)?;
             for key in ["frameId", "groupIds", "opacity"] {
                 if let Some(value) = scene.elements[index].get(key) {

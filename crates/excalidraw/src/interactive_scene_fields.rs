@@ -93,10 +93,14 @@ pub(crate) fn number(fields: &SceneFields, name: &str) -> Option<f64> {
 }
 
 pub(crate) fn deleted(fields: &SceneFields) -> bool {
-    fields
-        .get("isDeleted")
-        .and_then(|value| facet_json::from_str::<bool>(value.as_str()).ok())
-        .unwrap_or(false)
+    // This predicate is on every walk over retained scene records. Match
+    // native JSON booleans directly and preserve the decoder's behavior for
+    // nonstandard values in imported files.
+    match token(fields, "isDeleted") {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => facet_json::from_str::<bool>(other).unwrap_or(false),
+    }
 }
 
 /// Generated log rows are output, even when an event quotes a control label.

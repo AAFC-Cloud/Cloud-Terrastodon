@@ -837,6 +837,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Re-read text claiming a container and every JSON Canvas edge because their display depends on other records. An active regression starts with two labels claiming one shape. Removing the first label promotes the second, clears the ambiguity warning, agrees with a full reopen and leaves the earlier revision untouched.
 - Repeated the 4dd7ff0f benchmark twice. Median rectangle insertions at 1,024 images fell to 5.37 and 5.50 ms, moving one image to 6.74 and 6.68 ms and moving a connected JSON Canvas node to 10.71 and 10.98 ms. Moving the whole selection still took 48.41 and 47.98 ms. All 810 comparisons against fresh projections, 240 active core tests and scoped Clippy passed.
 
+### Keep edits independent of redundant ID decoding
+
+- Match native isDeleted booleans directly while walking a scene, retaining Facet handling for other tokens. Pair each live record with its projected ID to find the correct label and reconcile attachment lists. Finish once all changed bindings have been visited. The two-claimant regression now edits the surviving label across the first label's retained tombstone and confirms the old row is unchanged on reopen.
+- Two more Windows debug runs at 1,024 managed images measured 2.63 and 2.93 ms for a rectangle, 3.48 and 2.60 ms for a label, 2.30 and 2.75 ms for a bound arrow, 2.69 and 2.49 ms for moving one image and 4.22 and 3.26 ms for moving a connected JSON Canvas node. All 810 timed projections matched a full read. Moving every element took 45.47 and 44.04 ms. The 240 active core tests and scoped Clippy passed twice.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
