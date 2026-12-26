@@ -32,6 +32,10 @@ try {
             $drawingHelp.Count -ne 1 -or $drawingHelp[0].keys -cne 'P / X / 7') {
         throw 'The keyboard guide must find actual tool aliases, icon insertion and both spacing commands'
     }
+    $styleHelp = @(Invoke-CanvasFixture shortcuts 'style')
+    if ($styleHelp.Count -ne 2 -or !($styleHelp.action -ceq 'Copy style') -or !($styleHelp.action -ceq 'Paste style')) {
+        throw 'The shortcut reference must include both paint commands'
+    }
     $flipHelp = @(Invoke-CanvasFixture shortcuts 'flip image')
     if ($flipHelp.Count -ne 2 -or !($flipHelp.keys -match '^Shift\+H$') -or !($flipHelp.keys -match '^Shift\+V$')) {
         throw 'Expected both image reflection shortcuts'
@@ -516,6 +520,39 @@ try {
     }
     if ((Invoke-CanvasFixture undo $tree).elements -ne 1 -or (Invoke-CanvasFixture redo $tree).elements -ne 7) {
         throw 'The entire branch must undo and redo together'
+    }
+    # Exercise the exact JSON pipe shown in docs/native-canvas.md. Take
+    # paint from an older revision while a different selection is active.
+    $sourceArrow = $treeItems[2].id
+    $selectOne = ConvertTo-Json -InputObject @(@{op='select';ids=@($sourceArrow)}) -Compress
+    $null = Invoke-CanvasFixture edit $tree --actions $selectOne
+    $painted = Invoke-CanvasFixture edit $tree --actions '[{"op":"style","pattern":"dashed","stroke":"#195ac2","weight":4},{"op":"arrowhead","at":"start","shape":"circle_outline"}]'
+    $sample = & $Executable --output-format json excalidraw copy-style $tree | Out-String
+    if ($LASTEXITCODE -or !$sample.Trim().StartsWith('[')) {throw 'Expected a reusable paint batch'}
+    $null = Invoke-CanvasFixture edit $tree --actions '[{"op":"style","pattern":"dotted"}]'
+    $targets = @($treeItems[4].id,$treeItems[6].id)
+    $selection = ConvertTo-Json -InputObject @(@{op='select';ids=$targets}) -Compress
+    $base = Invoke-CanvasFixture edit $tree --actions $selection
+    $prior = & $Executable --output-format json excalidraw copy-style $tree --element $sourceArrow --revision $painted.revision.number | Out-String
+    if ($LASTEXITCODE -or $prior.Trim() -cne $sample.Trim()) {throw 'The earlier revision must supply the original paint'}
+    $styled = Invoke-CanvasFixture edit $tree --actions $prior
+    $again = Invoke-CanvasFixture edit $tree --actions $sample
+    $paths = (Invoke-CanvasFixture show $tree).drawing.elements
+    if ($styled.revision.number -ne $base.revision.number+1 -or $again.revision.number -ne $styled.revision.number -or
+            $paths[2].stroke_style -cne 'dotted' -or $again.selection.Count -ne 2) {
+        throw 'Paint transfer must apply once and leave the source alone'
+    }
+    foreach ($index in 4,6) {
+        $path = $paths[$index]
+        if ($path.stroke_style -cne 'dashed' -or $path.stroke -cne '#195ac2' -or $path.weight -ne 4 -or
+                $path.start_arrowhead -cne 'circle_outline' -or $path.bindings[1].elementId -cne $treeItems[$index-1].id) {
+            throw 'The destination must receive paint and keep its binding'
+        }
+    }
+    $null = Invoke-CanvasFixture undo $tree
+    $afterUndo = (Invoke-CanvasFixture show $tree).drawing.elements
+    if ($afterUndo[2].stroke_style -cne 'dotted' -or $afterUndo[4].stroke_style -cne 'solid' -or $afterUndo[6].stroke_style -cne 'solid') {
+        throw 'One undo must revert exactly the two destination styles'
     }
     $library = Invoke-CanvasFixture list
     if ($library.errors.Count -or $library.documents.Count -ne 12) {throw 'Unexpected drawing inventory'}

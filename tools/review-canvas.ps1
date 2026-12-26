@@ -15,6 +15,7 @@ param(
     [switch] $Arrowheads,
     [switch] $Groups,
     [switch] $Flow,
+    [switch] $Styles,
     [switch] $Crop
 )
 $ErrorActionPreference = 'Stop'
@@ -22,7 +23,7 @@ $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
 if (($Include256 -or $Include1024 -or $FullColor) -and !$ImageBenchmark) {throw 'Use -Include256, -Include1024 and -FullColor only with -ImageBenchmark.'}
-if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads, $Groups, $Flow, $Crop | Where-Object { $_ }).Count -gt 1) {
+if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads, $Groups, $Flow, $Styles, $Crop | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
@@ -35,6 +36,21 @@ function Invoke-ReviewCanvasCommand {
     $response = & $Executable --output-format json excalidraw @args
     if ($LASTEXITCODE -ne 0) {throw "Canvas command failed ($LASTEXITCODE) $args"}
     $response | ConvertFrom-Json
+}
+
+function Save-EditableCanvasExports([string]$Canvas, [string]$Name) {
+    $portable = Join-Path $root "$Name.excalidraw"
+    $null = Invoke-ReviewCanvasCommand export $Canvas $portable
+    foreach ($extension in 'png','svg') {
+        $path = Join-Path $root "$Name.$extension"
+        $null = Invoke-ReviewCanvasCommand export $Canvas $path --embed-scene
+        $reopened = Invoke-ReviewCanvasCommand import $path
+        $roundtrip = Join-Path $root "$Name-$extension.excalidraw"
+        $null = Invoke-ReviewCanvasCommand export $reopened.id $roundtrip
+        if ((Get-FileHash -LiteralPath $roundtrip).Hash -ne (Get-FileHash -LiteralPath $portable).Hash) {
+            throw "Reopening $Name.$extension changed the editable scene."
+        }
+    }
 }
 
 function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary]$Pages) {
@@ -68,7 +84,7 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
-            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads -or $Groups -or $Flow) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads -or $Groups -or $Flow -or $Styles) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
                 # Use the viewport the editor just recorded. Put the first
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
@@ -201,6 +217,60 @@ try {
         [pscustomobject]@{Root=$root; Canvas=$board}
         return
     }
+    if ($Styles) {
+        # Differentiate ordinary, automatic and return paths with paint.
+        # Both return paths share paint and retain independent paths and labels.
+        $board = (Invoke-ReviewCanvasCommand new 'Publishing workflow').id
+        $actions = @'
+[
+  {"op":"shape","kind":"rectangle","bounds":{"x":-344,"y":-43,"width":160,"height":86}},
+  {"op":"style","stroke":"#3453b4","fill":"#eef2ff","weight":2.5},
+  {"op":"label","text":"Draft"},
+  {"op":"shape","kind":"rectangle","bounds":{"x":-80,"y":-43,"width":160,"height":86}},
+  {"op":"style","stroke":"#b45309","fill":"#fff5db","weight":2.5},
+  {"op":"label","text":"Review"},
+  {"op":"shape","kind":"rectangle","bounds":{"x":184,"y":-43,"width":160,"height":86}},
+  {"op":"style","stroke":"#087f5b","fill":"#e2f8ef","weight":2.5},
+  {"op":"label","text":"Published"},
+  {"op":"path","kind":"arrow","bind":true,"points":[[-176,0],[-88,0]]},
+  {"op":"style","stroke":"#344767","weight":3.5},
+  {"op":"path","kind":"arrow","bind":true,"points":[[88,0],[176,0]]},
+  {"op":"style","stroke":"#344767","weight":3.5},
+  {"op":"path","kind":"arrow","bind":true,"curved":true,"points":[[-264,-51],[-209,-152],[209,-152],[264,-51]]},
+  {"op":"style","stroke":"#0d836e","weight":3.5,"pattern":"dotted"},
+  {"op":"label","text":"Fast track"},
+  {"op":"path","kind":"arrow","bind":true,"curved":true,"points":[[-32,51],[-67,144],[-229,144],[-264,51]]},
+  {"op":"style","stroke":"#7451bd","weight":3,"pattern":"dashed"},
+  {"op":"label","text":"Revise"}
+]
+'@
+        $null = Invoke-ReviewCanvasCommand edit $board --actions $actions
+        $paint = & $Executable --output-format json excalidraw copy-style $board | Out-String
+        if ($LASTEXITCODE -ne 0) {throw 'Could not read the return arrow paint'}
+        $next = @'
+[
+  {"op":"path","kind":"arrow","bind":true,"curved":true,"points":[[264,51],[229,144],[67,144],[32,51]]},
+  {"op":"label","text":"Reopen"}
+]
+'@
+        $null = Invoke-ReviewCanvasCommand edit $board --actions $next
+        $null = Invoke-ReviewCanvasCommand edit $board --actions $paint
+        $null = Invoke-ReviewCanvasCommand edit $board --actions '[{"op":"select","ids":[]},{"op":"fit"}]'
+        $items = (Invoke-ReviewCanvasCommand show $board).drawing.elements
+        $arrows = @($items | Where-Object kind -EQ arrow)
+        $reopened = @($items | Where-Object { $_.label.original -ceq 'Reopen' })
+        if ($reopened.Count -ne 1 -or $reopened[0].label.container_id -cne $arrows[4].id -or
+                @($arrows | Where-Object { $_.bindings[0] -and $_.bindings[1] }).Count -ne 5 -or
+                @($arrows | Where-Object stroke_style -EQ dashed).Count -ne 2 -or
+                @($arrows | Where-Object stroke_style -EQ dotted).Count -ne 1) {
+            throw 'Expected five connected arrows, including two returns and a fast path.'
+        }
+        $pages = [ordered]@{Styles="excalidraw/$board"}
+        Save-EditableCanvasExports $board 'CT-Publishing-Workflow'
+        foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
+        [pscustomobject]@{Root=$root; Canvas=$board}
+        return
+    }
     if ($Flow) {
         # Make both tiers with the same branch action as the keyboard.
         # Derive the child IDs from each response, never from record names.
@@ -239,18 +309,7 @@ try {
                 @($items | Where-Object { $_.kind -eq 'arrow' -and $_.bindings[0] -and $_.bindings[1] }).Count -ne 6) {
             throw 'Each of the six children needs a bound connector.'
         }
-        $portable = Join-Path $root 'CT-Ticket-Triage.excalidraw'
-        $null = Invoke-ReviewCanvasCommand export $board $portable
-        foreach ($extension in 'png','svg') {
-            $path = Join-Path $root "CT-Ticket-Triage.$extension"
-            $null = Invoke-ReviewCanvasCommand export $board $path --embed-scene
-            $reopened = Invoke-ReviewCanvasCommand import $path
-            $roundtrip = Join-Path $root "CT-Ticket-Triage-$extension.excalidraw"
-            $null = Invoke-ReviewCanvasCommand export $reopened.id $roundtrip
-            if ((Get-FileHash -LiteralPath $roundtrip).Hash -ne (Get-FileHash -LiteralPath $portable).Hash) {
-                throw "Reopening the branch $extension changed the editable scene."
-            }
-        }
+        Save-EditableCanvasExports $board 'CT-Ticket-Triage'
         $pages = [ordered]@{Flow="excalidraw/$board"}
         foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
         [pscustomobject]@{Root=$root; Canvas=$board}

@@ -171,6 +171,8 @@ Use `copy-style $sourceId --element $elementId` to leave the source selection al
 
 The first selected element in drawing order supplies the paint. Shapes and paths exchange colors, width, stroke pattern, fill style, roughness and rounding. Arrowheads transfer between arrows. Attached labels exchange their own ink and opacity when both elements have a label. Cards and text use ink and opacity. Images exchange only opacity. CT keeps the target's words, font settings, position, image data and address.
 
+After building the debug executable, run `./tools/review-canvas.ps1 -Styles -Sizes 1420x860,980x650,760x550` to compare three layouts of a publishing diagram. The script copies paint from one return arrow to the other, exports the scene as Excalidraw and as editable PNG and SVG, then checks that both images recover the same scene.
+
 ### Revisions and copies
 
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.

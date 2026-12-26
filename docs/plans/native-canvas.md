@@ -1003,6 +1003,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - In egui-winit 0.36, Command+C/V can turn into Copy/Paste even with Alt held. An image-only clipboard can produce just a V release. The focused canvas tracks that sequence, including when both modifiers lift first. The platform does not expose the exact V press in this case. A new modifier press or unrelated input ends the pending gesture.
 - A headless test moves paint between two drawings using resolved events, undoes the change, applies it again on a textless V release and then inserts one synthetic image with ordinary paste. The existing spacing test caught a visible error when no paint had been copied. Keeping the no-op behavior fixed that conflict. Ten focused shortcut, menu and paste checks, all 134 active focused UI tests and scoped Clippy passed. No system clipboard was used in the tests.
 
+### Rehearse style transfer in CT
+
+- Ran `tools/verify-canvas.ps1` with the Windows debug binary and an isolated profile. The CLI copied paint from an earlier revision to two arrows. Both kept their bindings and independent labels. Repeating the command had no effect and undo restored both in one step. All twelve valid drawings and the damaged-head recovery check passed.
+- Ran the hidden CT window review with `-Styles` and again with `-Flow` at 1420×860, 980×650 and 760×550. The embedded PNG and SVG imports matched the exported Excalidraw bytes in both examples. In the new example, the editor intermittently draws a short square stroke at a vertex on the dotted fast track. The PNG has consistent dots. This needs a painter regression.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
