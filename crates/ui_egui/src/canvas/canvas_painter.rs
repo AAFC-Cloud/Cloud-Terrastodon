@@ -16,6 +16,7 @@ use cloud_terrastodon_excalidraw::CanvasViewport;
 use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use cloud_terrastodon_excalidraw::ExcalidrawStrokeStyle;
 use cloud_terrastodon_excalidraw::canvas_rgba;
+use cloud_terrastodon_ui_shell::portal_typography::CANVAS_FALLBACK_FACE;
 use cloud_terrastodon_ui_shell::portal_typography::canvas_font_family;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
@@ -67,8 +68,6 @@ impl CanvasPainter {
         }
     }
 
-    const FALLBACK: &str = "ct-canvas-cjk";
-
     // One font-definition lookup per drawing surface, independent of the
     // number of text lines. The host can replace its fonts between passes.
     fn family(ctx: &Context) -> (FontFamily, bool) {
@@ -80,10 +79,9 @@ impl CanvasPainter {
             } else {
                 FontFamily::Proportional
             };
-            let checked = definitions
-                .families
-                .get(&family)
-                .is_some_and(|chain| chain.iter().any(|face| face == Self::FALLBACK))
+            // The portal relinks retained faces when it synchronizes
+            // families. Here only a genuinely new face needs add_font.
+            let checked = definitions.font_data.contains_key(CANVAS_FALLBACK_FACE)
                 || (CanvasFallbackFont::checked() && CanvasFallbackFont::cached().is_none());
             (family, checked)
         })
@@ -112,7 +110,7 @@ impl CanvasPainter {
     }
 
     fn include_fallback(ctx: &Context, family: &FontFamily) {
-        let id = Id::new(Self::FALLBACK);
+        let id = Id::new(CANVAS_FALLBACK_FACE);
         if !CanvasFallbackFont::checked() {
             // The first label can require a large system collection. Never
             // read that file or wait on another thread in an egui pass.
@@ -150,34 +148,15 @@ impl CanvasPainter {
         if pending {
             return;
         }
-        // egui ignores add_font for an existing name, even if the host
-        // rebuilt the family chain without that face. Relink its shared
-        // data only in this case. Keep the normal additive path otherwise.
-        let existing = ctx.fonts(|fonts| {
-            let definitions = fonts.definitions();
-            definitions
-                .font_data
-                .contains_key(Self::FALLBACK)
-                .then(|| definitions.clone())
-        });
-        if let Some(mut definitions) = existing {
-            definitions
-                .families
-                .entry(family.clone())
-                .or_default()
-                .push(Self::FALLBACK.to_owned());
-            ctx.set_fonts(definitions);
-        } else {
-            ctx.add_font(FontInsert::new(
-                Self::FALLBACK,
-                FontData::from_static(font.data()),
-                vec![InsertFontFamily {
-                    family: family.clone(),
-                    priority: FontPriority::Lowest,
-                }],
-            ));
-        }
-        ctx.request_repaint();
+        ctx.add_font(FontInsert::new(
+            CANVAS_FALLBACK_FACE,
+            FontData::from_static(font.data()),
+            vec![InsertFontFamily {
+                family: family.clone(),
+                priority: FontPriority::Lowest,
+            }],
+        ));
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
 
     /// Letterbox a world frame so its crop and aspect ratio match the source.

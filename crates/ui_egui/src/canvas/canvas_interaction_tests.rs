@@ -11,6 +11,8 @@ use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use cloud_terrastodon_excalidraw::CanvasScene;
 use cloud_terrastodon_excalidraw::CanvasStore;
+use cloud_terrastodon_ui_shell::portal_typography::sync_theme_fonts;
+use cloud_terrastodon_ui_shell::shell_theme_typography::ShellThemeTypography;
 use eframe::egui::Context;
 use eframe::egui::Event;
 use eframe::egui::FullOutput;
@@ -50,6 +52,7 @@ struct Drawing {
     editor: CanvasEditor,
     worker: CanvasWorker,
     textures: CanvasTextures,
+    typography: Option<ShellThemeTypography>,
     size: Vec2,
     area: Rect,
     time: f64,
@@ -70,6 +73,7 @@ impl Drawing {
             worker,
             editor: CanvasEditor::new(snapshot),
             textures: CanvasTextures::default(),
+            typography: None,
             size: vec2(1024., 760.),
             area: Rect::NOTHING,
             time: 0.,
@@ -99,6 +103,9 @@ impl Drawing {
         AgentChatAttachment::note_paste_shortcut(ctx, &raw);
         self.editor.poll(&mut self.textures);
         let mut output = ctx.run_ui(raw, |ui| {
+            if let Some(typography) = &self.typography {
+                sync_theme_fonts(ui, typography);
+            }
             self.area = self.editor.draw(ui, &self.worker, &mut self.textures, true);
             self.textures.finish_pass(ctx, &self.worker.store.assets());
         });
@@ -1069,17 +1076,28 @@ async fn han_labels_activate_one_local_fallback_and_survive_editing_and_undo() -
                 canvas.frame(vec![]);
             }
             check();
-            // A host can rebuild just the family chain and keep the
-            // installed typeface. Restore the link without a duplicate.
-            let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
-            definitions
-                .families
-                .insert(family.clone(), original.clone());
-            ctx.set_fonts(definitions);
-            for _ in 0..3 {
-                canvas.frame(vec![]);
+            // Rebuild just the family and retain the installed face. In
+            // the same pass, choose a different heading in the portal.
+            // Repeat with the new theme cached and check both families.
+            canvas.typography = Some(ShellThemeTypography {
+                heading_font: Some("Hack".to_owned()),
+                ..Default::default()
+            });
+            for _ in 0..2 {
+                let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+                definitions
+                    .families
+                    .insert(family.clone(), original.clone());
+                ctx.set_fonts(definitions);
+                for _ in 0..3 {
+                    canvas.frame(vec![]);
+                }
+                check();
+                ctx.fonts(|fonts| {
+                    let heading = ShellThemeTypography::theme_heading_family();
+                    assert_eq!(fonts.definitions().families[&heading][0], "Hack");
+                });
             }
-            check();
             let drawing = canvas.editor.doc.drawing();
             assert_eq!(
                 drawing.label_for(&owner).unwrap().text.as_deref(),

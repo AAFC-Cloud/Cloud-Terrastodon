@@ -65,6 +65,9 @@ fn applied_theme_fonts_cache_id() -> Id {
     Id::new("portal-typography-theme-fonts-v1")
 }
 
+/// Registry name of the optional face installed by the canvas loader.
+pub const CANVAS_FALLBACK_FACE: &str = "ct-canvas-cjk";
+
 /// Named family for drawing content. Canvas layout and static exports both
 /// measure the Ubuntu Light face bundled with egui, independently of the UI theme.
 #[must_use]
@@ -228,7 +231,7 @@ pub fn apply_theme_typography_to_definitions(
 
 /// Synchronize `typography`'s requested font families into `ui.ctx()`'s `FontDefinitions`
 /// only when the `(proportional, heading, monospace)` selection has changed (or when the
-/// named theme families are missing).
+/// named theme families or a registered canvas fallback link are missing).
 ///
 /// Returns `true` when `Context::set_fonts` was queued for the next pass, or `false` when the
 /// cached selection was already active (zero filesystem I/O and zero font rebuild work).
@@ -238,26 +241,41 @@ pub fn sync_theme_fonts(ui: &Ui, typography: &ShellThemeTypography) -> bool {
     let cached_key = ui
         .ctx()
         .data(|data| data.get_temp::<AppliedThemeFontKey>(cache_id));
-    let has_theme_families = ui.fonts_mut(|fonts| {
-        let families = &fonts.definitions().families;
-        families.contains_key(&ShellThemeTypography::theme_proportional_family())
+    let (has_theme_families, relink_canvas) = ui.fonts_mut(|fonts| {
+        let definitions = fonts.definitions();
+        let families = &definitions.families;
+        let themed = families.contains_key(&ShellThemeTypography::theme_proportional_family())
             && families.contains_key(&ShellThemeTypography::theme_heading_family())
-            && families.contains_key(&ShellThemeTypography::theme_monospace_family())
+            && families.contains_key(&ShellThemeTypography::theme_monospace_family());
+        let detached = definitions.font_data.contains_key(CANVAS_FALLBACK_FACE)
+            && families
+                .get(&canvas_font_family())
+                .is_some_and(|chain| !chain.iter().any(|face| face == CANVAS_FALLBACK_FACE));
+        (themed, detached)
     });
 
-    if cached_key.as_ref() == Some(&desired_key) && has_theme_families {
+    if cached_key.as_ref() == Some(&desired_key) && has_theme_families && !relink_canvas {
         return false;
     }
 
     // If no custom fonts are requested and build_font_definitions() already seeded the
     // theme families on startup, record the cache key without triggering a redundant rebuild.
-    if cached_key.is_none() && desired_key == (None, None, None) && has_theme_families {
+    if cached_key.is_none()
+        && desired_key == (None, None, None)
+        && has_theme_families
+        && !relink_canvas
+    {
         ui.ctx()
             .data_mut(|data| data.insert_temp(cache_id, desired_key));
         return false;
     }
 
     let mut definitions = ui.fonts_mut(|fonts| fonts.definitions().clone());
+    // egui applies only the last set_fonts snapshot queued in a pass.
+    // Compose the dynamic canvas face and a theme change in that snapshot.
+    if relink_canvas && let Some(chain) = definitions.families.get_mut(&canvas_font_family()) {
+        push_unique_face(chain, CANVAS_FALLBACK_FACE);
+    }
     apply_theme_typography_to_definitions(&mut definitions, typography);
     ui.ctx().set_fonts(definitions);
     ui.ctx()

@@ -1281,6 +1281,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Replayed the same 1,024-image fixture on `0126b220` in four fresh processes. Verified all 24 view rows and four transition rows against the terminal records. The 464 rapid zoom frames had no missing previews or new texture work. The 100% junction views each decoded four sources, retained 104.201 MiB and uploaded at most 7.998 MiB per frame. Included the earlier within-build paste comparison in the benchmark notes.
 - The active regression and all three separately invoked pressure tests passed. The upgrade used one request and the six-source split peaked at 123.078 MiB.
 
+### Let the portal own font-family updates
+
+- Verified the repaint path in the portal. It draws secondary windows inside the root pass. Both font-loading and registration now request that root. egui 0.36.2 queues additive faces separately from a complete font snapshot. Two calls to `set_fonts` in one pass used only the last snapshot.
+- Reproduced the review finding by rebuilding just the drawing family and selecting a Hack heading. The heading reverted to Allo Variable. The portal now restores the missing family link and applies the theme in the same update. The painter only adds new faces. The initial regression harness inserted an extra empty frame and lost focus before Undo. Moving synchronization into the normal editor pass preserves the keyboard route and checks both the changed theme and its cached selection.
+- Passed the focused cold-process rerun, five portal typography tests and all 173 active canvas UI tests. The 4K pressure tests also passed. This test uses the actual host update on a headless window and checks the final glyph and heading. It does not independently count secondary-window redraws.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
