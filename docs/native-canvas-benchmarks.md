@@ -29,9 +29,11 @@ These are individual Windows development runs. A frame measures the headless egu
 | 1,024 distinct full-color 4K images at 1.055% fit, 1× | Four meshes and 9.80 MiB of textures. First preview in 24–26 ms, all visible in 89–98 ms. Warm frame p95 of 3.35 and 3.27 ms. Individual textures took 5.61 and 5.19 ms |
 | Same fit at 2× | 16 meshes and 37.58 MiB of textures. Warm frame p95 of 3.34 and 3.28 ms. Individual textures took 5.46 and 5.38 ms. Initial loading took 136–149 ms shared and 130–163 ms individual |
 | Same grid at 100%, four images meeting in the viewport | With sharing, first preview in 18–24 ms, full detail in 779–799 ms, 104.2 MiB of textures |
-| 3,014 MiB portable file, then the managed copy | 64.72 s for import and 11.78 s for all previews. Reopen took 261 ms and previews another 146 ms with no original decodes |
+| 3,014 MiB portable file with 1,024 full-color 4K screenshots | Import took 36.12 s. The first preview appeared 153 ms later and the last after 12.41 s. Reopen took 298 ms plus 166 ms for all previews with no original decodes |
 | Four 1,024-image, full-color bursts at 3.125% zoom in the same build | Individual textures gave 11.18 and 11.48 ms CPU frame p95. Shared textures gave 9.37 and 9.22 ms, with 34 final meshes, 49–57 ms to the first image and final saves at 28.66 and 28.75 s. The shared runs submitted 7.51 and 7.50 MiB across the burst |
 | One 4K asset repeated 1,024 times in a selected group | Across four runs, warm drag p95 ranged from 3.66 to 4.27 ms. Median release was 12.99–14.69 ms and median time through save was 59.16–69.84 ms. The slowest individual release took 28.71 ms |
+
+The large import and reopen ran separately from the paired texture tests. System load was 59% before the five sizes and 99% afterwards. The 1× fitted view took 6.36 ms at p95 in this run. It used 9.80 MiB of textures. The 1,024 full-color originals occupied 2,260 MiB and the on-disk previews another 1,059 MiB.
 
 The [implementation ledger](plans/native-canvas.md) records the run conditions and earlier results, including slower outliers. The drag case isolates geometry costs. A release can still miss a 60 Hz frame even when the live drag is smooth.
 
@@ -100,6 +102,18 @@ cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- a_single_dif
 To measure the real CLI with those fixtures, use PowerShell 7.3 or later to run `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory>`. Supply the directory containing the review's `profile` folder. It reports wall time, CPU time and sampled process memory for each command. It also verifies the original image files, a copy and paste between temporary libraries, undo and redo. The printed transfer directory contains the exports and `measurements.csv`.
 
 For a shorter run, add `-Counts 1,16,64` to the file command. This also works with `-StaticExports`. By default the file tests include every size in the fixture. Each requested size is exported once, in increasing order. The review directory must contain each requested drawing.
+
+The development profile optimizes the workspace's base64 0.22 codec. Before and after that change, the CLI processed the same synthetic files with the following wall times. Each figure includes one Windows process launch. Sizes are for the portable scene. The paste command reads a separate selection file produced by `copy-elements`.
+
+| Full-color 4K images | Portable bytes | Operation | Earlier build | Optimized codec |
+| --- | ---: | --- | ---: | ---: |
+| 16 | 49,375,209 | Import | 998 and 1,140 ms | 575 and 545 ms |
+| 16 | 49,375,209 | Paste elements from a file | 959 and 1,155 ms | 622 and 568 ms |
+| 64 | 197,541,943 | Import | 2,967 ms | 1,445 ms |
+| 64 | 197,541,943 | Paste elements from a file | 3,125 ms | 1,433 ms |
+| 64 | 197,541,943 | Export | 1,633 ms | 911 ms |
+
+These are individual runs. The machine started the larger runs at different loads. The 64-image import also used less process CPU time, down from 2,750 to 1,203 ms. The sampled peak working sets were 72.8 and 72.7 MiB. The exported files matched byte for byte. Reopening a managed document skips the embedded base64. The second inspection of that drawing took 245 and 248 ms.
 
 For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script checks dimensions and writes sizes and SHA-256 hashes to `exports.csv`. Compare those receipts across builds using the same review directory. Full-size exports can take a minute or longer on a debug build.
 

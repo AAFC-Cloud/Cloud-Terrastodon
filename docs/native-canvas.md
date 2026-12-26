@@ -15,6 +15,13 @@ Use `ct excalidraw` for local drawings. The CLI and desktop editor share a manag
 
 ## Open the desktop editor
 
+To try a local build, run these commands from the checkout in PowerShell. The launch command skips cloud authentication. For the examples below, use `.\target\debug\cloud_terrastodon.exe` in place of `ct` to run this build.
+
+```powershell
+cargo build --locked --bin cloud_terrastodon
+.\target\debug\cloud_terrastodon.exe egui --auth-source none
+```
+
 Select **Excalidraw** in the main navigation. **Overview** lists recently edited drawings. Each row shows the last zoom level and a preview of the area you left open. Hover over the thumbnail to enlarge that same view, including its empty space.
 
 Use **Folders** to configure discovery roots, then **Scan folders**. New drawings and imported copies open in **Editor**. If you navigate away before the operation finishes, CT opens the result in a background tab. When two panes show the same drawing, the selected pane sets the saved viewport. Both panes share the center and zoom.

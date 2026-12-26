@@ -1,6 +1,6 @@
 # Excalidraw in Cloud Terrastodon
 
-Work in progress on `feature/ctmp`, starting at `15c4efed`. Review locally before publication. Scope covers local drawings only. No cloud calls, agent execution, grants or changes to the permission system.
+Local implementation on `feature/ctmp`, starting at `15c4efed`. Scope covers local drawings only. No cloud calls, agent execution, grants or changes to the permission system.
 
 ## Start here
 
@@ -1222,6 +1222,16 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Verified both of Neon’s allocation findings. A pair of 4K display requests beside 16 thumbnails left all 16 on individual textures. Switching from a 16-image drawing to a 32-image drawing with only one free row left the new drawing split across 15 meshes in one run. Completion order affects that count.
 - Charge the fitted resolution in the existing planning pass, including subsequent reductions for replacements. When an old sheet would split a visible group, let the next frame reclaim it before allocating. A reservation for future pastes alone cannot evict the previous drawing.
 - The first test now packs all 16 thumbnails. The second renders the 32-image grid with one mesh and no further uploads. The speculative case reopens its first grid without another read. Repeated all three seven more times. Passed 16 focused checks, three additional pressure tests, 169 active UI tests and scoped Clippy. The six-source split peaked at 123.078 MiB, with no neighbor evictions and no more than 8 MiB submitted per frame.
+
+### Reduce portable file transfer time in development builds
+
+- Measured the existing CLI against the same synthetic files with and without optimization of the base64 0.22 package. Release already optimizes dependencies. Kept the version pins, lockfile and release settings. The first local development rebuild of the shared codec and its dependents took 520 s.
+- Checked all 54 pairs of Windows process measurements. The 64-image scene imported in 1,445 ms, down from 2,967 ms. CPU time fell from 2,750 to 1,203 ms with a similar peak working set. Initial system load differed between runs. The separate 16-image repeat started with more load in the new build and took 545 ms versus 1,140 ms. All three exported scene hashes matched. Pasted elements retained the original bytes, with new IDs and working undo and redo.
+- The branch example created eight elements in one revision. Verified a separate import of the 5,067-byte export, then undid all eight and restored all eight through the executable.
+- Regenerated the full-color 1, 16, 64, 256 and 1,024 image fixtures. All original digests matched after import, as did decoded pixels for a sample at every size. The 3,014 MiB file took 36.12 s to import and 12.41 s to finish its first preview grid. Managed reopen took 298 ms plus 166 ms for all 1,024 previews and no original decodes. Load was high, including 99% CPU at the end. Treat the earlier 64.72 s import as a separate observation.
+- On this run the 1× fitted grid used 9.797 MiB in four meshes. The four-neighbor 100% view used 104.201 MiB, with at most 7.998 MiB submitted per frame. The 64, 256 and 1,024 image zoom sweeps saw no missing tiles, new reads, decodes or uploads.
+- Passed 271 active model tests, 169 active editor checks, three pressure tests and six CLI checks with the development profile in the manifest. The six-source split reached 123.078 MiB with no neighbor evictions.
+- Ran `./check-all.ps1` offline. The Serde guard, workspace check, nightly formatting and all-feature Clippy passed. Cargo still reports the existing unused dependencies.
 
 ## Design notes and sources
 
