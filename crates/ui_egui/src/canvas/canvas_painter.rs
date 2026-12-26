@@ -80,7 +80,10 @@ impl CanvasPainter {
             } else {
                 FontFamily::Proportional
             };
-            let checked = definitions.font_data.contains_key(Self::FALLBACK)
+            let checked = definitions
+                .families
+                .get(&family)
+                .is_some_and(|chain| chain.iter().any(|face| face == Self::FALLBACK))
                 || (CanvasFallbackFont::checked() && CanvasFallbackFont::cached().is_none());
             (family, checked)
         })
@@ -124,7 +127,10 @@ impl CanvasPainter {
                 let ctx = ctx.clone();
                 tokio::task::spawn_blocking(move || {
                     if CanvasFallbackFont::load().is_some() {
-                        ctx.request_repaint();
+                        // The portal drives all panes from ROOT, including
+                        // secondary windows. The active viewport can change
+                        // before this worker finishes.
+                        ctx.request_repaint_of(ViewportId::ROOT);
                     }
                 });
             }
@@ -144,14 +150,33 @@ impl CanvasPainter {
         if pending {
             return;
         }
-        ctx.add_font(FontInsert::new(
-            Self::FALLBACK,
-            FontData::from_static(font.data()),
-            vec![InsertFontFamily {
-                family: family.clone(),
-                priority: FontPriority::Lowest,
-            }],
-        ));
+        // egui ignores add_font for an existing name, even if the host
+        // rebuilt the family chain without that face. Relink its shared
+        // data only in this case. Keep the normal additive path otherwise.
+        let existing = ctx.fonts(|fonts| {
+            let definitions = fonts.definitions();
+            definitions
+                .font_data
+                .contains_key(Self::FALLBACK)
+                .then(|| definitions.clone())
+        });
+        if let Some(mut definitions) = existing {
+            definitions
+                .families
+                .entry(family.clone())
+                .or_default()
+                .push(Self::FALLBACK.to_owned());
+            ctx.set_fonts(definitions);
+        } else {
+            ctx.add_font(FontInsert::new(
+                Self::FALLBACK,
+                FontData::from_static(font.data()),
+                vec![InsertFontFamily {
+                    family: family.clone(),
+                    priority: FontPriority::Lowest,
+                }],
+            ));
+        }
         ctx.request_repaint();
     }
 

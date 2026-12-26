@@ -1069,6 +1069,17 @@ async fn han_labels_activate_one_local_fallback_and_survive_editing_and_undo() -
                 canvas.frame(vec![]);
             }
             check();
+            // A host can rebuild just the family chain and keep the
+            // installed typeface. Restore the link without a duplicate.
+            let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+            definitions
+                .families
+                .insert(family.clone(), original.clone());
+            ctx.set_fonts(definitions);
+            for _ in 0..3 {
+                canvas.frame(vec![]);
+            }
+            check();
             let drawing = canvas.editor.doc.drawing();
             assert_eq!(
                 drawing.label_for(&owner).unwrap().text.as_deref(),

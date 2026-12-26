@@ -1269,6 +1269,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Kept 29 images sharp beside a visible filtered overview. A completely idle page yielded first and the overview kept its texture. When one tile pinned the other page, CT kept it and released the optional overview instead. The six-source split again peaked at 123.078 MiB with no neighboring evictions.
 - Repeated the three pressure tests separately, all 172 active UI tests, six CLI tests and scoped Clippy. All passed. The preceding full workspace check also passed on `f67155a2`. Updated the benchmark table with the last paired 20-process replay and the two latest 1,024-image bursts. The new pressure case is separate from both measurements.
 
+### Restore the drawing font after a host refresh
+
+- Neon's font-family concern reproduced with egui 0.36.2. Rebuilding only the drawing family retained the font data but dropped the glyph. The previous test extension saw seven entries where it expected eight. Check the resolved chain, relink the stored face when necessary and use additive installation for a new face. The host drives secondary panes from the root viewport, so the loader now wakes that viewport explicitly. A typeface parse failure emits a warning when the result is first cached.
+- Kept local-only probing on Windows. Following font symlinks could trigger remote I/O during background discovery. The check avoids unnecessary I/O for optional fonts. It provides no security boundary. The probe was exercised on Windows. The cold-process test checks eventual rendering and registration across full and partial refreshes, editing and undo. It does not isolate OS font latency or count repaint callbacks.
+- The focused rerun passed, as did all 275 active model tests, 172 active canvas editor tests, three separate pressure tests, six CLI tests and scoped Clippy.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

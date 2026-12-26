@@ -20,7 +20,11 @@ pub(super) struct CanvasFont {
 
 impl CanvasFont {
     fn read(bytes: &'static [u8]) -> Result<Self> {
-        let face = FontRef::from_index(bytes, 0)?;
+        // OnceLock caches parse errors too. Report a failure once even
+        // when it is first encountered by the optional UI coverage check.
+        let face = FontRef::from_index(bytes, 0).inspect_err(|error| {
+            tracing::warn!(%error, "Unable to parse a canvas typeface");
+        })?;
         Ok(Self {
             characters: face.charmap(),
             face,
