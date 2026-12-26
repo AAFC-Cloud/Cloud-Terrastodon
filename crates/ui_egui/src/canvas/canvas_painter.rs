@@ -217,29 +217,33 @@ impl CanvasPainter {
                     images.shown += 1;
                     level.paint_into(&mut batch, rect, item.uv, item.angle, item.opacity);
                 } else {
-                    batch.flush();
                     images.waiting += usize::from(!error);
-                    self.paint.rect_filled(
-                        rect,
-                        3,
-                        if error {
-                            Color32::from_rgb(255, 233, 230)
-                        } else {
-                            Color32::from_rgb(236, 238, 245)
-                        },
-                    );
+                    let alpha = (item.opacity * 255.) as u8;
+                    let color = if error {
+                        Color32::from_rgba_unmultiplied(255, 233, 230, alpha)
+                    } else {
+                        Color32::from_rgba_unmultiplied(236, 238, 245, alpha)
+                    };
+                    let angle = item.angle as f32;
+                    batch.placeholder(rect, angle, color);
                     if rect.width() > 120. && rect.height() > 32. {
-                        self.paint.text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            if error {
-                                "Image unavailable"
-                            } else {
-                                "Loading image…"
-                            },
+                        batch.flush();
+                        let message = if error {
+                            "Image unavailable"
+                        } else {
+                            "Loading image…"
+                        };
+                        let ink = Color32::from_rgba_unmultiplied(104, 104, 104, alpha);
+                        let galley = self.paint.layout_no_wrap(
+                            message.to_owned(),
                             FontId::proportional(12.),
-                            Color32::from_gray(104),
+                            ink,
                         );
+                        let origin = rect.center() - galley.size() * 0.5;
+                        self.paint.add(Shape::Text(
+                            TextShape::new(origin, galley, ink)
+                                .with_angle_and_anchor(angle, Align2::CENTER_CENTER),
+                        ));
                     }
                 }
                 continue;

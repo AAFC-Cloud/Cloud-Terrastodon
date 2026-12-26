@@ -510,6 +510,90 @@ async fn overlapping_images_keep_both_layers_around_a_drawing_element() -> Resul
     Ok(())
 }
 
+#[test]
+fn cold_image_runs_keep_their_layer_order_rotation_and_opacity() -> Result<()> {
+    use eframe::egui::Shape;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let json = r##"{
+        "type":"excalidraw", "version":2,
+        "elements":[
+            {"id":"a","type":"image","fileId":"f","x":-20,"y":0,"width":40,"height":24},
+            {"id":"b","type":"image","fileId":"f","x":0,"y":0,"width":40,"height":24},
+            {"id":"c","type":"rectangle","x":1,"y":0,"width":20,"height":24,"backgroundColor":"#151515"},
+            {"id":"d","type":"image","fileId":"f","x":-100,"y":-24,"width":200,"height":48,
+             "angle":1.5707963267948966,"opacity":50},
+            {"id":"e","type":"image","fileId":"missing","x":0,"y":0,"width":40,"height":24},
+            {"id":"offscreen","type":"image","fileId":"f","x":900,"y":900,"width":40,"height":24}
+        ],
+        "files":{"f":{"id":"f","mimeType":"image/svg+xml","created":1,
+            "dataURL":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIvPg=="}}
+    }"##;
+    let scene = CanvasScene::import_excalidraw(json, &assets)?;
+    let doc = CanvasDocument::open(scene)?;
+    let ctx = Context::default();
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(400., 400.));
+    let view = CanvasViewport {
+        size: [400., 400.],
+        ..Default::default()
+    };
+    let mut textures = CanvasTextures::default();
+    // Inspect the very first paint, before the texture pass launches any readers.
+    let mut output = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(area),
+            ..Default::default()
+        },
+        |ui| {
+            let painter = CanvasPainter::new(ui.id(), ui.painter(), area, view);
+            let images = painter.scene(&doc, &mut textures, None);
+            assert_eq!(
+                (images.waiting, images.shown, images.issues.len()),
+                (3, 0, 1)
+            );
+        },
+    );
+    output.textures_delta.clear();
+    let mut meshes = Vec::new();
+    let mut label = None;
+    let mut shape = None;
+    for (index, part) in output.shapes.iter().enumerate() {
+        match &part.shape {
+            Shape::Mesh(mesh) => meshes.push((index, mesh)),
+            Shape::Text(text) if text.galley.text() == "Loading image…" => {
+                label = Some((index, text.angle));
+            }
+            Shape::Rect(rect) if rect.fill == eframe::egui::Color32::from_gray(21) => {
+                shape = Some(index)
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(meshes.len(), 3);
+    let (first, pair) = meshes[0];
+    let (second, rotated) = meshes[1];
+    let (third, issue) = meshes[2];
+    let shape = shape.unwrap();
+    assert!(first < shape && shape < second);
+    assert_eq!(pair.vertices.len(), 8);
+    let bounds = rotated.calc_bounds();
+    assert!((bounds.center() - area.center()).length() < 0.01);
+    assert!((bounds.size() - vec2(48., 200.)).length() < 0.01);
+    assert!(
+        rotated
+            .vertices
+            .iter()
+            .all(|v| v.color.a().abs_diff(128) <= 1)
+    );
+    let (index, angle) = label.unwrap();
+    assert!(second < index && index < third);
+    assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert_eq!(issue.vertices.len(), 4);
+    assert_ne!(issue.vertices[0].color, pair.vertices[0].color);
+    Ok(())
+}
+
 #[tokio::test]
 async fn collapsed_images_never_enqueue_a_texture_or_read_the_source() -> Result<()> {
     let dir = tempfile::tempdir()?;

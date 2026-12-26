@@ -26,9 +26,9 @@ These are individual Windows development runs. A frame measures the headless egu
 
 | Synthetic case | Observed result |
 | --- | --- |
-| 1,024 distinct full-color 4K images at 1.055% fit, 1× | Four meshes, 9.80 MiB of textures. Warm frame p95 of 3.28 and 3.44 ms. Individual textures took 5.66 and 5.67 ms |
-| Same fit at 2× | 16 meshes, 37.58 MiB of textures. Warm frame p95 of 3.02 and 3.47 ms. Individual textures took 5.98 and 6.20 ms. Initial loading took 187–208 ms shared and 187–201 ms individual |
-| Same grid at 100%, four images meeting in the viewport | With sharing, first preview in 30–31 ms, full detail in 782–801 ms, 104.2 MiB of textures |
+| 1,024 distinct full-color 4K images at 1.055% fit, 1× | Four meshes and 9.80 MiB of textures. First preview in 24–26 ms, all visible in 89–98 ms. Warm frame p95 of 3.35 and 3.27 ms. Individual textures took 5.61 and 5.19 ms |
+| Same fit at 2× | 16 meshes and 37.58 MiB of textures. Warm frame p95 of 3.34 and 3.28 ms. Individual textures took 5.46 and 5.38 ms. Initial loading took 136–149 ms shared and 130–163 ms individual |
+| Same grid at 100%, four images meeting in the viewport | With sharing, first preview in 18–24 ms, full detail in 779–799 ms, 104.2 MiB of textures |
 | 3,014 MiB portable file, then the managed copy | 64.72 s for import and 11.78 s for all previews. Reopen took 261 ms and previews another 146 ms with no original decodes |
 | Four 1,024-image, full-color bursts at 3.125% zoom in the same build | Individual textures gave 11.18 and 11.48 ms CPU frame p95. Shared textures gave 9.37 and 9.22 ms, with 34 final meshes, 49–57 ms to the first image and final saves at 28.66 and 28.75 s. The shared runs submitted 7.51 and 7.50 MiB across the burst |
 | One 4K asset repeated 1,024 times in a selected group | Across four runs, warm drag p95 ranged from 3.66 to 4.27 ms. Median release was 12.99–14.69 ms and median time through save was 59.16–69.84 ms. The slowest individual release took 28.71 ms |

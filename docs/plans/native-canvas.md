@@ -1185,6 +1185,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - At 1,024, the shared pair saved in 28.66 and 28.75 s. CPU frame p95 was 9.37 and 9.22 ms with two of 2,530 frames above 16.67 ms. Both finished with 34 meshes, 2.69 MiB resident and process peak working sets below 193 MiB. Individual p95 was 11.18 and 11.48 ms. At 64 images the ranges overlapped. CPU load was 10% before and 2% after. Both modes improved since the last build, so the change alone cannot explain the difference.
 - Replayed 104 views from one to 1,024 images. At 2× fit for 1,024, shared cold p95 was 17.28 and 16.28 ms, warm 3.31 and 3.25 ms. Verified all 12 transition rows against the individual trials. Across 1,392 rapid zoom frames, zero missing tiles, reads, decodes or uploads. Load was 4% before and 6% after.
 
+### Show loading images in the right place and batch adjacent rectangles
+
+- The first frame used a separate upright opaque rounded rectangle per visible image. Use the same rotation and opacity as the image, including the status label. Batch consecutive unrotated fills on egui’s white texel. Keep intervening shapes, rotated images and text in layer order. Invisible images do not enter the batch.
+- The regression failed on the old path, then passed with an overlapping pair, a separator, a rotated half-opacity rectangle, its label, a missing asset and an offscreen placement. Passed 13 focused checks, 165 active UI tests, three explicit pressure tests and scoped Clippy. Six sources in two panes peaked at 123.08 MiB without evicting visible neighbors.
+- Repeated the previous 104 views in 20 new test processes. At 1,024 fitted images and 1×, shared loading-frame p95 fell from 14.37 and 13.18 ms to 6.62 and 8.07 ms. First preview fell from 44.56 and 44.63 ms to 23.54 and 25.63 ms. At 2×, loading p95 fell from 17.28 and 16.28 ms to 11.13 and 10.55 ms. Warm timings varied, including a slower compact pass at 4.96 ms. CPU load was 9% before and after.
+- Matched the two CSVs against stdout. The largest single upload frame was 7.998 MiB, peak residency was 104.201 MiB and all 1,392 rapid zoom frames had zero missing tiles, reads, decodes and uploads. Measurements include CPU tessellation and exclude GPU presentation.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
