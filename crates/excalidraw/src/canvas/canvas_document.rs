@@ -973,6 +973,11 @@ impl CanvasDocument {
                         set(fields, "strokeStyle", pattern)?;
                     }
                     if let Some(on) = rounded {
+                        ensure!(
+                            item.can_round(),
+                            "Element {} does not support sharp or round corners",
+                            item.id.0
+                        );
                         rounding(fields, item.kind, *on)?;
                     }
                     Ok(())

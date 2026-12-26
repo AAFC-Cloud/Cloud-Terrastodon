@@ -152,6 +152,8 @@ Use `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"}]'` to 
 
 To draw a dashed connector, select the arrow and run `ct excalidraw edit $id --actions '[{"op":"style","pattern":"dashed"}]'`. Shapes, lines and arrows accept `solid`, `dashed` and `dotted`. Arrowheads stay solid. Zoomed far out, the editor and PNG show a continuous stroke when each repeat takes less than two physical pixels. SVG keeps the pattern at every scale. JSON Canvas drops dash patterns with `--allow-lossy`. If a file uses a stroke pattern CT cannot read, you’ll see a warning and a solid preview. Choosing a supported pattern replaces the original value.
 
+To switch from sharp bends to curves, select a regular line or arrow and choose **Style → Round**. The same control rounds rectangles and diamonds. The CLI equivalent is `ct excalidraw edit $id --actions '[{"op":"style","rounded":true}]'`. Choose **Sharp** or pass `false` to reverse it. Elbow connectors and JSON Canvas edges have their own routing.
+
 For a faint background, select a screenshot and run `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":30}]'`. The editor changes opacity in steps of 10%. The CLI accepts any whole percentage. At 0% the element remains selectable.
 
 Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.

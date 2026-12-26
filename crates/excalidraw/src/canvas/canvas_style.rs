@@ -16,8 +16,10 @@ use std::collections::HashSet;
 /// a bound label has independent paint and only arrows exchange arrowheads.
 /// Text, geometry, asset identifiers and addresses stay out of the snapshot.
 #[derive(Clone, Debug, Facet, PartialEq)]
-#[facet(deny_unknown_fields)]
+#[facet(deny_unknown_fields, invariants = CanvasStyle::consistent)]
 pub struct CanvasStyle {
+    // Fields stay together so callers cannot attach arrowheads to plain
+    // ink, substitute an outline for label ink or give an image a label.
     paint: CanvasPaintStyle,
     #[facet(default)]
     label: Option<CanvasPaintStyle>,
@@ -60,9 +62,17 @@ impl CanvasDocument {
 }
 
 impl CanvasStyle {
+    fn consistent(&self) -> bool {
+        self.validate().is_ok()
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         self.paint.validate()?;
         if let Some(label) = &self.label {
+            ensure!(
+                !matches!(self.paint, CanvasPaintStyle::Image { .. }),
+                "Images cannot supply label paint"
+            );
             ensure!(
                 matches!(label, CanvasPaintStyle::Ink { .. }),
                 "Expected label ink"
@@ -87,7 +97,8 @@ impl CanvasStyle {
             ![CanvasPathEnd::Start, CanvasPathEnd::End]
                 .into_iter()
                 .any(|end| end.unrecognized(item, fields)),
-            "Choose a supported arrowhead before transferring this arrow style"
+            "Choose a supported arrowhead before transferring the style of {}",
+            item.id.0
         );
         Ok(())
     }
@@ -118,3 +129,27 @@ impl CanvasStyle {
 }
 
 cloud_terrastodon_registry::register_thing!(CanvasStyle);
+
+#[test]
+fn image_style_rejects_label_and_marker_paint_on_import() -> Result<()> {
+    use super::CanvasAction;
+    let ink = CanvasPaintStyle::Ink {
+        opacity: 45.,
+        stroke: "#12507a".to_owned(),
+    };
+    for (label, arrowheads) in [
+        (Some(ink), None),
+        (None, Some([None, Some(ExcalidrawArrowhead::Arrow)])),
+    ] {
+        let style = CanvasStyle {
+            paint: CanvasPaintStyle::Image { opacity: 70. },
+            label,
+            arrowheads,
+        };
+        let encoded = facet_json::to_string(&CanvasAction::PasteStyle {
+            style: Box::new(style),
+        })?;
+        assert!(facet_json::from_str::<CanvasAction>(&encoded).is_err());
+    }
+    Ok(())
+}

@@ -6,7 +6,6 @@ use crate::ExcalidrawFillStyle;
 use crate::ExcalidrawStrokeStyle;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::non_null;
-use crate::interactive_scene_fields::number;
 use crate::interactive_scene_fields::set;
 use eyre::Context;
 use eyre::Result;
@@ -40,22 +39,16 @@ pub enum CanvasPaintStyle {
 }
 
 impl CanvasPaintStyle {
-    fn fill_style(fields: &SceneFields) -> Result<ExcalidrawFillStyle> {
+    fn fill_style(item: &CanvasElement, fields: &SceneFields) -> Result<ExcalidrawFillStyle> {
         Ok(match non_null(fields, "fillStyle") {
-            Some(raw) => facet_json::from_str(raw).wrap_err("Unsupported fill style")?,
+            Some(raw) => facet_json::from_str(raw)
+                .wrap_err_with(|| format!("Unsupported fillStyle on {}", item.id.0))?,
             None => ExcalidrawFillStyle::Solid,
         })
     }
 
-    fn roughness(fields: &SceneFields) -> Result<f64> {
-        Ok(match non_null(fields, "roughness") {
-            Some(_) => number(fields, "roughness").ok_or_else(|| eyre!("Invalid roughness"))?,
-            None => 0.,
-        })
-    }
-
     pub(super) fn read(item: &CanvasElement, fields: &SceneFields) -> Result<Self> {
-        let opacity = number(fields, "opacity").unwrap_or(100.);
+        let opacity = CanvasElement::metric(fields, &item.id.0, "opacity", 100.)?;
         let paint = if item.kind == CanvasElementKind::Image {
             Self::Image { opacity }
         } else if item.can_style_stroke() {
@@ -66,9 +59,9 @@ impl CanvasPaintStyle {
                 weight: item.weight,
                 pattern: item
                     .stroke_style
-                    .ok_or_else(|| eyre!("Unsupported stroke pattern"))?,
-                fill_style: Self::fill_style(fields)?,
-                roughness: Self::roughness(fields)?,
+                    .ok_or_else(|| eyre!("Unsupported strokeStyle on {}", item.id.0))?,
+                fill_style: Self::fill_style(item, fields)?,
+                roughness: CanvasElement::metric(fields, &item.id.0, "roughness", 0.)?,
                 rounded: item.rounded,
             }
         } else {
@@ -77,7 +70,9 @@ impl CanvasPaintStyle {
                 stroke: item.stroke.clone(),
             }
         };
-        paint.validate()?;
+        paint
+            .validate()
+            .wrap_err_with(|| format!("Reading paint on {}", item.id.0))?;
         Ok(paint)
     }
 
@@ -127,7 +122,7 @@ impl CanvasPaintStyle {
     pub(super) fn write(&self, item: &CanvasElement, fields: &mut SceneFields) -> Result<()> {
         // Avoid turning omitted defaults, legacy spellings or fractional
         // numeric tokens into fresh revisions on an unchanged paste.
-        if number(fields, "opacity").unwrap_or(100.) != self.opacity() {
+        if CanvasElement::metric(fields, &item.id.0, "opacity", 100.)? != self.opacity() {
             set(fields, "opacity", &self.opacity())?;
         }
         if item.kind != CanvasElementKind::Image
@@ -155,18 +150,18 @@ impl CanvasPaintStyle {
             }
             if item
                 .stroke_style
-                .ok_or_else(|| eyre!("Unsupported stroke pattern"))?
+                .ok_or_else(|| eyre!("Unsupported strokeStyle on {}", item.id.0))?
                 != *pattern
             {
                 set(fields, "strokeStyle", pattern)?;
             }
-            if Self::fill_style(fields)? != *fill_style {
+            if Self::fill_style(item, fields)? != *fill_style {
                 set(fields, "fillStyle", fill_style)?;
             }
-            if Self::roughness(fields)? != *roughness {
+            if CanvasElement::metric(fields, &item.id.0, "roughness", 0.)? != *roughness {
                 set(fields, "roughness", roughness)?;
             }
-            if item.rounded != *rounded {
+            if item.can_round() && item.rounded != *rounded {
                 rounding(fields, item.kind, *rounded)?;
             }
         }

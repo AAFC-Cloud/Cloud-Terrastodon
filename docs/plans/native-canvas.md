@@ -1019,6 +1019,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The editor now remembers resolved and physical style presses, consumes repeats and handles a logical or physical V release. Consuming a command disarms its pending release. The two-second confirmation schedules its remaining time if egui wakes early. Kept Shift permissive to match upstream `actionStyles.ts`. Kept the clipboard filter for an empty Paste paired with a style press, covered in both event orders. A chord with no C or V event at all before Alt lifts remains ambiguous on egui-winit.
 - Thirteen focused checks, all 137 active focused UI tests and scoped Clippy passed. Used synthetic clipboard events and pixels.
 
+### Validate the paint an element can use
+
+- Verified the remaining paint concerns from the Neon review. A typed scene with malformed opacity already failed on open with the element ID. Read percentages and roughness through that same finite-number check, including when transferring a fractional percentage. Unsupported fill styles, stroke patterns, arrowheads and invalid roughness now identify their element. Future fill modes survive moving the item.
+- Upstream [typeChecks.ts](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/element/src/typeChecks.ts#L321-L373) gives ellipses and freehand strokes no corner option. A regression reproduced CT adding proportional rounding on style paste. The menu and direct corner action now require eligible geometry. Pasting a mixed selection skips unsupported corners, while a rounded rectangle can still curve a regular arrow. Image paint remains opacity only. Facet rejects invalid label and arrowhead combinations on style import.
+- The first test run failed on the fill diagnostic and extra roundness. After the changes 266 active core tests, 12 focused style tests, 137 active focused UI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

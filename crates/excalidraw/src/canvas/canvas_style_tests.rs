@@ -207,6 +207,73 @@ fn unknown_and_malformed_strokes_survive_until_explicitly_restyled() -> Result<(
 }
 
 #[test]
+fn copied_rounding_curves_arrows_but_leaves_ellipses_and_freehand_paths_alone() -> Result<()> {
+    let blank = CanvasDocument::open(CanvasScene::blank()?)?;
+    let curved = blank.apply(&[shape()])?;
+    let target = blank.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Ellipse,
+            bounds: CanvasRect::between([0., 0.], [72., 48.]),
+        },
+        CanvasAction::Path {
+            kind: CanvasElementKind::Freedraw,
+            points: vec![[0., 0.], [15., 5.], [10., 10.]],
+            curved: false,
+            bind: false,
+        },
+        arrow(),
+        CanvasAction::SelectAll,
+    ])?;
+    let after = target.apply(&[paste(&curved)?])?;
+    for index in [0, 1] {
+        let before = &target.scene().elements[index];
+        let row = &after.scene().elements[index];
+        assert_eq!(row.get("roundness"), before.get("roundness"));
+        assert_eq!(row.get("strokeSharpness"), before.get("strokeSharpness"));
+    }
+    let line = &after.drawing().elements[2];
+    assert!(line.rounded);
+    assert!(line.path().len() > line.points.len());
+    Ok(())
+}
+
+#[test]
+fn bad_paint_reports_the_element_and_preserves_future_fill_modes() -> Result<()> {
+    let original = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[shape()])?;
+    let id = &original.selected().unwrap().id.0;
+    let mut invalid = original.scene().clone();
+    set(invalid.elements[0].make_mut(), "opacity", &"half")?;
+    let error = CanvasDocument::open(invalid).unwrap_err();
+    let diagnostic = format!("{error:#}");
+    assert!(
+        diagnostic.contains("opacity") && diagnostic.contains(id),
+        "{diagnostic}"
+    );
+
+    for key in ["fillStyle", "roughness"] {
+        let mut scene = original.scene().clone();
+        set(scene.elements[0].make_mut(), key, &"future")?;
+        let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
+        for error in [
+            doc.copied_style().unwrap_err(),
+            doc.apply(&[paste(&original)?]).unwrap_err(),
+        ] {
+            let diagnostic = format!("{error:#}");
+            assert!(
+                diagnostic.contains(id) && diagnostic.contains(key),
+                "{diagnostic}"
+            );
+        }
+        let moved = doc.apply(&[CanvasAction::Move { delta: [9., 1.] }])?;
+        assert_eq!(
+            string(&moved.scene().elements[0], key).as_deref(),
+            Some("future")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_image_lends_only_its_opacity_and_never_its_asset() -> Result<()> {
     let blank = CanvasDocument::open(CanvasScene::blank()?)?;
     let source = blank

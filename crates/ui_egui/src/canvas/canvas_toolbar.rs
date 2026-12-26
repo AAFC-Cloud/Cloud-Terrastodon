@@ -810,20 +810,23 @@ impl CanvasEditor {
             }
             ui.separator();
         }
-        ui.horizontal(|ui| {
-            for (label, rounded) in [("Sharp", false), ("Round", true)] {
-                if ui.button(label).clicked() {
-                    edit = Some(CanvasAction::Style {
-                        weight: None,
-                        stroke: None,
-                        fill: None,
-                        pattern: None,
-                        rounded: Some(rounded),
-                        opacity: None,
-                    });
+        if !selected.is_empty() && selected.iter().all(|item| item.can_round()) {
+            ui.horizontal(|ui| {
+                for (label, rounded) in [("Sharp", false), ("Round", true)] {
+                    let active = selected.iter().all(|item| item.rounded == rounded);
+                    if ui.selectable_label(active, label).clicked() && !active {
+                        edit = Some(CanvasAction::Style {
+                            weight: None,
+                            stroke: None,
+                            fill: None,
+                            pattern: None,
+                            rounded: Some(rounded),
+                            opacity: None,
+                        });
+                    }
                 }
-            }
-        });
+            });
+        }
         if let Some(action) = edit {
             self.act(action);
             ui.close();

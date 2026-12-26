@@ -123,6 +123,32 @@ impl CanvasElement {
         Ok((bounds, points))
     }
 
+    /// Opacity is clamped for display only. Style transfer reads the
+    /// original percentage and uses the same validation as projection.
+    pub(super) fn metric(fields: &SceneFields, id: &str, key: &str, default: f64) -> Result<f64> {
+        if non_null(fields, key).is_none() {
+            return Ok(default);
+        }
+        number(fields, key)
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| eyre!("Invalid {key} on {id}"))
+    }
+
+    /// Elbow connectors have their own rounding. Excalidraw also has no
+    /// corner option for ellipses, freehand strokes or text.
+    pub fn can_round(&self) -> bool {
+        self.card.is_none()
+            && !self.elbowed
+            && !self.json_edge
+            && matches!(
+                self.kind,
+                CanvasElementKind::Rectangle
+                    | CanvasElementKind::Diamond
+                    | CanvasElementKind::Line
+                    | CanvasElementKind::Arrow
+            )
+    }
+
     pub(super) fn read(fields: &SceneFields) -> Result<Self> {
         let id = string(fields, "id")
             .filter(|s| !s.is_empty())
@@ -134,25 +160,17 @@ impl CanvasElement {
         let custom = custom_data(fields)
             .wrap_err_with(|| format!("Reading extension fields on element {id}"))?
             .unwrap_or_default();
-        let metric = |key: &str, default: f64| -> Result<f64> {
-            if !has(key) {
-                return Ok(default);
-            }
-            number(fields, key)
-                .filter(|n| n.is_finite())
-                .ok_or_else(|| eyre!("Invalid {key} on {id}"))
-        };
-        let angle = metric("angle", 0.)?;
+        let angle = Self::metric(fields, &id, "angle", 0.)?;
         ensure!(
             angle.to_degrees().is_finite() && (angle as f32).is_finite(),
             "Invalid angle on {id}"
         );
-        let weight = metric("strokeWidth", 1.)?;
+        let weight = Self::metric(fields, &id, "strokeWidth", 1.)?;
         ensure!(
             weight >= 0. && weight <= f64::from(f32::MAX),
             "Invalid strokeWidth on {id}"
         );
-        let opacity = metric("opacity", 100.)?.clamp(0., 100.) / 100.;
+        let opacity = Self::metric(fields, &id, "opacity", 100.)?.clamp(0., 100.) / 100.;
         let reference = string(&custom, "ctReference");
         let text = string(fields, "text").or_else(|| string(&custom, "ctCaption"));
         let label = if kind == CanvasElementKind::Text {
