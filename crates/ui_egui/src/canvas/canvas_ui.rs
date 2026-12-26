@@ -466,6 +466,10 @@ impl CanvasEditor {
             self.gesture = None;
             self.gesture_surface = None;
         }
+        if !self.pastes.is_empty() {
+            self.paste_scale
+                .observe(surface.view, ui.ctx().pixels_per_point());
+        }
         let images = if let Some(CanvasGesture::Branch { preview, .. }) = &self.gesture {
             // Other panes can show the same live preview at a different size.
             surface.view = preview.viewport;
@@ -475,7 +479,6 @@ impl CanvasEditor {
             surface.scene(&self.doc, textures, self.gesture.as_ref())
         };
         if !self.pastes.is_empty() {
-            self.observe_paste_scale(surface.view, ui.ctx().pixels_per_point());
             textures.note_pending_pastes(&self.doc, self.pastes.len());
         }
         for paste in &mut self.pastes {

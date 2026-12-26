@@ -136,7 +136,7 @@ async fn fitted_thumbnails_share_an_image_mesh_and_keep_the_upload_budget() -> R
     Ok(())
 }
 
-fn thumbnail_grid(
+pub(in crate::canvas) fn thumbnail_grid(
     assets: &CanvasAssets,
     count: u16,
     width: u32,

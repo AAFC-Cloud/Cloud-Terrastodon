@@ -121,14 +121,15 @@ impl CanvasTextures {
         self.plan.observe(surface)
     }
 
-    /// Only a visible paste preview at the end of this drawing can
-    /// anticipate the next insertion. The hint expires with this pass.
+    /// The last visible image may be waiting for its first level even
+    /// when the save finished too quickly for a provisional texture.
+    /// A warm tail cannot grow a page. The hint expires with this pass.
     pub fn note_pending_pastes(&mut self, doc: &CanvasDocument, pending: usize) {
         if let Some(last) = doc.drawing().elements.last()
             && let Some(file) = last.file_id.as_deref()
             && let Some(key) = doc.scene().asset(file).and_then(CanvasAsset::digest)
             && let Some(demand) = self.plan.visible.get_mut(key)
-            && self.loaded.get(key).is_some_and(|level| level.side == 0)
+            && self.loaded.get(key).is_none_or(|level| level.side == 0)
         {
             demand.queued_pastes = demand.queued_pastes.max(pending);
         }
@@ -419,7 +420,7 @@ impl CanvasTextures {
         target: u64,
         max_side: usize,
     ) -> CanvasThumbnailUpload {
-        let Some(layout) = self
+        let Some(mut layout) = self
             .plan
             .thumbnail_layout(key, image.size, &self.loaded, max_side)
         else {
@@ -432,11 +433,11 @@ impl CanvasTextures {
         if layout.rows == 0 {
             return CanvasThumbnailUpload::Dedicated;
         }
-        let allocation = layout.bytes();
-        if allocation > self.thumbnails.available()
-            || target + (self.thumbnails.bytes() + allocation) as u64
-                > CanvasTexturePlan::WORKING as u64
-        {
+        let headroom = (CanvasTexturePlan::WORKING as u64)
+            .saturating_sub(target)
+            .saturating_sub(self.thumbnails.bytes() as u64);
+        layout.limit_rows(self.thumbnails.available().min(headroom as usize));
+        if layout.rows == 0 {
             // If another drawing still holds the pool, let the next root
             // frame collect it. An entirely visible pool cannot yield.
             if self.thumbnails.bytes() > 0 && self.retired_slots.is_none() {
@@ -448,12 +449,16 @@ impl CanvasTextures {
                 CanvasThumbnailUpload::Dedicated
             };
         }
+        let allocation = layout.bytes();
         if allocation > remaining {
             return CanvasThumbnailUpload::Defer;
         }
         if !self.make_room(allocation, 0) || !self.thumbnails.start_page(ctx, layout, image, level)
         {
             return CanvasThumbnailUpload::Dedicated;
+        }
+        if let Some(group) = self.plan.active_group(key) {
+            group.started_page();
         }
         self.bytes += allocation;
         CanvasThumbnailUpload::Packed(allocation)
@@ -557,7 +562,9 @@ impl CanvasTextures {
                 if overview {
                     self.keep_overview(key, texture.resident);
                 } else {
-                    self.plan.assigned(&key);
+                    if let Some(group) = self.plan.active_group(&key) {
+                        group.assigned();
+                    }
                     self.publish(key, texture.resident);
                 }
                 ctx.request_repaint();
@@ -678,5 +685,101 @@ impl CanvasTextures {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::canvas_benchmark::pressure::thumbnail_grid;
+    use crate::canvas::canvas_benchmark::upload_bytes;
+    use cloud_terrastodon_excalidraw::CanvasStore;
+    use eframe::egui::Color32;
+    use eyre::Result;
+    use tokio::time::timeout;
+
+    // Stage the actual worker results so both uploads arrive in one pass,
+    // regardless of processor load and the order in which the jobs finish.
+    async fn wait_for_tiles(textures: &mut CanvasTextures) -> Result<()> {
+        timeout(Duration::from_secs(10), async {
+            for job in textures.pending.values_mut() {
+                loop {
+                    if let Some(value) = job.poll() {
+                        job.staged = Some(value?);
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
+            eyre::Ok(())
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn queued_arrivals_reserve_only_available_rows_after_filling_old_slots() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let assets = CanvasStore::new(temp.path().to_owned()).assets();
+        let doc = thumbnail_grid(&assets, 17, 64, 64., |_| 36, 5)?;
+        let files = doc
+            .drawing()
+            .elements
+            .iter()
+            .map(|item| doc.scene().asset(item.file_id.as_deref().unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        let tail = files[16].digest().unwrap();
+        let ctx = Context::default();
+        let paint = |textures: &mut CanvasTextures, count| {
+            let mut output = ctx.run_ui(Default::default(), |_| {
+                for asset in files.iter().take(count) {
+                    textures.sample(asset, [64., 36.], 2048, Duration::ZERO);
+                }
+                if count == 17 {
+                    textures.note_pending_pastes(&doc, 500);
+                }
+                textures.finish_pass(&ctx, &assets);
+            });
+            let uploaded = upload_bytes(&output);
+            output.textures_delta.clear();
+            assert!(uploaded <= CanvasTextures::PER_FRAME);
+        };
+        let row = 16 * 66 * 38 * 4;
+        let mut allocations = Vec::new();
+        for (reuse, preview, capacity) in [(true, true, 4), (false, true, 2), (false, false, 4)] {
+            let mut textures = CanvasTextures::with_thumbnail_budget(capacity * row);
+            paint(&mut textures, 16);
+            wait_for_tiles(&mut textures).await?;
+            paint(&mut textures, 16);
+            assert_eq!(textures.bytes(), row);
+            if reuse {
+                // Evict a single packed source. Its slot will be available
+                // again on the frame where the two new jobs are requested.
+                let removed = textures.loaded.remove(files[0].digest().unwrap()).unwrap();
+                assert_eq!(removed.bytes, 0);
+            }
+            if preview {
+                let tile = ctx.load_texture(
+                    "canvas-paste",
+                    ColorImage::filled([1, 1], Color32::WHITE),
+                    TextureOptions::LINEAR,
+                );
+                textures.accept_preview(tail, tile);
+            }
+            paint(&mut textures, 17);
+            assert_eq!(textures.pending.len(), if reuse { 2 } else { 1 });
+            wait_for_tiles(&mut textures).await?;
+            paint(&mut textures, 17);
+            assert_eq!(textures.loaded.len(), 17);
+            let packed = textures
+                .loaded
+                .values()
+                .filter(|image| image.sheet.is_some())
+                .count();
+            allocations.push((textures.thumbnails.bytes() / row, packed));
+        }
+        // The old row stays. The new page reserves two rows if they fit,
+        // one if the pool is tight, even when there was no paste preview.
+        assert_eq!(allocations, [(3, 17), (2, 17), (3, 17)]);
+        Ok(())
     }
 }

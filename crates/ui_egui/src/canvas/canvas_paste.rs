@@ -15,7 +15,6 @@ use eyre::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -163,12 +162,6 @@ impl CanvasEditor {
         }
     }
 
-    pub(super) fn observe_paste_scale(&self, view: CanvasViewport, pixels_per_point: f32) {
-        let scale = view.zoom * f64::from(pixels_per_point);
-        // The value is only a hint. It does not publish any other data.
-        self.paste_scale.store(scale.to_bits(), Ordering::Relaxed);
-    }
-
     fn prepare_image(
         &mut self,
         worker: &CanvasWorker,
@@ -181,7 +174,7 @@ impl CanvasEditor {
         }
         let assets = worker.store.assets();
         let ctx = worker.ctx.clone();
-        self.observe_paste_scale(view, ctx.pixels_per_point());
+        self.paste_scale.observe(view, ctx.pixels_per_point());
         let latest_scale = Arc::clone(&self.paste_scale);
         let (preview, received) = mpsc::sync_channel(1);
         let (complete, result) = oneshot::channel();
@@ -209,8 +202,8 @@ impl CanvasEditor {
                     },
                     move |raw| {
                         let bounds = CanvasImage::placement(raw.size(), view, at, None)?;
-                        let scale = f64::from_bits(latest_scale.load(Ordering::Relaxed));
-                        if let Some(sample) = CanvasPastePreview::prepare(bounds, scale, &raw)
+                        if let Some(sample) =
+                            CanvasPastePreview::prepare(bounds, &latest_scale, &raw)
                             && preview.send(sample).is_ok()
                         {
                             ctx.request_repaint_of(ViewportId::ROOT);

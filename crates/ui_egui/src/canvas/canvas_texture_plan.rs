@@ -54,13 +54,12 @@ impl CanvasTexturePlan {
         Some(CanvasThumbnailGroup::key(ordinal, demand.thumbnail_side()))
     }
 
-    pub fn assigned(&mut self, key: &CanvasAssetDigest) {
-        if !self.thumbnail_groups.is_empty()
-            && let Some(group) = self.thumbnail_group(key)
-            && let Some(cohort) = self.thumbnail_groups.get_mut(&group)
-        {
-            cohort.assigned();
+    pub fn active_group(&mut self, key: &CanvasAssetDigest) -> Option<&mut CanvasThumbnailGroup> {
+        if self.thumbnail_groups.is_empty() {
+            return None;
         }
+        let group = self.thumbnail_group(key)?;
+        self.thumbnail_groups.get_mut(&group)
     }
 
     pub fn thumbnail_layout(
@@ -77,21 +76,27 @@ impl CanvasTexturePlan {
             return None;
         }
         let (group, side) = self.thumbnail_group(key)?;
-        if self.thumbnail_groups.is_empty() {
-            for (index, (digest, demand)) in self.visible.iter().enumerate() {
-                if !demand.failed {
-                    self.thumbnail_groups
-                        .entry(CanvasThumbnailGroup::key(index, demand.thumbnail_side()))
-                        .or_default()
-                        .include(demand, loaded.get(digest));
+        // A growing paste usually needs just the page at the tail. Walk
+        // its neighbors once, leaving unrelated warm groups untouched.
+        let capacity = CanvasThumbnailGroup::capacity(side);
+        let start = group * capacity;
+        let visible = self.visible.as_slice();
+        let member =
+            |demand: &CanvasTextureDemand| !demand.failed && demand.thumbnail_side() == side;
+        let cohort = self
+            .thumbnail_groups
+            .entry((group, side))
+            .or_insert_with(|| {
+                let mut cohort = CanvasThumbnailGroup::default();
+                for (digest, demand) in &visible[start..(start + capacity).min(visible.len())] {
+                    if member(demand) {
+                        cohort.include(demand, loaded.get(digest));
+                    }
                 }
-            }
-        }
-        let continuation = group
-            .checked_sub(1)
-            .and_then(|prev| self.thumbnail_groups.get(&(prev, side)))
-            .is_some_and(|previous| previous.full(side));
-        let cohort = self.thumbnail_groups.get(&(group, side))?;
+                cohort
+            });
+        let continuation =
+            cohort.short() && group > 0 && visible[start - capacity..start].values().all(member);
         cohort.layout((group, side), continuation, size, max_side)
     }
 

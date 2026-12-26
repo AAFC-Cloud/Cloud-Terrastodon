@@ -23,7 +23,7 @@ use std::time::Duration;
 use std::time::Instant;
 use teamy_cancellation::CancellationToken;
 
-mod pressure;
+pub(super) mod pressure;
 mod uploads;
 
 const WIDTH: usize = 3840;

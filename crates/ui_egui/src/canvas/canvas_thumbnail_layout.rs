@@ -44,6 +44,13 @@ impl CanvasThumbnailLayout {
         })
     }
 
+    /// Preserve the slot stride and number of columns used for reuse.
+    /// A tight pool can still supply a smaller page with complete rows.
+    pub fn limit_rows(&mut self, available: usize) {
+        let row = self.columns * self.cell[0] * self.cell[1] * 4;
+        self.rows = self.rows.min(available / row);
+    }
+
     pub fn capacity(&self) -> usize {
         self.rows * self.columns
     }

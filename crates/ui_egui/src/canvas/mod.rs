@@ -31,6 +31,7 @@ mod canvas_overview;
 mod canvas_painter;
 mod canvas_paste;
 mod canvas_paste_preview;
+mod canvas_paste_scale;
 mod canvas_pointer;
 mod canvas_refresh;
 mod canvas_resident;

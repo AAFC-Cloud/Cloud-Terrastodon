@@ -1177,6 +1177,14 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The real offscreen window reported 364 × 335 → 518 × 403 at 760 × 550, 584 × 461 → 738 × 503 at 980 × 650 and 1024 × 666 → 1178 × 713 at 1420 × 860. Leaving Zen restored the original dimensions in every case. The Flow and Styles scripts recovered the exact Excalidraw export from both PNG and SVG. Crop kept the same revision.
 - The original editor failed the new height check. Passed four focused and 163 active UI tests, five CLI cases, scoped Clippy and the twelve-document executable check. Reviewed the compact flowchart, crop, stroke styles, selection and full SVG preview.
 
+### Reserve thumbnail rows only when creating a page
+
+- Reproduced three review findings in one frame with actual worker results. Filling the last old slot lost the estimate of future arrivals. A tight pool put 16 of 17 images on pages despite having space for the final row. An image with no provisional texture lost the estimate entirely. Across the three cases the old code allocated 2, 1 and 2 rows. The new code uses 3, 2 and 3, packing all 17 in each case.
+- Walk only the affected group when an image arrives. Track outstanding tiles separately from starting a page. Limit new rows to available space. Wrap the physical scale hint and update it after input, before visiting drawing layers. The old code already used the changed zoom but a worker could start during painting. Tested the 2× scale as well as the original single-scale memory invariant.
+- Passed ten focused checks, three additional pressure cases, 164 active UI tests and scoped Clippy. The six-source split peaked at 123.08 MiB without evicting visible neighbors. All 50 burst fields matched stdout in each of eight trials. Every 64- and 1,024-image burst showed each preview before its revision. No full source decodes during the pastes.
+- At 1,024, the shared pair saved in 28.66 and 28.75 s. CPU frame p95 was 9.37 and 9.22 ms with two of 2,530 frames above 16.67 ms. Both finished with 34 meshes, 2.69 MiB resident and process peak working sets below 193 MiB. Individual p95 was 11.18 and 11.48 ms. At 64 images the ranges overlapped. CPU load was 10% before and 2% after. Both modes improved since the last build, so the change alone cannot explain the difference.
+- Replayed 104 views from one to 1,024 images. At 2× fit for 1,024, shared cold p95 was 17.28 and 16.28 ms, warm 3.31 and 3.25 ms. Verified all 12 transition rows against the individual trials. Across 1,392 rapid zoom frames, zero missing tiles, reads, decodes or uploads. Load was 4% before and 6% after.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

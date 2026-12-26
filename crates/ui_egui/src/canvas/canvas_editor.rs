@@ -7,6 +7,7 @@ use super::canvas_find::CanvasFind;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_history_hint::CanvasHistoryHint;
 use super::canvas_paste::CanvasPaste;
+use super::canvas_paste_scale::CanvasPasteScale;
 use super::canvas_refresh::CanvasRefresh;
 use super::canvas_style_keys::CanvasStyleKeys;
 use super::canvas_textures::CanvasTextures;
@@ -25,7 +26,6 @@ use eframe::egui::Id;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -69,9 +69,7 @@ pub(super) struct CanvasEditor {
     pub export: CanvasExportForm,
     pub file_request: Option<CanvasFileCommand>,
     pub pastes: VecDeque<CanvasPaste>,
-    /// Latest physical pixels per world unit for speculative previews.
-    /// Placement and undo keep the view captured by the paste gesture.
-    pub paste_scale: Arc<AtomicU64>,
+    pub paste_scale: Arc<CanvasPasteScale>,
 }
 
 impl CanvasEditor {
@@ -110,7 +108,7 @@ impl CanvasEditor {
             export: CanvasExportForm::default(),
             file_request: None,
             pastes: VecDeque::new(),
-            paste_scale: Arc::new(AtomicU64::new(1_f64.to_bits())),
+            paste_scale: Arc::default(),
         }
     }
 

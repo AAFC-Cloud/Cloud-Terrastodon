@@ -28,12 +28,15 @@ impl CanvasThumbnailGroup {
     }
 
     pub fn key(ordinal: usize, side: u32) -> (usize, u32) {
-        let columns = Self::columns(side);
-        (ordinal / (columns * columns), side)
+        (ordinal / Self::capacity(side), side)
     }
 
-    pub fn full(&self, side: u32) -> bool {
-        self.count == Self::columns(side).pow(2)
+    pub fn capacity(side: u32) -> usize {
+        Self::columns(side).pow(2)
+    }
+
+    pub fn short(&self) -> bool {
+        self.count < Self::MIN_IMAGES
     }
 
     pub fn include(&mut self, demand: &CanvasTextureDemand, loaded: Option<&CanvasResident>) {
@@ -53,6 +56,11 @@ impl CanvasThumbnailGroup {
         // A deferred tile still needs a slot. Only publication removes it
         // from the outstanding count for this pass.
         self.remaining = self.remaining.saturating_sub(1);
+    }
+
+    pub fn started_page(&mut self) {
+        // Filling an existing slot or using a dedicated texture hasn't
+        // spent the room for future arrivals on the next page.
         self.queued_pastes = 0;
     }
 
@@ -67,13 +75,13 @@ impl CanvasThumbnailGroup {
         // Continue a full homogeneous page when a paste burst crosses
         // its boundary one image at a time. Reuse also works for a smaller
         // group that would no longer justify a new page.
-        let slots = if self.count >= Self::MIN_IMAGES || continuation {
+        let slots = if !self.short() || continuation {
             // A queue can outlive this pass and future images may differ.
             // Reserve at most one doubling within this page, once per pass.
             let ahead = self
                 .queued_pastes
                 .min(self.count)
-                .min(columns * columns - self.count);
+                .min(Self::capacity(side) - self.count);
             self.remaining + ahead
         } else {
             0
@@ -131,6 +139,7 @@ mod tests {
                 ..Default::default()
             };
             let first = group.layout((0, 64), false, [64, 36], 2048).unwrap().rows;
+            group.started_page();
             group.assigned();
             (
                 first,
