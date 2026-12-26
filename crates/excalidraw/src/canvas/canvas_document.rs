@@ -575,6 +575,10 @@ impl CanvasDocument {
             CanvasAction::Duplicate { delta } => {
                 return self.insert_clip(CanvasClipboard::copy(self)?, *delta);
             }
+            CanvasAction::PasteStyle { style } => {
+                style.validate()?;
+                self.edit_selection(action, None)?;
+            }
             CanvasAction::Move { .. }
             | CanvasAction::Delete
             | CanvasAction::Arrowhead { .. }
@@ -790,7 +794,8 @@ impl CanvasDocument {
                     opacity: Some(_),
                     ..
                 }
-        ) {
+        ) || matches!(action, CanvasAction::PasteStyle {style} if style.has_label())
+        {
             for item in &self.drawing.elements {
                 if let Some(label) = &item.label
                     && selected.contains(label.container_id.0.as_str())
@@ -924,6 +929,7 @@ impl CanvasDocument {
                     );
                     set(fields, at.key(), shape)
                 }
+                CanvasAction::PasteStyle { style } => style.write(item, fields),
                 CanvasAction::Style {
                     stroke,
                     fill,
@@ -1097,7 +1103,18 @@ fn text_geometry(fields: &mut SceneFields, text: &str) -> Result<()> {
     set(fields, "originalText", &text)
 }
 
-fn rounding(fields: &mut SceneFields, kind: CanvasElementKind, on: bool) -> Result<()> {
+pub(super) fn rounding(fields: &mut SceneFields, kind: CanvasElementKind, on: bool) -> Result<()> {
+    // Keep the legacy spelling in sync. Some files still have both keys.
+    if matches!(
+        token(fields, "strokeSharpness"),
+        Some("\"round\"" | "\"sharp\"")
+    ) {
+        set(
+            fields,
+            "strokeSharpness",
+            &if on { "round" } else { "sharp" },
+        )?;
+    }
     if on {
         let mut radius = SceneFields::new();
         set(

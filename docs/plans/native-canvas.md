@@ -977,6 +977,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A regression checks two million potential repeats, an offscreen bend and a repeated vertex. It emits only the 10–13 visible pieces, with the expected phase. Tests compare actual dots, gaps and fills across Excalidraw reimport, PNG and SVG rasterization. Headless clicks check painted marks, revisions and undo. 258 active core and 129 active focused UI tests passed, plus scoped Clippy.
 - A Windows build at 4b992785 passed the isolated CLI checks with twelve valid drawings and one damaged record. CT produced six crop views, nine group views and three flowchart views including the embedded PNG and SVG round trips. The crop fixture retains the 3840 × 2160 source and a 3024 × 1614 window at (708, 270).
 
+### Transfer paint through the shared semantic action
+
+- Added a typed style snapshot following [Excalidraw's selection ordering](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/excalidraw/actions/actionStyles.ts). The read-only `copy-style` operation produces a `paste_style` batch that `edit` applies atomically to another selection. A source ID and revision can be supplied without restoring or modifying the drawing.
+- A shape or path carries its outline and fill, optional independent label ink and, for arrows only, start and end markers. Images share opacity only. A target keeps its text, font metrics, links, positions and assets. Partial style support is intentional. Unsupported markers and stroke patterns block a transfer that would replace them. Older `strokeSharpness` values now stay in sync when rounding changes.
+- Passed 261 active core tests, five entrypoint canvas tests and both scoped Clippy runs. New cases cover paint order, detached source data, a locked label, exact repeat no-op, fractional opacity, independent text color, unknown arrowheads, retained extension fields and image ownership. Direct CLI and desktop integration follow with the shortcut work.
+- Neon reviewed 68965eae through 9ac9cd03. Its findings on wide dashes, joins across vertices and the crop hint warrant focused regressions. The freehand export arm already closes its SVG group and the crop boundary includes an eight-step relative tolerance. The proposed indexed lookup actually scans a vector, so the Style menu should collect selection state in a single pass.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

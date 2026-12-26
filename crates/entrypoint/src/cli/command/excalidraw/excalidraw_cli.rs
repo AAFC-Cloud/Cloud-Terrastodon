@@ -1,6 +1,7 @@
 use super::excalidraw_add_folder_cli::ExcalidrawAddFolderArgs;
 use super::excalidraw_copy_cli::ExcalidrawCopyArgs;
 use super::excalidraw_copy_elements_cli::ExcalidrawCopyElementsArgs;
+use super::excalidraw_copy_style_cli::ExcalidrawCopyStyleArgs;
 use super::excalidraw_discover_cli::ExcalidrawDiscoverArgs;
 use super::excalidraw_edit_cli::ExcalidrawEditArgs;
 use super::excalidraw_export_cli::ExcalidrawExportArgs;
@@ -60,6 +61,8 @@ pub enum ExcalidrawCommand {
     Copy(ExcalidrawCopyArgs),
     /// Save the selected elements and their images to a new clipboard JSON file.
     CopyElements(ExcalidrawCopyElementsArgs),
+    /// Read paint from a selection or element as a reusable paste_style edit.
+    CopyStyle(ExcalidrawCopyStyleArgs),
     /// Paste a clipboard file or Excalidraw scene at a chosen location.
     PasteElements(ExcalidrawPasteElementsArgs),
     /// Import a local Excalidraw, embedded PNG/SVG or JSON Canvas file without changing it.
@@ -150,6 +153,7 @@ impl ExcalidrawArgs {
             ExcalidrawCommand::Rename(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Copy(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::CopyElements(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::CopyStyle(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::PasteElements(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Import(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Show(args) => Box::pin(args.invoke(executor)).await,

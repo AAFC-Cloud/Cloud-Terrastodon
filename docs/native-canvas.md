@@ -155,6 +155,19 @@ For a faint background, select a screenshot and run `ct excalidraw edit $id --ac
 
 Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.
 
+### Reuse a style
+
+Select a source and a destination in their respective drawings. This example applies the paint to the current destination selection in one undoable edit. PowerShell's `Out-String` keeps the JSON array together.
+
+```powershell
+$style = ct --output-format json excalidraw copy-style $sourceId | Out-String
+ct excalidraw edit $destinationId --actions $style
+```
+
+Use `copy-style $sourceId --element $elementId` to leave the source selection alone. You can add `--revision 1` to sample an older revision. Find an element ID with `show $sourceId --revision 1`.
+
+The first selected element in drawing order supplies the paint. Shapes and paths exchange colors, width, stroke pattern, fill style, roughness and rounding. Arrowheads transfer between arrows. Attached labels exchange their own ink and opacity when both elements have a label. Cards and text use ink and opacity. Images exchange only opacity. CT keeps the target's words, font settings, position, image data and address.
+
 ### Revisions and copies
 
 One edit command is one undoable batch. Failure leaves the prior drawing intact. Every insertion selects the new element. Use `show` for IDs and the current view. Use `restore ID REVISION` to recover a prior version as a new undoable step. Undo and redo survive a restart. A new edit after undo starts a branch. Older revisions remain available through `history`.
@@ -227,6 +240,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `remove_point` | `index` | Remove one interior vertex. Existing endpoints and attachments stay in place |
 | `set_text` | `text` | Change selected independent text, JSON Canvas text, group heading or edge caption. An empty caption removes it |
 | `style` | Optional `stroke`, `fill`, `weight`, `pattern`, `rounded`, `opacity` | Set hex colors, stroke width, stroke pattern, rounding or opacity as a whole percent from 0 to 100 |
+| `paste_style` | `style` from `copy-style` | Apply paint to the selection without copying an element |
 | `arrowhead` | `at` (`start` or `end`), `shape` | Change just one end of the selected arrows. Use JSON `null` for a plain endpoint |
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |

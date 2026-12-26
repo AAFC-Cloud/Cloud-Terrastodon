@@ -9,6 +9,7 @@ use super::CanvasOpacity;
 use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
+use super::CanvasStyle;
 use super::CanvasViewport;
 use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementId;
@@ -139,6 +140,10 @@ pub enum CanvasAction {
         #[facet(default)]
         opacity: Option<CanvasOpacity>,
     },
+    /// Paint the selection from a snapshot, even after closing the source.
+    PasteStyle {
+        style: Box<CanvasStyle>,
+    },
     Layer {
         direction: CanvasLayerMove,
     },
@@ -174,6 +179,7 @@ impl CanvasAction {
             [CanvasAction::Reference { .. }] => "Insert reference",
             [CanvasAction::SetReference { .. }] => "Edit reference",
             [CanvasAction::Style { .. }] => "Change style",
+            [CanvasAction::PasteStyle { .. }] => "Paste style",
             [CanvasAction::Move { .. }] => "Move",
             [CanvasAction::Group] => "Group",
             [CanvasAction::Align { .. }] => "Align",
