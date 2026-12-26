@@ -29,7 +29,7 @@ These are individual Windows development runs. A frame measures the headless egu
 | 1,024 distinct full-color 4K images at 1.055% fit | At 1× and 2× scale, 9 and 36 MiB of textures. Warm frame p95 of 5.97 and 6.03 ms |
 | Same grid at 100%, four images meeting in the viewport | First preview in 46 ms, full detail in 705 ms, 104.2 MiB of textures |
 | 3,014 MiB portable file, then the managed copy | 64.72 s for import and 11.78 s for all previews. Reopen took 261 ms and previews another 146 ms with no original decodes |
-| Two bursts of 1,024 full-color images | Final save after 24.57 and 25.72 s. CPU frame p95 of 10.01 and 9.85 ms |
+| Four 1,024-image, full-color bursts at 3.125% zoom in the same build | Individual textures gave 11.28 and 11.01 ms CPU frame p95. Batching gave 8.91 and 8.74 ms, with 19 final image meshes, 40 and 54 ms to the first image and final saves at 29.45 and 29.75 s |
 | One 4K asset repeated 1,024 times in a selected group | Across four runs, warm drag p95 ranged from 3.66 to 4.27 ms. Median release was 12.99–14.69 ms and median time through save was 59.16–69.84 ms. The slowest individual release took 28.71 ms |
 
 The [implementation ledger](plans/native-canvas.md) records the run conditions and earlier results, including slower outliers. The drag case isolates geometry costs. A release can still miss a 60 Hz frame even when the live drag is smooth.
@@ -85,10 +85,13 @@ Use `./tools/measure-canvas-transfer.ps1 -PasteBurst` to time concurrent pastes 
 
 For a larger run, use `./tools/measure-canvas-transfer.ps1 -PasteBurst -FullColor -Counts 1,16,64,256,1024`. Allow several GiB of free temporary space for the largest case. The test pans while the queue drains and keeps the entire sheet in view. A disappearing tile fails the run. After timing, it reopens the scene, checks placement order and the original pixels of the first, middle and last screenshots, counts revisions, then undoes and redoes the last paste.
 
+To compare thumbnail batching in one build, use `./tools/measure-canvas-transfer.ps1 -PasteBurst -FullColor -Counts 1024 -CompareThumbnails`. Each count runs four times. The first and last runs give the shared pool zero bytes. Both middle runs use the standard budget. Every run keeps the same upload and overall texture limits. Compare the two pairs and check for background load before attributing a change to rendering. Remove `-FullColor` for the indexed palette.
+
 | Column | What it measures |
 | --- | --- |
 | `first_visible_ms`, `half_visible_s`, `all_visible_s` | Time from the start of enqueueing to the first, halfway and complete set of image tiles in egui’s tessellated output |
 | `previewed` | How many images first appeared before the editor received their committed revision |
+| `shared` | 1 allows the standard thumbnail pool, 0 forces individual textures. Device limits and larger images can still require individual textures when sharing is enabled |
 | `peak_meshes`, `final_meshes` | Largest and final counts of image meshes sent to the renderer in a frame |
 | `peak_allocated_mib` | Peak bytes reported by egui for canvas textures across frames, including provisional previews, in MiB |
 | `source_decodes`, `requests`, `uploads` | Full-resolution decodes, background requests and published image levels during the run. Upload bytes also include provisional previews |

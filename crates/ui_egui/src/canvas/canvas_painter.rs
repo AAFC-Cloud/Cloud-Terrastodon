@@ -1,4 +1,5 @@
 use super::canvas_gesture::CanvasGesture;
+use super::canvas_image_batch::CanvasImageBatch;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_visible_images::CanvasVisibleImages;
@@ -175,6 +176,7 @@ impl CanvasPainter {
         let delay = textures.observe(self);
         let scale = self.view.zoom * f64::from(self.paint.ctx().pixels_per_point());
         let max_side = self.paint.ctx().input(|i| i.max_texture_side);
+        let mut batch = CanvasImageBatch::new(&self.paint);
         for item in &drawing.elements {
             let preview = gesture.and_then(|g| g.preview(doc, item));
             let item = preview.as_ref().unwrap_or(item);
@@ -200,8 +202,9 @@ impl CanvasPainter {
                 if let Some(level) = asset.and_then(|a| textures.sample(a, pixels, max_side, delay))
                 {
                     images.shown += 1;
-                    level.paint(&self.paint, rect, item.uv, item.angle, item.opacity);
+                    level.paint_into(&mut batch, rect, item.uv, item.angle, item.opacity);
                 } else {
+                    batch.flush();
                     images.waiting += usize::from(!error);
                     self.paint.rect_filled(
                         rect,
@@ -228,6 +231,7 @@ impl CanvasPainter {
                 }
                 continue;
             }
+            batch.flush();
             let stroke = Stroke::new(
                 (item.stroke_width() * self.view.zoom).clamp(0.45, 2048.) as f32,
                 ink(&item.stroke, item.opacity, INK),
@@ -354,6 +358,7 @@ impl CanvasPainter {
                 }
             }
         }
+        batch.flush();
         images
     }
 

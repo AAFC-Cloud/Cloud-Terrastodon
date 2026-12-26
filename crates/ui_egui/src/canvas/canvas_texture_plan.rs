@@ -41,15 +41,18 @@ impl CanvasTexturePlan {
         self.visible.clear();
     }
 
+    pub fn target_bytes(&self, loaded: &HashMap<CanvasAssetDigest, CanvasResident>) -> u64 {
+        self.visible
+            .iter()
+            .map(|(k, d)| d.bytes(loaded.get(k)) as u64)
+            .sum()
+    }
+
     /// Lower the largest allocation first, with the digest as a stable tie
     /// breaker. Once a preview is available, a 16:9 screenshot costs only its
     /// true pixel footprint, including overlapping texture band borders.
-    fn fit(&mut self, loaded: &HashMap<CanvasAssetDigest, CanvasResident>) {
-        let mut bytes = self
-            .visible
-            .iter()
-            .map(|(k, d)| d.bytes(loaded.get(k)) as u64)
-            .sum::<u64>();
+    fn fit(&mut self, loaded: &HashMap<CanvasAssetDigest, CanvasResident>, sheets: usize) {
+        let mut bytes = self.target_bytes(loaded) + sheets as u64;
         if bytes <= Self::WORKING as u64 {
             return;
         }
@@ -63,7 +66,7 @@ impl CanvasTexturePlan {
                 && demand.side > CanvasRaster::PREVIEW_SIDE
                 && loaded.get(key).is_none_or(|r| r.original.is_none())
         }) {
-            bytes = 0;
+            bytes = sheets as u64;
             for (key, demand) in &mut self.visible {
                 let current = loaded.get(key);
                 if !demand.svg {
@@ -108,11 +111,12 @@ impl CanvasTexturePlan {
         &mut self,
         loaded: &mut HashMap<CanvasAssetDigest, CanvasResident>,
         tick: u64,
+        sheets: usize,
     ) -> Option<Duration> {
-        self.fit(loaded);
+        self.fit(loaded, sheets);
         let mut wake = Duration::MAX;
-        let mut active = 0;
-        let mut peak = 0;
+        let mut active = sheets;
+        let mut peak = sheets;
         let mut largest = 0;
         for (key, demand) in &mut self.visible {
             let resident = loaded.get_mut(key);

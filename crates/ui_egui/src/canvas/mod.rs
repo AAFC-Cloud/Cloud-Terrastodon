@@ -17,6 +17,7 @@ mod canvas_file_drop_tests;
 mod canvas_find;
 mod canvas_gesture;
 mod canvas_history_hint;
+mod canvas_image_batch;
 mod canvas_image_issue;
 mod canvas_image_source;
 #[cfg(test)]
@@ -47,8 +48,10 @@ mod canvas_texture_band;
 mod canvas_texture_demand;
 mod canvas_texture_plan;
 mod canvas_texture_request;
+mod canvas_texture_sheet;
 mod canvas_texture_target;
 mod canvas_textures;
+mod canvas_thumbnail_pool;
 mod canvas_timeline;
 mod canvas_tool;
 mod canvas_toolbar;

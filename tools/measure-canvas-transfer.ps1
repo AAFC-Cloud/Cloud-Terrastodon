@@ -9,6 +9,7 @@ param(
     [Parameter(ParameterSetName='Files')] [string] $Executable = (Join-Path $PSScriptRoot '../target/debug/cloud_terrastodon.exe'),
     [Parameter(Mandatory, ParameterSetName='Paste')] [switch] $PasteBurst,
     [Parameter(ParameterSetName='Paste')] [switch] $FullColor,
+    [Parameter(ParameterSetName='Paste')] [switch] $CompareThumbnails,
     [Parameter(ParameterSetName='Paste')] [ValidateRange(1, [int]::MaxValue)] [int[]] $Counts = @(1,16,64),
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-transfer-" + [guid]::NewGuid()))
 )
@@ -25,7 +26,7 @@ $measurements = [Collections.Generic.List[object]]::new()
 $staticFiles = [Collections.Generic.List[object]]::new()
 
 function Measure-CanvasProcess {
-    param([string] $Program, [string] $ProfilePath, [int] $Images, [string] $Operation, [string[]] $Arguments)
+    param([string] $Program, [string] $ProfilePath, [int] $Images, [string] $Operation, [string[]] $Arguments, [bool] $Individual = $false)
     $info = [Diagnostics.ProcessStartInfo]::new($Program)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -34,7 +35,10 @@ function Measure-CanvasProcess {
     $info.RedirectStandardError = $true
     $info.Environment['CLOUD_TERRASTODON_PROFILE'] = $ProfilePath
     $info.Environment['CTMP_HOME'] = Join-Path $root 'mods'
-    if ($PasteBurst) { $info.Environment['CT_CANVAS_BURST_COUNT'] = "$Images" }
+    if ($PasteBurst) {
+        $info.Environment['CT_CANVAS_BURST_COUNT'] = "$Images"
+        $info.Environment['CT_CANVAS_BURST_INDIVIDUAL'] = $Individual.ToString().ToLowerInvariant()
+    }
     foreach ($arg in $Arguments) {
         $info.ArgumentList.Add($arg)
     }
@@ -102,8 +106,17 @@ if ($PasteBurst) {
         # Flush each completed row so it stays readable during the next trial.
         $stream = [IO.File]::Open((Join-Path $root 'measurements.csv'), 'CreateNew', 'Write', 'Read')
         $header = $null
-        foreach ($count in $Counts) {
-            $output = Measure-CanvasProcess $artifacts[0].executable $profilePath $count $operation $arguments
+        # Balance the two modes across the run to reduce sensitivity to a
+        # change in system load. Each trial still starts a new process.
+        $trials = foreach ($images in $Counts) {
+            $order = if ($CompareThumbnails) { $true, $false, $false, $true } else { $false }
+            foreach ($individual in $order) {
+                [pscustomobject]@{ Count = $images; Individual = $individual }
+            }
+        }
+        foreach ($trial in $trials) {
+            $count = $trial.Count
+            $output = Measure-CanvasProcess $artifacts[0].executable $profilePath $count $operation $arguments $trial.Individual
             $run = [regex]::Match($output, 'CTCANVAS (burst=[^\r\n]+)')
             if (!$run.Success -or $output -notmatch '1 passed; 0 failed') {
                 throw "Missing editor measurement. $output"
@@ -115,6 +128,7 @@ if ($PasteBurst) {
                 $row | Add-Member -NotePropertyName $key -NotePropertyValue $value
             }
             if ([int]$row.burst -ne $count) { throw 'Unexpected image count' }
+            if ([int]$row.shared -ne [int](!$trial.Individual)) { throw 'Unexpected texture mode' }
             $columns, $data = $row | ConvertTo-Csv -NoTypeInformation
             if ($null -eq $header) {
                 $header = $columns

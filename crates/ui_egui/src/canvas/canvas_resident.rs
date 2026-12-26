@@ -1,3 +1,4 @@
+use super::canvas_image_batch::CanvasImageBatch;
 use super::canvas_texture_band::CanvasTextureBand;
 use eframe::egui::Color32;
 use eframe::egui::Mesh;
@@ -7,6 +8,7 @@ use eframe::egui::Rect;
 use eframe::egui::Shape;
 use eframe::egui::TextureHandle;
 use eframe::egui::emath::Rot2;
+use std::sync::Arc;
 
 /// One complete image level as seen by the painter. Partial uploads belong
 /// to the request until the whole level can replace the existing preview.
@@ -20,6 +22,9 @@ pub(super) struct CanvasResident {
     pub original: Option<[u32; 2]>,
     pub bytes: usize,
     pub handles: Vec<TextureHandle>,
+    /// Holding this rectangle reserves the slot until the last pane is done.
+    /// The sheet pays for its pixels once. A packed level has zero own bytes.
+    pub sheet: Option<Arc<Rect>>,
 }
 
 impl CanvasResident {
@@ -32,6 +37,7 @@ impl CanvasResident {
             original,
             bytes: 0,
             handles: Vec::new(),
+            sheet: None,
         }
     }
 
@@ -50,10 +56,23 @@ impl CanvasResident {
         self.handles.push(handle);
     }
 
-    /// Every part uses the same rotation center, including after a crop.
     pub fn paint(
         &self,
         painter: &Painter,
+        rect: Rect,
+        uv: [[f64; 2]; 2],
+        angle: f64,
+        opacity: f64,
+    ) {
+        let mut batch = CanvasImageBatch::new(painter);
+        self.paint_into(&mut batch, rect, uv, angle, opacity);
+        batch.flush();
+    }
+
+    /// Every part uses the same rotation center, including after a crop.
+    pub fn paint_into(
+        &self,
+        batch: &mut CanvasImageBatch<'_>,
         rect: Rect,
         uv: [[f64; 2]; 2],
         angle: f64,
@@ -66,12 +85,17 @@ impl CanvasResident {
             && angle == 0.
             && uv == [[0., 0.], [1., 1.]]
         {
-            if painter.clip_rect().intersects(rect) {
-                let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-                painter.image(handle.id(), rect, whole, color);
-            }
+            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+            batch.add(
+                handle.id(),
+                rect,
+                self.sheet.as_deref().copied().unwrap_or(whole),
+                color,
+            );
             return;
         }
+        batch.flush();
+        let painter = batch.painter;
         let rotation = Rot2::from_angle(angle as f32);
         for (band, handle) in CanvasTextureBand::split(self.size).zip(&self.handles) {
             let Some((area, sample)) = band.project(rect, uv) else {
@@ -80,6 +104,15 @@ impl CanvasResident {
             if angle == 0. && !painter.clip_rect().intersects(area) {
                 continue;
             }
+            let sample = if let Some(sheet) = &self.sheet {
+                // Retain the original UV order for either reflection.
+                Rect::from_min_max(
+                    sheet.lerp_inside(sample.min.to_vec2()),
+                    sheet.lerp_inside(sample.max.to_vec2()),
+                )
+            } else {
+                sample
+            };
             let mut mesh = Mesh::with_texture(handle.id());
             mesh.add_rect_with_uv(area, sample, color);
             if angle != 0. {

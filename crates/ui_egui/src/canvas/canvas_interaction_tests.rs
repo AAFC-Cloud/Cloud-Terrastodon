@@ -248,6 +248,7 @@ async fn run_image_burst(
 ) -> Result<()> {
     use super::canvas_benchmark::percentile;
     use super::canvas_benchmark::upload_bytes;
+    use super::canvas_thumbnail_pool::CanvasThumbnailPool;
     use burst_grid::BurstGrid;
     use cloud_terrastodon_excalidraw::CanvasHistoryAction;
     use std::collections::HashSet;
@@ -263,6 +264,15 @@ async fn run_image_burst(
         Err(e) => return Err(e.into()),
     };
     eyre::ensure!(count > 0, "Expected a positive image count");
+    let individual = match env::var("CT_CANVAS_BURST_INDIVIDUAL") {
+        Ok(value) => value.parse::<bool>()?,
+        Err(VarError::NotPresent) => false,
+        Err(e) => return Err(e.into()),
+    };
+    if individual {
+        canvas.textures.thumbnails = CanvasThumbnailPool::new(0);
+    }
+    let shared = u8::from(!individual);
     let mut grid = BurstGrid::new(count);
     let zoom = grid.zoom();
     let mut peak_allocated = 0;
@@ -491,7 +501,7 @@ async fn run_image_burst(
         percentile(&mut times, 95)
     };
     println!(
-        "CTCANVAS burst={count} zoom={zoom:.6} enqueue_ms={:.2} first_visible_ms={:.2} \
+        "CTCANVAS burst={count} shared={shared} zoom={zoom:.6} enqueue_ms={:.2} first_visible_ms={:.2} \
          half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} \
          p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} first_frame_ms={:.3} later_max_ms={:.3} \
          {} {} poll_p95_ms={:.3} paint_p95_ms={:.3} textures_p95_ms={:.3} tessellate_p95_ms={:.3} \

@@ -8,6 +8,7 @@ use std::time::Duration;
 /// A small stationary pane must not request another pane's moving detail.
 pub(super) struct CanvasTextureDemand {
     pub side: u32,
+    pub ordinal: usize,
     pub svg: bool,
     pub shrink: bool,
     pub wait: bool,
@@ -19,8 +20,9 @@ pub(super) struct CanvasTextureDemand {
 }
 
 impl CanvasTextureDemand {
-    pub fn new(svg: bool) -> Self {
+    pub fn new(svg: bool, ordinal: usize) -> Self {
         Self {
+            ordinal,
             side: 0,
             svg,
             shrink: false,
@@ -61,6 +63,10 @@ impl CanvasTextureDemand {
     pub fn bytes(&self, resident: Option<&CanvasResident>) -> usize {
         if self.failed {
             return resident.map_or(0, |r| r.bytes);
+        }
+        // The planner already reserved every live thumbnail sheet.
+        if resident.is_some_and(|r| r.sheet.is_some() && r.sufficient(self.side, false)) {
+            return 0;
         }
         let original = resident.and_then(|image| image.original);
         let size = original.map_or([self.side; 2], |source| {

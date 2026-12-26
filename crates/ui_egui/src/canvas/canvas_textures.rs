@@ -4,7 +4,9 @@ use super::canvas_texture_band::CanvasTextureBand;
 use super::canvas_texture_demand::CanvasTextureDemand;
 use super::canvas_texture_plan::CanvasTexturePlan;
 use super::canvas_texture_request::CanvasTextureRequest;
+use super::canvas_texture_sheet::CanvasTextureSheet;
 use super::canvas_texture_target::CanvasTextureTarget;
+use super::canvas_thumbnail_pool::CanvasThumbnailPool;
 use cloud_terrastodon_excalidraw::CanvasAsset;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
@@ -32,6 +34,7 @@ pub(super) struct CanvasTextures {
     overviews: HashMap<CanvasAssetDigest, CanvasResident>,
     pending: HashMap<CanvasAssetDigest, CanvasTextureRequest>,
     plan: CanvasTexturePlan,
+    pub thumbnails: CanvasThumbnailPool,
     deferred: bool,
     failed: HashMap<CanvasAssetDigest, String>,
     bytes: usize,
@@ -115,10 +118,11 @@ impl CanvasTextures {
         let side = (pixels.ceil().max(1.) as u32)
             .min(ceiling)
             .next_power_of_two();
+        let ordinal = self.plan.visible.len();
         self.plan
             .visible
             .entry(*key)
-            .or_insert_with(|| CanvasTextureDemand::new(asset.is_svg()))
+            .or_insert_with(|| CanvasTextureDemand::new(asset.is_svg(), ordinal))
             .include(side, delay);
         if let Some(small) = self.overviews.get_mut(key)
             && small.side >= side
@@ -136,6 +140,12 @@ impl CanvasTextures {
         if self.frame != frame {
             self.frame = frame;
             self.upload_bytes = 0;
+            if std::mem::take(&mut self.thumbnails.reclaim) {
+                for cache in [&mut self.loaded, &mut self.overviews] {
+                    cache.retain(|_, level| level.sheet.is_none() || level.seen == self.tick);
+                }
+            }
+            self.bytes -= self.thumbnails.collect();
         }
     }
 
@@ -171,7 +181,8 @@ impl CanvasTextures {
                 false
             }
         });
-        if let Some(delay) = self.plan.resolve(&mut self.loaded, self.tick) {
+        let sheets = self.thumbnails.bytes;
+        if let Some(delay) = self.plan.resolve(&mut self.loaded, self.tick, sheets) {
             self.deferred = true;
             ctx.request_repaint_after_for(delay, ViewportId::ROOT);
         }
@@ -343,6 +354,48 @@ impl CanvasTextures {
         ctx.request_repaint();
     }
 
+    /// Charge the full allocation and each padded partial upload. If the
+    /// current view needs the headroom, keep its regular dedicated textures.
+    fn pack_thumbnail(
+        &mut self,
+        ctx: &Context,
+        key: &CanvasAssetDigest,
+        image: &ColorImage,
+        level: &mut CanvasResident,
+    ) -> bool {
+        let Some(cell) = CanvasTextureSheet::cell(image.size) else {
+            return false;
+        };
+        let cost = CanvasTextureSheet::cost(cell);
+        let Some(remaining) = (Self::PER_FRAME - self.upload_bytes).checked_sub(cost) else {
+            return false;
+        };
+        let Some(demand) = self.plan.visible.get(key) else {
+            return false;
+        };
+        let current = self.thumbnails.bytes;
+        let Some((page, allocated)) =
+            self.thumbnails
+                .acquire(ctx, cell, demand.ordinal, |allocation| {
+                    self.plan.visible.len() >= CanvasTextureSheet::ROW
+                        && allocation <= remaining
+                        && self.bytes + allocation <= CanvasTexturePlan::WORKING
+                        && self.plan.target_bytes(&self.loaded) + (current + allocation) as u64
+                            <= CanvasTexturePlan::WORKING as u64
+                })
+        else {
+            return false;
+        };
+        self.upload_bytes += allocated;
+        self.bytes += allocated;
+        if page.upload(image, level) {
+            self.upload_bytes += cost;
+            true
+        } else {
+            false
+        }
+    }
+
     fn receive(&mut self, ctx: &Context) {
         let mut ready = Vec::new();
         for (&key, job) in &mut self.pending {
@@ -397,6 +450,13 @@ impl CanvasTextures {
                 while let Some(image) = texture.remaining.front() {
                     let incoming = image.pixels.len() * 4;
                     if incoming > Self::PER_FRAME - self.upload_bytes {
+                        break;
+                    }
+                    if texture.resident.handles.is_empty()
+                        && texture.remaining.len() == 1
+                        && self.pack_thumbnail(ctx, &key, image, &mut texture.resident)
+                    {
+                        texture.remaining.clear();
                         break;
                     }
                     let Some(pixels) = texture.remaining.pop_front() else {
@@ -501,11 +561,15 @@ impl CanvasTextures {
     fn make_room(&mut self, incoming: usize, retiring: usize) -> bool {
         let ceiling = CanvasTexturePlan::WORKING + retiring.min(Self::PER_FRAME);
         while self.bytes + incoming > ceiling {
+            // A sheet remains charged until its last slot retires next
+            // frame. Evicting its individual slots here cannot free bytes.
+            self.thumbnails.reclaim = self.thumbnails.bytes > 0;
             // Optional filtered levels yield to every primary, even if their
             // pane is still visible. Its primary is always a usable fallback.
             if let Some(key) = self
                 .overviews
                 .iter()
+                .filter(|(_, level)| level.bytes > 0)
                 .min_by_key(|(key, level)| {
                     (
                         self.plan.visible.contains_key(*key),
@@ -522,7 +586,9 @@ impl CanvasTextures {
             let Some(oldest) = self
                 .loaded
                 .iter()
-                .filter(|(candidate, _)| !self.plan.visible.contains_key(*candidate))
+                .filter(|(candidate, level)| {
+                    level.bytes > 0 && !self.plan.visible.contains_key(*candidate)
+                })
                 .min_by_key(|(_, level)| (level.seen, Reverse(level.bytes)))
                 .map(|(&candidate, _)| candidate)
             else {

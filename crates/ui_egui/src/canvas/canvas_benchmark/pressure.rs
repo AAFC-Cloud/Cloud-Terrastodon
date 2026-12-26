@@ -23,7 +23,7 @@ fn painted_layout(
     assets: &CanvasAssets,
     views: &[(&CanvasDocument, f64)],
     offset: f32,
-) -> (usize, Vec<TextureId>) {
+) -> (usize, Vec<TextureId>, usize) {
     use eframe::egui::epaint::Primitive;
 
     let mut output = ctx.run_ui(
@@ -59,6 +59,9 @@ fn painted_layout(
     assert_eq!(actual, textures.bytes());
     assert!(actual <= CanvasTextures::BUDGET);
     output.textures_delta.clear();
+    let submitted = output.shapes.iter().filter(|s| {
+        matches!(&s.shape, eframe::egui::Shape::Mesh(mesh) if mesh.texture_id != TextureId::default())
+    }).count();
     let displayed = ctx
         .tessellate(output.shapes, output.pixels_per_point)
         .into_iter()
@@ -69,7 +72,7 @@ fn painted_layout(
             _ => None,
         })
         .collect();
-    (uploaded, displayed)
+    (uploaded, displayed, submitted)
 }
 
 async fn settle(
@@ -88,6 +91,83 @@ async fn settle(
         }
     })
     .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn fitted_thumbnails_share_an_image_mesh_and_keep_the_upload_budget() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    for index in 0..64_u8 {
+        let color = [index * 4, 215, 91, 255];
+        let pixels = CanvasRaster::from_rgba(32, 18, color.repeat(32 * 18))?;
+        let image = CanvasImage::paste(&assets, &pixels)?;
+        let center = [
+            (f64::from(index % 8) - 3.5) * 64.,
+            (f64::from(index / 8) - 3.5) * 36.,
+        ];
+        doc = image.place(&doc, center, Some(32.0.try_into()?))?;
+    }
+
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let views = [(&doc, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let reads = textures.requests();
+    let (bytes, draws, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert_eq!(bytes, 0);
+    assert_eq!(draws.len(), 1, "expected the fitted grid in one image mesh");
+    assert_eq!(submitted, 1, "the editor built a mesh for each thumbnail");
+    for x in [80., 380., 0.] {
+        let (bytes, next, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, x);
+        assert_eq!(bytes, 0);
+        assert_eq!(next, draws);
+        assert_eq!(submitted, 1);
+    }
+    assert_eq!(textures.requests(), reads);
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_images_keep_both_layers_around_a_drawing_element() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasAction;
+    use cloud_terrastodon_excalidraw::CanvasElementKind;
+    use cloud_terrastodon_excalidraw::CanvasRect;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    let source = CanvasRaster::from_rgba(32, 18, [10, 20, 30, 125].repeat(32 * 18))?;
+    let image = CanvasImage::paste(&assets, &source)?;
+    for x in [-12., -4.] {
+        doc = image.place(&doc, [x, 0.], Some(88.0.try_into()?))?;
+    }
+    doc = doc.apply(&[CanvasAction::Shape {
+        kind: CanvasElementKind::Rectangle,
+        bounds: CanvasRect {
+            x: -20.,
+            y: -20.,
+            width: 40.,
+            height: 40.,
+        },
+    }])?;
+    for x in [4., 12.] {
+        doc = image.place(&doc, [x, 0.], Some(88.0.try_into()?))?;
+    }
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let views = [(&doc, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (uploaded, draws, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    let id = textures.get(image.digest()).unwrap();
+    assert_eq!(uploaded, 0);
+    assert_eq!(
+        draws,
+        [id, id],
+        "the middle element must separate both image layers"
+    );
+    assert_eq!(submitted, 2, "build one mesh for each image layer");
     Ok(())
 }
 
@@ -143,7 +223,7 @@ async fn overview_and_detail_paint_distinct_levels_without_reloading_the_source(
         assert_eq!(textures.requests(), initial);
     }
     settle(&ctx, &mut textures, &assets, &[small]).await?;
-    let (bytes, tiny) = painted_layout(&ctx, &mut textures, &assets, &[small], 0.);
+    let (bytes, tiny, _) = painted_layout(&ctx, &mut textures, &assets, &[small], 0.);
     assert_eq!(bytes, 0);
     assert_eq!(tiny.len(), 1);
     assert_ne!(
@@ -157,7 +237,7 @@ async fn overview_and_detail_paint_distinct_levels_without_reloading_the_source(
     let both = [small, full];
     settle(&ctx, &mut textures, &assets, &both).await?;
     for _ in 0..10 {
-        let (bytes, ids) = painted_layout(&ctx, &mut textures, &assets, &both, 0.);
+        let (bytes, ids, _) = painted_layout(&ctx, &mut textures, &assets, &both, 0.);
         assert_eq!(ids, [tiny[0], native]);
         assert_eq!(bytes, 0);
     }
