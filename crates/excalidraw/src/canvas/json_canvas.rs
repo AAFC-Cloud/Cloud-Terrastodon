@@ -11,6 +11,7 @@ use super::JsonCanvasNode;
 use super::JsonCanvasSide;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_document::path_geometry;
+use super::canvas_element_cache::CanvasElementCache;
 use super::canvas_rgba;
 use super::json_canvas_companions::JsonCanvasCompanions;
 use crate::interactive_scene_fields::SceneFields;
@@ -79,16 +80,26 @@ impl JsonCanvas {
 
     /// Recompute imported edge anchors after a node moves. Removing an
     /// endpoint also removes its edges as part of the same undoable edit.
-    pub(super) fn reattach(scene: &mut CanvasScene, before: &super::CanvasDrawing) -> Result<()> {
+    pub(super) fn reattach(
+        scene: &mut CanvasScene,
+        before: &super::CanvasDrawing,
+        cache: &CanvasElementCache<'_>,
+    ) -> Result<()> {
         // External editors can keep customData and drop top-level extensions.
         if !before.elements.iter().any(|e| e.json_edge) {
             return Ok(());
         }
         let mut nodes = HashMap::new();
         for fields in scene.elements.iter().filter(|f| !deleted(f)) {
-            let item = CanvasElement::read(fields)?;
+            let parsed;
+            let item = if let Some(cached) = cache.get(fields) {
+                cached
+            } else {
+                parsed = CanvasElement::read(fields)?;
+                &parsed
+            };
             if !item.kind.is_path() {
-                nodes.insert(item.id, item.bounds);
+                nodes.insert(item.id.clone(), item.bounds);
             }
         }
         for fields in scene.elements.iter_mut().filter(|f| !deleted(f)) {

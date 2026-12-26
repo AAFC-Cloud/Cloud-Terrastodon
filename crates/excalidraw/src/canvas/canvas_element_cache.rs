@@ -1,0 +1,101 @@
+use super::CanvasDocument;
+use super::CanvasElement;
+use super::CanvasElementKind;
+use super::canvas_record::CanvasRecord;
+use crate::interactive_scene_fields::deleted;
+use crate::interactive_scene_fields::non_null;
+use crate::interactive_scene_fields::token;
+use std::collections::HashMap;
+
+/// Borrow prepared geometry only for the duration of an edit. The wire ID
+/// locates a candidate across deletions and layer changes. Reuse requires
+/// the exact same immutable fields, even if an ID and version match.
+#[derive(Default)]
+pub(super) struct CanvasElementCache<'a> {
+    by_id: HashMap<&'a str, (&'a CanvasRecord, &'a CanvasElement)>,
+}
+
+impl<'a> CanvasElementCache<'a> {
+    pub fn new(before: &'a CanvasDocument) -> Self {
+        // A document projects each live record in paint order. A label's
+        // owner can change its position or disappear, including when the
+        // previous projection demoted a stale label to ordinary text.
+        // Likewise, JSON edge tangents depend on the connected nodes.
+        let by_id = before
+            .scene()
+            .elements
+            .iter()
+            .filter(|row| !deleted(row))
+            .zip(&before.drawing().elements)
+            .filter(|(row, item)| {
+                !item.json_edge
+                    && (item.kind != CanvasElementKind::Text
+                        || non_null(row, "containerId").is_none())
+            })
+            .filter_map(|(row, item)| Some((token(row, "id")?, (row, item))))
+            .collect();
+        Self { by_id }
+    }
+
+    pub fn get(&self, row: &CanvasRecord) -> Option<&'a CanvasElement> {
+        if self.by_id.is_empty() {
+            return None;
+        }
+        let (original, item) = *self.by_id.get(token(row, "id")?)?;
+        original.shares_fields(row).then_some(item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CanvasDocument;
+    use crate::CanvasAction;
+    use crate::CanvasDrawing;
+    use crate::CanvasElementKind;
+    use crate::CanvasRect;
+    use crate::CanvasScene;
+    use crate::interactive_scene_fields::set;
+    use eyre::Result;
+
+    #[test]
+    fn clearing_a_label_can_promote_an_unchanged_second_claimant() -> Result<()> {
+        let draft = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+            CanvasAction::Shape {
+                kind: CanvasElementKind::Rectangle,
+                bounds: CanvasRect::between([0., 0.], [250., 100.]),
+            },
+            CanvasAction::Label {
+                text: "First".into(),
+            },
+            CanvasAction::Text {
+                at: [70., 32.],
+                text: "Second".into(),
+            },
+        ])?;
+        // External scenes can name the same owner twice. Initially CT
+        // resolves the first claimant and displays the other as free text.
+        let owner = draft.drawing().elements[0].id.clone();
+        let second = draft.drawing().elements[2].id.clone();
+        let mut scene = draft.scene().clone();
+        set(scene.elements[2].make_mut(), "containerId", &owner)?;
+        let before = CanvasDocument::open(scene)?;
+        assert!(before.drawing().element(&second).unwrap().label.is_none());
+        assert!(!before.drawing().warnings.is_empty());
+        let after = before.apply(&[
+            CanvasAction::Select {
+                ids: vec![owner.clone()],
+            },
+            CanvasAction::Label {
+                text: String::new(),
+            },
+        ])?;
+        assert_eq!(after.drawing().label_for(&owner).unwrap().id, second);
+        assert!(after.drawing().warnings.is_empty());
+        assert_eq!(*after.drawing(), CanvasDrawing::read(after.scene())?);
+        assert_eq!(
+            before.drawing().label_for(&owner).unwrap().text.as_deref(),
+            Some("First")
+        );
+        Ok(())
+    }
+}

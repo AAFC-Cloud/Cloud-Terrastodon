@@ -26,6 +26,7 @@ mod canvas_document;
 mod canvas_drawing;
 mod canvas_edge_caption;
 mod canvas_element;
+mod canvas_element_cache;
 mod canvas_element_kind;
 mod canvas_export;
 mod canvas_export_options;

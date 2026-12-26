@@ -831,6 +831,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - At 1,024 images, median rectangle insertion took 34.92 and 34.56 ms, moving the first image took 36.56 and 34.22 ms, and nudging a node in the official connected JSON Canvas sample among those same images took 73.07 and 70.38 ms. Moving every item took 48.62 and 45.87 ms. The separate content check stayed below 0.01 ms here. Rebuilding unchanged elements is the next place to look.
 - All 810 timed edits agreed with full projections across the two runs. The managed revision timing fixture, 239 active core tests and scoped Clippy passed. The guide includes the exact command.
 
+### Reuse unchanged geometry within each edit
+
+- The editor borrows prepared elements from the original document only while applying a command. The ID locates a candidate after a deletion or reorder. Reuse requires identical shared immutable storage. A detached row, even with the same ID and version, is parsed again. Image availability, group validation, unsupported fields and other warnings are checked again. The same lookup serves JSON Canvas edge attachment and painting preparation.
+- Re-read text claiming a container and every JSON Canvas edge because their display depends on other records. An active regression starts with two labels claiming one shape. Removing the first label promotes the second, clears the ambiguity warning, agrees with a full reopen and leaves the earlier revision untouched.
+- Repeated the 4dd7ff0f benchmark twice. Median rectangle insertions at 1,024 images fell to 5.37 and 5.50 ms, moving one image to 6.74 and 6.68 ms and moving a connected JSON Canvas node to 10.71 and 10.98 ms. Moving the whole selection still took 48.41 and 47.98 ms. All 810 comparisons against fresh projections, 240 active core tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

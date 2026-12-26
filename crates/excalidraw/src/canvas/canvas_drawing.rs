@@ -5,6 +5,7 @@ use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasScene;
 use super::canvas_binding::BINDING_KEYS;
+use super::canvas_element_cache::CanvasElementCache;
 use super::canvas_rgba;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
@@ -28,12 +29,21 @@ pub struct CanvasDrawing {
 
 impl CanvasDrawing {
     pub fn read(scene: &CanvasScene) -> Result<Self> {
+        Self::project(scene, &CanvasElementCache::default())
+    }
+
+    pub(super) fn project(scene: &CanvasScene, cache: &CanvasElementCache<'_>) -> Result<Self> {
         let mut warnings = Vec::new();
         let mut elements = Vec::new();
         let mut ids = HashSet::new();
         for fields in scene.elements.iter().filter(|f| !deleted(f)) {
-            let mut item = CanvasElement::read(fields)?;
-            item.layout_card()?;
+            let mut item = if let Some(item) = cache.get(fields) {
+                item.clone()
+            } else {
+                let mut item = CanvasElement::read(fields)?;
+                item.layout_card()?;
+                item
+            };
             let id = &item.id.0;
             ensure!(ids.insert(id.clone()), "Repeated visible element ID {id}");
             match CanvasGroupId::read(fields) {

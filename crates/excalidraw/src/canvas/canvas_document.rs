@@ -15,6 +15,7 @@ use super::CanvasScene;
 use super::CanvasViewport;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_connections::reconcile;
+use super::canvas_element_cache::CanvasElementCache;
 use super::canvas_scene_encoding::CanvasSceneEncoding;
 use super::canvas_text_layout::CanvasTextLayout;
 use crate::ExcalidrawArrowhead;
@@ -145,7 +146,7 @@ impl CanvasDocument {
     pub fn apply(&self, actions: &[CanvasAction]) -> Result<Self> {
         let mut next = self.clone();
         for action in actions {
-            next.apply_one(action)?;
+            next.apply_one(action, self)?;
         }
         if !Arc::ptr_eq(&self.scene, &next.scene) && self.drawing.elements.iter().any(|e| e.locked)
         {
@@ -216,8 +217,12 @@ impl CanvasDocument {
         Ok(next)
     }
 
-    fn rebuild(&mut self) -> Result<()> {
-        let mut drawing = CanvasDrawing::read(&self.scene)?;
+    fn rebuild(&mut self, base: &Self, update_edges: bool) -> Result<()> {
+        let cache = CanvasElementCache::new(base);
+        if update_edges {
+            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene), &self.drawing, &cache)?;
+        }
+        let mut drawing = CanvasDrawing::project(&self.scene, &cache)?;
         let scene = Arc::make_mut(&mut self.scene);
         drawing.move_labels(&self.drawing, scene)?;
         reconcile(&self.drawing, &drawing, scene)?;
@@ -226,22 +231,23 @@ impl CanvasDocument {
     }
 
     pub(super) fn insert_clip(&mut self, clip: CanvasClipboard, delta: [f64; 2]) -> Result<()> {
+        let base = self.clone();
         let first = self.drawing.elements.len();
         clip.append(Arc::make_mut(&mut self.scene), delta)?;
-        self.rebuild()?;
+        self.rebuild(&base, false)?;
         self.selection = self.drawing.elements[first..]
             .iter()
             .filter(|item| item.label.is_none() && !item.locked)
             .map(|item| item.id.clone())
             .collect();
-        self.merge_pasted_nodes(first)
+        self.merge_pasted_nodes(first, &base)
     }
 
     /// JSON Canvas stores nodes and edges in distinct arrays. When both
     /// inputs have that layout, put the new nodes atop the existing nodes
     /// and preserve the edge order. Never restack a mixed drawing or a
     /// deliberate interleaving from a previous layer edit.
-    fn merge_pasted_nodes(&mut self, first: usize) -> Result<()> {
+    fn merge_pasted_nodes(&mut self, first: usize, base: &Self) -> Result<()> {
         fn node_count(items: &[CanvasElement]) -> Option<usize> {
             let count = items.iter().take_while(|e| e.json_node.is_some()).count();
             items[count..].iter().all(|e| e.json_edge).then_some(count)
@@ -264,7 +270,7 @@ impl CanvasDocument {
         let start = live[edge];
         let end = live[first + added - 1];
         scene.elements[start..=end].rotate_left(live[first] - start);
-        self.rebuild()
+        self.rebuild(base, false)
     }
 
     fn push(&mut self, fields: SceneFields) -> Result<()> {
@@ -274,7 +280,7 @@ impl CanvasDocument {
         Ok(())
     }
 
-    fn apply_one(&mut self, action: &CanvasAction) -> Result<()> {
+    fn apply_one(&mut self, action: &CanvasAction, base: &Self) -> Result<()> {
         match action {
             CanvasAction::Reveal { id } => {
                 let element = self
@@ -433,8 +439,8 @@ impl CanvasDocument {
                 set_reference(&mut record, address)?;
                 self.push(record)?;
             }
-            CanvasAction::Label { text } => self.change_label(Some(text))?,
-            CanvasAction::UnbindLabel => self.change_label(None)?,
+            CanvasAction::Label { text } => self.change_label(Some(text), base)?,
+            CanvasAction::UnbindLabel => self.change_label(None, base)?,
             CanvasAction::Resize { bounds } => {
                 validate_box(*bounds)?;
                 let owner = self
@@ -485,17 +491,15 @@ impl CanvasDocument {
             | CanvasAction::SetReference { .. }
             | CanvasAction::SetText { .. } => self.edit_selection(action)?,
         }
-        if matches!(
+        let update_edges = matches!(
             action,
             CanvasAction::Move { .. }
                 | CanvasAction::Align { .. }
                 | CanvasAction::Distribute { .. }
                 | CanvasAction::Resize { .. }
                 | CanvasAction::Delete
-        ) {
-            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene), &self.drawing)?;
-        }
-        self.rebuild()
+        );
+        self.rebuild(base, update_edges)
     }
 
     /// Upstream redraws pasted labels. Limit reflow to overflow, keep the
@@ -524,7 +528,7 @@ impl CanvasDocument {
         for (id, text) in changes {
             if !text.trim().is_empty() {
                 incoming.selection = vec![id];
-                incoming.apply_one(&CanvasAction::Label { text })?;
+                incoming = incoming.apply(&[CanvasAction::Label { text }])?;
             }
         }
         let center = incoming
@@ -535,7 +539,7 @@ impl CanvasDocument {
         Ok((Arc::unwrap_or_clone(incoming.scene), center))
     }
 
-    fn change_label(&mut self, value: Option<&str>) -> Result<()> {
+    fn change_label(&mut self, value: Option<&str>, base: &Self) -> Result<()> {
         let mut owner = self
             .selected()
             .filter(|e| e.can_label() && !e.locked)
@@ -582,8 +586,7 @@ impl CanvasDocument {
         if bounds != owner.bounds {
             // Expanding the box also moves its connected arrow endpoints.
             self.edit_selection(&CanvasAction::Resize { bounds })?;
-            super::JsonCanvas::reattach(Arc::make_mut(&mut self.scene), &self.drawing)?;
-            self.rebuild()?;
+            self.rebuild(base, true)?;
             owner.bounds = bounds;
         }
         let scene = Arc::make_mut(&mut self.scene);
