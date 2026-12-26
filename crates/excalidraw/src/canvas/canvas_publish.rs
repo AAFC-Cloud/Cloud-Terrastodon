@@ -50,11 +50,14 @@ pub(super) fn publish_output(file: TempPath, path: &Path) -> Result<()> {
 /// On Windows a reader that does not share deletion can briefly prevent
 /// a rename. Keep ownership of the prepared sibling and retry only the
 /// move. Never replay the write or change a create-only export to replace.
-/// Back off for about half a second in total on the blocking worker. A
-/// file held open longer must surface the error so the user can recover.
+/// Publication is the synchronous commit step. A tracked operation's
+/// cancellation deferral includes these retries on its blocking worker.
+/// Back off for about half a second in total. Longer locks must surface
+/// the final I/O error so the user can recover.
 fn publish(mut file: TempPath, path: &Path, replace: bool) -> Result<()> {
     // Win32 [ERROR_SHARING_VIOLATION](https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-).
     const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_ACCESS_DENIED: i32 = 5;
     let mut delays = [4, 8, 16, 32, 64, 128, 256].into_iter();
     loop {
         let result = if replace {
@@ -63,10 +66,25 @@ fn publish(mut file: TempPath, path: &Path, replace: bool) -> Result<()> {
             file.persist_noclobber(path)
         };
         let Err(error) = result else { return Ok(()) };
-        if cfg!(windows)
-            && error.error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
-            && let Some(ms) = delays.next()
-        {
+        // MoveFileExW reports a reader of the temporary sibling as 32,
+        // but can report 5 for a reader of the existing destination.
+        // Only retry 5 when replacing a writable CT-managed record.
+        // Never change permissions or retry a denied export this way.
+        let retry = cfg!(windows)
+            && match error.error.raw_os_error() {
+                Some(ERROR_SHARING_VIOLATION) => true,
+                Some(ERROR_ACCESS_DENIED) if replace => path
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && !m.permissions().readonly()),
+                _ => false,
+            };
+        if retry && let Some(ms) = delays.next() {
+            tracing::debug!(
+                os_error = ?error.error.raw_os_error(),
+                replace,
+                delay_ms = ms,
+                "Retrying a canvas file rename"
+            );
             file = error.path;
             thread::sleep(Duration::from_millis(ms));
             continue;
@@ -85,8 +103,7 @@ pub(super) fn publish_atomic(
 ) -> Result<()> {
     let mut file = temporary_sibling(path)?;
     write(&mut file)?;
-    let (_handle, prepared) = file.into_parts();
-    publish(prepared, path, replace)
+    publish(file.into_temp_path(), path, replace)
 }
 
 #[cfg(all(test, windows))]
@@ -139,25 +156,44 @@ mod tests {
     }
 
     #[test]
+    fn a_brief_reader_of_the_existing_head_can_finish_before_replacement() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("head.json");
+        fs::write(&path, b"old")?;
+        let reader = hold_rename(&path)?;
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(60));
+                drop(reader);
+            });
+            publish_atomic(&path, true, |file| Ok(file.write_all(b"new")?))
+        })?;
+        assert_eq!(fs::read(&path)?, b"new");
+        Ok(())
+    }
+
+    #[test]
     fn a_persistent_sharing_violation_preserves_the_previous_head() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("head.json");
         fs::write(&path, b"previous head")?;
-        let mut reader = None;
-        let error = publish_atomic(&path, true, |file| {
-            file.write_all(b"next head")?;
-            reader = Some(hold_rename(file.path())?);
-            Ok(())
-        })
-        .unwrap_err();
-        drop(reader);
-        assert_eq!(
-            error.downcast_ref::<Error>().unwrap().raw_os_error(),
-            Some(32),
-            "{error:#}"
-        );
-        assert!(error.to_string().contains("head.json"));
-        assert_eq!(fs::read(&path)?, b"previous head");
+        for destination in [false, true] {
+            let mut reader = None;
+            let error = publish_atomic(&path, true, |file| {
+                file.write_all(b"next head")?;
+                reader = Some(hold_rename(if destination { &path } else { file.path() })?);
+                Ok(())
+            })
+            .unwrap_err();
+            drop(reader);
+            let code = error.downcast_ref::<Error>().unwrap().raw_os_error();
+            assert!(
+                code == Some(32) || (destination && code == Some(5)),
+                "{error:#}"
+            );
+            assert!(error.to_string().contains("head.json"));
+            assert_eq!(fs::read(&path)?, b"previous head");
+        }
         Ok(())
     }
 

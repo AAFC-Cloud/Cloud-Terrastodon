@@ -739,6 +739,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The proposed locked-ID bypass did not reproduce. Each protected ID comes from the same visible drawing being checked. Keeping original order alongside the fields lets the check report the first missing lock directly and reject any remaining record without a second search.
 - The first-press test failed against `027ba8b5`. The corrected cases passed in 229 active core tests. Nightly formatting, Clippy on the four canvas packages and 109 focused egui tests passed.
 
+### Replace a CT record while another reader finishes
+
+- The destination-lock regression failed before the change with Windows error 5. A reader holding the prepared sibling produces error 32. Close the writer before the move, retain the prepared path on a retry and log the code and delay at debug level. Only consider error 5 on the replace path when metadata reports an existing regular file without the read-only attribute. Never change permissions, replay the write or remove the previous head to force a rename. A persistent failure still returns the OS error with path context.
+- The move is a synchronous commit step on the blocking worker. Tracked writes defer interruption during publication. The bounded backoff stays inside that step. Create-only exports still reject a competing destination.
+- All four Windows publication tests passed in five further parallel runs. Both persistent locks retain the previous bytes. A second writer that claims a create-only export still wins without its file being changed. Included in 229 active core tests and 109 focused egui tests with the four-package Clippy check.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
