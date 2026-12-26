@@ -104,6 +104,8 @@ To isolate the cost of saving a revision from image processing, use the command 
 cargo test --offline --locked --quiet -p cloud_terrastodon_excalidraw --lib -- canvas::canvas_store::tests::measure_managed_image_revisions --ignored --exact --nocapture --test-threads=1
 ```
 
+Measure the edit itself with `cargo test --quiet --offline --locked -p cloud_terrastodon_excalidraw --lib -- canvas::canvas_store::tests::measure_drawing_edits --ignored --exact --nocapture --test-threads=1`. At each image count, the fixture applies nine fresh instances of each edit and times the content comparison separately. It checks every result by rebuilding the drawing from the in-memory scene. The **mixed** case moves a node from the official JSON Canvas sample among the images. The **last** case moves a box above the images. These measurements exclude disk writes, image decoding, paint and GPU presentation.
+
 ## Start a drawing
 
 ```powershell

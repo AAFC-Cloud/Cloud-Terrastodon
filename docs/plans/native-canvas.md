@@ -825,6 +825,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The library drops a pending window search when the active destination leaves that drawing, including tab switches and normal portal navigation. Keep the editor's query on that session as before. Use projected source wording for wrapped text and frame names so repeated searches never have to pair wire rows with the drawing by position. Break vertical ties by x, including after layer changes. Allow normal vector growth before shrinking an oversized encoding buffer.
 - All 239 active core and 114 focused UI tests passed, plus scoped Clippy. The new cases cover unwrapped wording after resize and reopen, a missing label owner, a background tab versus changing the active tab, and three matches to distinguish Previous from Next via keyboard. Cargo continues to report the existing hcl and zombies dependency notices.
 
+### Measure edits between the image and persistence stages
+
+- Two fresh Windows debug runs timed nine edits on drawings with 1, 16, 64, 256 and 1,024 managed image records. Using single-pixel sources isolates scene processing from decode and display. The benchmark checks every new drawing against a full projection of the resulting scene, verifies both new arrow bindings and separately times the history content check.
+- At 1,024 images, median rectangle insertion took 34.92 and 34.56 ms, moving the first image took 36.56 and 34.22 ms, and nudging a node in the official connected JSON Canvas sample among those same images took 73.07 and 70.38 ms. Moving every item took 48.62 and 45.87 ms. The separate content check stayed below 0.01 ms here. Rebuilding unchanged elements is the next place to look.
+- All 810 timed edits agreed with full projections across the two runs. The managed revision timing fixture, 239 active core tests and scoped Clippy passed. The guide includes the exact command.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

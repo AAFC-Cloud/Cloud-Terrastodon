@@ -1,6 +1,7 @@
 use super::*;
 use crate::CanvasElementKind;
 use crate::CanvasExportOptions;
+use crate::CanvasImage;
 use crate::CanvasRect;
 use crate::CanvasViewport;
 use teamy_cancellation::CancellationToken;
@@ -424,16 +425,11 @@ fn alternate_branches_publish_complete_independent_snapshots() -> Result<()> {
     Ok(())
 }
 
-/// Isolate revision cost from 4K encoding. Each prepared image has a
-/// distinct, valid one-pixel PNG with the same metadata shape as a paste.
-#[test]
-#[ignore = "Measure editing and saving complete managed revisions. See docs/native-canvas.md."]
-fn measure_managed_image_revisions() -> Result<()> {
-    use crate::CanvasImage;
+fn for_image_counts(
+    mut measure: impl FnMut(u32, CanvasDocument, &CanvasImage) -> Result<()>,
+) -> Result<()> {
     use crate::CanvasImageMime;
     use crate::CanvasRaster;
-    use std::hint::black_box;
-    use std::time::Instant;
 
     let temp = tempfile::tempdir()?;
     let store = CanvasStore::new(temp.path().to_owned());
@@ -444,7 +440,6 @@ fn measure_managed_image_revisions() -> Result<()> {
         CanvasImage::paste(&assets, &CanvasRaster::from_rgba(1, 1, vec![r, g, b, 255])?)
     };
     let next = image(0)?;
-    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1000.;
     for n in 1..=1024 {
         let source = image(n)?;
         let x = f64::from(n) * 820.;
@@ -455,6 +450,22 @@ fn measure_managed_image_revisions() -> Result<()> {
             continue;
         }
         let doc = CanvasDocument::open(scene.clone())?;
+        measure(n, doc, &next)?;
+    }
+    Ok(())
+}
+
+/// Isolate revision cost from 4K encoding. Each prepared image has a
+/// distinct, valid one-pixel PNG with the same metadata shape as a paste.
+#[test]
+#[ignore = "Measure editing and saving complete managed revisions. See docs/native-canvas.md."]
+fn measure_managed_image_revisions() -> Result<()> {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let temp = tempfile::tempdir()?;
+    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1000.;
+    for_image_counts(|n, doc, next| {
         let json = facet_json::to_string(doc.scene())?;
         let path = temp.path().join("scene.json");
         let mut placement = Vec::new();
@@ -505,6 +516,102 @@ fn measure_managed_image_revisions() -> Result<()> {
             median(saving),
             median(reopening)
         );
-    }
-    Ok(())
+        Ok(())
+    })
+}
+
+/// Geometry-only costs on the UI thread, separated from image encoding,
+/// rendering and persistence. Validate every result against a full read.
+#[test]
+#[ignore = "Measure editor latency on synthetic drawings. See docs/native-canvas.md."]
+fn measure_drawing_edits() -> Result<()> {
+    use crate::CanvasDrawing;
+    use crate::CanvasLayerMove;
+    use crate::JsonCanvas;
+    use std::slice;
+    use std::time::Instant;
+
+    let imported = JsonCanvas::import(include_str!(
+        "../../tests/fixtures/jsoncanvas/sample.canvas"
+    ))?;
+    for_image_counts(|n, doc, _| {
+        // One ordinary JSON Canvas edge should not make movement reparse a
+        // thousand unrelated photographs. Use the official connected sample.
+        let mut mixed = doc.scene().clone();
+        mixed.elements.extend(imported.elements.iter().cloned());
+        let mixed = CanvasDocument::open(mixed)?;
+        let edge = mixed
+            .drawing()
+            .elements
+            .iter()
+            .find(|item| item.json_edge)
+            .unwrap();
+        let node = edge.bindings[0].as_ref().unwrap().element_id.clone();
+        let mixed = mixed.apply(&[CanvasAction::Select { ids: vec![node] }])?;
+        let with_box = doc.apply(&[box_action()])?;
+        let photo = with_box.apply(&[CanvasAction::Select {
+            ids: vec![doc.drawing().elements[0].id.clone()],
+        }])?;
+        let all = with_box.apply(&[CanvasAction::SelectAll])?;
+        let arrow = CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[106., 40.], [814., 225.]],
+            bind: true,
+            curved: false,
+        };
+        for (case, base, action) in [
+            ("shape", &doc, box_action()),
+            (
+                "label",
+                &with_box,
+                CanvasAction::Label {
+                    text: "Request".into(),
+                },
+            ),
+            ("arrow", &with_box, arrow),
+            ("move", &photo, CanvasAction::Move { delta: [-1., 10.] }),
+            ("last", &with_box, CanvasAction::Move { delta: [1., -2.] }),
+            ("mixed", &mixed, CanvasAction::Move { delta: [20., -30.] }),
+            ("all", &all, CanvasAction::Move { delta: [60., 40.] }),
+            ("delete", &photo, CanvasAction::Delete),
+            (
+                "reorder",
+                &photo,
+                CanvasAction::Layer {
+                    direction: CanvasLayerMove::Front,
+                },
+            ),
+        ] {
+            let mut apply = vec![];
+            let mut compare = vec![];
+            for _ in 0..9 {
+                let start = Instant::now();
+                let changed = base.apply(slice::from_ref(&action))?;
+                apply.push(start.elapsed().as_secs_f64() * 1000.);
+                let start = Instant::now();
+                let same = base.same_content(&changed);
+                compare.push(start.elapsed().as_secs_f64() * 1000.);
+                assert!(!same);
+                if case == "arrow" {
+                    assert!(
+                        changed
+                            .selected()
+                            .unwrap()
+                            .bindings
+                            .iter()
+                            .all(Option::is_some)
+                    );
+                }
+                assert_eq!(*changed.drawing(), CanvasDrawing::read(changed.scene())?);
+            }
+            apply.sort_by(f64::total_cmp);
+            compare.sort_by(f64::total_cmp);
+            println!(
+                "CTCANVAS placements={n} edit={case} apply_ms={:.3} compare_ms={:.3}",
+                apply[apply.len() / 2],
+                compare[compare.len() / 2]
+            );
+        }
+        Ok(())
+    })
 }
