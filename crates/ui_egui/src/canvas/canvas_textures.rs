@@ -214,12 +214,12 @@ impl CanvasTextures {
             self.deferred = true;
             ctx.request_repaint_after_for(delay, ViewportId::ROOT);
         }
-        if sheets > 0 && target + sheets as u64 > CanvasTexturePlan::WORKING as u64 {
+        let (visible_bytes, pressure) =
+            self.plan
+                .resolve(&mut self.loaded, self.tick, sheets, target);
+        if pressure && sheets > 0 {
             self.retire_thumbnails(ctx, true);
         }
-        let fitted = self
-            .plan
-            .resolve(&mut self.loaded, self.tick, sheets, target);
         let mut reclaiming = false;
         self.pending.retain(|key, job| {
             // A pressure-driven shrink can become obsolete before upload.
@@ -247,7 +247,7 @@ impl CanvasTextures {
             false
         });
         let uploads = self.uploads;
-        self.receive(ctx, fitted);
+        self.receive(ctx, visible_bytes);
         if self.reclaim_idle {
             self.retire_thumbnails(ctx, false);
             self.reclaim_idle = false;
@@ -418,7 +418,7 @@ impl CanvasTextures {
         key: &CanvasAssetDigest,
         image: &ColorImage,
         level: &mut CanvasResident,
-        target: u64,
+        visible_bytes: usize,
         max_side: usize,
     ) -> CanvasThumbnailUpload {
         let Some(mut layout) = self
@@ -434,11 +434,11 @@ impl CanvasTextures {
         if layout.rows == 0 {
             return CanvasThumbnailUpload::Dedicated;
         }
-        let headroom = (CanvasTexturePlan::WORKING as u64)
-            .saturating_sub(target)
-            .saturating_sub(self.thumbnails.bytes() as u64);
+        let headroom = CanvasTexturePlan::WORKING
+            .saturating_sub(visible_bytes)
+            .saturating_sub(self.thumbnails.bytes());
         let requested = layout.rows;
-        layout.limit_rows(self.thumbnails.available().min(headroom as usize));
+        layout.limit_rows(self.thumbnails.available().min(headroom));
         // Let a whole group use one page when another drawing still
         // occupies the last row. Never retire a page just to reserve
         // speculative slots for future paste arrivals.
@@ -474,7 +474,7 @@ impl CanvasTextures {
         CanvasThumbnailUpload::Packed(allocation)
     }
 
-    fn receive(&mut self, ctx: &Context, target: u64) {
+    fn receive(&mut self, ctx: &Context, mut visible_bytes: usize) {
         let max_side = ctx.input(|i| i.max_texture_side);
         let mut ready = Vec::new();
         for (&key, job) in &mut self.pending {
@@ -523,8 +523,14 @@ impl CanvasTextures {
                 && texture.remaining.len() == 1
                 && let Some(image) = texture.remaining.front()
             {
-                match self.pack_thumbnail(ctx, &key, image, &mut texture.resident, target, max_side)
-                {
+                match self.pack_thumbnail(
+                    ctx,
+                    &key,
+                    image,
+                    &mut texture.resident,
+                    visible_bytes,
+                    max_side,
+                ) {
                     CanvasThumbnailUpload::Packed(bytes) => {
                         self.upload_bytes += bytes;
                         texture.remaining.clear();
@@ -572,6 +578,12 @@ impl CanvasTextures {
                 if overview {
                     self.keep_overview(key, texture.resident);
                 } else {
+                    // Once a level moves onto a page, later groups must
+                    // not pay for both its old reservation and the page.
+                    if let Some(demand) = self.plan.visible.get(&key) {
+                        visible_bytes -= demand.reserved_bytes(self.loaded.get(&key));
+                        visible_bytes += demand.reserved_bytes(Some(&texture.resident));
+                    }
                     if let Some(group) = self.plan.active_group(&key) {
                         group.assigned();
                     }
@@ -751,6 +763,98 @@ mod tests {
         }
         assert_eq!(textures.requests(), 32, "The first grid must remain cached");
         assert_eq!(textures.bytes(), 2 * row);
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "Keep 116 MiB of visible detail during a two-grid paste burst."]
+    async fn retained_detail_and_simultaneous_pastes_share_the_working_set() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let assets = CanvasStore::new(temp.path().to_owned()).assets();
+        let detail = thumbnail_grid(&assets, 29, 1024, 1024., |_| 1024, 6)?;
+        let small = thumbnail_grid(&assets, 64, 64, 64., |_| 64, 7)?;
+        let large = thumbnail_grid(&assets, 16, 128, 128., |_| 128, 8)?;
+        let ctx = Context::default();
+        let mut textures = CanvasTextures::default();
+        let paint = |textures: &mut CanvasTextures, zoom_out| {
+            let mut output = ctx.run_ui(Default::default(), |_| {
+                let mut pane = |doc: &CanvasDocument, side, queued| {
+                    for item in &doc.drawing().elements {
+                        let file = doc.scene().asset(item.file_id.as_deref().unwrap()).unwrap();
+                        textures.sample(file, [side; 2], 2048, Duration::ZERO);
+                    }
+                    textures.note_pending_pastes(doc, queued);
+                };
+                if zoom_out {
+                    pane(&large, 128., 16);
+                    pane(&small, 64., 64);
+                    pane(&detail, 512., 0);
+                } else {
+                    pane(&detail, 1024., 0);
+                }
+                textures.finish_pass(&ctx, &assets);
+            });
+            assert!(upload_bytes(&output) <= CanvasTextures::PER_FRAME);
+            output.textures_delta.clear();
+            let bytes = ctx
+                .tex_manager()
+                .read()
+                .allocated()
+                .filter(|(_, meta)| meta.name.starts_with("canvas-"))
+                .map(|(_, meta)| meta.bytes_used())
+                .sum::<usize>();
+            assert_eq!(bytes, textures.bytes());
+            assert!(bytes <= CanvasTextures::BUDGET);
+        };
+        timeout(Duration::from_secs(45), async {
+            loop {
+                paint(&mut textures, false);
+                if textures.settled() {
+                    break;
+                }
+                wait_for_tiles(&mut textures).await?;
+            }
+            eyre::Ok(())
+        })
+        .await??;
+        assert_eq!(textures.bytes(), 116 * 1024 * 1024);
+
+        // Keep the 29 sharper levels. Two MiB of arriving tiles fit, but
+        // doubling both pages for speculative arrivals would cost 4.19 MiB.
+        let before = textures.requests();
+        paint(&mut textures, true);
+        assert_eq!(textures.pending.len(), 80);
+        wait_for_tiles(&mut textures).await?;
+        paint(&mut textures, true);
+        paint(&mut textures, true);
+        assert!(textures.settled());
+        assert_eq!(textures.requests() - before, 80);
+        assert_eq!(textures.loaded.len(), 109);
+        assert_eq!(
+            textures
+                .loaded
+                .values()
+                .filter(|r| r.size == [1024; 2])
+                .count(),
+            29
+        );
+        let packed = textures
+            .loaded
+            .values()
+            .filter(|r| r.sheet.is_some())
+            .count();
+        let pages = ctx
+            .tex_manager()
+            .read()
+            .allocated()
+            .filter(|(_, meta)| meta.name.starts_with("canvas-"))
+            .count()
+            - 29;
+        println!(
+            "CTCANVAS retained=29 packed={packed} textures={pages} bytes={}",
+            textures.bytes()
+        );
+        assert_eq!((packed, pages), (80, 2));
         Ok(())
     }
 

@@ -76,6 +76,13 @@ impl CanvasTextureDemand {
                 .any(|&n| n > (self.smallest * 2) as usize)
     }
 
+    /// A sharper level can remain visible after zooming out. Reserve
+    /// enough for either it or the fitted replacement. A packed level
+    /// has no dedicated bytes because its page owns the entire allocation.
+    pub fn reserved_bytes(&self, resident: Option<&CanvasResident>) -> usize {
+        self.bytes(resident).max(resident.map_or(0, |r| r.bytes))
+    }
+
     pub fn bytes(&self, resident: Option<&CanvasResident>) -> usize {
         if self.failed {
             return resident.map_or(0, |r| r.bytes);

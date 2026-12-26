@@ -258,6 +258,31 @@ async fn one_square_icon_and_fifteen_screenshots_fit_in_one_row() -> Result<()> 
 }
 
 #[tokio::test]
+async fn provisional_square_estimates_do_not_evict_a_warm_grid() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let grid = thumbnail_grid(&assets, 16, 64, 64., |_| 36, 15)?;
+    let detail = thumbnail_grid(&assets, 2, 256, 4096., |_| 144, 42)?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let views = [(&grid, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (_, first, _) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert_eq!(first.len(), 1);
+
+    // Two new 4096 px requests look like more than 128 MiB until the
+    // worker reports the source dimensions. Both native images fit.
+    settle(&ctx, &mut textures, &assets, &[(&detail, 1.)]).await?;
+    let reads = textures.requests();
+    assert_eq!(reads, 18);
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (uploaded, restored, _) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert_eq!(textures.requests(), reads, "The grid was read twice");
+    assert_eq!((uploaded, restored), (0, first));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_partial_thumbnail_pool_reclaims_an_idle_page_before_splitting_the_next_grid()
 -> Result<()> {
     let dir = tempfile::tempdir()?;

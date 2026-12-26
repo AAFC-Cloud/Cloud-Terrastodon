@@ -35,6 +35,8 @@ These are individual Windows development runs. A frame measures the headless egu
 
 The large import and reopen ran separately from the paired texture tests. System load was 59% before the five sizes and 99% afterwards. The 1× fitted view took 6.36 ms at p95 in this run. It used 9.80 MiB of textures. The 1,024 full-color originals occupied 2,260 MiB and the on-disk previews another 1,059 MiB.
 
+After the retained-detail fix, another pair of 1,024-image runs at 1× showed all previews in 87.59 and 88.05 ms. Warm p95 took 2.64 and 2.40 ms with shared pages, compared with 4.41 and 4.69 ms with individual textures. The individual runs had very different initial loads of 604.57 and 92.61 ms. At 2×, shared pages took 139–143 ms to fill and warm p95 was 2.77 and 3.01 ms. Each group of four trials used the same executable. System load measured 25% before the 20 trials and 20% afterward. Compare within a run. The new regression covers two grids next to sharp, zoomed-out images, a different case from a fitted grid by itself.
+
 The [implementation ledger](plans/native-canvas.md) records the run conditions and earlier results, including slower outliers. The drag case isolates geometry costs. A release can still miss a 60 Hz frame even when the live drag is smooth.
 
 The editor shares image levels between visible panes. It submits at most 8 MiB of canvas pixels per egui frame, including repeated layout passes. Large levels upload a few rows at a time with overlapping source pixels for smooth filtering. A complete preview stays visible while finer pixels arrive. If two levels cannot fit together, CT temporarily uses a smaller cached preview. Other visible images stay resident. The 128 MiB texture budget keeps 120 MiB for complete images and reserves 8 MiB for replacements, even as you switch tabs. Provisional paste previews use up to 8 MiB separately while originals are being saved. Their resolution follows the latest zoom when a worker starts sampling. The paste position and size come from the view at the time of the gesture. Worker memory, driver allocations, source files and the disposable on-disk previews are separate from that budget.
@@ -95,6 +97,13 @@ To check allocation for mixed native sizes and more than one open drawing, run t
 
 ```powershell
 cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- a_single_different_native_size two_overview_panes --nocapture --test-threads=1
+```
+
+To check switching drawings and pasting beside retained detail, run the pressure cases separately. The two-grid test keeps 29 native textures at 116 MiB, zooms out and admits 80 new thumbnails. It compares the cache to egui’s allocation records on each pass and checks that the arrivals share two textures. The other cases include split views and four overlapping 4K upgrades.
+
+```powershell
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- provisional_square_estimates a_partial_thumbnail_pool --test-threads=1
+cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- canvas_benchmark::pressure retained_detail_and_simultaneous_pastes --ignored --nocapture --test-threads=1
 ```
 
 ## Measure portable transfers
