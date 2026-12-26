@@ -34,6 +34,7 @@ use eframe::egui::CursorIcon;
 use eframe::egui::FontId;
 use eframe::egui::Frame;
 use eframe::egui::Key;
+use eframe::egui::Label;
 use eframe::egui::Margin;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
@@ -387,7 +388,7 @@ impl CanvasEditor {
                 ui.strong(format!("{} {noun}", count.get()));
                 let hint =
                     format!("Release {command} to add · Esc to cancel · Repeat arrow for more");
-                ui.add(eframe::egui::Label::new(hint).truncate());
+                ui.add(Label::new(hint).truncate());
                 return;
             }
             let issues_first = ui.available_width() < 420.;
@@ -520,7 +521,7 @@ impl CanvasEditor {
                         self.summary.revision.number
                     )
                 };
-                ui.add(eframe::egui::Label::new(RichText::new(hint).weak().small()).truncate());
+                ui.add(Label::new(RichText::new(hint).weak().small()).truncate());
             }
         });
     }

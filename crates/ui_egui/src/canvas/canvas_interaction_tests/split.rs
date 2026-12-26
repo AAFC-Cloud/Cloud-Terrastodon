@@ -114,6 +114,52 @@ async fn one_selected_pane_owns_both_the_release_and_the_saved_view() -> Result<
             let saved = canvas.worker.store.open(id)?;
             assert_eq!(saved.document.viewport, before);
             assert_eq!(canvas.worker.store.history(id)?.len(), 2);
+
+            // Only the active pane can update a held keyboard gesture.
+            // Painting the other pane first or last must not consume it.
+            let modifiers = Modifiers::COMMAND | Modifiers::CTRL;
+            let key = |pressed| Event::Key {
+                key: Key::ArrowDown,
+                physical_key: Some(Key::ArrowDown),
+                pressed,
+                modifiers,
+                repeat: false,
+            };
+            for reverse in [false, true] {
+                draw(
+                    &mut canvas,
+                    reverse,
+                    vec![Event::ModifiersChanged(modifiers), key(true), key(false)],
+                );
+                assert!(canvas.editor.gesture_surface.is_some());
+                assert_eq!(canvas.editor.doc.drawing().elements.len(), 1);
+                assert_eq!(canvas.editor.doc.viewport, before);
+            }
+            draw(
+                &mut canvas,
+                false,
+                vec![Event::ModifiersChanged(Modifiers::NONE)],
+            );
+            assert!(canvas.editor.gesture_surface.is_none());
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 5);
+            canvas.drain().await?;
+            let branch = canvas.worker.store.open(id)?;
+            assert_eq!(branch.document.viewport, canvas.editor.doc.viewport);
+            assert_eq!(branch.document.viewport.size, before.size);
+            assert_eq!(canvas.worker.store.history(id)?.len(), 3);
+
+            // Next, switching to a different surface during a preview must
+            // cancel it even if command is released in the transition.
+            draw(
+                &mut canvas,
+                true,
+                vec![Event::ModifiersChanged(modifiers), key(true), key(false)],
+            );
+            assert!(canvas.editor.gesture_surface.is_some());
+            canvas.frame(Vec::new());
+            assert!(canvas.editor.gesture_surface.is_none());
+            assert!(canvas.editor.gesture.is_none());
+            assert!(canvas.editor.doc.same_content(&branch.document));
             tabs.select(tabs.index_of(left).unwrap());
             assert!(owns_editor(&tabs, false));
             tabs.open_in_new_window(target, None, vec2(420., 490.));

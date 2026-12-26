@@ -2,6 +2,7 @@ use super::super::canvas_gesture::CanvasGesture;
 use super::super::canvas_shortcut::CanvasShortcut;
 use super::*;
 use cloud_terrastodon_excalidraw::CanvasBranchDirection;
+use eframe::egui::Shape;
 
 fn held(canvas: &mut Drawing, key: Key) -> FullOutput {
     let modifiers = Modifiers::COMMAND | Modifiers::CTRL;
@@ -40,7 +41,7 @@ async fn branch_preview_commits_once_on_modifier_release() -> Result<()> {
             held(&mut canvas, Key::ArrowDown);
             let output = canvas.frame_with(Vec::new(), Modifiers::COMMAND | Modifiers::CTRL);
             assert!(output.shapes.iter().any(|shape| {
-                matches!(&shape.shape, eframe::egui::Shape::Text(t) if t.galley.text() == "2 children")
+                matches!(&shape.shape, Shape::Text(t) if t.galley.text() == "2 children")
             }));
             let Some(CanvasGesture::Branch {
                 direction,
@@ -65,7 +66,10 @@ async fn branch_preview_commits_once_on_modifier_release() -> Result<()> {
             canvas.drain().await?;
             assert!(canvas.editor.gesture.is_none());
             assert_eq!(canvas.editor.summary.revision.number, revision.number + 1);
-            assert_eq!(canvas.editor.summary.revision.change, "Add flowchart branch");
+            assert_eq!(
+                canvas.editor.summary.revision.change,
+                "Add flowchart branch"
+            );
             assert_eq!(canvas.editor.doc.viewport, view);
             assert_eq!(canvas.editor.doc.selected().unwrap().bounds, child);
             let after = canvas.editor.doc.clone();
@@ -115,6 +119,40 @@ async fn branch_release_before_a_second_command_in_one_frame_starts_a_new_genera
             let second = canvas.editor.doc.selected().unwrap().bounds;
             assert!(second.x > first.end()[0]);
             assert_eq!(second.y, first.y);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn holding_the_arrow_does_not_grow_extra_children_or_nudge_multiple_shapes() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            draw_box(&mut canvas);
+            canvas.drain().await?;
+            let modifiers = Modifiers::COMMAND | Modifiers::CTRL;
+            let arrow = |pressed| Event::Key {
+                key: Key::ArrowRight,
+                physical_key: Some(Key::ArrowRight),
+                pressed,
+                modifiers,
+                repeat: false,
+            };
+            // egui derives the repeat flag from a second key down.
+            canvas.frame_with(vec![arrow(true)], modifiers);
+            canvas.frame_with(vec![arrow(true), arrow(false)], modifiers);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.drawing().elements.len(), 3);
+            canvas.key(Key::A, Modifiers::COMMAND);
+            let before = canvas.editor.doc.clone();
+            held(&mut canvas, Key::ArrowUp);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            assert!(canvas.editor.doc.same_content(&before));
+            assert_eq!(canvas.editor.doc.selection, before.selection);
             Ok(())
         })
         .await

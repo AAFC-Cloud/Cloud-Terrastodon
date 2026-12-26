@@ -910,6 +910,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The separate fitted 4K drag fixture uses one asset many times. Current control median release times were 23.48 and 22.91 ms, faster than the earlier 28 ms baseline. Integer-only trials took 17.58 and 17.31 ms. Four final trials ranged from 12.99 to 14.69 ms with p95 live motion of 3.66–4.27 ms. The slowest single release still took 28.71 ms. Median through-save time was 59.16–69.84 ms. Reopened each size, checked undo and redo, and saw zero additional asset reads or uploads. Excludes physical clipboard and GPU.
 - Passed 247 active core tests, 118 focused UI tests and scoped Clippy. No stored format, release profile or dependency changes.
 
+### Verify branch ownership and deliberate key presses
+
+- Neon reviewed the 421f116a change set read-only with the installed Astra and Teamy review skills. Its suggested missing assignment was outside its diff context. The active editor already sets gesture_surface after handling input. In two real egui panes, paint each first and last during preview. Only the active one changes the count and saves the viewport. Switching surfaces with the modifier released cancels the preview. Keep that single lifecycle owner.
+- A deliberate press adds a sibling. Suppress automatic OS key repeats while branching so one long press cannot trigger unbounded synchronous scene rebuilds. Keep the prior valid row on a failed extension and clear it on a failed direction change. An ineligible command-arrow selection remains stationary.
+- Checked the other review hypotheses against the surrounding code. Clipboard transfer checks the active gesture, replacing a document clears edit targets, and Find includes Close in its focus set. The earlier 0e21f389 binary and 421f116a differed only in scripts and documentation. Rebuild and rerun the full CLI verification after the next changes.
+- The split and branch tests passed, along with 119 active focused UI tests in total and scoped Clippy.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

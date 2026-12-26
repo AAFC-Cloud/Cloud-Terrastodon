@@ -63,6 +63,15 @@ pub(super) fn branch_shortcuts() -> [(CanvasBranchDirection, &'static str, Keybo
     ]
 }
 
+fn branch_direction(key: Key, modifiers: Modifiers) -> Option<CanvasBranchDirection> {
+    if !(modifiers.command || modifiers.ctrl) || modifiers.alt || modifiers.shift {
+        return None;
+    }
+    branch_shortcuts()
+        .into_iter()
+        .find_map(|(direction, _, shortcut)| (shortcut.logical_key == key).then_some(direction))
+}
+
 pub(super) fn align_shortcuts() -> [(CanvasAlignment, &'static str, Option<KeyboardShortcut>); 6] {
     let shortcut = |key| {
         Some(KeyboardShortcut::new(
@@ -261,7 +270,9 @@ impl CanvasEditor {
                             | Key::Plus
                             | Key::Equals
                     );
-                    if repeat && !repeatable {
+                    // Each branch is an explicit key press. The OS can
+                    // repeat held arrows faster than a user can count nodes.
+                    if repeat && (!repeatable || branch_direction(binding, modifiers).is_some()) {
                         continue;
                     }
                     let find_open = self.find.open;
@@ -316,7 +327,6 @@ impl CanvasEditor {
                 Ok(next) => next,
                 Err(error) => {
                     self.error = Some(format!("{error:#}"));
-                    self.gesture = None;
                     return;
                 }
             },
@@ -331,7 +341,14 @@ impl CanvasEditor {
                 })
             }
             Err(error) => {
-                self.gesture = None;
+                // A failed extension should leave the previous row available
+                // to commit. Changing direction starts a fresh gesture.
+                if !matches!(
+                    &self.gesture,
+                    Some(CanvasGesture::Branch { direction: prior, .. }) if *prior == direction
+                ) {
+                    self.gesture = None;
+                }
                 self.error = Some(format!("{error:#}"));
             }
         }
@@ -373,15 +390,10 @@ impl CanvasEditor {
             self.gesture = None;
             return true;
         }
-        if cmd
-            && !m.alt
-            && !m.shift
-            && !self.busy
+        if !self.busy
             && self.path.is_empty()
             && matches!(self.gesture, None | Some(CanvasGesture::Branch { .. }))
-            && let Some((direction, _, _)) = branch_shortcuts()
-                .into_iter()
-                .find(|(_, _, k)| k.logical_key == key)
+            && let Some(direction) = branch_direction(key, m)
             && self.doc.branch_source().is_some()
         {
             self.preview_branch(direction);
