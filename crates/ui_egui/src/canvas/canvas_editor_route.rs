@@ -30,12 +30,20 @@ impl CanvasEditorRoute {
 
     pub fn check(&self, editor: &CanvasEditor) -> Result<()> {
         ensure!(
+            editor.conflict.is_none(),
+            "Resolve the canvas save conflict first"
+        );
+        ensure!(
             editor.can_start_input(),
             "Finish the current canvas action first"
         );
         if *self == Self::Crop {
             ensure!(
-                !editor.busy && CanvasCropMode::target(&editor.doc).is_some(),
+                !editor.busy,
+                "Wait for the pending canvas operation before cropping"
+            );
+            ensure!(
+                CanvasCropMode::target(&editor.doc).is_some(),
                 "Select one embedded raster image before entering crop mode"
             );
         }

@@ -51,6 +51,10 @@ impl CanvasShortcut {
         ModifierNames::NAMES.format(&Modifiers::COMMAND, cfg!(target_os = "macos"))
     }
 
+    pub(super) fn alt_name() -> String {
+        ModifierNames::NAMES.format(&Modifiers::ALT, cfg!(target_os = "macos"))
+    }
+
     pub(super) fn redo_keys() -> String {
         let key = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
         format!("{} / {}", Self::binding(key), Self::command_key(Key::Y))
@@ -74,7 +78,7 @@ impl CanvasShortcut {
             });
         };
         let cmd = Self::command_name();
-        let alt = ModifierNames::NAMES.format(&Modifiers::ALT, cfg!(target_os = "macos"));
+        let alt = Self::alt_name();
         for (_, name, keys) in CanvasTool::ITEMS {
             add(
                 CanvasShortcutSection::Tools,

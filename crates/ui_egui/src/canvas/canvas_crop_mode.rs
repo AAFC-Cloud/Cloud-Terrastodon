@@ -5,11 +5,11 @@ use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
+use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasAsset;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
-use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasImageCrop;
 use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use eframe::egui::Pos2;
@@ -26,13 +26,7 @@ pub(super) struct CanvasCropMode {
 
 impl CanvasCropMode {
     pub fn target(doc: &CanvasDocument) -> Option<(&CanvasElement, CanvasAssetDigest)> {
-        let item = doc
-            .selected()
-            .filter(|e| e.kind == CanvasElementKind::Image && !e.locked)?;
-        let asset = doc.scene().asset(item.file_id.as_deref()?)?;
-        if asset.is_svg() || item.bounds.width <= 0. || item.bounds.height <= 0. {
-            return None;
-        }
+        let (item, asset) = doc.crop_target()?;
         Some((item, *asset.digest()?))
     }
 
@@ -51,11 +45,19 @@ impl CanvasEditor {
         let Some((item, digest)) = CanvasCropMode::target(&self.doc) else {
             return false;
         };
+        let offscreen = !self.doc.viewport.bounds().intersects(item.visible_bounds());
         self.crop = Some(CanvasCropMode {
             id: item.id.clone(),
             digest,
             source: None,
         });
+        // The texture scheduler deliberately ignores offscreen originals.
+        // Reveal a hidden selection once, without changing a visible view.
+        if offscreen {
+            self.act(CanvasAction::Reveal {
+                id: item.id.clone(),
+            });
+        }
         self.tool = CanvasTool::Select;
         self.clear_bend();
         self.find.dismiss();
@@ -74,11 +76,22 @@ impl CanvasEditor {
             || !CanvasCropMode::target(&self.doc)
                 .is_some_and(|(e, d)| e.id == crop.id && d == crop.digest)
         {
-            self.crop = None;
+            self.cancel_crop();
             return;
         }
         if let Some(size) = textures.resident(&crop.digest).and_then(|r| r.original) {
             crop.source = Some(size);
+        } else if textures.error(&crop.digest).is_some() {
+            self.cancel_crop();
+            self.error =
+                Some("Image unavailable for cropping. Use the image issue menu to retry.".into());
+        }
+    }
+
+    fn cancel_crop(&mut self) {
+        self.crop = None;
+        if matches!(self.gesture, Some(CanvasGesture::Crop(_))) {
+            self.gesture = None;
         }
     }
 

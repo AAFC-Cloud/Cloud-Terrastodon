@@ -963,6 +963,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - New arrows snap in local image and shape coordinates. For a resize, crop or flip the bound tip keeps its offset from the local anchor. Pure translations still add the exact world-space displacement. JSON Canvas edges retain their node-side semantics.
 - The original regression failed with a tip at y = 32.53 instead of −32.53. The fixed test covers a bend, a free end, a locked arrow and a constrained elbow on both crop and flip. A second test binds a new arrow to a 90° image, then crops the image. All seven crop cases, 256 active core tests and scoped Clippy passed.
 
+### Check crop selection, visibility and focus after review
+
+- The crop and flip commands now share selection rules with their controls. A fully offscreen target is revealed once so the normal visible-image loader can supply its dimensions. Missing originals offer a retry path. The command route reports a busy editor, a save conflict and an invalid selection separately.
+- Fixed the moving toolbar readout by placing it after the buttons. A drag that loses its target is canceled. The existing keyboard guard already kept Enter out of an active drag, and the existing group check allowed a second double-click to open a member. New tests cover both, along with button stability, absent image data and deliberate panning away after reveal.
+- Checked the other concerns from the scoped Neon review against the full code. Both image paths use the original coded size, with no separate EXIF rotation. The crop write returns from the edit closure, so the normal version update still runs. An unchanged full-frame crop deliberately preserves imported metadata.
+- 256 active core tests, nine active crop interaction tests, 128 active focused UI tests in total and scoped Clippy passed. A second 960-frame run recorded no new image requests, decodes or uploads and per-zoom CPU p95 of 0.81–1.15 ms.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

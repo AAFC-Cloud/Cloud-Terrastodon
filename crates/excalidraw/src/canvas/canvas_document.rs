@@ -121,6 +121,24 @@ impl CanvasDocument {
         self.drawing.element(id)
     }
 
+    /// The selection accepted by both reflection commands.
+    pub fn selected_image(&self) -> Option<&CanvasElement> {
+        self.selected()
+            .filter(|item| item.kind == CanvasElementKind::Image && !item.locked)
+    }
+
+    /// Only a managed raster with a visible area can supply crop pixels.
+    /// This is a metadata check. The editor loads only visible textures.
+    pub fn crop_target(&self) -> Option<(&CanvasElement, &CanvasAsset)> {
+        let item = self.selected_image()?;
+        let asset = self.scene.asset(item.file_id.as_deref()?)?;
+        (item.bounds.width > 0.
+            && item.bounds.height > 0.
+            && !asset.is_svg()
+            && asset.digest().is_some())
+        .then_some((item, asset))
+    }
+
     /// A branch starts from one editable shape. When selecting just one
     /// member of a group, new children are independent of that group.
     pub fn branch_source(&self) -> Option<&CanvasElement> {
@@ -514,16 +532,9 @@ impl CanvasDocument {
                 self.edit_selection(&CanvasAction::Resize { bounds }, None)?;
             }
             CanvasAction::Crop { .. } | CanvasAction::PanCrop { .. } | CanvasAction::ResetCrop => {
-                let item = self
-                    .selected()
-                    .filter(|item| item.kind == CanvasElementKind::Image && !item.locked)
-                    .ok_or_else(|| eyre!("Select one unlocked image to crop"))?;
-                let asset = item
-                    .file_id
-                    .as_deref()
-                    .and_then(|id| self.scene.asset(id))
-                    .filter(|asset| asset.digest().is_some() && !asset.is_svg())
-                    .ok_or_else(|| eyre!("Cropping requires an embedded raster image"))?;
+                let (item, asset) = self
+                    .crop_target()
+                    .ok_or_else(|| eyre!("Select one unlocked embedded raster image to crop"))?;
                 let source = size(asset)?;
                 let crop = CanvasImageCrop::resolve(item, source, action)?;
                 if !crop.changes(item) {

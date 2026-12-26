@@ -110,10 +110,12 @@ impl CanvasEditor {
                     origin,
                     view: self.doc.viewport,
                 });
-            } else if self.crop.is_some() {
-                self.crop_press(surface, origin);
             } else if !self.busy && self.conflict.is_none() {
-                self.begin(surface, origin, m);
+                if self.crop.is_some() {
+                    self.crop_press(surface, origin);
+                } else {
+                    self.begin(surface, origin, m);
+                }
             }
         }
         let at = surface.world(pos);

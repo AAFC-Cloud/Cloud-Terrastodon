@@ -213,6 +213,168 @@ async fn restore_one_mirrored_side_cancel_drag_and_click_outside() -> Result<()>
 }
 
 #[tokio::test]
+async fn opening_a_hidden_selection_reveals_it_once_and_reports_pending_operations() -> Result<()> {
+    use crate::canvas::canvas_editor_route::CanvasEditorRoute;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = screenshot(&scope, CanvasStore::new(temp.path().to_owned())).await?;
+            let revision = canvas.editor.summary.revision.number;
+            let mut hidden = canvas.editor.doc.viewport;
+            hidden.center = [8000., 1200.];
+            canvas.editor.view(hidden);
+            canvas.textures = CanvasTextures::default();
+            canvas.frame(Vec::new());
+            assert_eq!(canvas.textures.requests(), 0);
+            canvas.editor.busy = true;
+            let busy = CanvasEditorRoute::Crop
+                .open(&mut canvas.editor)
+                .unwrap_err();
+            assert!(busy.to_string().contains("pending"));
+            canvas.editor.busy = false;
+            canvas.editor.conflict = Some("Head changed".into());
+            let conflict = CanvasEditorRoute::Crop
+                .open(&mut canvas.editor)
+                .unwrap_err();
+            assert!(conflict.to_string().contains("conflict"));
+            assert!(canvas.editor.crop.is_none());
+            assert_eq!(canvas.editor.doc.viewport, hidden);
+            canvas.editor.conflict = None;
+            CanvasEditorRoute::Crop.open(&mut canvas.editor)?;
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    canvas.frame(Vec::new());
+                    if canvas.editor.crop_dimensions().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(4)).await;
+                }
+            })
+            .await?;
+            assert!(canvas.editor.doc.viewport.bounds().contains([0., 0.]));
+            canvas.editor.view(hidden);
+            canvas.frame(Vec::new());
+            // The crop toolbar changes the available height. Panning and
+            // zooming in this mode must still be under the user's control.
+            assert_eq!(canvas.editor.doc.viewport.center, hidden.center);
+            assert_eq!(canvas.editor.doc.viewport.zoom, hidden.zoom);
+            assert!(canvas.editor.crop.is_some());
+            canvas.key(Key::Escape, Modifiers::NONE);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.summary.revision.number, revision);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn missing_original_leaves_crop_mode_with_a_retry_hint() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasImage;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let store = CanvasStore::new(temp.path().join("drawing"));
+            let mut canvas = Drawing::new(&scope, store.clone())?;
+            // Copy only the scene, leaving its original in the other library.
+            let other = CanvasStore::new(temp.path().join("originals"));
+            let image = CanvasImage::paste(
+                &other.assets(),
+                &CanvasRaster::from_rgba(64, 64, vec![140; 64 * 64 * 4])?,
+            )?;
+            let doc = image.place(&canvas.editor.doc, [0., 0.], None)?;
+            let saved = store.save_copy("Missing original".parse()?, &doc)?;
+            let revision = saved.summary.revision.number;
+            canvas.editor = CanvasEditor::new(saved);
+            canvas.editor.act(CanvasAction::SelectAll);
+            assert!(canvas.editor.start_crop());
+            timeout(Duration::from_secs(10), async {
+                while canvas.editor.crop.is_some() {
+                    canvas.frame(Vec::new());
+                    tokio::time::sleep(Duration::from_millis(4)).await;
+                }
+            })
+            .await?;
+            assert!(canvas.textures.error(image.digest()).is_some());
+            let error = canvas.editor.error.take().unwrap();
+            assert!(error.contains("retry"), "{error}");
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.summary.revision.number, revision);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_live_crop_owns_enter_and_releasing_after_invalidation_cannot_commit() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = screenshot(&scope, CanvasStore::new(temp.path().to_owned())).await?;
+            let original = canvas.editor.doc.clone();
+            let revision = canvas.editor.summary.revision.number;
+            canvas.key(Key::Enter, Modifiers::NONE);
+            let reset = canvas.menu_position("Reset crop");
+            let flip = canvas.menu_position("Flip horizontal");
+            let start = canvas.area.center() + vec2(160., 0.);
+            let end = start - vec2(240., 0.);
+            canvas.pointer(start, PointerButton::Primary, true);
+            canvas.frame(vec![Event::PointerMoved(end)]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(
+                canvas.editor.crop_dimensions().as_deref(),
+                Some("80 × 160 px")
+            );
+            assert_eq!(canvas.menu_position("Reset crop"), reset);
+            assert_eq!(canvas.menu_position("Flip horizontal"), flip);
+            canvas.editor.conflict = Some("Head changed".into());
+            canvas.editor.refresh_crop(&canvas.textures);
+            assert!(canvas.editor.crop.is_none() && canvas.editor.gesture.is_none());
+            canvas.editor.conflict = None;
+            canvas.pointer(end, PointerButton::Primary, false);
+            canvas.drain().await?;
+            assert!(canvas.editor.doc.same_content(&original));
+            assert_eq!(canvas.editor.summary.revision.number, revision);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn double_click_drills_into_a_group_then_into_its_screenshot() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = screenshot(&scope, CanvasStore::new(temp.path().to_owned())).await?;
+            let image = canvas.editor.doc.selection.clone();
+            canvas.editor.actions(&[
+                CanvasAction::Shape {
+                    kind: CanvasElementKind::Rectangle,
+                    bounds: CanvasRect::between([200., 10.], [300., 80.]),
+                },
+                CanvasAction::SelectAll,
+                CanvasAction::Group,
+            ]);
+            canvas.frame(Vec::new());
+            canvas.drain().await?;
+            let revision = canvas.editor.summary.revision.number;
+            assert_eq!(canvas.editor.doc.selection.len(), 2);
+            let center = canvas.area.center();
+            canvas.click(center);
+            canvas.click(center);
+            assert_eq!(canvas.editor.doc.selection, image);
+            assert!(canvas.editor.crop.is_none());
+            canvas.click(center);
+            canvas.click(center);
+            assert!(canvas.editor.crop.is_some());
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.summary.revision.number, revision);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn compact_crop_keeps_one_row_and_both_flip_commands() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

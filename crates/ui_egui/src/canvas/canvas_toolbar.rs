@@ -207,11 +207,7 @@ impl CanvasEditor {
                             if !self.busy {
                                 ui.menu_button("Style", |ui| self.style_menu(ui));
                                 if self.path.is_empty() && !self.editing_gesture() {
-                                    if self
-                                        .doc
-                                        .selected()
-                                        .is_some_and(|item| item.kind == CanvasElementKind::Image)
-                                    {
+                                    if self.doc.selected_image().is_some() {
                                         self.flip_buttons(ui, true);
                                     }
                                     if self.doc.branch_source().is_some() {
@@ -501,7 +497,10 @@ impl CanvasEditor {
                     if mode.source.is_none() {
                         "Waiting for image dimensions…".to_owned()
                     } else if ui.available_width() > 395. {
-                        "Drag edges to crop · Shift keeps proportions · Alt keeps center".to_owned()
+                        format!(
+                            "Drag edges to crop · Shift keeps proportions · {} keeps center",
+                            CanvasShortcut::alt_name()
+                        )
                     } else {
                         "Drag an edge · Enter to finish".to_owned()
                     }
@@ -571,10 +570,6 @@ impl CanvasEditor {
             return;
         }
         ui.add_space(6.);
-        if let Some(info) = self.crop_dimensions() {
-            ui.strong(info);
-            ui.separator();
-        }
         let clipped = self
             .doc
             .selected()
@@ -590,16 +585,24 @@ impl CanvasEditor {
             self.act(CanvasAction::ResetCrop);
             self.focus = true;
         }
-        // Keep the canvas origin steady as the live pixel count changes.
-        if ui.available_size_before_wrap().x < 210. {
+        // Controls stay put when the live pixel count gains or loses a digit.
+        let compact = ui.available_size_before_wrap().x < 334.;
+        if compact {
             ui.menu_button("Flip", |ui| self.flip_buttons(ui, true));
         } else {
             self.flip_buttons(ui, false);
-            if ui.available_size_before_wrap().x > 145. {
-                ui.separator();
-                ui.add(Label::new(RichText::new("Drag to reposition").weak()).truncate())
-                    .on_hover_text("Drag inside the crop to reposition the original image");
-            }
+        }
+        if ui.available_size_before_wrap().x > 82. {
+            ui.separator();
+            let info = self
+                .crop_dimensions()
+                .unwrap_or_else(|| "Loading image…".to_owned());
+            ui.add(Label::new(RichText::new(info).strong()).truncate());
+        }
+        if !compact && ui.available_size_before_wrap().x > 132. {
+            ui.separator();
+            ui.add(Label::new(RichText::new("Drag to reposition").weak()).truncate())
+                .on_hover_text("Drag inside the crop to reposition the original image");
         }
     }
 

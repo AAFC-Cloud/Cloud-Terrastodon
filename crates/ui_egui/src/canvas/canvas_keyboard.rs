@@ -11,7 +11,6 @@ use cloud_terrastodon_excalidraw::CanvasBranchCount;
 use cloud_terrastodon_excalidraw::CanvasBranchDirection;
 use cloud_terrastodon_excalidraw::CanvasDistribution;
 use cloud_terrastodon_excalidraw::CanvasDocument;
-use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasImageFlip;
 use cloud_terrastodon_excalidraw::CanvasLayerMove;
@@ -456,10 +455,7 @@ impl CanvasEditor {
                 if m.shift
                     && !cmd
                     && self.path.is_empty()
-                    && self
-                        .doc
-                        .selected()
-                        .is_some_and(|item| item.kind == CanvasElementKind::Image) =>
+                    && self.doc.selected_image().is_some() =>
             {
                 if let Some((axis, _, _)) = flip_shortcuts()
                     .into_iter()

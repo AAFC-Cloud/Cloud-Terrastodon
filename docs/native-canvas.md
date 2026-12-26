@@ -79,7 +79,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Crop a screenshot | Select it and press Enter, double-click the image, or choose **Crop**. Drag a handle to trim or extend the frame. Hold Shift to keep the proportions, or Alt to keep the center fixed |
 | Reposition or restore | Drag inside the crop to slide the image. Hold Shift to move on one axis. Double-click a handle to restore that edge or corner. Hold Alt during the double-click to restore the opposite side too |
 | Finish cropping | Release the pointer to save one edit. Press Esc during a drag to cancel just that drag. Enter, Esc, **Done**, or a click outside the image leaves crop mode |
-| Flip an image | Shift+H mirrors horizontally. Shift+V mirrors vertically |
+| Flip an image | Shift+H mirrors horizontally. Shift+V mirrors vertically. In a narrow crop toolbar, open **Flip** for both actions |
 | Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
 | Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. The menu shows the shared percentage or **Mixed**. Use 100% to restore full opacity |
 | Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |
@@ -102,7 +102,7 @@ ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
 
-The crop route opens crop mode for the selected embedded raster, without changing the saved image. Select one with `ct excalidraw edit` first. Find and crop mode are temporary controls on the Editor tab.
+The crop route opens crop mode for the selected embedded raster. If the image is fully offscreen, CT shows it once. A visible image keeps its current view. Entering this mode never changes the saved image. Select one with `ct excalidraw edit` first. Find and crop mode are temporary controls on the Editor tab.
 
 See [visual checks and performance fixtures](native-canvas-benchmarks.md) to run the same commands in an isolated offscreen window and capture layouts.
 
