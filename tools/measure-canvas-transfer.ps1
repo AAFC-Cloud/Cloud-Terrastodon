@@ -85,6 +85,7 @@ if ($PasteBurst) {
     # Use Cargo's artifact record to run only this exact test. Starting a fresh
     # test process per count excludes compilation and earlier allocator peaks.
     Push-Location (Join-Path $PSScriptRoot '..')
+    $stream = $null
     try {
         $artifacts = @(cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib --no-run --message-format=json-render-diagnostics |
             ForEach-Object { $_ | ConvertFrom-Json -Depth 32 } |
@@ -97,11 +98,11 @@ if ($PasteBurst) {
         }
         $operation = if ($FullColor) { 'full-color-burst' } else { 'paste-burst' }
         $arguments = @('--ignored', '--exact', $test, '--nocapture', '--test-threads=1')
-        # Open the create-only CSV as part of this pipeline. The results
-        # directory can otherwise stay empty for minutes, and a failure at
-        # a larger size would lose completed measurements from earlier runs.
-        $Counts | ForEach-Object {
-            $count = $_
+        # Claim the results path even when the first trial takes minutes.
+        # Flush each completed row so it stays readable during the next trial.
+        $stream = [IO.File]::Open((Join-Path $root 'measurements.csv'), 'CreateNew', 'Write', 'Read')
+        $header = $null
+        foreach ($count in $Counts) {
             $output = Measure-CanvasProcess $artifacts[0].executable $profilePath $count $operation $arguments
             $run = [regex]::Match($output, 'CTCANVAS (burst=[^\r\n]+)')
             if (!$run.Success -or $output -notmatch '1 passed; 0 failed') {
@@ -114,10 +115,20 @@ if ($PasteBurst) {
                 $row | Add-Member -NotePropertyName $key -NotePropertyValue $value
             }
             if ([int]$row.burst -ne $count) { throw 'Unexpected image count' }
+            $columns, $data = $row | ConvertTo-Csv -NoTypeInformation
+            if ($null -eq $header) {
+                $header = $columns
+                $data = $header + [Environment]::NewLine + $data
+            } elseif ($columns -cne $header) {
+                throw "Inconsistent measurement columns for $count images. $columns"
+            }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($data + [Environment]::NewLine)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush()
             Write-Host "CTCANVAS $fields"
-            $row
-        } | Export-Csv -LiteralPath (Join-Path $root 'measurements.csv') -NoTypeInformation -NoClobber
+        }
     } finally {
+        if ($stream) { $stream.Dispose() }
         Pop-Location
     }
     $measurements
@@ -125,13 +136,15 @@ if ($PasteBurst) {
 }
 $inputs = (New-Item -ItemType Directory -Path (Join-Path $root 'inputs')).FullName
 $catalog = Invoke-CanvasTransfer $source 0 'list' @('list')
+if ($catalog.errors.Count) {
+    throw "CT found $($catalog.documents.Count) drawings in an incomplete 4K fixture. Catalog errors ($($catalog.errors.Count))`n$($catalog.errors -join [Environment]::NewLine)"
+}
 $sizes = switch ($catalog.documents.Count) {
     3 { 1,16,64 }
     4 { 1,16,64,256 }
     5 { 1,16,64,256,1024 }
-    default { throw 'Use a clean 4K review fixture.' }
+    default { throw "Expected 3, 4 or 5 synthetic 4K drawings. Found $($catalog.documents.Count)." }
 }
-if ($catalog.errors.Count) {throw 'Use a clean 4K review fixture.'}
 foreach ($count in $sizes) {
     $title = if ($count -eq 1) {'1 screenshot'} else {"$count screenshots"}
     $rows = @($catalog.documents | Where-Object {

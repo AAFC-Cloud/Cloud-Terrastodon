@@ -189,7 +189,7 @@ pub(super) fn upload_bytes(output: &eframe::egui::FullOutput) -> usize {
         .sum()
 }
 
-fn percentile(samples: &mut [f64], percent: usize) -> f64 {
+pub(super) fn percentile(samples: &mut [f64], percent: usize) -> f64 {
     samples.sort_by(f64::total_cmp);
     samples[(samples.len() * percent).div_ceil(100).saturating_sub(1)]
 }

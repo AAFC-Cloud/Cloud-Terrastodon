@@ -51,6 +51,8 @@ struct Drawing {
 }
 
 impl Drawing {
+    const MAX_TEXTURE_SIDE: usize = 4096;
+
     fn new(scope: &CancellationScope, store: CanvasStore) -> Result<Self> {
         let snapshot = store.create("Headless".parse()?, None, CanvasScene::blank()?)?;
         let worker = CanvasWorker {
@@ -83,7 +85,7 @@ impl Drawing {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             // Keep the same device limit for setup and measured frames.
             // Changing it mid-run makes egui recreate its font atlas.
-            max_texture_side: Some(4096),
+            max_texture_side: Some(Self::MAX_TEXTURE_SIDE),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -213,6 +215,7 @@ async fn run_image_burst(
     scope: &CancellationScope,
     screenshot: fn(usize) -> Result<CanvasRaster>,
 ) -> Result<()> {
+    use super::canvas_benchmark::percentile;
     use super::canvas_benchmark::upload_bytes;
     use std::collections::HashSet;
     use std::env;
@@ -242,6 +245,7 @@ async fn run_image_burst(
     let mut maximum = 0;
     #[derive(Default)]
     struct BurstFrame {
+        number: usize,
         poll: Duration,
         paint: Duration,
         textures: Duration,
@@ -275,11 +279,15 @@ async fn run_image_burst(
             ];
             canvas.editor.view(view);
         }
-        let mut frame = BurstFrame::default();
+        let mut frame = BurstFrame {
+            number: frames + 1,
+            ..Default::default()
+        };
         let start = Instant::now();
         let mut output = canvas.worker.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, canvas.size)),
+                max_texture_side: Some(Drawing::MAX_TEXTURE_SIDE),
                 ..Default::default()
             },
             |ui| {
@@ -364,48 +372,58 @@ async fn run_image_burst(
             "No resident texture for {digest}"
         );
     }
-    // Keep the first paste frame in the distribution. Report the maximum
-    // after it separately so startup work cannot mask a later stall.
+    // Include startup in all percentiles. Report both the worst frame
+    // and the worst subsequent frame, even when the first is the slowest.
     let ms = |duration: Duration| duration.as_secs_f64() * 1000.;
-    let first_frame = ms(samples[0].elapsed);
-    let later_max = samples[1..]
+    let slowest = samples.iter().max_by_key(|frame| frame.elapsed).unwrap();
+    let empty = BurstFrame::default();
+    let later = samples
         .iter()
-        .map(|s| ms(s.elapsed))
-        .fold(0., f64::max);
-    let (index, slowest) = samples
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, s)| s.elapsed)
-        .unwrap();
-    let slowest_frame = index + 1;
-    let slowest_saved = slowest.saved;
-    let slowest_bytes = slowest.submitted;
+        .skip(1)
+        .max_by_key(|frame| frame.elapsed)
+        .unwrap_or(&empty);
+    let breakdown = |name: &str, frame: &BurstFrame| {
+        format!(
+            "{name}_frame={} {name}_ui_ms={:.3} {name}_saved={} {name}_upload_bytes={} \
+         {name}_poll_ms={:.3} {name}_paint_ms={:.3} {name}_textures_ms={:.3} {name}_tessellate_ms={:.3}",
+            frame.number,
+            ms(frame.ui),
+            frame.saved,
+            frame.submitted,
+            ms(frame.poll),
+            ms(frame.paint),
+            ms(frame.textures),
+            ms(frame.tessellate)
+        )
+    };
     let mut durations = samples.iter().map(|s| ms(s.elapsed)).collect::<Vec<_>>();
-    durations.sort_by(f64::total_cmp);
     let p95 = |phase: fn(&BurstFrame) -> Duration| {
-        let mut times = samples.iter().map(phase).collect::<Vec<_>>();
-        ms(*times.select_nth_unstable(frames * 95 / 100).1)
+        let mut times = samples.iter().map(|s| ms(phase(s))).collect::<Vec<_>>();
+        percentile(&mut times, 95)
     };
     println!(
-        "CTCANVAS burst={count} zoom={zoom:.4} enqueue_ms={:.2} first_visible_ms={:.2} half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} first_frame_ms={first_frame:.3} later_max_ms={later_max:.3} slowest_frame={slowest_frame} slowest_ui_ms={:.3} slowest_saved={slowest_saved} slowest_upload_bytes={slowest_bytes} poll_p95_ms={:.3} paint_p95_ms={:.3} textures_p95_ms={:.3} tessellate_p95_ms={:.3} slowest_poll_ms={:.3} slowest_paint_ms={:.3} slowest_textures_ms={:.3} slowest_tessellate_ms={:.3} over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2}",
-        enqueue.as_secs_f64() * 1000.,
-        first.unwrap().as_secs_f64() * 1000.,
+        "CTCANVAS burst={count} zoom={zoom:.4} enqueue_ms={:.2} first_visible_ms={:.2} \
+         half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} \
+         p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} first_frame_ms={:.3} later_max_ms={:.3} \
+         {} {} poll_p95_ms={:.3} paint_p95_ms={:.3} textures_p95_ms={:.3} tessellate_p95_ms={:.3} \
+         over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2}",
+        ms(enqueue),
+        ms(first.unwrap()),
         half.unwrap().as_secs_f64(),
         durable.unwrap().as_secs_f64(),
         total.as_secs_f64(),
-        durations[frames / 2],
-        durations[frames * 95 / 100],
-        durations[frames * 99 / 100],
-        durations[frames - 1],
-        ms(slowest.ui),
+        percentile(&mut durations, 50),
+        percentile(&mut durations, 95),
+        percentile(&mut durations, 99),
+        ms(slowest.elapsed),
+        ms(samples[0].elapsed),
+        ms(later.elapsed),
+        breakdown("slowest", slowest),
+        breakdown("later", later),
         p95(|frame| frame.poll),
         p95(|frame| frame.paint),
         p95(|frame| frame.textures),
         p95(|frame| frame.tessellate),
-        ms(slowest.poll),
-        ms(slowest.paint),
-        ms(slowest.textures),
-        ms(slowest.tessellate),
         durations.iter().filter(|&&ms| ms > 1000. / 60.).count(),
         submitted as f64 / 1048576.,
         maximum as f64 / 1048576.,
