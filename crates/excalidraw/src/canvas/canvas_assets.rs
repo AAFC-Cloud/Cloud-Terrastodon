@@ -2,6 +2,7 @@ use super::CanvasAssetDigest;
 use super::CanvasImageLevel;
 use super::CanvasRaster;
 use super::canvas_png_palette::CanvasPngPalette;
+use super::canvas_publish::publish_atomic;
 use super::canvas_pyramid::CanvasPyramid;
 use eyre::Context;
 use eyre::Result;
@@ -16,11 +17,11 @@ use std::fs::File;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Cursor;
+use std::io::Error;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
 use std::path::PathBuf;
-use tempfile::NamedTempFile;
 
 /// Immutable, content-addressed original images shared by local revisions.
 /// No imported file ID, URL or document path is used as a filename.
@@ -59,15 +60,19 @@ impl CanvasAssets {
             self.read(&digest)?;
             return Ok(digest);
         }
-        let mut file = NamedTempFile::new_in(&self.directory)?;
-        file.write_all(bytes)?;
-        file.as_file().sync_all()?;
-        match file.persist_noclobber(path) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
-                self.read(&digest)?;
+        if let Err(error) = publish_atomic(&path, false, |file| {
+            file.write_all(bytes)?;
+            file.as_file().sync_all()?;
+            Ok(())
+        }) {
+            if !error
+                .downcast_ref::<Error>()
+                .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists)
+            {
+                return Err(error);
             }
-            Err(error) => return Err(error.error.into()),
+            // A concurrent writer can only win with these exact bytes.
+            self.read(&digest)?;
         }
         Ok(digest)
     }
@@ -90,7 +95,7 @@ impl CanvasAssets {
         if let Err(error) = result {
             if !repair
                 && error
-                    .downcast_ref::<std::io::Error>()
+                    .downcast_ref::<Error>()
                     .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists)
                 && path.is_file()
             {
@@ -119,7 +124,7 @@ impl CanvasAssets {
             Ok(level) => Ok(level),
             Err(error)
                 if error
-                    .downcast_ref::<std::io::Error>()
+                    .downcast_ref::<Error>()
                     .is_some_and(|e| e.kind() == ErrorKind::NotFound) =>
             {
                 Ok(None)
