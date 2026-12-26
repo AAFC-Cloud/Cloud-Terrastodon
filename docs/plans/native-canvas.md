@@ -1275,6 +1275,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Kept local-only probing on Windows. Following font symlinks could trigger remote I/O during background discovery. The check avoids unnecessary I/O for optional fonts. It provides no security boundary. The probe was exercised on Windows. The cold-process test checks eventual rendering and registration across full and partial refreshes, editing and undo. It does not isolate OS font latency or count repaint callbacks.
 - The focused rerun passed, as did all 275 active model tests, 172 active canvas editor tests, three separate pressure tests, six CLI tests and scoped Clippy.
 
+### Guard replacement pressure in the default suite
+
+- Added a fast planner regression alongside the real 4K scenarios. A 2,048-pixel square sharpens to 4,096 pixels beside another square. At 28 MiB of pages the transition fits. At 36 MiB the two steady states fit, but the old and new levels overlap too much. Only that second case asks pages to yield.
+- Replayed the same 1,024-image fixture on `0126b220` in four fresh processes. Verified all 24 view rows and four transition rows against the terminal records. The 464 rapid zoom frames had no missing previews or new texture work. The 100% junction views each decoded four sources, retained 104.201 MiB and uploaded at most 7.998 MiB per frame. Included the earlier within-build paste comparison in the benchmark notes.
+- The active regression and all three separately invoked pressure tests passed. The upgrade used one request and the six-source split peaked at 123.078 MiB.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

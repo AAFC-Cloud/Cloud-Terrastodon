@@ -262,3 +262,44 @@ impl CanvasTexturePlan {
         (visible_bytes, pressure || peak > Self::WORKING || shrinking)
     }
 }
+
+#[test]
+fn idle_pages_yield_only_when_the_replacement_needs_their_space() {
+    use super::canvas_texture_band::CanvasTextureBand;
+
+    // One 2048px square sharpens to 4096px next to a second 2048px
+    // square. Both steady states fit with either amount of page storage.
+    // Only the larger one blocks staging alongside the old resolution.
+    for (mib, yield_pages) in [(28, false), (36, true)] {
+        let mut plan = CanvasTexturePlan::default();
+        let mut loaded = HashMap::new();
+        for side in [4096, 2048] {
+            let key: CanvasAssetDigest = format!("{side:064x}").parse().unwrap();
+            let mut resident = CanvasResident::new(2048, [2048; 2], Some([side; 2]));
+            resident.bytes = CanvasTextureBand::bytes(resident.size);
+            loaded.insert(key, resident);
+            plan.visible.insert(
+                key,
+                CanvasTextureDemand {
+                    side,
+                    display: [f64::from(side); 2],
+                    raster_size: Some([side; 2]),
+                    queued_pastes: 0,
+                    svg: false,
+                    shrink: false,
+                    wait: false,
+                    failed: false,
+                    smallest: side,
+                    smallest_delay: Duration::ZERO,
+                    settled: side,
+                    delay: Duration::ZERO,
+                },
+            );
+        }
+        let sheets = mib * 1024 * 1024;
+        let (target, _) = plan.target(&loaded);
+        assert!(target as usize + sheets <= CanvasTexturePlan::WORKING);
+        let (_, retire) = plan.resolve(&mut loaded, 1, sheets, target);
+        assert_eq!(retire, yield_pages, "{mib} MiB of idle pages");
+    }
+}
