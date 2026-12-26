@@ -9,11 +9,14 @@ cargo build --locked --offline --bin cloud_terrastodon
 ./tools/verify-canvas.ps1
 ./tools/review-canvas.ps1 -Flow -Sizes 1420x860,980x650,760x550
 ./tools/review-canvas.ps1 -Crop -Sizes 1420x860,980x650,760x550
+./tools/review-canvas.ps1 -Styles -Sizes 1420x860,980x650,760x550
 ```
 
 The [CLI checks](../tools/verify-canvas.ps1) create a fresh profile and verify edits, discovery, history and file exchange. The window commands use the debug executable produced by the build above. Each capture targets only the process the script started, with authentication disabled.
 
 For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles. Use `-Groups` to review aligned cards made from shapes, labels and registry icons, then see Find highlight the source label. Use `-Flow` to create a two-tier ticket flowchart from the branch action and check the editable PNG and SVG against the original Excalidraw export.
+
+Use `-Styles` to check a publishing diagram with curved, dotted and dashed connectors. It verifies an editable PNG and SVG by importing each and comparing the recovered Excalidraw bytes with the original scene.
 
 Use `-Crop` to render a synthetic 3840 × 2160 build dashboard, keep a 3024 × 1614 region and compare the selected image with its editable crop frame at each window size. The script verifies the source dimensions and checks that opening crop mode does not advance history.
 
@@ -80,7 +83,17 @@ For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script
 
 Use `./tools/measure-canvas-transfer.ps1 -PasteBurst` to time concurrent pastes and saves. Supply `-Counts 1,16,16,16,64` to include repeat runs. Each count runs the headless desktop test in a fresh process with distinct synthetic 4K images. Open `measurements.csv` during a run to see each completed trial. It records the first visible image, halfway and final save times, frame percentiles and memory.
 
-Frame numbers start at one. The `slowest_*` columns describe the slowest frame of the entire run. The `later_*` columns report the slowest frame after the first, even if startup took longer. A zero `later_frame` means there was only one frame. Each group reports the egui pass before tessellation, committed images, submitted texture bytes and timings for polling, painting, texture preparation and tessellation. The editor draws first, then the texture queue runs. Total frame time also includes egui overhead. Nearest-rank percentiles include startup. Clipboard capture and GPU presentation are excluded.
+For a larger run, use `./tools/measure-canvas-transfer.ps1 -PasteBurst -FullColor -Counts 1,16,64,256,1024`. Allow several GiB of free temporary space for the largest case. The test pans while the queue drains and keeps the entire sheet in view. A disappearing tile fails the run. After timing, it reopens the scene, checks placement order and the original pixels of the first, middle and last screenshots, counts revisions, then undoes and redoes the last paste.
+
+| Column | What it measures |
+| --- | --- |
+| `first_visible_ms`, `half_visible_s`, `all_visible_s` | Time from the start of enqueueing to the first, halfway and complete set of image tiles in egui’s tessellated output |
+| `previewed` | How many images first appeared before the editor received their committed revision |
+| `peak_meshes`, `final_meshes` | Largest and final counts of image meshes sent to the renderer in a frame |
+| `peak_allocated_mib` | Peak bytes reported by egui for canvas textures across frames, including provisional previews, in MiB |
+| `source_decodes`, `requests`, `uploads` | Full-resolution decodes, background requests and published image levels during the run. Upload bytes also include provisional previews |
+
+The frame CPU timer excludes the mesh inspection. Process wall time includes the checks after the last paint. Frame numbers start at one. The `slowest_*` columns describe the slowest frame of the entire run. The `later_*` columns report the slowest frame after the first, even if startup took longer. A zero `later_frame` means there was only one frame. Each group reports the egui pass before tessellation, committed images, submitted texture bytes and timings for polling, painting, texture preparation and tessellation. The editor draws first, then the texture queue runs. Total frame time also includes egui overhead. Nearest-rank percentiles include startup. Clipboard capture and GPU presentation are excluded.
 
 For full-color images, add `-FullColor` to `./tools/review-canvas.ps1 -ImageBenchmark` or `./tools/measure-canvas-transfer.ps1 -PasteBurst`. Each dashboard includes four dithered heat maps. The view benchmark reports how many source PNGs are indexed and how many are full color. It checks the image hashes on a portable round trip and compares a decoded image with the original pixels at each count. With `-Include256` the review keeps all four drawings. Use `-Counts 1,16,64,256` to measure the matching paste bursts.
 

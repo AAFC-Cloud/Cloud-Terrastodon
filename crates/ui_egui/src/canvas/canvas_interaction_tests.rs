@@ -31,6 +31,7 @@ use tokio::time::timeout;
 mod alignment;
 mod bends;
 mod branches;
+mod burst_grid;
 mod cropping;
 mod find;
 mod groups;
@@ -247,10 +248,11 @@ async fn run_image_burst(
 ) -> Result<()> {
     use super::canvas_benchmark::percentile;
     use super::canvas_benchmark::upload_bytes;
+    use burst_grid::BurstGrid;
+    use cloud_terrastodon_excalidraw::CanvasHistoryAction;
     use std::collections::HashSet;
     use std::env;
     use std::env::VarError;
-    use std::hint::black_box;
     use std::time::Instant;
 
     let temp = tempfile::tempdir()?;
@@ -261,9 +263,13 @@ async fn run_image_burst(
         Err(e) => return Err(e.into()),
     };
     eyre::ensure!(count > 0, "Expected a positive image count");
-    let columns = (count as f64).sqrt().ceil() as usize;
-    let rows = count.div_ceil(columns);
-    let zoom = 1. / columns as f64;
+    let mut grid = BurstGrid::new(count);
+    let zoom = grid.zoom();
+    let mut peak_allocated = 0;
+    let mut peak_meshes = 0;
+    let mut half_visible = None;
+    let mut all_visible = None;
+    let mut first_saved = None;
     let deadline = Duration::from_secs((count as u64).saturating_mul(10).max(120));
     let mut peak_resident = 0;
     let mut half = None;
@@ -287,7 +293,7 @@ async fn run_image_burst(
     }
     let mut frames = 0;
     for i in 0..count {
-        let center = [(i % columns) as f64 * 808., (i / columns) as f64 * 460.];
+        let center = grid.position(i);
         canvas
             .editor
             .paste_from(&canvas.worker, center, move || screenshot(i));
@@ -303,10 +309,7 @@ async fn run_image_burst(
         if durable.is_none() {
             let mut view = canvas.editor.doc.viewport;
             let offset = (elapsed.as_secs_f64() / 0.280).sin() * 45. / zoom;
-            view.center = [
-                (columns - 1) as f64 * 404. + offset,
-                (rows - 1) as f64 * 230.,
-            ];
+            view.center = grid.center(offset);
             canvas.editor.view(view);
         }
         let mut frame = BurstFrame {
@@ -325,7 +328,7 @@ async fn run_image_burst(
                 canvas.editor.poll(&mut canvas.textures);
                 frame.poll += step.elapsed();
                 let step = Instant::now();
-                canvas
+                canvas.area = canvas
                     .editor
                     .draw(ui, &canvas.worker, &mut canvas.textures, true);
                 frame.paint += step.elapsed();
@@ -340,15 +343,26 @@ async fn run_image_burst(
         let bytes = upload_bytes(&output);
         output.textures_delta.clear();
         let tessellate = Instant::now();
-        black_box(
-            canvas
-                .worker
-                .ctx
-                .tessellate(output.shapes, output.pixels_per_point),
-        );
-        frame.tessellate = tessellate.elapsed();
-        frame.elapsed = start.elapsed();
+        let primitives = canvas
+            .worker
+            .ctx
+            .tessellate(output.shapes, output.pixels_per_point);
+        let painted_at = clock.elapsed();
+        let check = Instant::now();
         frame.saved = canvas.editor.summary.elements;
+        let shown = grid.observe(
+            &primitives,
+            canvas.area,
+            canvas.editor.doc.viewport,
+            frame.number,
+            frame.saved,
+        );
+        // Include freeing the meshes in the CPU sample as before. Exclude
+        // only the work used to audit which tiles actually reached egui.
+        let audit = check.elapsed();
+        drop(primitives);
+        frame.tessellate = tessellate.elapsed() - audit;
+        frame.elapsed = start.elapsed() - audit;
         frame.submitted = bytes;
         samples.push(frame);
         submitted += bytes;
@@ -356,18 +370,45 @@ async fn run_image_burst(
         assert!(bytes <= CanvasTextures::PER_FRAME);
         peak_resident = peak_resident.max(canvas.textures.bytes());
         assert!(peak_resident <= CanvasTextures::BUDGET);
-        if canvas.editor.summary.elements >= count.div_ceil(2) {
-            half.get_or_insert(clock.elapsed());
+        let allocated = canvas
+            .worker
+            .ctx
+            .tex_manager()
+            .read()
+            .allocated()
+            .filter(|(_, meta)| meta.name.starts_with("canvas-"))
+            .map(|(_, meta)| meta.bytes_used())
+            .sum::<usize>();
+        peak_allocated = peak_allocated.max(allocated);
+        peak_meshes = peak_meshes.max(grid.meshes);
+        assert!(allocated <= CanvasTextures::BUDGET + CanvasTextures::PER_FRAME);
+        assert!(
+            canvas.editor.conflict.is_none(),
+            "{:?}",
+            canvas.editor.conflict
+        );
+        assert!(canvas.editor.error.is_none(), "{:?}", canvas.editor.error);
+        let saved = canvas.editor.summary.elements;
+        assert_eq!(saved + canvas.editor.pastes.len(), count);
+        if saved > 0 {
+            first_saved.get_or_insert(painted_at);
+        }
+        if saved >= count.div_ceil(2) {
+            half.get_or_insert(painted_at);
         }
         frames += 1;
-        if canvas.editor.pastes.iter().any(|paste| paste.visible())
-            || !canvas.editor.doc.drawing().elements.is_empty()
-        {
-            first.get_or_insert(clock.elapsed());
+        if shown > 0 {
+            first.get_or_insert(painted_at);
+        }
+        if shown >= count.div_ceil(2) {
+            half_visible.get_or_insert(painted_at);
+        }
+        if shown == count {
+            all_visible.get_or_insert(painted_at);
         }
         if !canvas.editor.busy && !canvas.editor.saving {
-            durable.get_or_insert(clock.elapsed());
-            if canvas.textures.settled() {
+            durable.get_or_insert(painted_at);
+            if shown == count && canvas.textures.settled() {
                 break;
             }
         }
@@ -380,28 +421,46 @@ async fn run_image_burst(
     assert_eq!(canvas.textures.source_decodes(), 0);
     let saved = canvas.worker.store.open(canvas.editor.summary.id)?;
     assert_eq!(saved.document.drawing().elements.len(), count);
-    let assets = saved
-        .document
-        .drawing()
-        .elements
-        .iter()
-        .map(|element| {
-            saved
-                .document
-                .scene()
-                .asset(element.file_id.as_ref().unwrap())
-                .unwrap()
-                .digest()
-                .unwrap()
-        })
-        .collect::<HashSet<_>>();
-    assert_eq!(assets.len(), count);
-    for digest in assets {
+    let elements = &saved.document.drawing().elements;
+    let mut assets = HashSet::new();
+    for (index, item) in elements.iter().enumerate() {
+        let [x, y] = item.bounds.center();
+        let [cx, cy] = grid.position(index);
+        assert!(
+            (x - cx).hypot(y - cy) < 1e-6,
+            "paste order changed at {index}"
+        );
+        let digest = saved
+            .document
+            .scene()
+            .asset(item.file_id.as_ref().unwrap())
+            .unwrap()
+            .digest()
+            .unwrap();
+        assets.insert(digest);
         assert!(
             canvas.textures.get(digest).is_some(),
             "No resident texture for {digest}"
         );
+        // Sample the unscaled source after timing, outside the UI path.
+        if index == 0 || index == count / 2 || index == count - 1 {
+            let bytes = canvas.worker.store.assets().read(digest)?;
+            let (pixels, _) = CanvasRaster::decode(&bytes)?;
+            let original = screenshot(index)?;
+            assert_eq!(pixels.size(), original.size());
+            assert!(
+                pixels.bytes() == original.bytes(),
+                "changed pixels at {index}"
+            );
+        }
     }
+    assert_eq!(assets.len(), count);
+    let store = &canvas.worker.store;
+    assert_eq!(store.history(saved.summary.id)?.len(), count + 1);
+    let undo = store.change_history(&saved, CanvasHistoryAction::Undo)?;
+    assert_eq!(undo.document.drawing().elements, elements[..count - 1]);
+    let redo = store.change_history(&undo, CanvasHistoryAction::Redo)?;
+    assert_eq!(redo.document.drawing(), saved.document.drawing());
     // Include startup in all percentiles. Report both the worst frame
     // and the worst subsequent frame, even when the first is the slowest.
     let ms = |duration: Duration| duration.as_secs_f64() * 1000.;
@@ -432,11 +491,13 @@ async fn run_image_burst(
         percentile(&mut times, 95)
     };
     println!(
-        "CTCANVAS burst={count} zoom={zoom:.4} enqueue_ms={:.2} first_visible_ms={:.2} \
+        "CTCANVAS burst={count} zoom={zoom:.6} enqueue_ms={:.2} first_visible_ms={:.2} \
          half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} \
          p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} first_frame_ms={:.3} later_max_ms={:.3} \
          {} {} poll_p95_ms={:.3} paint_p95_ms={:.3} textures_p95_ms={:.3} tessellate_p95_ms={:.3} \
-         over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2}",
+         over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2} \
+         first_saved_ms={:.2} half_visible_s={:.2} all_visible_s={:.2} previewed={} peak_allocated_mib={:.2} \
+         source_decodes={} requests={} uploads={} peak_meshes={peak_meshes} final_meshes={}",
         ms(enqueue),
         ms(first.unwrap()),
         half.unwrap().as_secs_f64(),
@@ -458,7 +519,16 @@ async fn run_image_burst(
         submitted as f64 / 1048576.,
         maximum as f64 / 1048576.,
         peak_resident as f64 / 1048576.,
-        canvas.textures.bytes() as f64 / 1048576.
+        canvas.textures.bytes() as f64 / 1048576.,
+        ms(first_saved.unwrap()),
+        half_visible.unwrap().as_secs_f64(),
+        all_visible.unwrap().as_secs_f64(),
+        grid.previewed,
+        peak_allocated as f64 / 1048576.,
+        canvas.textures.source_decodes(),
+        canvas.textures.requests(),
+        canvas.textures.uploads(),
+        grid.meshes,
     );
     canvas.worker.tracker.finish(scope).await
 }

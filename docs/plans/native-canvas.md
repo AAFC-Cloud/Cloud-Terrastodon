@@ -1031,6 +1031,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The suggested PNG and SVG seam issue did not reproduce. PNG writes all runs to one path with a shared group opacity. SVG uses the native dash array. A two-by-two box covered by one complete dash kept the expected opacity at all four corners in both outputs. Kept the pixel test and left those renderers unchanged.
 - All 267 active core checks, 138 active focused UI checks and scoped Clippy passed.
 
+### Verify every painted tile during a paste burst
+
+- Extended the existing interactive queue benchmark. Each headless pass now counts individual textured quads in the tessellated output and locates the grid cells they cover during the pan. Any missing tile after first paint fails the test, including during the transition from a speculative preview to a committed image. Mesh auditing sits outside the frame CPU sample. The benchmark also checks allocations reported by egui, revision count, exact order, three samples of source pixels, and undo and redo after reopening.
+- Windows development runs covered 1, 16, 64, 256 and 1,024 images with both palettes. The 1,024 full-color dashboard run showed the first tile at 51 ms and all at 26.12 s. The final save took 26.21 s, CPU p95 was 9.92 ms, peak working set 192.36 MiB. No tile dropped out in 1,174 frames. Full source decodes during rendering stayed at zero.
+- Added a separate count of image meshes. Two 1,024-image full-color repeats both submitted 1,024 meshes at rest. They saved in 27.08 and 28.20 s. Frame p95 was 9.78 and 10.33 ms. Two of 2,424 frames exceeded 16.67 ms. These are CPU measurements through egui tessellation with injected capture callbacks. They exclude reading the system clipboard and GPU presentation.
+- The two indexed repeats at the same count also kept every tile, with p95 of 10.83 and 10.91 ms. Seven of 2,048 frames exceeded 16.67 ms, all in one trial with a 34.14 ms maximum. All 138 focused UI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
