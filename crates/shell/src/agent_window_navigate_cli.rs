@@ -9,6 +9,7 @@ use facet::Facet;
 /// Portal pages include home, resources, resource-groups, subscriptions and excalidraw.
 /// Use excalidraw/import to focus the local path field or excalidraw/folders to manage discovery.
 /// Open a managed drawing with excalidraw/ID[/editor|/export|/history].
+/// Use excalidraw/ID/zen or excalidraw/ID/zen/off to hide or restore drawing tools and navigation.
 /// Add /excalidraw, /canvas, /png or /svg to the export route to prepare a copy of the latest revision.
 /// For PNG and SVG, append /all, /view or /selection to choose the exported region.
 /// Quote "excalidraw/ID/find/SEARCH TEXT" to bring a match into view in the editor.

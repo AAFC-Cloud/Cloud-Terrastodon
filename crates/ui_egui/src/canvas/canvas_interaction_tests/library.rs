@@ -305,6 +305,16 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                 entry.error = Some("Image could not be read".into());
                 entry.tool = CanvasTool::Hand;
                 entry.timeline.current_view = true;
+                for _ in 0..2 {
+                    assert_eq!(
+                        library.window_route(&format!("{id}/zen"))?,
+                        CanvasView::Editor.target(id)
+                    );
+                    let (_, request) = library.pending_route.take().unwrap();
+                    request.open(library.editors.get_mut(&id).unwrap())?;
+                }
+                let entry = library.editors.get_mut(&id).unwrap();
+                assert!(entry.zen);
                 entry.last_visible -= Duration::from_secs(60);
                 entry.visible_last_pass = true;
                 library.receive(&worker);
@@ -323,10 +333,21 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                 .await?;
                 let reopened = &library.editors[&id];
                 assert_eq!(reopened.tool, CanvasTool::Hand);
+                assert!(reopened.zen);
                 assert_eq!(reopened.error.as_deref(), Some("Image could not be read"));
                 assert!(reopened.timeline.current_view);
                 assert!(reopened.timeline.source(&head).is_none());
                 assert_eq!(library.address(&CanvasView::Export.target(id)), export);
+                assert!(
+                    library
+                        .window_route(&format!("{id}/zen/something"))
+                        .is_err()
+                );
+                let target = library.window_route(&format!("{id}/zen/off"))?;
+                assert_eq!(target, CanvasView::Editor.target(id));
+                let (_, request) = library.pending_route.take().unwrap();
+                request.open(library.editors.get_mut(&id).unwrap())?;
+                assert!(!library.editors[&id].zen);
                 // An explicit editor export targets the current drawing.
                 // Keep the filename, even when restoring a historic form.
                 let target = library.window_route(&format!("{id}/export/png"))?;

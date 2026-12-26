@@ -22,6 +22,10 @@ try {
     $spacingHelp = @(Invoke-CanvasFixture shortcuts 'distribute')
     $drawingHelp = @(Invoke-CanvasFixture shortcuts 'tools draw 7')
     $zoomHelp = @(Invoke-CanvasFixture shortcuts 'zoom -')
+    $zenHelp = @(Invoke-CanvasFixture shortcuts 'zen mode')
+    if ($zenHelp.Count -ne 1 -or $zenHelp[0].section -cne 'View' -or $zenHelp[0].keys -notmatch '^(Alt|Option)\+Z$') {
+        throw 'Zen mode must appear in View with its platform shortcut.'
+    }
     $keyHelp = @(Invoke-CanvasFixture shortcuts '?')
     if ($zoomHelp.Count -ne 1 -or $zoomHelp[0].section -cne 'View' -or $zoomHelp[0].action -cne 'Zoom in or out' -or
             $keyHelp.Count -ne 1 -or $keyHelp[0].keys -cne '?') {

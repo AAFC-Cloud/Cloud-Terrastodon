@@ -29,6 +29,7 @@ pub(super) const UNGROUP_KEY: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
 pub(super) const COPY_IMAGE_KEY: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::SHIFT.plus(Modifiers::ALT), Key::C);
+pub(super) const ZEN_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Z);
 pub(super) const ICON_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Q);
 
 fn help_key(key: Key, m: Modifiers) -> bool {
@@ -345,6 +346,7 @@ impl CanvasEditor {
                         continue;
                     }
                     let find_open = self.find.open;
+                    let was_zen = self.zen;
                     let mut handled = self.key(binding, modifiers, target, worker);
                     if !handled
                         && !repeat
@@ -356,10 +358,19 @@ impl CanvasEditor {
                         // fallback for an unbound layout-specific symbol.
                         handled = self.key(bracket, modifiers, target, worker);
                     }
+                    if !handled
+                        && !repeat
+                        && physical_key == Some(ZEN_KEY.logical_key)
+                        && binding != ZEN_KEY.logical_key
+                        && modifiers.matches_exact(ZEN_KEY.modifiers)
+                    {
+                        handled = self.key(ZEN_KEY.logical_key, modifiers, target, worker);
+                    }
                     if handled {
                         ui.input_mut(|i| i.consume_key(modifiers, key));
-                        // Keyboard commands run after the Find bar's layout.
-                        if self.find.open != find_open || self.find.focusing {
+                        // Keyboard commands run after navigation and Find are laid out.
+                        if self.zen != was_zen || self.find.open != find_open || self.find.focusing
+                        {
                             ui.ctx().request_repaint();
                         }
                         if self.dialog.is_some()
@@ -496,6 +507,11 @@ impl CanvasEditor {
                     return false;
                 };
                 self.act(CanvasAction::Layer { direction });
+            }
+            _ if key == ZEN_KEY.logical_key && m.matches_exact(ZEN_KEY.modifiers) => {
+                if self.can_change_layout() {
+                    self.set_zen(!self.zen);
+                }
             }
             _ if help_key(key, m) => self.shortcuts(),
             _ if copy_image_key(key, m) => self.copy_image(),

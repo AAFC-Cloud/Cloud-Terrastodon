@@ -12,6 +12,7 @@ use eyre::eyre;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum CanvasEditorRoute {
     Find(String),
+    Zen(bool),
     Crop,
     Export(CanvasFormat, Option<CanvasExportRegion>),
 }
@@ -19,7 +20,7 @@ pub(super) enum CanvasEditorRoute {
 impl CanvasEditorRoute {
     pub fn view(&self) -> CanvasView {
         match self {
-            Self::Find(_) | Self::Crop => CanvasView::Editor,
+            Self::Find(_) | Self::Crop | Self::Zen(_) => CanvasView::Editor,
             Self::Export(..) => CanvasView::Export,
         }
     }
@@ -43,6 +44,9 @@ impl CanvasEditorRoute {
             let region = area.map(CanvasExportRegion::parse).transpose()?;
             return Ok(Some(Self::Export(format, region)));
         }
+        if matches!(section, "zen" | "zen/off") {
+            return Ok(Some(Self::Zen(section == "zen")));
+        }
         if section == "crop" {
             return Ok(Some(Self::Crop));
         }
@@ -64,7 +68,11 @@ impl CanvasEditorRoute {
             "Resolve the canvas save conflict first"
         );
         ensure!(
-            editor.can_start_input(),
+            if matches!(self, Self::Zen(_)) {
+                editor.can_change_layout()
+            } else {
+                editor.can_start_input()
+            },
             "Finish the current canvas action first"
         );
         if *self == Self::Crop {
@@ -83,6 +91,7 @@ impl CanvasEditorRoute {
     pub fn open(self, editor: &mut CanvasEditor) -> Result<()> {
         self.check(editor)?;
         match self {
+            Self::Zen(enabled) => editor.set_zen(enabled),
             Self::Find(query) => {
                 editor.crop = None;
                 editor.find.restore(query);

@@ -295,6 +295,86 @@ async fn export_menu_offers_every_format_without_writing_a_revision() -> Result<
 }
 
 #[tokio::test]
+async fn zen_gives_space_back_and_keeps_editing_and_undo_available() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            for size in [vec2(990., 650.), vec2(392., 380.)] {
+                let temp = tempfile::tempdir()?;
+                let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+                canvas.size = size;
+                canvas.frame(Vec::new());
+                let normal = canvas.area;
+                canvas.key(Key::Z, Modifiers::ALT);
+                canvas.frame(Vec::new());
+                let expanded = canvas.area;
+                assert!(expanded.height() > normal.height());
+                assert_eq!(canvas.editor.summary.revision.number, 0);
+                canvas.key(Key::R, Modifiers::NONE);
+                let from = canvas.area.center();
+                canvas.drag(from, from + vec2(68., 41.), PointerButton::Primary);
+                canvas.drain().await?;
+                assert_eq!(canvas.editor.doc.drawing().elements.len(), 1);
+                canvas.key(Key::Z, Modifiers::COMMAND);
+                canvas.drain().await?;
+                assert!(canvas.editor.doc.drawing().elements.is_empty());
+                let exit = canvas.menu_position("Exit Zen");
+                assert_eq!(canvas.area, expanded);
+                canvas.click(exit);
+                canvas.frame(Vec::new());
+                assert_eq!(canvas.area, normal);
+
+                let more = canvas.menu_position("More");
+                canvas.click(more);
+                let zen = canvas.menu_position("Zen mode");
+                canvas.click(zen);
+                canvas.frame(Vec::new());
+                assert_eq!(canvas.area, expanded);
+                // Held keys should not flicker. An unbound logical Alt+Y can
+                // still carry an upstream physical Z on another layout.
+                let layout = |pressed, repeat| Event::Key {
+                    key: Key::Y,
+                    physical_key: Some(Key::Z),
+                    pressed,
+                    repeat,
+                    modifiers: Modifiers::ALT,
+                };
+                canvas.frame(vec![
+                    layout(true, false),
+                    layout(true, true),
+                    layout(false, false),
+                ]);
+                canvas.frame(Vec::new());
+                assert_eq!(canvas.area, normal);
+
+                // Toggling the controls is safe between vertices. No
+                // surface holds the pointer until the next click.
+                canvas.key(Key::A, Modifiers::NONE);
+                canvas.click(from);
+                canvas.click(from + vec2(74., 32.));
+                let path = canvas.editor.path.clone();
+                assert_eq!(path.len(), 2);
+                canvas.key(Key::Z, Modifiers::ALT);
+                canvas.frame(Vec::new());
+                assert_eq!(canvas.area, expanded);
+                let exit = canvas.menu_position("Exit Zen");
+                canvas.click(exit);
+                canvas.frame(Vec::new());
+                assert_eq!(canvas.area, normal);
+                assert_eq!(canvas.editor.path, path);
+                canvas.key(Key::Enter, Modifiers::NONE);
+                canvas.drain().await?;
+                assert_eq!(canvas.editor.doc.selected().unwrap().points, path);
+                canvas.worker.tracker.finish(&scope).await?;
+            }
+            let help = CanvasShortcut::search("Zen mode");
+            assert_eq!(help.len(), 1);
+            assert!(help[0].keys.ends_with('Z'));
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn help_can_be_closed_without_finishing_a_pending_arrow() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

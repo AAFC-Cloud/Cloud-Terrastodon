@@ -53,6 +53,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Task | Controls |
 | --- | --- |
 | Find text | **Ctrl+F** or **More → Find in drawing**. Press Enter or Down for the next result, Shift+Enter or Up for the previous one. Press Escape to close Find |
+| Zen mode | **Alt+Z** or **More → Zen mode** hides the drawing tools and resource navigation. Use the same shortcut or **Exit Zen** to restore them. The choice stays with this drawing until CT exits |
 | Search shortcuts | Press **?** or open **More → Keyboard shortcuts**. Search by action or key, including `?` or `Ctrl+-`. Press Escape or choose **Close** to return to your drawing |
 | Rename a drawing | **More → Rename drawing**, type a new name and press Enter. Escape cancels |
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
@@ -105,6 +106,8 @@ ct agent window navigate excalidraw/folders --current --pid $windowId
 ct agent window navigate excalidraw/import --current --pid $windowId
 ct agent window navigate "excalidraw/$id/editor" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/find/New request" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/zen" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/zen/off" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/crop" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/export/excalidraw" --current --pid $windowId

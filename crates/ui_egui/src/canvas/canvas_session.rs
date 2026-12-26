@@ -8,6 +8,7 @@ use super::canvas_tool::CanvasTool;
 #[derive(Default, PartialEq)]
 pub(super) struct CanvasSession {
     tool: CanvasTool,
+    zen: bool,
     locked: bool,
     curved: bool,
     export: CanvasExportForm,
@@ -21,6 +22,7 @@ impl CanvasSession {
     pub fn take(editor: &mut CanvasEditor) -> Option<Self> {
         let session = Self {
             tool: editor.tool,
+            zen: editor.zen,
             locked: editor.locked,
             curved: editor.curved,
             export: std::mem::take(&mut editor.export),
@@ -37,6 +39,7 @@ impl CanvasSession {
 
     pub fn restore(self, editor: &mut CanvasEditor) {
         editor.tool = self.tool;
+        editor.zen = self.zen;
         editor.locked = self.locked;
         editor.curved = self.curved;
         editor.export = self.export;

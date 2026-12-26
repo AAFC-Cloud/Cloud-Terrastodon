@@ -6,6 +6,7 @@ use super::canvas_gesture::CanvasGesture;
 use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_keyboard::COPY_IMAGE_KEY;
 use super::canvas_keyboard::ICON_KEY;
+use super::canvas_keyboard::ZEN_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::branch_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
@@ -195,6 +196,19 @@ impl CanvasEditor {
                                 }
                             }
                         });
+                        if ui
+                            .add_enabled(
+                                self.can_change_layout(),
+                                Button::new("Zen mode")
+                                    .shortcut_text(CanvasShortcut::binding(ZEN_KEY)),
+                            )
+                            .on_hover_text("Hide drawing tools and resource navigation")
+                            .clicked()
+                        {
+                            self.set_zen(true);
+                            ui.ctx().request_repaint();
+                            ui.close();
+                        }
                         if ui
                             .add(Button::new("Keyboard shortcuts").shortcut_text("?"))
                             .clicked()
@@ -463,80 +477,35 @@ impl CanvasEditor {
                 ui.add(Label::new(hint).truncate());
                 return;
             }
-            let issues_first = ui.available_width() < 420.;
-            if issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
-                self.focus = true;
-            }
-            if ui
-                .button("−")
-                .on_hover_text(format!(
-                    "Zoom out  ·  {}",
-                    CanvasShortcut::command_key(Key::Minus)
-                ))
-                .clicked()
-            {
-                self.zoom(1. / 1.2, None);
-                self.focus = true;
-            }
-            if ui
-                .button(zoom_label(self.doc.viewport.zoom))
-                .on_hover_text(format!(
-                    "Reset zoom  ·  {}",
-                    CanvasShortcut::command_key(Key::Num0)
-                ))
-                .clicked()
-            {
-                self.zoom(1. / self.doc.viewport.zoom, None);
-                self.focus = true;
-            }
-            if ui
-                .button("+")
-                .on_hover_text(format!(
-                    "Zoom in  ·  {}",
-                    CanvasShortcut::command_key(Key::Plus)
-                ))
-                .clicked()
-            {
-                self.zoom(1.2, None);
-                self.focus = true;
-            }
-            if ui
-                .button("Fit")
-                .on_hover_text("Fit all  ·  Shift+1")
-                .clicked()
-            {
-                self.act(CanvasAction::Fit {
-                    selection: false,
-                    zoom_in: false,
-                });
-                self.focus = true;
-            }
-            ui.add_space(4.);
-            if ui
-                .add_enabled(
-                    self.can_history(CanvasHistoryAction::Undo),
-                    Button::new("Undo"),
-                )
-                .on_hover_text(CanvasShortcut::command_key(Key::Z))
-                .clicked()
-            {
-                self.history_action(CanvasHistoryAction::Undo);
-            }
-            if ui
-                .add_enabled(
-                    self.can_history(CanvasHistoryAction::Redo),
-                    Button::new("Redo"),
-                )
-                .on_hover_text(CanvasShortcut::redo_keys())
-                .clicked()
-            {
-                self.history_action(CanvasHistoryAction::Redo);
-            }
-            if !issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
-                self.focus = true;
-            }
-            if !self.busy && !self.doc.selection.is_empty() && ui.available_width() > 70. {
-                ui.menu_button("Style", |ui| self.style_menu(ui));
+            if self.zen {
+                if ui
+                    .add_enabled(self.can_change_layout(), Button::new("Exit Zen"))
+                    .on_hover_text(format!(
+                        "Show drawing tools  ·  {}",
+                        CanvasShortcut::binding(ZEN_KEY)
+                    ))
+                    .clicked()
+                {
+                    self.set_zen(false);
+                    ui.ctx().request_repaint();
+                }
+                if CanvasImageIssue::menu(ui, &images.issues, textures) {
+                    self.focus = true;
+                }
+                ui.add_space(4.);
+                ui.weak(zoom_label(self.doc.viewport.zoom));
+                ui.add_space(4.);
+                let tool = if self.crop.is_some() {
+                    "Crop"
+                } else {
+                    CanvasTool::ITEMS
+                        .iter()
+                        .find_map(|(tool, name, _)| (*tool == self.tool).then_some(*name))
+                        .unwrap_or("Draw")
+                };
+                ui.strong(tool);
+            } else {
+                self.footer_controls(ui, images, textures);
             }
             if ui.available_width() > 135. {
                 ui.add_space(6.);
@@ -612,6 +581,89 @@ impl CanvasEditor {
                 ui.add(Label::new(RichText::new(hint).weak().small()).truncate());
             }
         });
+    }
+
+    fn footer_controls(
+        &mut self,
+        ui: &mut Ui,
+        images: &CanvasVisibleImages,
+        textures: &mut CanvasTextures,
+    ) {
+        let issues_first = ui.available_width() < 420.;
+        if issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
+            self.focus = true;
+        }
+        if ui
+            .button("−")
+            .on_hover_text(format!(
+                "Zoom out  ·  {}",
+                CanvasShortcut::command_key(Key::Minus)
+            ))
+            .clicked()
+        {
+            self.zoom(1. / 1.2, None);
+            self.focus = true;
+        }
+        if ui
+            .button(zoom_label(self.doc.viewport.zoom))
+            .on_hover_text(format!(
+                "Reset zoom  ·  {}",
+                CanvasShortcut::command_key(Key::Num0)
+            ))
+            .clicked()
+        {
+            self.zoom(1. / self.doc.viewport.zoom, None);
+            self.focus = true;
+        }
+        if ui
+            .button("+")
+            .on_hover_text(format!(
+                "Zoom in  ·  {}",
+                CanvasShortcut::command_key(Key::Plus)
+            ))
+            .clicked()
+        {
+            self.zoom(1.2, None);
+            self.focus = true;
+        }
+        if ui
+            .button("Fit")
+            .on_hover_text("Fit all  ·  Shift+1")
+            .clicked()
+        {
+            self.act(CanvasAction::Fit {
+                selection: false,
+                zoom_in: false,
+            });
+            self.focus = true;
+        }
+        ui.add_space(4.);
+        if ui
+            .add_enabled(
+                self.can_history(CanvasHistoryAction::Undo),
+                Button::new("Undo"),
+            )
+            .on_hover_text(CanvasShortcut::command_key(Key::Z))
+            .clicked()
+        {
+            self.history_action(CanvasHistoryAction::Undo);
+        }
+        if ui
+            .add_enabled(
+                self.can_history(CanvasHistoryAction::Redo),
+                Button::new("Redo"),
+            )
+            .on_hover_text(CanvasShortcut::redo_keys())
+            .clicked()
+        {
+            self.history_action(CanvasHistoryAction::Redo);
+        }
+        if !issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
+            self.focus = true;
+        }
+        if !self.busy && !self.doc.selection.is_empty() && ui.available_width() > 70. {
+            ui.menu_button("Style", |ui| self.style_menu(ui));
+        }
     }
 
     fn crop_toolbar(&mut self, ui: &mut Ui) {

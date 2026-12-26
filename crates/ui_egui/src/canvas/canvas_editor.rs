@@ -40,6 +40,7 @@ pub(super) struct CanvasEditor {
     history_hint: Option<CanvasHistoryHint>,
     view_due: Option<Instant>,
     pub tool: CanvasTool,
+    pub zen: bool,
     pub locked: bool,
     pub curved: bool,
     pub path: Vec<[f64; 2]>,
@@ -84,6 +85,7 @@ impl CanvasEditor {
             history_hint: None,
             view_due: None,
             tool: CanvasTool::Select,
+            zen: false,
             locked: false,
             curved: false,
             path: Vec::new(),
@@ -144,11 +146,17 @@ impl CanvasEditor {
         !self.pending_save() && !self.unseen_failure && self.can_start_input()
     }
 
+    pub fn set_zen(&mut self, enabled: bool) {
+        self.zen = enabled;
+        self.focus = true;
+    }
+
     pub fn can_start_input(&self) -> bool {
-        self.conflict.is_none()
-            && self.dialog.is_none()
-            && self.gesture.is_none()
-            && self.path.is_empty()
+        self.can_change_layout() && self.path.is_empty()
+    }
+
+    pub fn can_change_layout(&self) -> bool {
+        self.conflict.is_none() && self.dialog.is_none() && self.gesture.is_none()
     }
 
     pub fn act(&mut self, action: CanvasAction) {

@@ -1170,6 +1170,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Switching image formats retains the area until a user explicitly changes it. The window route checks the format before the area. An explicit `/all` resets the choice. An empty selection reports a problem instead of falling back to the full drawing.
 - Passed 271 core, 162 active UI and five CLI tests plus scoped Clippy. The executable check in a fresh local profile confirmed that conflicting flags and a historical revision without a selection each stop the export before creating a file.
 
+### Return more space to the drawing
+
+- The upstream `actionToggleZenMode.tsx` tests physical Z with Alt and excludes Ctrl or Command. CT gives an existing logical action priority, then tries physical Z. More and the searchable shortcut list expose the same control. Window navigation accepts `excalidraw/ID/zen` and `excalidraw/ID/zen/off` without a toggle race.
+- Hide resource navigation and drawing tools for this drawing in the current session. Keep Exit Zen, tool, zoom, feedback and crop controls. An unfinished arrow retains its vertices. A handle drag keeps its own layout until release. The first 4K crop capture said Select while editing a crop. The footer now says Crop and the headless test checks the control and drag behavior.
+- The real offscreen window reported 364 × 335 → 518 × 403 at 760 × 550, 584 × 461 → 738 × 503 at 980 × 650 and 1024 × 666 → 1178 × 713 at 1420 × 860. Leaving Zen restored the original dimensions in every case. The Flow and Styles scripts recovered the exact Excalidraw export from both PNG and SVG. Crop kept the same revision.
+- The original editor failed the new height check. Passed four focused and 163 active UI tests, five CLI cases, scoped Clippy and the twelve-document executable check. Reviewed the compact flowchart, crop, stroke styles, selection and full SVG preview.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

@@ -3,6 +3,7 @@ use super::canvas_keyboard::COPY_IMAGE_KEY;
 use super::canvas_keyboard::GROUP_KEY;
 use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::UNGROUP_KEY;
+use super::canvas_keyboard::ZEN_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
 use super::canvas_keyboard::flip_shortcuts;
@@ -338,6 +339,11 @@ impl CanvasShortcut {
                 &Self::binding(shortcut),
             );
         }
+        add(
+            CanvasShortcutSection::View,
+            "Zen mode",
+            &Self::binding(ZEN_KEY),
+        );
         add(CanvasShortcutSection::View, "Keyboard shortcuts", "?");
         rows
     }

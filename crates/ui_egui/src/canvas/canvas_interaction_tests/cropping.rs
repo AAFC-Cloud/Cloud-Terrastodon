@@ -49,8 +49,18 @@ async fn window_crop_request_needs_a_raster_and_respects_a_drag() -> Result<()> 
                 canvas.editor.crop_dimensions().as_deref(),
                 Some("320 × 160 px")
             );
+            CanvasEditorRoute::Zen(true).open(&mut canvas.editor)?;
+            canvas.menu_position("Done");
+            canvas.menu_position("Crop");
             let p = canvas.area.center() + vec2(160., 0.);
             canvas.pointer(p, PointerButton::Primary, true);
+            assert!(
+                CanvasEditorRoute::Zen(false)
+                    .open(&mut canvas.editor)
+                    .is_err()
+            );
+            canvas.key(Key::Z, Modifiers::ALT);
+            assert!(canvas.editor.zen && canvas.editor.crop.is_some());
             assert!(CanvasEditorRoute::Crop.open(&mut canvas.editor).is_err());
             assert!(
                 CanvasEditorRoute::Find("wait".into())
@@ -58,6 +68,8 @@ async fn window_crop_request_needs_a_raster_and_respects_a_drag() -> Result<()> 
                     .is_err()
             );
             canvas.pointer(p, PointerButton::Primary, false);
+            canvas.key(Key::Z, Modifiers::ALT);
+            assert!(!canvas.editor.zen && canvas.editor.crop.is_some());
             CanvasEditorRoute::Find("next".into()).open(&mut canvas.editor)?;
             assert!(canvas.editor.crop.is_none() && canvas.editor.find.open);
             canvas.editor.find.dismiss();

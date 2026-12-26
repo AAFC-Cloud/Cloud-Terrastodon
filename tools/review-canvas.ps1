@@ -84,10 +84,23 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
             if ($LASTEXITCODE -ne 0) {throw "Could not open $($entry.Value)"}
             # Give the renderer a chance to replace loading indicators with thumbnails.
             Start-Sleep -Milliseconds 1750
-            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads -or $Groups -or $Flow -or $Styles) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)$') {
+            if (($ImageBenchmark -or $JsonCanvas -or $References -or $Bends -or $Arrowheads -or $Groups -or $Flow -or $Styles) -and $entry.Value -match '^excalidraw/([0-9a-f-]+)(?:/zen(?:/off)?)?$') {
                 # Use the viewport the editor just recorded. Put the first
                 # upload boundary through the middle of the detail capture.
                 $id = $Matches[1]
+                if ($entry.Key -in 'Flow','Flow-Zen','Flow-Restored') {
+                    $viewport = (Invoke-ReviewCanvasCommand show $id).summary.viewport
+                    Write-Verbose "$Size $($entry.Key) viewport $($viewport.size -join 'x')"
+                    if ($entry.Key -eq 'Flow') {
+                        $normal = $viewport.size
+                    } elseif ($entry.Key -eq 'Flow-Zen') {
+                        if ($viewport.size[0] -le $normal[0] -or $viewport.size[1] -le $normal[1]) {
+                            throw 'Zen mode should give the drawing more space on both axes.'
+                        }
+                    } elseif ($viewport.size[0] -ne $normal[0] -or $viewport.size[1] -ne $normal[1]) {
+                        throw 'Leaving Zen should restore the previous editor layout.'
+                    }
+                }
                 $action = '[{"op":"fit"}]'
                 if ($entry.Key -in '4K-Detail','4K-Junction') {
                     $view = (Invoke-ReviewCanvasCommand show $id).summary.viewport
@@ -204,7 +217,11 @@ try {
         $portable = Join-Path $root 'CT-Build-Duration.excalidraw'
         $null = Invoke-ReviewCanvasCommand export $board $portable
         $null = Invoke-ReviewCanvasCommand export $board (Join-Path $root 'CT-Build-Duration.png')
-        $pages = [ordered]@{Image="excalidraw/$board"; Crop="excalidraw/$board/crop"}
+        $pages = [ordered]@{
+            Image="excalidraw/$board"
+            Crop="excalidraw/$board/crop"
+            'Crop-Zen'="excalidraw/$board/zen"
+        }
         foreach ($size in $Sizes) {
             $width = [int]$size.Split('x')[0]
             $zoom = if ($width -lt 850) {0.26} elseif ($width -lt 1200) {0.42} else {0.75}
@@ -318,6 +335,8 @@ try {
         Save-EditableCanvasExports $board 'CT-Ticket-Triage'
         $pages = [ordered]@{
             Flow="excalidraw/$board"
+            'Flow-Zen'="excalidraw/$board/zen"
+            'Flow-Restored'="excalidraw/$board/zen/off"
             'Flow-Selection'="excalidraw/$board/export/png/selection"
             'Flow-SVG'="excalidraw/$board/export/svg/all"
         }

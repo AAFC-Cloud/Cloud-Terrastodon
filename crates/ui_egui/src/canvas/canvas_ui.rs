@@ -10,6 +10,7 @@ use super::canvas_worker::CanvasWorker;
 use crate::app::MyApp;
 use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
+use crate::portal_pane_id::PortalPaneId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
@@ -45,8 +46,18 @@ pub(super) fn owns_editor(tabs: &PortalTabs, focused: bool) -> bool {
             }))
 }
 
-pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
-    let pane = app.tabs.active_pane();
+fn navigation(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget, pane: PortalPaneId) -> bool {
+    // Keep the pane preference. A conflict restores all recovery controls.
+    if let PortalTabTarget::Canvas {
+        id,
+        view: CanvasView::Editor,
+    } = target
+        && let Some(editor) = app.canvases.editors.get(id)
+        && editor.zen
+        && editor.conflict.is_none()
+    {
+        return false;
+    }
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
     let destination = sidebar.show_resource(
         ui,
@@ -91,7 +102,12 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
         },
     );
     app.tabs.set_pane_resource_navigation(pane, sidebar);
-    if destination.is_some_and(|open| open.apply(app)) {
+    destination.is_some_and(|open| open.apply(app))
+}
+
+pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
+    let pane = app.tabs.active_pane();
+    if navigation(app, ui, target, pane) {
         return;
     }
     let worker = CanvasWorker::new(app, ui.ctx());
@@ -217,9 +233,15 @@ impl CanvasLibrary {
             && let Some((_, request)) = self
                 .pending_route
                 .take_if(|(drawing, route)| *drawing == id && route.view() == view)
-            && let Err(error) = request.open(editor)
         {
-            editor.error = Some(format!("{error:#}"));
+            let was_zen = editor.zen;
+            if let Err(error) = request.open(editor) {
+                editor.error = Some(format!("{error:#}"));
+            }
+            if editor.zen != was_zen {
+                // Resource navigation was laid out before the editor opened.
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(e) = &editor.conflict {
             ui.colored_label(
@@ -370,7 +392,9 @@ impl CanvasEditor {
         self.refresh_crop(textures);
         let crop_layout = self.crop.is_some();
         let editable = self.conflict.is_none();
-        ui.add_enabled_ui(editable, |ui| self.toolbar(ui, worker));
+        if !self.zen || crop_layout || !editable {
+            ui.add_enabled_ui(editable, |ui| self.toolbar(ui, worker));
+        }
         let interactive = owns && editable;
         let (searching, reveal) = if interactive && self.dialog.is_none() && self.find.open {
             self.find.show(ui, &self.doc, self.summary.id)
