@@ -38,6 +38,7 @@ mod canvas_result;
 mod canvas_session;
 mod canvas_shortcut;
 mod canvas_shortcut_section;
+mod canvas_stroke;
 mod canvas_style_command;
 mod canvas_style_keys;
 mod canvas_surface;

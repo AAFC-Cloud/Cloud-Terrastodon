@@ -1093,6 +1093,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Verified the original benchmark and transfer paths on a new indexed fixture. The 64-image first portable open decoded 64 originals and its managed reopen decoded none. 39 CLI operations covered byte-identical re-export, copy across libraries, undo, redo and discovery. Real PNG and SVG exports matched dimensions through 31,428 × 17,988, and every SVG kept the original images. Rechecked the full-color paste comparison and the regular CLI smoke test.
 - A prior compact 64-image capture differed in the lower four rows. Two repeated opens from different starting zooms and a later capture returned identical pixels on the current build. The compact 64-image replay used 64 dedicated textures. The older pixel difference remains unexplained.
 
+### Join returns to adjacent strokes without extending interior caps
+
+- Independent Neon review of `118048da..6421af58` found that sampling the straight middle missed an overpaint at the corner. On the original implementation the new egui mesh check measured two translucent layers there. Folded returns now stay connected to the adjacent leg. A complete return through several bends traverses the route once.
+- A narrow loop with a real gap must keep the join at its starting point. epaint 0.36.2 has no miter limit for closed paths. Open such a loop at an unsafe tip, keeping its original join, or move a retraced tip inside the run for folding. Ordinary loops remain closed.
+- Seven style checks passed, including 17 solid and dashed stroke cases with both corner directions, a turn across the closing point and a narrow tip. Samples had one layer and all stroke vertices stayed finite and bounded. Scoped Clippy and 145 selected UI checks passed. Intersections between different branches can still blend. Four separate thumbnail regressions reproduced and are being addressed next.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

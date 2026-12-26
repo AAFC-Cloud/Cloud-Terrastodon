@@ -1,6 +1,7 @@
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_image_batch::CanvasImageBatch;
 use super::canvas_image_issue::CanvasImageIssue;
+use super::canvas_stroke::stroke_path;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_visible_images::CanvasVisibleImages;
 use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
@@ -435,7 +436,7 @@ impl CanvasPainter {
             )),
             [a, b] => segments.push(segment(screen(a), screen(b))),
             [_, _, _, ..] => {
-                Self::stroke_path(run.iter().map(screen).collect(), stroke, radius, |shape| {
+                stroke_path(run.iter().map(screen).collect(), stroke, radius, |shape| {
                     segments.push(shape)
                 });
             }
@@ -452,96 +453,9 @@ impl CanvasPainter {
             .iter()
             .map(|&p| self.pos(item.rotate(p, false)))
             .collect();
-        Self::stroke_path(points, stroke, 0., |shape| {
+        stroke_path(points, stroke, 0., |shape| {
             self.paint.add(shape);
         });
-    }
-
-    /// A retraced straight stretch covers one interval. Sending both
-    /// directions to epaint darkens translucent strokes and can give a
-    /// closed path a zero join normal. Fold only subpixel deviations, so a
-    /// narrow but visible turn still has both of its legs.
-    fn stroke_path(mut points: Vec<Pos2>, stroke: Stroke, cap: f32, mut draw: impl FnMut(Shape)) {
-        points.dedup();
-        if points.len() < 2 {
-            if let Some(&p) = points.first() {
-                draw(Shape::circle_filled(p, stroke.width * 0.5, stroke.color));
-            }
-            return;
-        }
-        let reverses =
-            |a: Vec2, b: Vec2| a.dot(b) < 0. && a.normalized().dot(b.normalized()) <= -0.9999;
-        let open = |mut run: Vec<Pos2>, start: f32, end: f32| {
-            let last = run.len() - 1;
-            let from = run[0] - run[1];
-            let to = run[last] - run[last - 1];
-            run[0] += from.normalized() * start;
-            run[last] += to.normalized() * end;
-            Shape::line(run, stroke)
-        };
-        let mut first = 0;
-        let mut i = 1;
-        let last = points.len() - 1;
-        let mut close = points[0] == points[last]
-            && last >= 3
-            && !reverses(points[0] - points[last - 1], points[1] - points[0]);
-        while i < last {
-            let prev = points[i] - points[i - 1];
-            let next = points[i + 1] - points[i];
-            if !reverses(prev, next) {
-                i += 1;
-                continue;
-            }
-            close = false;
-            let axis = if prev.length_sq() >= next.length_sq() {
-                prev
-            } else {
-                -next
-            }
-            .normalized();
-            let near = |p: Pos2| axis.rot90().dot(p - points[i]).abs() <= 0.125;
-            if !near(points[i - 1]) || !near(points[i + 1]) {
-                i += 1;
-                continue;
-            }
-            let (mut left, mut right) = (i - 1, i + 1);
-            while left > first && near(points[left - 1]) {
-                left -= 1;
-            }
-            while right < last && near(points[right + 1]) {
-                right += 1;
-            }
-            let (mut low, mut high) = (0_f32, 0_f32);
-            for p in &points[left..=right] {
-                let t = axis.dot(*p - points[i]);
-                low = low.min(t);
-                high = high.max(t);
-            }
-            if first < left {
-                draw(open(
-                    points[first..=left].to_vec(),
-                    if first == 0 { cap } else { 0. },
-                    0.,
-                ));
-            }
-            draw(Shape::line_segment(
-                [
-                    points[i] + axis * (low - cap),
-                    points[i] + axis * (high + cap),
-                ],
-                stroke,
-            ));
-            first = right;
-            i = right + 1;
-        }
-        if close {
-            points.pop();
-            draw(Shape::closed_line(points, stroke));
-        } else if first == 0 {
-            draw(open(points, cap, cap));
-        } else if first < last {
-            draw(open(points.split_off(first), 0., cap));
-        }
     }
 
     pub fn shape(

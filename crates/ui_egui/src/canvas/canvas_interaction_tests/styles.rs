@@ -126,11 +126,44 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                     vec![[0., 0.], [0.91, 0.31], [2.73, 0.93], [0., 0.]],
                 ),
                 (
+                    "return after corner",
+                    vec![[0., 1.9], [0., 0.], [3., 0.], [0., 0.]],
+                ),
+                (
+                    "return across closing point",
+                    vec![
+                        [0., 0.],
+                        [3., 0.],
+                        [3., 0.8],
+                        [2.9, 0.8],
+                        [2.9, 0.],
+                        [0., 0.],
+                    ],
+                ),
+                (
                     "return before corner",
-                    vec![[0., 0.], [3., 0.], [0., 0.], [0., 1.]],
+                    vec![[0., 0.], [3., 0.], [0., 0.], [0., 1.9]],
+                ),
+                (
+                    "out and back through bend",
+                    vec![[0., 0.], [2.5, 0.], [2.5, 1.4], [2.5, 0.], [0., 0.]],
+                ),
+                (
+                    "acute closed tip",
+                    vec![
+                        [0., 0.],
+                        [30., 0.],
+                        [8., 0.28],
+                        [8., 25.],
+                        [0., 25.],
+                        [0., 0.],
+                    ],
                 ),
             ] {
                 for pattern in [ExcalidrawStrokeStyle::Dashed, ExcalidrawStrokeStyle::Solid] {
+                    if name == "acute closed tip" && pattern == ExcalidrawStrokeStyle::Dashed {
+                        continue;
+                    }
                     let axis = vec2(points[1][0] as f32, points[1][1] as f32).normalized();
                     let temp = tempfile::tempdir()?;
                     let mut canvas =
@@ -154,35 +187,64 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                     canvas.frame(Vec::new());
                     canvas.drain().await?;
                     canvas.editor.zoom(8., None);
-                    let output = canvas.frame(Vec::new());
-                    // An interior sample away from the mesh diagonal and the caps.
-                    let sample = canvas.area.center() + axis * 14.25 + axis.rot90() * 2.5;
-                    let side = |p: Pos2, q: Pos2| (q - p).rot90().dot(sample - p);
+                    let mut output = canvas.frame(Vec::new());
+                    // Exclude unrelated chrome and selection visuals outside the stroke.
+                    output.shapes.retain(|clipped| match &clipped.shape {
+                        Shape::LineSegment { stroke, .. } => stroke.width >= 15.,
+                        Shape::Path(path) => path.stroke.width >= 15.,
+                        _ => false,
+                    });
+                    // Interior samples avoid mesh diagonals and probe both legs and joins.
+                    let origin = canvas.area.center();
+                    let mut samples = vec![origin + axis * 14.25 + axis.rot90() * 2.5];
+                    match name {
+                        "return after corner" => {
+                            samples = vec![origin + vec2(14.25, 2.5), origin + vec2(2.25, 3.5)];
+                        }
+                        "return across closing point" => samples[0] = origin + vec2(8.25, 2.5),
+                        "return before corner" => samples.push(origin + vec2(2.25, 3.5)),
+                        "out and back through bend" => samples[0] = origin + vec2(6.25, 2.5),
+                        "acute closed tip" => samples.push(origin + vec2(-3.25, -4.5)),
+                        _ => {}
+                    }
                     let meshes = canvas
                         .worker
                         .ctx
                         .tessellate(output.shapes, output.pixels_per_point);
-                    let mut layers = 0;
-                    for part in meshes {
-                        if let Primitive::Mesh(mesh) = part.primitive {
-                            assert!(
-                                mesh.vertices.iter().all(|v| v.pos.is_finite()),
-                                "{name} has nonfinite vertices at the turn"
-                            );
-                            for triangle in mesh.triangles() {
-                                let [a, b, c] = triangle.map(|i| mesh.vertices[i as usize]);
-                                let sides =
-                                    [side(a.pos, b.pos), side(b.pos, c.pos), side(c.pos, a.pos)];
-                                if [a, b, c].iter().all(|v| v.color.a().abs_diff(128) <= 1)
-                                    && (sides.iter().all(|v| *v > 0.)
-                                        || sides.iter().all(|v| *v < 0.))
-                                {
-                                    layers += 1;
+                    for sample in samples {
+                        let side = |p: Pos2, q: Pos2| (q - p).rot90().dot(sample - p);
+                        let mut layers = 0;
+                        for part in &meshes {
+                            if let Primitive::Mesh(mesh) = &part.primitive {
+                                assert!(
+                                    mesh.vertices.iter().all(|v| {
+                                        v.pos.is_finite() && v.pos.distance(origin) < 350.
+                                    }),
+                                    "{name} has nonfinite or outlying vertices at the turn"
+                                );
+                                for triangle in mesh.triangles() {
+                                    let [a, b, c] = triangle.map(|i| mesh.vertices[i as usize]);
+                                    let sides = [
+                                        side(a.pos, b.pos),
+                                        side(b.pos, c.pos),
+                                        side(c.pos, a.pos),
+                                    ];
+                                    if [a, b, c].iter().all(|v| v.color.a().abs_diff(128) <= 1)
+                                        && (sides.iter().all(|v| *v > 0.)
+                                            || sides.iter().all(|v| *v < 0.))
+                                    {
+                                        layers += 1;
+                                    }
                                 }
                             }
                         }
+                        assert_eq!(
+                            layers,
+                            1,
+                            "{pattern:?} {name} must cover {:?} once",
+                            sample - origin
+                        );
                     }
-                    assert_eq!(layers, 1, "{pattern:?} {name} must cover its center once");
                 }
             }
             Ok(())
