@@ -379,6 +379,51 @@ fn reverse_curved_arrow_hit_test_and_edit_survive_export() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn alternate_branches_publish_complete_independent_snapshots() -> Result<()> {
+    use crate::CanvasImageMime;
+    use crate::CanvasLayerMove;
+    use crate::interactive_scene_fields::set;
+
+    let temp = tempfile::tempdir()?;
+    let store = CanvasStore::new(temp.path().to_owned());
+    let mut scene = CanvasScene::blank()?;
+    set(&mut scene.header, "unknown", &u64::MAX)?;
+    let origin = CanvasDocument::open(scene)?.apply(&[
+        box_action(),
+        CanvasAction::Label {
+            text: "A \"quoted\" label 🪴".into(),
+        },
+    ])?;
+    let branch = origin.insert_image(
+        &store.assets(),
+        include_bytes!("../../tests/fixtures/excalidraw/smiley.png"),
+        CanvasImageMime::Png,
+        CanvasRect::between([200., 30.], [264., 94.]),
+    )?;
+    let back = branch.apply(&[CanvasAction::Layer {
+        direction: CanvasLayerMove::Back,
+    }])?;
+    let shorter = origin.apply(&[CanvasAction::Delete])?;
+    let edited = origin.apply(&[CanvasAction::Move { delta: [20., -17.] }])?;
+
+    let mut current = store.save_copy("Branches".parse()?, &origin)?;
+    let id = current.summary.id;
+    let history = [&origin, &branch, &back, &shorter, &edited, &branch, &origin];
+    for (i, next) in history.into_iter().enumerate().skip(1) {
+        current = store.commit(&current, next.clone(), "Switch branch")?;
+        assert_eq!(current.summary.revision.number, i as u64);
+    }
+    for (i, snapshot) in history.into_iter().enumerate() {
+        let raw = fs::read_to_string(store.scene_path(id, i as u64))?;
+        assert_eq!(raw, facet_json::to_string(snapshot.scene())?);
+        let opened = store.open_at(id, Some(i as u64))?;
+        assert_eq!(opened.document.scene(), snapshot.scene());
+        assert_eq!(opened.document.drawing(), snapshot.drawing());
+    }
+    Ok(())
+}
+
 /// Isolate revision cost from 4K encoding. Each prepared image has a
 /// distinct, valid one-pixel PNG with the same metadata shape as a paste.
 #[test]
@@ -420,7 +465,7 @@ fn measure_managed_image_revisions() -> Result<()> {
         // Measure a real edit of an already saved document. Each placement
         // has a new element ID. The previous snapshot stays unchanged.
         let start = Instant::now();
-        save(&path, doc.scene())?;
+        save_scene(&path, &doc)?;
         let initial = ms(start);
         assert_eq!(fs::read(&path)?, json.as_bytes());
         for _ in 0..9 {
@@ -429,7 +474,7 @@ fn measure_managed_image_revisions() -> Result<()> {
             placement.push(ms(start));
             assert_eq!(placed.drawing().elements.len(), n as usize + 1);
             let start = Instant::now();
-            save(&path, placed.scene())?;
+            save_scene(&path, &placed)?;
             saving.push(ms(start));
 
             let start = Instant::now();

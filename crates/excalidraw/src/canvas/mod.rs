@@ -79,6 +79,7 @@ mod canvas_resource_address;
 mod canvas_resource_tests;
 mod canvas_revision;
 mod canvas_scene;
+mod canvas_scene_encoding;
 mod canvas_snapshot;
 mod canvas_source;
 mod canvas_source_bytes;

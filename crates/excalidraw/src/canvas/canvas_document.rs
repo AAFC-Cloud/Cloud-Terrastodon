@@ -15,6 +15,7 @@ use super::CanvasScene;
 use super::CanvasViewport;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_connections::reconcile;
+use super::canvas_scene_encoding::CanvasSceneEncoding;
 use super::canvas_text_layout::CanvasTextLayout;
 use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementBase;
@@ -34,6 +35,7 @@ use jiff::Timestamp;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 use uuid::Uuid;
 
 /// A point-in-time editor session. Document geometry and opaque fields stay in
@@ -42,6 +44,9 @@ use uuid::Uuid;
 pub struct CanvasDocument {
     scene: Arc<CanvasScene>,
     drawing: Arc<CanvasDrawing>,
+    // Shared by edits descended from this open document. Only a save
+    // worker accesses the encoding. The UI shares the handle on clone.
+    encoding: Arc<Mutex<CanvasSceneEncoding>>,
     pub viewport: CanvasViewport,
     pub selection: Vec<ExcalidrawElementId>,
 }
@@ -56,6 +61,7 @@ impl CanvasDocument {
         Ok(Self {
             scene: Arc::new(scene),
             drawing: Arc::new(drawing),
+            encoding: Arc::default(),
             viewport,
             selection: Vec::new(),
         })
@@ -63,6 +69,14 @@ impl CanvasDocument {
 
     pub fn scene(&self) -> &CanvasScene {
         &self.scene
+    }
+
+    pub(super) fn revision_json(&self) -> Result<String> {
+        match self.encoding.try_lock() {
+            Ok(mut encoding) => encoding.encode(&self.scene),
+            // Concurrent copies can always use the canonical serializer.
+            Err(_) => Ok(facet_json::to_string(self.scene())?),
+        }
     }
 
     pub fn drawing(&self) -> &CanvasDrawing {

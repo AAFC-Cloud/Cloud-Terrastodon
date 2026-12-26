@@ -124,7 +124,7 @@ impl CanvasStore {
             selection: Vec::new(),
             warnings: document.drawing().warnings.clone(),
         };
-        save(&self.scene_path(id, 0), document.scene())?;
+        save_scene(&self.scene_path(id, 0), &document)?;
         save(&self.revision_path(id, 0), &summary.revision)?;
         save(&directory.join("head.json"), &summary)?;
         Ok(CanvasSnapshot { summary, document })
@@ -306,7 +306,7 @@ impl CanvasStore {
                 undo: Some(summary.revision.number),
                 redo: None,
             };
-            save(&self.scene_path(summary.id, number), document.scene())?;
+            save_scene(&self.scene_path(summary.id, number), document)?;
             save(&self.revision_path(summary.id, number), &summary.revision)?;
         }
         self.publish_head(summary, document)
@@ -421,9 +421,17 @@ pub(super) fn read<T: Facet<'static>>(path: &Path) -> Result<T> {
     facet_json::from_str(&json).wrap_err_with(|| format!("Opening {}", path.display()))
 }
 
+fn save_scene(path: &Path, document: &CanvasDocument) -> Result<()> {
+    save_json(path, &document.revision_json()?)
+}
+
 pub(super) fn save<'a, T: Facet<'a>>(path: &Path, value: &T) -> Result<()> {
+    save_json(path, &facet_json::to_string(value)?)
+}
+
+fn save_json(path: &Path, json: &str) -> Result<()> {
     publish_atomic(path, true, |file| {
-        file.write_all(facet_json::to_string(value)?.as_bytes())?;
+        file.write_all(json.as_bytes())?;
         file.as_file().sync_all()?;
         Ok(())
     })
