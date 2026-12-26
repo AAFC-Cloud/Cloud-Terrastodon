@@ -250,6 +250,90 @@ fn locked_json_edge_rejects_detaching_or_deleting_either_endpoint() -> Result<()
 }
 
 #[test]
+fn selected_single_ended_arrows_move_as_part_of_their_owner() -> Result<()> {
+    for reverse in [false, true] {
+        let mut points = vec![[301., 140.], [350., 140.], [350., 30.]];
+        if reverse {
+            points.reverse();
+        }
+        let drawing = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+            rectangle(200., 100., 100., 80.),
+            CanvasAction::Path {
+                kind: CanvasElementKind::Arrow,
+                points,
+                curved: false,
+                bind: true,
+            },
+            CanvasAction::SelectAll,
+            CanvasAction::Group,
+            rectangle(0., 330., 100., 80.),
+            rectangle(600., 330., 100., 80.),
+        ])?;
+        for fixed in [false, true] {
+            let mut scene = drawing.scene().clone();
+            set(&mut scene.elements[1], "elbowed", &fixed)?;
+            let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
+            let before = &doc.drawing().elements;
+            let arrow = &before[1];
+            assert!(arrow.bindings[usize::from(reverse)].is_some());
+            assert!(arrow.bindings[usize::from(!reverse)].is_none());
+            for (action, offset) in [
+                (align(CanvasAlignment::Right), 350.),
+                (
+                    CanvasAction::Distribute {
+                        direction: CanvasDistribution::Horizontal,
+                    },
+                    75.,
+                ),
+            ] {
+                let moved = doc.apply(std::slice::from_ref(&action))?;
+                let after = &moved.drawing().elements;
+                assert_eq!(after[0].bounds, before[0].bounds.translated([offset, 0.]));
+                assert_eq!(after[1].bindings, arrow.bindings);
+                assert_eq!(after[1].group_ids, arrow.group_ids);
+                assert_eq!(after[1].points.len(), arrow.points.len());
+                for (new, old) in after[1].points.iter().zip(&arrow.points) {
+                    assert_eq!(*new, [old[0] + offset, old[1]]);
+                }
+                assert!(moved.apply(&[action])?.same_content(&moved));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_dependent_arrow_does_not_hide_the_layout_of_a_single_group() -> Result<()> {
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0., 0., 100., 80.),
+        rectangle(200., 0., 100., 80.),
+        rectangle(600., 0., 100., 80.),
+        CanvasAction::SelectAll,
+        CanvasAction::Group,
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[101., 40.], [199., 40.]],
+            curved: false,
+            bind: true,
+        },
+        CanvasAction::SelectAll,
+    ])?;
+    let before = &doc.drawing().elements[3];
+    assert!(before.bindings.iter().all(Option::is_some));
+    assert!(doc.grouping().can_group());
+    assert!(doc.can_align() && doc.can_distribute());
+    let moved = doc.apply(&[CanvasAction::Distribute {
+        direction: CanvasDistribution::Horizontal,
+    }])?;
+    let items = &moved.drawing().elements;
+    assert_eq!(items[1].bounds.x, 300.);
+    assert_eq!(items[3].bindings, before.bindings);
+    assert_eq!(items[3].points[0], before.points[0]);
+    assert_eq!(items[3].points[1][0], before.points[1][0] + 100.);
+    Ok(())
+}
+
+#[test]
 fn rotated_ellipses_and_diamonds_ignore_stroke_and_empty_corners() -> Result<()> {
     for (kind, half_width) in [
         (CanvasElementKind::Ellipse, 60_f64.hypot(40.) / 2_f64.sqrt()),
@@ -360,6 +444,116 @@ fn distributing_json_canvas_nodes_snaps_once_without_losing_their_data() -> Resu
     let reopened = CanvasDocument::open(JsonCanvas::import(&json)?)?;
     assert_eq!(reopened.drawing().elements, placed.drawing().elements);
     assert!(placed.apply(&[action])?.same_content(&placed));
+    Ok(())
+}
+
+#[test]
+fn centering_mixed_odd_and_even_nodes_does_not_require_a_second_edit() -> Result<()> {
+    let sample = JsonCanvas::import(include_str!(
+        "../../tests/fixtures/jsoncanvas/sample.canvas"
+    ))?;
+    for origin in [10, -112] {
+        let mut scene = sample.clone();
+        for (i, fields) in scene.elements[..2].iter_mut().enumerate() {
+            let offset = i32::from(i != 0);
+            for key in ["x", "y"] {
+                set(fields, key, &(origin + offset))?;
+            }
+            for key in ["width", "height"] {
+                set(fields, key, &(100 + offset))?;
+            }
+        }
+        let doc = CanvasDocument::open(scene)?;
+        let ids = doc.drawing().elements[..2]
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        let selected = doc.apply(&[CanvasAction::Select { ids }])?;
+        for (axis, direction) in [
+            CanvasAlignment::HorizontalCenter,
+            CanvasAlignment::VerticalCenter,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let action = align(direction);
+            let moved = selected.apply(std::slice::from_ref(&action))?;
+            let elements = &moved.drawing().elements;
+            let center = |i: usize| elements[i].bounds.center()[axis];
+            assert_eq!((center(0) - center(1)).abs(), 0.5);
+            assert!(
+                moved.apply(&[action])?.same_content(&moved),
+                "{origin} {direction:?}"
+            );
+            let json = JsonCanvas::export(&moved, &HashMap::new(), false)?;
+            let reopened = CanvasDocument::open(JsonCanvas::import(&json)?)?;
+            assert_eq!(reopened.drawing().elements, elements.as_slice());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_spacing_ignores_arithmetic_residue_without_snapping_real_edits() -> Result<()> {
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0.1, 0., 10.2, 40.),
+        rectangle(115.5, 0., 10., 40.),
+        rectangle(129.2, 0., 10.2, 40.),
+        rectangle(152.6, 0., 10.2, 40.),
+        CanvasAction::SelectAll,
+    ])?;
+    let spread = CanvasAction::Distribute {
+        direction: CanvasDistribution::Horizontal,
+    };
+    let first = base.apply(std::slice::from_ref(&spread))?;
+    let second = first.apply(std::slice::from_ref(&spread))?;
+    assert!(first.same_content(&second));
+    let id = first.drawing().elements[1].id.clone();
+    let perturbed = first.apply(&[
+        CanvasAction::Select {
+            ids: vec![id.clone()],
+        },
+        CanvasAction::Move {
+            delta: [0.000_01, 0.],
+        },
+        CanvasAction::SelectAll,
+    ])?;
+    assert!(!first.same_content(&perturbed));
+    let restored = perturbed.apply(&[spread])?;
+    assert!((restored.drawing().element(&id).unwrap().bounds.x - 51.).abs() < 1e-10);
+    Ok(())
+}
+
+#[test]
+fn rotated_path_layout_uses_the_rendered_line_instead_of_empty_corners() -> Result<()> {
+    for curved in [false, true] {
+        let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+            rectangle(0., 0., 50., 90.),
+            CanvasAction::Path {
+                kind: CanvasElementKind::Line,
+                points: vec![[200., 40.], [260., 115.], [300., 140.]],
+                curved,
+                bind: false,
+            },
+        ])?;
+        let mut scene = doc.scene().clone();
+        set(
+            &mut scene.elements[1],
+            "angle",
+            &std::f64::consts::FRAC_PI_4,
+        )?;
+        let action = align(CanvasAlignment::Left);
+        let placed =
+            CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll, action.clone()])?;
+        let line = &placed.drawing().elements[1];
+        let left = line
+            .path()
+            .iter()
+            .map(|p| line.rotate(*p, false)[0])
+            .fold(f64::INFINITY, f64::min);
+        assert!(left.abs() < 1e-10, "rendered path starts at x={left}");
+        assert!(placed.apply(&[action])?.same_content(&placed));
+    }
     Ok(())
 }
 

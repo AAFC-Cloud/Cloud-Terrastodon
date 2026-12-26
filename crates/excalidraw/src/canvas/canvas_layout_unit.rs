@@ -21,6 +21,22 @@ pub(super) struct CanvasLayoutUnit<'a> {
 }
 
 impl CanvasLayoutUnit<'_> {
+    pub(super) fn snap(&self, mut delta: [f64; 2]) -> [f64; 2] {
+        // JSON Canvas positions are integral. Round the destination once for
+        // the entire group, including its labels and attached connectors.
+        if let Some(node) = self.members.iter().find(|item| item.json_node.is_some()) {
+            for (offset, origin) in delta.iter_mut().zip([node.bounds.x, node.bounds.y]) {
+                if *offset != 0. {
+                    *offset = (origin + *offset).round() - origin;
+                }
+            }
+        }
+        // Recomputing an already aligned edge or gap can leave a tiny
+        // residue. Do not create another revision for a change below one
+        // billionth of a world unit. Explicit move actions remain exact.
+        delta.map(|offset| if offset.abs() < 1e-9 { 0. } else { offset })
+    }
+
     pub fn place(
         scene: &mut CanvasScene,
         drawing: &CanvasDrawing,
@@ -54,21 +70,10 @@ impl CanvasLayoutUnit<'_> {
         common.validate()?;
         arrange(&mut units, common);
         let mut shifts = HashMap::new();
-        for CanvasLayoutUnit {
-            members, mut delta, ..
-        } in units
-        {
-            if let Some(node) = members.iter().find(|item| item.json_node.is_some()) {
-                // JSON Canvas positions are integral. Round the destination
-                // once for the entire group so a half-pixel tie is stable.
-                for (offset, origin) in delta.iter_mut().zip([node.bounds.x, node.bounds.y]) {
-                    if *offset != 0. {
-                        *offset = (origin + *offset).round() - origin;
-                    }
-                }
-            }
+        for unit in units {
+            let delta = unit.snap(unit.delta);
             if delta != [0., 0.] {
-                for item in members {
+                for item in unit.members {
                     if item.label.is_none() {
                         shifts.insert(&item.id, delta);
                     }
@@ -103,7 +108,20 @@ impl CanvasElement {
     /// Stroke widths, selection handles and decorations are not alignment
     /// anchors. Use the shape's geometry in world coordinates.
     fn layout_bounds(&self) -> CanvasRect {
-        let rect = self.route_bounds();
+        if self.kind.is_path() && (self.angle != 0. || self.rounded || self.elbowed) {
+            // Culling uses conservative control bounds. For alignment use
+            // the same world-space polyline as the painter and hit tester.
+            return self
+                .path()
+                .iter()
+                .map(|&p| {
+                    let at = self.rotate(p, false);
+                    CanvasRect::between(at, at)
+                })
+                .reduce(CanvasRect::union)
+                .unwrap_or(self.bounds);
+        }
+        let rect = self.bounds;
         if self.angle == 0. {
             return rect;
         }

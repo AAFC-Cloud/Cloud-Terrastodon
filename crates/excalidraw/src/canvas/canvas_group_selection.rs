@@ -76,7 +76,23 @@ impl<'a> CanvasGroupSelection<'a> {
         if !self.complete || self.members.len() < 2 {
             return Vec::new();
         }
-        let inner = self.groups.len() == 1 && self.singles == 0;
+        // Only independent geometry determines how many groups are in
+        // this layout. An extra connector selected by Select all must not
+        // hide the children of a single group.
+        let selected = drawing
+            .elements
+            .iter()
+            .filter(|e| self.contains(&e.id) && e.label.is_none() && !e.json_edge);
+        let independent = selected
+            .clone()
+            .filter(|e| e.bindings.iter().all(Option::is_none));
+        let mut groups = independent.clone().map(|e| e.group_ids.last());
+        let inner = groups
+            .next()
+            .flatten()
+            .is_some_and(|first| groups.all(|group| group == Some(first)));
+        let group_at_level =
+            |e: &'a CanvasElement| e.group_ids.iter().rev().nth(usize::from(inner));
         let labels = drawing
             .elements
             .iter()
@@ -84,26 +100,36 @@ impl<'a> CanvasGroupSelection<'a> {
             .collect::<HashMap<_, _>>();
         let mut units: Vec<Vec<&CanvasElement>> = Vec::new();
         let mut slots = HashMap::new();
-        for item in &drawing.elements {
-            // Bound connectors and labels are dependent geometry. Their
-            // owners determine placement, including during Select all.
-            if !self.contains(&item.id)
-                || item.label.is_some()
-                || item.json_edge
-                || item.bindings.iter().any(Option::is_some)
-            {
-                continue;
-            }
-            let group = item.group_ids.iter().rev().nth(usize::from(inner));
-            let slot = match group {
+        let mut owners = HashMap::new();
+        for item in independent {
+            let slot = match group_at_level(item) {
                 Some(id) => *slots.entry(id).or_insert(units.len()),
                 None => units.len(),
             };
             if slot == units.len() {
                 units.push(Vec::new());
             }
+            owners.insert(&item.id, slot);
             units[slot].push(item);
             if let Some(&label) = labels.get(&item.id) {
+                units[slot].push(label);
+            }
+        }
+        // A selected connector whose anchors all travel with one unit
+        // contributes its bends and free tip to the footprint. Between
+        // separate units, update just its attached tips after placement.
+        for arrow in selected {
+            let mut bindings = arrow.bindings.iter().flatten();
+            let Some(&slot) = bindings.next().and_then(|b| owners.get(&b.element_id)) else {
+                continue;
+            };
+            if bindings.any(|b| owners.get(&b.element_id) != Some(&slot))
+                || group_at_level(arrow).is_some_and(|g| slots.get(g) != Some(&slot))
+            {
+                continue;
+            }
+            units[slot].push(arrow);
+            if let Some(&label) = labels.get(&arrow.id) {
                 units[slot].push(label);
             }
         }
