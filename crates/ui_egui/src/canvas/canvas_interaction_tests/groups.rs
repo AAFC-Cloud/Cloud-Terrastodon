@@ -285,8 +285,90 @@ async fn dragging_selected_4k_copies() -> Result<()> {
                 assert_eq!(canvas.editor.summary.revision.number, 1);
                 samples.sort_by(f64::total_cmp);
                 println!("CTCANVAS group_drag={count} frames=100 p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} reads=0 uploads=0", samples[49], samples[94], samples[98], samples[99]);
+                measure_group_release(&mut canvas, count as usize).await?;
             }
             Ok(())
         })
         .await
+}
+
+/// Time a real pointer release and then wait separately for the backing
+/// revision. Reopen the saved drawing before checking undo and redo.
+async fn measure_group_release(canvas: &mut Drawing, count: usize) -> Result<()> {
+    use crate::canvas::canvas_gesture::CanvasGesture;
+    use std::hint::black_box;
+    use std::time::Instant;
+    let reads = canvas.textures.requests();
+    let uploads = canvas.textures.uploads();
+    let mut releases = Vec::new();
+    let mut saves = Vec::new();
+    for i in 0..9 {
+        // Keep separate drags outside the platform double-click interval.
+        canvas.time += 1.;
+        let doc = &canvas.editor.doc;
+        let old_x = doc.drawing().elements[0].bounds.x;
+        let [x, y] = doc
+            .viewport
+            .screen(doc.drawing().elements[0].bounds.center());
+        let from = canvas.area.min + vec2(x as f32, y as f32);
+        let sign = if i % 2 == 0 { 1. } else { -1. };
+        let to = from + vec2(9., 5.) * sign;
+        canvas.pointer(from, PointerButton::Primary, true);
+        canvas.frame(vec![Event::PointerMoved(to)]);
+        assert!(matches!(
+            canvas.editor.gesture,
+            Some(CanvasGesture::Move { .. })
+        ));
+        let clock = Instant::now();
+        let output = canvas.frame(vec![Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        black_box(
+            canvas
+                .worker
+                .ctx
+                .tessellate(output.shapes, output.pixels_per_point),
+        );
+        releases.push(clock.elapsed().as_secs_f64() * 1000.);
+        canvas.drain().await?;
+        saves.push(clock.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(canvas.editor.summary.revision.number, i + 2);
+        assert_eq!(canvas.editor.doc.selection.len(), count);
+        assert!((canvas.editor.doc.drawing().elements[0].bounds.x - old_x) * f64::from(sign) > 0.);
+    }
+    assert_eq!(canvas.textures.requests(), reads);
+    assert_eq!(canvas.textures.uploads(), uploads);
+    let reopened = canvas.worker.store.open(canvas.editor.summary.id)?;
+    assert_eq!(reopened.document.drawing(), canvas.editor.doc.drawing());
+    let prior = canvas
+        .worker
+        .store
+        .open_at(reopened.summary.id, reopened.summary.revision.undo)?;
+    canvas.editor = CanvasEditor::new(reopened.clone());
+    canvas.frame(Vec::new());
+    canvas.key(Key::Z, Modifiers::COMMAND);
+    canvas.drain().await?;
+    assert_eq!(
+        canvas.editor.summary.revision.scene,
+        prior.summary.revision.scene
+    );
+    assert_eq!(canvas.editor.doc.drawing(), prior.document.drawing());
+    canvas.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    canvas.drain().await?;
+    assert_eq!(
+        canvas.editor.summary.revision.scene,
+        reopened.summary.revision.scene
+    );
+    assert_eq!(canvas.editor.doc.drawing(), reopened.document.drawing());
+    releases.sort_by(f64::total_cmp);
+    saves.sort_by(f64::total_cmp);
+    println!(
+        "CTCANVAS group_release={count} frames=9 p50_ms={:.3} max_ms={:.3} \
+    through_save_p50_ms={:.3} through_save_max_ms={:.3} reads=0 uploads=0",
+        releases[4], releases[8], saves[4], saves[8]
+    );
+    Ok(())
 }

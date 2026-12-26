@@ -848,6 +848,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Tested two designs. Returning a temporary owned-or-borrowed projection took 29.17 and 29.27 ms for 1,024 images plus one box. Directly preparing the final element took 22.24 and 21.92 ms and kept the existing geometry-only JSON Canvas pass. Kept the latter. In the final two runs every other edit at this count was between 1.80 and 4.19 ms. Actual group edits still exceed one 60 Hz frame before paint.
 - The CT-Canvas-Edit-Costs.csv handoff covers all ten runs in order. BeforeReuse/BeforeRepeat are the 4dd7ff0f baseline, AfterReuse/AfterRepeat add geometry sharing, FastLookup/FastRepeat add live record matching, ReusePosition/PositionRepeat use the discarded temporary and DirectPosition/DirectRepeat use the retained version. All 4,050 timed edits agreed with full projections. The 241 active core tests and scoped Clippy passed on both implementations.
 
+### Time real drag releases as well as in-progress frames
+
+- Extended the existing grouped image test. After the 100 warm frames and cancellation test, issue nine alternating pointer drags per size. Time egui through tessellation at release, then include the wait for revision publication separately. Assert that selection stays intact, the sheet moves, no extra texture uploads or asset reads occur and each drag makes one revision. Reopen, undo and redo through the same keyboard handling. The first test incorrectly expected undo to decrement the append-only revision number. Now check the restored scene and complete drawing both ways.
+- Two Windows debug runs at 1,024 placements of one shared 4K source in the 1024 × 760 editor gave 4.09 and 4.02 ms p95 during drag, 36.27 and 33.18 ms median on release, and 107.58 and 81.86 ms from release through the background save. Those last times include release. This isolates group handling and excludes the native clipboard, compositor and GPU presentation. Both runs, 114 focused UI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
