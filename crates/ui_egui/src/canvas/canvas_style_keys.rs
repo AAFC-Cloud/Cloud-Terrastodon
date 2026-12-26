@@ -2,6 +2,7 @@ use super::canvas_style_command::CanvasStyleCommand;
 use eframe::egui::Event;
 use eframe::egui::Key;
 use eframe::egui::Modifiers;
+use std::mem::take;
 
 /// egui-winit 0.36 turns Command+C/V into Copy/Paste even with Alt held.
 /// An image-only clipboard produces no Paste event or V press, just the
@@ -70,8 +71,8 @@ impl CanvasStyleKeys {
                 modifiers,
                 ..
             } if *key == Key::V || *physical_key == Some(Key::V) => {
-                let pending = std::mem::take(&mut self.possible_release);
-                let handled = std::mem::take(&mut self.pasted);
+                let pending = take(&mut self.possible_release);
+                let handled = take(&mut self.pasted);
                 // The shared clipboard hook tracks logical V releases.
                 if *key == Key::V && *unmatched && (handled || pending || Self::active(*modifiers))
                 {

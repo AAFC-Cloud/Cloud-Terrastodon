@@ -90,7 +90,7 @@ async fn a_dot_straddling_a_path_vertex_stays_round() -> Result<()> {
             canvas.frame(Vec::new());
             canvas.drain().await?;
             let output = canvas.frame(Vec::new());
-            let corner = canvas.area.center() + eframe::egui::vec2(-55.25, 0.);
+            let corner = canvas.area.center() + vec2(-55.25, 0.);
             let corner_dots = output
                 .shapes
                 .iter()
@@ -109,59 +109,82 @@ async fn a_dot_straddling_a_path_vertex_stays_round() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_dashed_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
+async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
     use eframe::egui::epaint::Primitive;
 
     CancellationToken::new()
         .with_async_scope(async |scope| {
-            let temp = tempfile::tempdir()?;
-            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
-            canvas.editor.actions(&[
-                CanvasAction::Path {
-                    kind: CanvasElementKind::Freedraw,
-                    points: vec![[0., 0.], [3., 0.], [0., 0.]],
-                    curved: false,
-                    bind: false,
-                },
-                CanvasAction::Style {
-                    stroke: Some("#000000".into()),
-                    fill: None,
-                    weight: Some(2.),
-                    pattern: Some(ExcalidrawStrokeStyle::Dashed),
-                    rounded: None,
-                    opacity: Some(50u8.try_into()?),
-                },
-            ]);
-            canvas.frame(Vec::new());
-            canvas.drain().await?;
-            canvas.editor.zoom(8., None);
-            let output = canvas.frame(Vec::new());
-            // An interior sample away from the mesh diagonal and the caps.
-            let sample = canvas.area.center() + vec2(9.25, 2.5);
-            let side = |p: Pos2, q: Pos2| (q - p).rot90().dot(sample - p);
-            let meshes = canvas
-                .worker
-                .ctx
-                .tessellate(output.shapes, output.pixels_per_point);
-            let mut layers = 0;
-            for part in meshes {
-                if let Primitive::Mesh(mesh) = part.primitive {
-                    assert!(
-                        mesh.vertices.iter().all(|v| v.pos.is_finite()),
-                        "nonfinite vertices at the turn"
-                    );
-                    for triangle in mesh.triangles() {
-                        let [a, b, c] = triangle.map(|i| mesh.vertices[i as usize]);
-                        let sides = [side(a.pos, b.pos), side(b.pos, c.pos), side(c.pos, a.pos)];
-                        if [a, b, c].iter().all(|v| v.color.a().abs_diff(128) <= 1)
-                            && (sides.iter().all(|v| *v > 0.) || sides.iter().all(|v| *v < 0.))
-                        {
-                            layers += 1;
+            for (name, points) in [
+                ("out and back", vec![[0., 0.], [3., 0.], [0., 0.]]),
+                ("partial return", vec![[0., 0.], [3., 0.], [0.5, 0.]]),
+                (
+                    "sampled return",
+                    vec![[0., 0.], [1., 0.], [3., 0.], [0., 0.]],
+                ),
+                (
+                    "rotated return",
+                    vec![[0., 0.], [0.91, 0.31], [2.73, 0.93], [0., 0.]],
+                ),
+                (
+                    "return before corner",
+                    vec![[0., 0.], [3., 0.], [0., 0.], [0., 1.]],
+                ),
+            ] {
+                for pattern in [ExcalidrawStrokeStyle::Dashed, ExcalidrawStrokeStyle::Solid] {
+                    let axis = vec2(points[1][0] as f32, points[1][1] as f32).normalized();
+                    let temp = tempfile::tempdir()?;
+                    let mut canvas =
+                        Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+                    canvas.editor.actions(&[
+                        CanvasAction::Path {
+                            kind: CanvasElementKind::Freedraw,
+                            points: points.clone(),
+                            curved: false,
+                            bind: false,
+                        },
+                        CanvasAction::Style {
+                            stroke: Some("#000000".into()),
+                            fill: None,
+                            weight: Some(2.),
+                            pattern: Some(pattern),
+                            rounded: None,
+                            opacity: Some(50u8.try_into()?),
+                        },
+                    ]);
+                    canvas.frame(Vec::new());
+                    canvas.drain().await?;
+                    canvas.editor.zoom(8., None);
+                    let output = canvas.frame(Vec::new());
+                    // An interior sample away from the mesh diagonal and the caps.
+                    let sample = canvas.area.center() + axis * 14.25 + axis.rot90() * 2.5;
+                    let side = |p: Pos2, q: Pos2| (q - p).rot90().dot(sample - p);
+                    let meshes = canvas
+                        .worker
+                        .ctx
+                        .tessellate(output.shapes, output.pixels_per_point);
+                    let mut layers = 0;
+                    for part in meshes {
+                        if let Primitive::Mesh(mesh) = part.primitive {
+                            assert!(
+                                mesh.vertices.iter().all(|v| v.pos.is_finite()),
+                                "{name} has nonfinite vertices at the turn"
+                            );
+                            for triangle in mesh.triangles() {
+                                let [a, b, c] = triangle.map(|i| mesh.vertices[i as usize]);
+                                let sides =
+                                    [side(a.pos, b.pos), side(b.pos, c.pos), side(c.pos, a.pos)];
+                                if [a, b, c].iter().all(|v| v.color.a().abs_diff(128) <= 1)
+                                    && (sides.iter().all(|v| *v > 0.)
+                                        || sides.iter().all(|v| *v < 0.))
+                                {
+                                    layers += 1;
+                                }
+                            }
                         }
                     }
+                    assert_eq!(layers, 1, "{pattern:?} {name} must cover its center once");
                 }
             }
-            assert_eq!(layers, 1, "the stroke must cover its center once");
             Ok(())
         })
         .await
@@ -207,8 +230,7 @@ async fn wide_translucent_dashes_have_one_stroke_per_run_even_across_a_corner() 
                     }
                     Shape::Path(path)
                         if path.points.len() == 3
-                            && path.points[1].distance(origin + eframe::egui::vec2(-48., 0.))
-                                < 0.01
+                            && path.points[1].distance(origin + vec2(-48., 0.)) < 0.01
                             && (path.stroke.width - 8.5).abs() < 0.001 =>
                     {
                         joined += 1;
@@ -411,6 +433,10 @@ async fn resolved_style_shortcuts_cross_documents_and_do_not_eat_the_next_screen
             canvas.editor.finish(&canvas.worker);
             canvas.drain().await?;
 
+            // An abandoned style chord (e.g. AltGr) must not steal the
+            // following image-only paste, even with no intervening click.
+            canvas.clipboard_frame(vec![Event::ModifiersChanged(chord)], unexpected);
+            canvas.clipboard_frame(vec![clear.clone()], unexpected);
             // A fresh Command+V still inserts the screenshot once.
             let mut captures = 0;
             canvas.clipboard_frame(

@@ -1061,6 +1061,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Explicit `excalidraw/<id>/export/{excalidraw,png,svg,canvas}` window routes and both shortcuts choose the current revision, keeping the destination stem. Plain Export keeps a selected historical revision. A live path, drag, focused text field or inactive pane keeps its input.
 - Four focused headless regressions, 142 selected UI tests and scoped Clippy passed. The rebuilt offline executable opened both presets via targeted window navigation on three hidden surfaces at 760 × 550, 980 × 650 and 1420 × 860. Embedded PNG and SVG imports returned the same editable scene as the Excalidraw export. On narrower surfaces the preview currently needs a short scroll, which is the next layout follow-up.
 
+### Avoid darkened returns on translucent paths
+
+- Reproduced one of the independent review findings on an actual egui mesh. A partially retraced 50% dash painted an interior point twice. A straight reversal now emits a single interval, preserving its two furthest points. Solid and dashed paths share the fix. The collinearity tolerance is in screen space and leaves visible bends intact.
+- Checked ten stroke cases after tessellation, including open, closed, sampled, oblique and corner-adjacent returns. Each produced finite vertices and one translucent layer at the interior sample. Arbitrary self-intersections can still blend at their crossings.
+- The proposed stale AltGr shortcut failure did not reproduce. Releasing an unused Ctrl+Alt chord and then starting a fresh image-only Ctrl+V already clears the pending style gesture. Kept a regression for that sequence and checked modifier-first releases. Nine focused interaction checks and 143 selected UI tests passed, with scoped Clippy clean.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
