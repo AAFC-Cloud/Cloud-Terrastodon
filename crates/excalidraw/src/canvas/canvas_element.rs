@@ -13,6 +13,7 @@ use super::JsonCanvasNode;
 use super::JsonCanvasNodeKind;
 use super::JsonCanvasSide;
 use super::canvas_binding::BINDING_KEYS;
+use super::canvas_record::coordinate;
 use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementId;
 use crate::interactive_scene_fields::SceneFields;
@@ -88,7 +89,7 @@ impl CanvasElement {
         kind: CanvasElementKind,
     ) -> Result<(CanvasRect, Vec<[f64; 2]>)> {
         let scalar = |key: &str| -> Result<f64> {
-            let n = number(fields, key)
+            let n = coordinate(fields, key)
                 .or_else(|| (kind == CanvasElementKind::Unknown).then_some(0.))
                 .ok_or_else(|| eyre!("Element {id} missing {key}"))?;
             ensure!(n.is_finite(), "Invalid {key} on {id}");

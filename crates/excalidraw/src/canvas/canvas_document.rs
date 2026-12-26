@@ -16,6 +16,7 @@ use super::CanvasViewport;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_connections::reconcile;
 use super::canvas_element_cache::CanvasElementCache;
+use super::canvas_record::coordinate;
 use super::canvas_scene_encoding::CanvasSceneEncoding;
 use super::canvas_text_layout::CanvasTextLayout;
 use crate::ExcalidrawArrowhead;
@@ -949,7 +950,7 @@ pub(super) fn path_geometry(fields: &mut SceneFields, points: &[[f64; 2]]) -> Re
 
 pub(super) fn translate(fields: &mut SceneFields, delta: [f64; 2]) -> Result<()> {
     for (key, offset) in ["x", "y"].into_iter().zip(delta) {
-        let value = number(fields, key).ok_or_else(|| eyre!("Missing {key}"))? + offset;
+        let value = coordinate(fields, key).ok_or_else(|| eyre!("Missing {key}"))? + offset;
         ensure!(value.is_finite(), "Invalid translation");
         set(fields, key, &value)?;
     }

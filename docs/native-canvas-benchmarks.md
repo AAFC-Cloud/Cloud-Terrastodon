@@ -24,7 +24,7 @@ These are individual Windows development runs. A frame measures the headless egu
 | Same grid at 100%, four images meeting in the viewport | First preview in 46 ms, full detail in 705 ms, 104.2 MiB of textures |
 | 3,014 MiB portable file, then the managed copy | 64.72 s for import and 11.78 s for all previews. Reopen took 261 ms and previews another 146 ms with no original decodes |
 | Two bursts of 1,024 full-color images | Final save after 24.57 and 25.72 s. CPU frame p95 of 10.01 and 9.85 ms |
-| One 4K asset repeated 1,024 times in a selected group | Warm drag p95 of 5.25 and 4.67 ms. Median release took 28.45 and 28.54 ms. Median time through save was 100.53 and 102.08 ms |
+| One 4K asset repeated 1,024 times in a selected group | Across four runs, warm drag p95 ranged from 3.66 to 4.27 ms. Median release was 12.99–14.69 ms and median time through save was 59.16–69.84 ms. The slowest individual release took 28.71 ms |
 
 The [implementation ledger](plans/native-canvas.md) records the run conditions and earlier results, including slower outliers. The drag case isolates geometry costs. A release can still miss a 60 Hz frame even when the live drag is smooth.
 
