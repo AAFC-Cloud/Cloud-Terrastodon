@@ -16,6 +16,7 @@ use super::canvas_binding::BINDING_KEYS;
 use super::canvas_record::coordinate;
 use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementId;
+use crate::ExcalidrawStrokeStyle;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::json_token;
@@ -41,6 +42,8 @@ pub struct CanvasElement {
     pub bounds: CanvasRect,
     pub angle: f64,
     pub stroke: String,
+    /// None means a future stroke style retained in the source record.
+    pub stroke_style: Option<ExcalidrawStrokeStyle>,
     pub fill: String,
     pub weight: f64,
     pub opacity: f64,
@@ -183,6 +186,10 @@ impl CanvasElement {
             json_edge: false,
             angle,
             stroke: string(fields, "strokeColor").unwrap_or_else(|| "#1e1e1e".into()),
+            stroke_style: match non_null(fields, "strokeStyle") {
+                None | Some("\"solid\"") => Some(ExcalidrawStrokeStyle::Solid),
+                Some(raw) => facet_json::from_str(raw).ok(),
+            },
             fill: string(fields, "backgroundColor").unwrap_or_else(|| "transparent".into()),
             weight,
             opacity,

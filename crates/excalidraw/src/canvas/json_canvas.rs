@@ -14,6 +14,7 @@ use super::canvas_document::path_geometry;
 use super::canvas_element_cache::CanvasElementCache;
 use super::canvas_rgba;
 use super::json_canvas_companions::JsonCanvasCompanions;
+use crate::ExcalidrawStrokeStyle;
 use crate::interactive_scene_fields::SceneFields;
 use crate::interactive_scene_fields::custom_data;
 use crate::interactive_scene_fields::deleted;
@@ -211,6 +212,7 @@ impl JsonCanvas {
                         && item.fill == "transparent"
                         && item.opacity == 1.
                         && item.weight == 2.
+                        && item.stroke_style == Some(ExcalidrawStrokeStyle::Solid)
                         && !item.rounded
                         && item.stroke != "transparent"),
                 "JSON Canvas cannot represent this rotation, opacity or style. Allow lossy export or use .excalidraw."
@@ -593,6 +595,17 @@ mod tests {
             let json = JsonCanvas::export(&document, &HashMap::new(), lossy)?;
             Ok(facet_json::from_str(&json)?)
         };
+        for pattern in ["dashed", "dotted", "futureStroke"] {
+            let mut decorated = scene.clone();
+            set(decorated.elements[edge].make_mut(), "strokeStyle", &pattern)?;
+            assert!(
+                export(&decorated, false)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("style")
+            );
+            assert_eq!(export(&decorated, true)?.edges[0].id, input.edges[0].id);
+        }
         let changed = export(&scene, false)?;
         assert_eq!(changed.nodes[0].color, input.nodes[0].color);
         assert_eq!(changed.edges[0].color.as_deref(), Some("#aa55cc"));
@@ -630,6 +643,7 @@ mod tests {
                 stroke: Some("#123456".into()),
                 fill: None,
                 weight: None,
+                pattern: None,
                 rounded: None,
                 opacity: None,
             },
@@ -642,6 +656,7 @@ mod tests {
                 stroke: None,
                 fill: Some("#abcdef".into()),
                 weight: None,
+                pattern: None,
                 rounded: None,
                 opacity: None,
             },

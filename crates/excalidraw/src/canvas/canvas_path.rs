@@ -9,7 +9,7 @@ use std::borrow::Cow;
 
 // Keep long, tight bends smooth on high-density displays. Sampling
 // remains independent of the viewport so hit tests and export agree.
-const CURVE_STEPS: u32 = 32;
+pub(super) const CURVE_STEPS: u32 = 32;
 
 impl CanvasElement {
     /// The painter, hit test, labels and static exports use this same path.

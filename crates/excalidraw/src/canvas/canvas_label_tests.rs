@@ -57,6 +57,7 @@ fn opacity_includes_bound_text_but_other_style_properties_stay_on_the_owner() ->
         stroke: Some("#e03131".into()),
         fill: Some("#d0ebff".into()),
         weight: Some(3.),
+        pattern: None,
         rounded: Some(true),
         opacity: Some(percent),
     };

@@ -928,6 +928,7 @@ impl CanvasDocument {
                     stroke,
                     fill,
                     weight,
+                    pattern,
                     rounded,
                     opacity,
                 } => {
@@ -957,6 +958,13 @@ impl CanvasDocument {
                             "Stroke width must be positive and finite"
                         );
                         set(fields, "strokeWidth", weight)?;
+                    }
+                    if let Some(pattern) = pattern {
+                        ensure!(
+                            item.can_style_stroke(),
+                            "Select only shapes or paths to change the stroke pattern"
+                        );
+                        set(fields, "strokeStyle", pattern)?;
                     }
                     if let Some(on) = rounded {
                         rounding(fields, item.kind, *on)?;

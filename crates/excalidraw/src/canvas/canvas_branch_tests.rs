@@ -139,6 +139,7 @@ fn one_branch_copies_style_without_inheriting_the_label_or_private_fields() -> R
             stroke: Some("#21428d".into()),
             fill: Some("#b2f2bb".into()),
             weight: Some(3.),
+            pattern: None,
             rounded: Some(false),
             opacity: Some(72u8.try_into()?),
         },

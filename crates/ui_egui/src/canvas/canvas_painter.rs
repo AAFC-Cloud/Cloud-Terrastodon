@@ -4,6 +4,7 @@ use super::canvas_textures::CanvasTextures;
 use super::canvas_visible_images::CanvasVisibleImages;
 use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasCard;
+use cloud_terrastodon_excalidraw::CanvasDashPattern;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
@@ -227,7 +228,7 @@ impl CanvasPainter {
                 continue;
             }
             let stroke = Stroke::new(
-                (item.weight * self.view.zoom).clamp(0.45, 2048.) as f32,
+                (item.stroke_width() * self.view.zoom).clamp(0.45, 2048.) as f32,
                 ink(&item.stroke, item.opacity, INK),
             );
             let fill = ink(&item.fill, item.opacity, Color32::TRANSPARENT);
@@ -235,11 +236,16 @@ impl CanvasPainter {
                 self.card(item, card, rect, stroke.width);
                 continue;
             }
+            let pattern = CanvasDashPattern::visible(item, bounds, scale);
             if item.kind.is_path() {
                 let path = item.path();
                 let heads = item.arrowheads(&path);
                 let paper = ink(&drawing.background, item.opacity, Color32::WHITE);
-                if paper.a() == 255 {
+                if let Some(pattern) = pattern {
+                    CanvasArrowheadShape::paint_shaft(&path, &heads, |piece| {
+                        self.dashes(item, piece, pattern, stroke);
+                    });
+                } else if paper.a() == 255 {
                     self.line(item, &path, stroke);
                 } else {
                     CanvasArrowheadShape::paint_shaft(&path, &heads, |piece| {
@@ -255,6 +261,17 @@ impl CanvasPainter {
                         paper,
                     );
                 }
+            } else if let Some(pattern) = pattern {
+                let outline = item.stroke_outline();
+                if fill != Color32::TRANSPARENT {
+                    let points = outline[1..]
+                        .iter()
+                        .map(|&p| self.pos(item.rotate(p, false)))
+                        .collect();
+                    self.paint
+                        .add(Shape::convex_polygon(points, fill, Stroke::NONE));
+                }
+                self.dashes(item, &outline, pattern, stroke);
             } else if item.kind != CanvasElementKind::Text {
                 self.shape(
                     item.kind,
@@ -381,6 +398,32 @@ impl CanvasPainter {
                 color(line.color),
             );
         }
+    }
+
+    fn dashes(
+        &self,
+        item: &CanvasElement,
+        path: &[[f64; 2]],
+        pattern: CanvasDashPattern,
+        stroke: Stroke,
+    ) {
+        let mut segments = Vec::new();
+        pattern.segments(path, |a, b| {
+            let from = self.pos(item.rotate(a, false));
+            let to = self.pos(item.rotate(b, false));
+            let radius = stroke.width * 0.5;
+            if from.distance_sq(to) <= stroke.width * stroke.width {
+                segments.push(Shape::circle_filled(
+                    from.lerp(to, 0.5),
+                    radius,
+                    stroke.color,
+                ));
+            } else {
+                let cap = (to - from).normalized() * radius;
+                segments.push(Shape::line_segment([from - cap, to + cap], stroke));
+            }
+        });
+        self.paint.extend(segments);
     }
 
     fn line(&self, item: &CanvasElement, path: &[[f64; 2]], stroke: Stroke) {

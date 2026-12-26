@@ -91,6 +91,7 @@ fn transparent_paper_leaves_hollow_markers_clear_in_png_and_svg() -> Result<()> 
             stroke: None,
             fill: None,
             weight: None,
+            pattern: None,
             rounded: None,
             opacity: Some(50u8.try_into()?),
         },
@@ -187,6 +188,7 @@ fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
             CanvasAction::Style {
                 stroke: None,
                 fill: Some("#00ff44".into()),
+                pattern: None,
                 rounded: None,
                 weight: None,
                 opacity: None,
@@ -374,6 +376,100 @@ fn static_views(
 }
 
 #[test]
+fn patterned_strokes_agree_in_excalidraw_png_and_svg() -> Result<()> {
+    use crate::ExcalidrawStrokeStyle;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let style = |pattern, fill| CanvasAction::Style {
+        pattern: Some(pattern),
+        stroke: Some("#12283e".into()),
+        weight: Some(2.),
+        fill,
+        rounded: Some(true),
+        opacity: None,
+    };
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Path {
+            kind: CanvasElementKind::Line,
+            points: vec![[-72., -18.], [72., -18.]],
+            curved: false,
+            bind: false,
+        },
+        style(ExcalidrawStrokeStyle::Dashed, None),
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([-59., -4.], [59., 24.]),
+        },
+        style(ExcalidrawStrokeStyle::Dotted, Some("#fdf0dc".into())),
+    ])?;
+    let wire = doc.scene().excalidraw_json(&assets)?;
+    let restored = CanvasScene::import_excalidraw(&wire, &assets)?;
+    assert_eq!(
+        CanvasDocument::open(restored.clone())?.drawing(),
+        doc.drawing()
+    );
+    for pixels in static_views(&assets, restored, [200., 80.])? {
+        // A two-unit stroke has an eight-unit dash and a ten-unit gap.
+        for x in [32, 50, 68, 86] {
+            assert!(pixel(&pixels, x, 22)[0] < 65, "dash at {x}");
+            assert_eq!(pixel(&pixels, x + 9, 22), [255; 4], "gap after {x}");
+        }
+        // Dots around the rounded box leave its fill intact.
+        assert!(pixel(&pixels, 49, 36)[0] < 100);
+        assert!(pixel(&pixels, 53, 36)[0] > 230);
+        assert!(pixel(&pixels, 58, 36)[0] < 100);
+        assert_eq!(pixel(&pixels, 70, 48), [253, 240, 220, 255]);
+    }
+    Ok(())
+}
+
+#[test]
+fn long_hidden_spans_preserve_dash_phase_without_tessellating_the_whole_path() -> Result<()> {
+    use crate::ExcalidrawStrokeStyle;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    // Two million dashes plus a five-unit offset, including a repeated
+    // point and an offscreen bend before this viewport.
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        CanvasAction::Path {
+            kind: CanvasElementKind::Line,
+            points: vec![
+                [-18_000_000., -5.],
+                [-18_000_000., 0.],
+                [-18_000_000., 0.],
+                [18_000_000., 0.],
+            ],
+            curved: false,
+            bind: false,
+        },
+        CanvasAction::Style {
+            pattern: Some(ExcalidrawStrokeStyle::Dashed),
+            stroke: None,
+            fill: None,
+            weight: Some(2.),
+            opacity: None,
+            rounded: None,
+        },
+    ])?;
+    let item = doc.selected().unwrap();
+    let view = CanvasRect::between([-100., -40.], [100., 40.]);
+    let pattern = CanvasDashPattern::visible(item, view, 1.).unwrap();
+    let mut pieces = Vec::new();
+    pattern.segments(&item.path(), |a, b| pieces.push((a, b)));
+    assert!((10..=13).contains(&pieces.len()));
+    assert!(pieces.contains(&([-5., 0.], [3., 0.])));
+    assert!(CanvasDashPattern::visible(item, view, 0.01).is_none());
+    let unrepresentable = CanvasRect::between([0., 0.], [1e100, 80.]);
+    assert!(CanvasDashPattern::visible(item, unrepresentable, 1.).is_none());
+    let (pixels, _) = static_layers(&assets, doc.scene().clone(), [200., 80.])?;
+    assert!(pixel(&pixels, 100, 40)[0] < 80);
+    assert_eq!(pixel(&pixels, 108, 40), [255; 4]);
+    Ok(())
+}
+
+#[test]
 fn semantic_image_crop_and_pan_agree_in_png_and_svg() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
@@ -473,6 +569,7 @@ fn bowed_segment_remains_pickable_and_visible_beyond_the_vertices() -> Result<()
             stroke: Some("#6741d9".into()),
             weight: Some(6.),
             fill: None,
+            pattern: None,
             rounded: None,
             opacity: None,
         },

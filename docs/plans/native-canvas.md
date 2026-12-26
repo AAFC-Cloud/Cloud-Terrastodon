@@ -970,6 +970,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Checked the other concerns from the scoped Neon review against the full code. Both image paths use the original coded size, with no separate EXIF rotation. The crop write returns from the edit closure, so the normal version update still runs. An unchanged full-frame crop deliberately preserves imported metadata.
 - 256 active core tests, nine active crop interaction tests, 128 active focused UI tests in total and scoped Clippy passed. A second 960-frame run recorded no new image requests, decodes or uploads and per-zoom CPU p95 of 0.81–1.15 ms.
 
+### Draw dashed and dotted strokes at canvas scale
+
+- Added the Excalidraw stroke pattern to the typed style action, selected shapes and connectors in the Style menu, and native rendering. The dash lengths and extra half unit of thickness follow [shape.ts at 82d5847e5](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/element/src/shape.ts#L172). Excalidraw preserves unknown source patterns. JSON Canvas requires explicit loss consent.
+- The editor and PNG carry phase across clipped spans and bends, draw solid arrowheads and switch to continuous strokes below two pixels per repeat. They approximate curves with the same sampling as native paths. SVG uses dash arrays and can retain fine patterns at every zoom.
+- A regression checks two million potential repeats, an offscreen bend and a repeated vertex. It emits only the 10–13 visible pieces, with the expected phase. Tests compare actual dots, gaps and fills across Excalidraw reimport, PNG and SVG rasterization. Headless clicks check painted marks, revisions and undo. 258 active core and 129 active focused UI tests passed, plus scoped Clippy.
+- A Windows build at 4b992785 passed the isolated CLI checks with twelve valid drawings and one damaged record. CT produced six crop views, nine group views and three flowchart views including the embedded PNG and SVG round trips. The crop fixture retains the 3840 × 2160 source and a 3024 × 1614 window at (708, 270).
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

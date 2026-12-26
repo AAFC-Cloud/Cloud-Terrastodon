@@ -123,6 +123,7 @@ mod tests {
                 stroke: Some("#116433".into()),
                 fill: None,
                 weight: None,
+                pattern: None,
                 rounded: None,
                 opacity: None,
             },

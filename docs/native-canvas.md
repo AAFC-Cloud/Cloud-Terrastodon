@@ -62,6 +62,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Alt to draw from the center, Shift for equal sides, or both |
 | Grow a flowchart | Select one box, ellipse or diamond. Hold Ctrl and press an arrow key. Press the same arrow again for each sibling or change direction to start over. Holding the arrow down adds just one. Release Ctrl to add them together, or press Esc to cancel. **More → Add branch** adds one child |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
+| Choose a stroke pattern | Select shapes, lines or arrows. Open **Style** and choose **Solid**, **Dashed** or **Dotted** |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
 | Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
@@ -148,6 +149,8 @@ For even gaps, run `ct excalidraw edit $id --actions '[{"op":"distribute","direc
 
 Use `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"}]'` to send the current selection behind the other elements. Selecting several items keeps their relative order. Labels travel with the selected shape or arrow. A layer step passes a complete label and owner, group or frame. Select the whole group to move it. Use Excalidraw for layer changes inside an imported frame. JSON Canvas stores nodes and edges separately. Moving an edge behind a node requires loss consent to export as JSON Canvas.
 
+To draw a dashed connector, select the arrow and run `ct excalidraw edit $id --actions '[{"op":"style","pattern":"dashed"}]'`. Shapes, lines and arrows accept `solid`, `dashed` and `dotted`. Arrowheads stay solid. Zoomed far out, the editor and PNG show a continuous stroke when each repeat takes less than two physical pixels. SVG keeps the pattern at every scale. JSON Canvas drops dash patterns with `--allow-lossy`.
+
 For a faint background, select a screenshot and run `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":30}]'`. The editor changes opacity in steps of 10%. The CLI accepts any whole percentage. At 0% the element remains selectable.
 
 Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.
@@ -223,7 +226,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `insert_point` | `index`, `at` | Bend a line or arrow by inserting a new point immediately before an existing noninitial point |
 | `remove_point` | `index` | Remove one interior vertex. Existing endpoints and attachments stay in place |
 | `set_text` | `text` | Change selected independent text, JSON Canvas text, group heading or edge caption. An empty caption removes it |
-| `style` | Optional `stroke`, `fill`, `weight`, `rounded`, `opacity` | Set hex colors, stroke width, rounding or opacity as a whole percent from 0 to 100 |
+| `style` | Optional `stroke`, `fill`, `weight`, `pattern`, `rounded`, `opacity` | Set hex colors, stroke width, stroke pattern, rounding or opacity as a whole percent from 0 to 100 |
 | `arrowhead` | `at` (`start` or `end`), `shape` | Change just one end of the selected arrows. Use JSON `null` for a plain endpoint |
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |

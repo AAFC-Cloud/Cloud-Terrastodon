@@ -91,6 +91,7 @@ mod tests {
             opacity: Some(CanvasOpacity::try_from(43)?),
             fill: None,
             stroke: None,
+            pattern: None,
             rounded: None,
             weight: None,
         };

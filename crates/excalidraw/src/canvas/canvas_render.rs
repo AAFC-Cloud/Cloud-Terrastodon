@@ -1,6 +1,7 @@
 use super::CanvasArrowheadShape;
 use super::CanvasAssets;
 use super::CanvasCard;
+use super::CanvasDashPattern;
 use super::CanvasDocument;
 use super::CanvasElement;
 use super::CanvasElementKind;
@@ -103,7 +104,7 @@ impl<'a> CanvasRender<'a> {
                     self.svg_image(item, &mut out)?;
                 }
             } else {
-                out.write_all(vector(item, false, &background)?.as_bytes())?;
+                out.write_all(vector(item, None, &background)?.as_bytes())?;
             }
         }
         writeln!(out, "</svg>")?;
@@ -301,7 +302,7 @@ impl<'a> CanvasRender<'a> {
                         view.y,
                         view.width,
                         view.height,
-                        vector(item, true, &background)?
+                        vector(item, Some((view, self.scale)), &background)?
                     );
                     let tree = CanvasRaster::tree(xml.as_bytes())?;
                     resvg::render(&tree, Transform::identity(), &mut band.as_mut());
@@ -514,7 +515,22 @@ impl CanvasCard {
     }
 }
 
-fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<String> {
+fn dash_path(xml: &mut String, pattern: CanvasDashPattern, points: &[[f64; 2]]) {
+    let mut data = String::new();
+    pattern.segments(points, |[x, y], [a, b]| {
+        data.push_str(&format!("M{x} {y}L{a} {b}"));
+    });
+    if !data.is_empty() {
+        xml.push_str(&format!(r#"<path fill="none" d="{data}"/>"#));
+    }
+}
+
+fn vector(
+    item: &CanvasElement,
+    band: Option<(CanvasRect, f64)>,
+    background: &str,
+) -> Result<String> {
+    let outline = band.is_some();
     let b = item.bounds;
     let [cx, cy] = b.center();
     let (x, y, w, h) = (b.x, b.y, b.width, b.height);
@@ -524,13 +540,22 @@ fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<Strin
         r#"<g transform="rotate({} {cx} {cy})" opacity="{}" stroke="{stroke}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round" fill="{}">"#,
         item.angle.to_degrees(),
         item.opacity,
-        item.weight,
+        item.stroke_width(),
         rgba(canvas_rgba(&item.fill).unwrap_or([0; 4]))
     );
     if let Some(card) = &item.card {
         card.vector(&mut xml, b, outline)?;
         xml.push_str("</g>\n");
         return Ok(xml);
+    }
+    // Keep a vector dash array in SVG. For the rasterizer, bound the
+    // number of dash segments by the visible strip, even on a long line.
+    let pattern = band.and_then(|(view, scale)| CanvasDashPattern::visible(item, view, scale));
+    let dash_array = item.dash_lengths().filter(|_| band.is_none());
+    if let Some([dash, gap]) = dash_array {
+        xml.push_str(&format!(r#"<g stroke-dasharray="{dash} {gap}">"#));
+    } else if pattern.is_some() && item.kind.is_shape() {
+        xml.push_str(r#"<g stroke="none">"#);
     }
     match item.kind {
         CanvasElementKind::Rectangle => {
@@ -555,8 +580,15 @@ fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<Strin
             let path = item.path();
             let heads = item.arrowheads(&path);
             CanvasArrowheadShape::paint_shaft(&path, &heads, |piece| {
-                xml.push_str(&path_svg(piece, None));
+                if let Some(pattern) = pattern {
+                    dash_path(&mut xml, pattern, piece);
+                } else {
+                    xml.push_str(&path_svg(piece, None));
+                }
             });
+            if dash_array.is_some() {
+                xml.push_str("</g>");
+            }
             for head in heads {
                 let fill = match &head {
                     CanvasArrowheadShape::Stroke(_) => None,
@@ -570,6 +602,12 @@ fn vector(item: &CanvasElement, outline: bool, background: &str) -> Result<Strin
             r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" stroke-dasharray="5 4"/>"#
         )),
         CanvasElementKind::Image | CanvasElementKind::Text => {}
+    }
+    if item.kind.is_shape() && (pattern.is_some() || dash_array.is_some()) {
+        xml.push_str("</g>");
+        if let Some(pattern) = pattern {
+            dash_path(&mut xml, pattern, &item.stroke_outline());
+        }
     }
     if let Some(text) = item.display_text() {
         let b = item

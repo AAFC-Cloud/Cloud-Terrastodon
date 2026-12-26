@@ -43,6 +43,7 @@ mod references;
 mod resizing;
 mod shortcuts;
 mod split;
+mod styles;
 
 struct Drawing {
     editor: CanvasEditor,
@@ -702,6 +703,7 @@ async fn arrow_style_menu_distinguishes_uniform_and_mixed_ends() -> Result<()> {
                 stroke: None,
                 fill: None,
                 weight: None,
+                pattern: None,
                 rounded: None,
                 opacity: Some(40u8.try_into()?),
             });

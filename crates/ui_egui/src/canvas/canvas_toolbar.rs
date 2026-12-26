@@ -29,6 +29,7 @@ use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasOpacity;
 use cloud_terrastodon_excalidraw::CanvasPathEnd;
 use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
+use cloud_terrastodon_excalidraw::ExcalidrawStrokeStyle;
 use eframe::egui::Align2;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -50,6 +51,7 @@ use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 use eframe::egui::emath::format_with_decimals_in_range;
 use eframe::egui::vec2;
+use std::collections::HashSet;
 
 impl CanvasEditor {
     pub fn toolbar(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
@@ -668,6 +670,7 @@ impl CanvasEditor {
                             stroke: (!fill).then(|| color.into()),
                             fill: fill.then(|| color.into()),
                             weight: None,
+                            pattern: None,
                             rounded: None,
                             opacity: None,
                         });
@@ -682,12 +685,43 @@ impl CanvasEditor {
                         weight: Some(width),
                         stroke: None,
                         fill: None,
+                        pattern: None,
                         rounded: None,
                         opacity: None,
                     });
                 }
             }
         });
+        let ids = self.doc.selection.iter().collect::<HashSet<_>>();
+        let selected = self
+            .doc
+            .drawing()
+            .elements
+            .iter()
+            .filter(|item| ids.contains(&item.id));
+        if !ids.is_empty() && selected.clone().all(|item| item.can_style_stroke()) {
+            ui.horizontal(|ui| {
+                for (pattern, name) in [
+                    (ExcalidrawStrokeStyle::Solid, "Solid"),
+                    (ExcalidrawStrokeStyle::Dashed, "Dashed"),
+                    (ExcalidrawStrokeStyle::Dotted, "Dotted"),
+                ] {
+                    let active = selected
+                        .clone()
+                        .all(|item| item.stroke_style == Some(pattern));
+                    if ui.selectable_label(active, name).clicked() && !active {
+                        edit = Some(CanvasAction::Style {
+                            pattern: Some(pattern),
+                            stroke: None,
+                            fill: None,
+                            weight: None,
+                            rounded: None,
+                            opacity: None,
+                        });
+                    }
+                }
+            });
+        }
         let current = self.doc.selected_opacity();
         let title = match current {
             Some(ratio) => format!(
@@ -714,6 +748,7 @@ impl CanvasEditor {
                                 stroke: None,
                                 fill: None,
                                 weight: None,
+                                pattern: None,
                                 rounded: None,
                                 opacity: Some(opacity),
                             });
@@ -739,6 +774,7 @@ impl CanvasEditor {
                         weight: None,
                         stroke: None,
                         fill: None,
+                        pattern: None,
                         rounded: Some(rounded),
                         opacity: None,
                     });

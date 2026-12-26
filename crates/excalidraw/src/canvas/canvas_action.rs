@@ -12,6 +12,7 @@ use super::CanvasResourceAddress;
 use super::CanvasViewport;
 use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementId;
+use crate::ExcalidrawStrokeStyle;
 use facet::Facet;
 
 /// Semantic editor input. Coordinates are in world units. Each insertion
@@ -130,6 +131,8 @@ pub enum CanvasAction {
         fill: Option<String>,
         #[facet(default)]
         weight: Option<f64>,
+        #[facet(default)]
+        pattern: Option<ExcalidrawStrokeStyle>,
         #[facet(default)]
         rounded: Option<bool>,
         /// Percentage in the Excalidraw 0..=100 range.
