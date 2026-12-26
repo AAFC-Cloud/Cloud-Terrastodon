@@ -1107,6 +1107,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The repeated 104-view comparison had zero reads, decodes, uploads or missing previews in 1,392 transition frames. All 1,024 screenshots batched in 4 meshes at 1× and 16 at 2×. At 2× warm p95 fell from 5.45 and 4.67 ms to 2.09 and 3.18 ms, but blank pages plus individual patches submitted 75.16 MiB instead of 36 MiB and readiness rose from 160–169 to 328–346 ms. Optimize this cold path next.
 - Eleven focused checks, three heavier pressure tests and 149 selected UI tests passed. Peak texture allocation reached 123.08 MiB with no neighboring evictions. Scoped Clippy passed.
 
+### Combine each page's first upload and read neighboring images together
+
+- The egui delta check initially found four transfers for three tiles. Reserve a handle and complete the page during the same pass, using epaint 0.36.2's whole-image replacement. Keep the first upload within budget, then charge only the padded patches. The test now sees one populated page and one patch when a slot is reused. Verified borders and UVs after crop, flip and rotation. Read in painter order with the existing IndexMap dependency.
+- Replayed the 256- and 1,024-image trials twice per mode. At 2× with 1,024 visible images, combined uploads cut the transfer from 75.16 to 49.76–51.19 MiB. Readiness improved from 328–346 to 227–230 ms. Repeating a blank scanline instead of initializing each pixel in the debug build brought readiness to 182–187 ms and cold frame p95 to 15.57–16.25 ms. Repeated all 104 views with this version. No missing previews, requests or transfers during the 1,392 rapid zoom frames.
+- Repeated 64 and 1,024 full-color pastes in individual, shared, shared and individual order. Both shared 1,024-image trials previewed and saved every image. No source decode and no frame over 16.67 ms in 2,498 measured shared frames. CPU timings exclude clipboard reads and presentation. Individual p95 was 10.39 and 11.47 ms, shared 8.88 and 9.04 ms. 64-image timings overlapped. Nine focused checks and 149 UI tests passed with scoped Clippy.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

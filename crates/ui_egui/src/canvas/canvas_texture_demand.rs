@@ -9,7 +9,6 @@ use std::time::Duration;
 pub(super) struct CanvasTextureDemand {
     pub side: u32,
     pub display: [f64; 2],
-    pub ordinal: usize,
     pub svg: bool,
     pub shrink: bool,
     pub wait: bool,
@@ -21,9 +20,8 @@ pub(super) struct CanvasTextureDemand {
 }
 
 impl CanvasTextureDemand {
-    pub fn new(svg: bool, ordinal: usize) -> Self {
+    pub fn new(svg: bool) -> Self {
         Self {
-            ordinal,
             side: 0,
             display: [0.; 2],
             svg,

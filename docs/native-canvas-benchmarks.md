@@ -26,15 +26,18 @@ These are individual Windows development runs. A frame measures the headless egu
 
 | Synthetic case | Observed result |
 | --- | --- |
-| 1,024 distinct full-color 4K images at 1.055% fit | At 1× and 2× scale, 9 and 36 MiB of textures. Warm frame p95 of 5.97 and 6.03 ms |
-| Same grid at 100%, four images meeting in the viewport | First preview in 46 ms, full detail in 705 ms, 104.2 MiB of textures |
+| 1,024 distinct full-color 4K images at 1.055% fit, 1× | Four meshes, 9.80 MiB of textures. Warm frame p95 of 3.34 and 2.67 ms. Individual textures took 4.78 and 4.56 ms |
+| Same fit at 2× | 16 meshes, 37.58 MiB of textures. Warm frame p95 of 2.60 and 3.50 ms. Individual textures took 4.94 and 4.46 ms. Initial loading took 182–187 ms shared and 169–174 ms individual |
+| Same grid at 100%, four images meeting in the viewport | First preview in 31–47 ms, full detail in 614–749 ms, 104.2 MiB of textures |
 | 3,014 MiB portable file, then the managed copy | 64.72 s for import and 11.78 s for all previews. Reopen took 261 ms and previews another 146 ms with no original decodes |
-| Four 1,024-image, full-color bursts at 3.125% zoom in the same build | Individual textures gave 11.28 and 11.01 ms CPU frame p95. Batching gave 8.91 and 8.74 ms, with 19 final image meshes, 40 and 54 ms to the first image and final saves at 29.45 and 29.75 s |
+| Four 1,024-image, full-color bursts at 3.125% zoom in the same build | Individual textures gave 10.39 and 11.47 ms CPU frame p95. Batching gave 8.88 and 9.04 ms, with 34 final meshes, about 48 ms to the first image and final saves at 28.21 and 27.39 s |
 | One 4K asset repeated 1,024 times in a selected group | Across four runs, warm drag p95 ranged from 3.66 to 4.27 ms. Median release was 12.99–14.69 ms and median time through save was 59.16–69.84 ms. The slowest individual release took 28.71 ms |
 
 The [implementation ledger](plans/native-canvas.md) records the run conditions and earlier results, including slower outliers. The drag case isolates geometry costs. A release can still miss a 60 Hz frame even when the live drag is smooth.
 
 The editor shares image levels between visible panes. It submits at most 8 MiB of canvas pixels per egui frame, including repeated layout passes. Large levels upload a few rows at a time with overlapping source pixels for smooth filtering. A complete preview stays visible while finer pixels arrive. If two levels cannot fit together, CT temporarily uses a smaller cached preview. Other visible images stay resident. The 128 MiB texture budget keeps 120 MiB for complete images and reserves 8 MiB for replacements, even as you switch tabs. Provisional paste previews use up to 8 MiB separately while originals are being saved. Worker memory, driver allocations, source files and the disposable on-disk previews are separate from that budget.
+
+Neighboring images up to 128 pixels on their longest side can share texture pages. These pages can occupy up to 48 MiB of the working set. The editor prepares them in drawing order, uploads ready images together and updates only new slots on later frames. A pasted grid can use more meshes than the same scene reopened all at once. The shared pages use some extra space for borders and spare slots.
 
 ## Measure an interactive crop
 

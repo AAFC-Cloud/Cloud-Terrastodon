@@ -9,6 +9,7 @@ use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
 use cloud_terrastodon_excalidraw::CanvasRaster;
 use eframe::egui::Id;
+use indexmap::IndexMap;
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -22,7 +23,9 @@ const _: () =
 /// No view inherits a previous frame's scale or visibility decisions.
 #[derive(Default)]
 pub(super) struct CanvasTexturePlan {
-    pub visible: HashMap<CanvasAssetDigest, CanvasTextureDemand>,
+    // Keep reads in painter order so the first frame fills neighboring
+    // slots instead of opening mostly empty pages across the entire grid.
+    pub visible: IndexMap<CanvasAssetDigest, CanvasTextureDemand>,
     cameras: HashMap<Id, CanvasMotion>,
     // Created only if a new thumbnail page is requested this pass.
     thumbnail_groups: HashMap<(usize, u32), CanvasThumbnailGroup>,
@@ -57,11 +60,12 @@ impl CanvasTexturePlan {
         {
             return None;
         }
-        let (group, side) = CanvasThumbnailGroup::key(self.visible.get(key)?);
+        let (ordinal, _, demand) = self.visible.get_full(key)?;
+        let (group, side) = CanvasThumbnailGroup::key(ordinal, demand.side);
         if self.thumbnail_groups.is_empty() {
-            for demand in self.visible.values().filter(|d| !d.failed) {
+            for (index, demand) in self.visible.values().enumerate().filter(|(_, d)| !d.failed) {
                 self.thumbnail_groups
-                    .entry(CanvasThumbnailGroup::key(demand))
+                    .entry(CanvasThumbnailGroup::key(index, demand.side))
                     .or_default()
                     .include(demand);
             }

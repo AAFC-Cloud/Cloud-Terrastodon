@@ -2,6 +2,7 @@ use super::canvas_resident::CanvasResident;
 use super::canvas_texture_sheet::CanvasTextureSheet;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_thumbnail_layout::CanvasThumbnailLayout;
+use super::canvas_thumbnail_upload::CanvasThumbnailUpload;
 use eframe::egui::ColorImage;
 use eframe::egui::Context;
 
@@ -57,17 +58,30 @@ impl CanvasThumbnailPool {
         before - self.bytes
     }
 
-    /// Reuse is always preferable to booking another sheet. Count only
-    /// compatible pages when growing a group as new images are pasted.
+    /// Submit each new texture once, with all its ready tiles included.
+    pub fn flush(&mut self) {
+        for page in &mut self.pages {
+            page.flush();
+        }
+    }
+
     pub fn reuse(
         &mut self,
         layout: CanvasThumbnailLayout,
         image: &ColorImage,
         level: &mut CanvasResident,
-    ) -> bool {
-        self.pages
+        remaining: usize,
+    ) -> Option<CanvasThumbnailUpload> {
+        let page = self
+            .pages
             .iter_mut()
-            .any(|page| page.layout().compatible(&layout) && page.upload(image, level))
+            .find(|page| page.layout().compatible(&layout) && page.has_space())?;
+        let cost = page.upload_bytes(image.size);
+        if cost > remaining {
+            return Some(CanvasThumbnailUpload::Defer);
+        }
+        page.upload(image, level)
+            .then_some(CanvasThumbnailUpload::Packed(cost))
     }
 
     /// Grow a group only as far as needed. A new drawing can have the same

@@ -4,7 +4,6 @@ use super::canvas_texture_band::CanvasTextureBand;
 use super::canvas_texture_demand::CanvasTextureDemand;
 use super::canvas_texture_plan::CanvasTexturePlan;
 use super::canvas_texture_request::CanvasTextureRequest;
-use super::canvas_texture_sheet::CanvasTextureSheet;
 use super::canvas_texture_target::CanvasTextureTarget;
 use super::canvas_thumbnail_pool::CanvasThumbnailPool;
 use super::canvas_thumbnail_upload::CanvasThumbnailUpload;
@@ -136,11 +135,10 @@ impl CanvasTextures {
         let side = (pixels[0].max(pixels[1]).ceil().max(1.) as u32)
             .min(ceiling)
             .next_power_of_two();
-        let ordinal = self.plan.visible.len();
         self.plan
             .visible
             .entry(*key)
-            .or_insert_with(|| CanvasTextureDemand::new(asset.is_svg(), ordinal))
+            .or_insert_with(|| CanvasTextureDemand::new(asset.is_svg()))
             .include(side, pixels, delay);
         if let Some(small) = self.overviews.get_mut(key)
             && small.side >= side
@@ -409,13 +407,9 @@ impl CanvasTextures {
         let Some(layout) = self.plan.thumbnail_layout(key, image.size) else {
             return CanvasThumbnailUpload::Dedicated;
         };
-        let cost = CanvasTextureSheet::upload_bytes(image.size);
-        let Some(remaining) = (Self::PER_FRAME - self.upload_bytes).checked_sub(cost) else {
-            return CanvasThumbnailUpload::Defer;
-        };
-        if self.thumbnails.reuse(layout, image, level) {
-            self.upload_bytes += cost;
-            return CanvasThumbnailUpload::Packed;
+        let remaining = Self::PER_FRAME - self.upload_bytes;
+        if let Some(upload) = self.thumbnails.reuse(layout, image, level, remaining) {
+            return upload;
         }
         let Some(page) = self
             .thumbnails
@@ -424,7 +418,7 @@ impl CanvasTextures {
             return CanvasThumbnailUpload::Dedicated;
         };
         let allocation = page.bytes();
-        if allocation + cost > Self::PER_FRAME {
+        if allocation > Self::PER_FRAME {
             return CanvasThumbnailUpload::Dedicated;
         }
         if allocation > self.thumbnails.available()
@@ -449,8 +443,7 @@ impl CanvasTextures {
             return CanvasThumbnailUpload::Dedicated;
         }
         self.bytes += allocation;
-        self.upload_bytes += allocation + cost;
-        CanvasThumbnailUpload::Packed
+        CanvasThumbnailUpload::Packed(allocation)
     }
 
     fn receive(&mut self, ctx: &Context, target: u64) {
@@ -502,7 +495,10 @@ impl CanvasTextures {
                 && let Some(image) = texture.remaining.front()
             {
                 match self.pack_thumbnail(ctx, &key, image, &mut texture.resident, target) {
-                    CanvasThumbnailUpload::Packed => texture.remaining.clear(),
+                    CanvasThumbnailUpload::Packed(bytes) => {
+                        self.upload_bytes += bytes;
+                        texture.remaining.clear();
+                    }
                     CanvasThumbnailUpload::Defer => defer = true,
                     CanvasThumbnailUpload::Dedicated => {}
                 }
@@ -555,6 +551,7 @@ impl CanvasTextures {
                 ctx.request_repaint();
             }
         }
+        self.thumbnails.flush();
     }
 
     /// The original paste can still be encoding. Charge the provisional

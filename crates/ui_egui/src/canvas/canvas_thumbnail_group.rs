@@ -21,9 +21,9 @@ impl CanvasThumbnailGroup {
         if side <= 64 { 16 } else { 8 }
     }
 
-    pub fn key(demand: &CanvasTextureDemand) -> (usize, u32) {
-        let columns = Self::columns(demand.side);
-        (demand.ordinal / (columns * columns), demand.side)
+    pub fn key(ordinal: usize, side: u32) -> (usize, u32) {
+        let columns = Self::columns(side);
+        (ordinal / (columns * columns), side)
     }
 
     pub fn include(&mut self, demand: &CanvasTextureDemand) {
