@@ -4,6 +4,7 @@ use super::excalidraw_copy_elements_cli::ExcalidrawCopyElementsArgs;
 use super::excalidraw_discover_cli::ExcalidrawDiscoverArgs;
 use super::excalidraw_edit_cli::ExcalidrawEditArgs;
 use super::excalidraw_export_cli::ExcalidrawExportArgs;
+use super::excalidraw_find_cli::ExcalidrawFindArgs;
 use super::excalidraw_folders_cli::ExcalidrawFoldersArgs;
 use super::excalidraw_history_cli::ExcalidrawHistoryArgs;
 use super::excalidraw_icon_cli::ExcalidrawIconArgs;
@@ -65,6 +66,8 @@ pub enum ExcalidrawCommand {
     Import(ExcalidrawImportArgs),
     /// Inspect the visible elements, IDs, selection, revision and last viewport.
     Show(ExcalidrawShowArgs),
+    /// Find words in drawing text, named frames and local references.
+    Find(ExcalidrawFindArgs),
     /// List configured local discovery roots.
     Folders(ExcalidrawFoldersArgs),
     /// Add a discovery root without changing its contents.
@@ -99,6 +102,15 @@ impl From<CanvasAddress> for ExcalidrawArgs {
             CanvasAddress::Folders => ExcalidrawCommand::Folders(ExcalidrawFoldersArgs {}),
             CanvasAddress::Discover => ExcalidrawCommand::Discover(ExcalidrawDiscoverArgs {}),
             CanvasAddress::History(id) => ExcalidrawCommand::History(ExcalidrawHistoryArgs { id }),
+            CanvasAddress::Find {
+                id,
+                query,
+                revision,
+            } => ExcalidrawCommand::Find(ExcalidrawFindArgs {
+                id,
+                query,
+                revision,
+            }),
             CanvasAddress::Show { id, revision } => {
                 ExcalidrawCommand::Show(ExcalidrawShowArgs { id, revision })
             }
@@ -141,6 +153,7 @@ impl ExcalidrawArgs {
             ExcalidrawCommand::PasteElements(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Import(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Show(args) => Box::pin(args.invoke(executor)).await,
+            ExcalidrawCommand::Find(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Folders(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::AddFolder(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::RemoveFolder(args) => Box::pin(args.invoke(executor)).await,
@@ -229,6 +242,27 @@ mod tests {
         assert!(filtered.starts_with("ct excalidraw shortcuts "));
         #[cfg(windows)]
         assert!(filtered.contains("'distribute vertical'"), "{filtered}");
+        let phrase = "Review team's draft";
+        let find = format_canvas_command(CanvasAddress::Find {
+            id,
+            query: phrase.into(),
+            revision: Some(7),
+        })?;
+        assert!(
+            find.starts_with("ct excalidraw find ")
+                && find.contains(&id.to_string())
+                && (find.contains("--revision 7") || find.contains("--revision=7")),
+            "{find}"
+        );
+        #[cfg(windows)]
+        assert!(find.contains("'Review team''s draft'"), "{find}");
+        // The user may be looking for a literal option name in a diagram.
+        let literal = format_canvas_command(CanvasAddress::Find {
+            id,
+            query: "--revision".into(),
+            revision: Some(7),
+        })?;
+        assert!(literal.ends_with(" -- --revision"), "{literal}");
         let selected = format_canvas_command(CanvasAddress::Show {
             id,
             revision: Some(2),

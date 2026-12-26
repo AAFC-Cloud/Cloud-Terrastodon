@@ -254,6 +254,14 @@ impl CanvasDocument {
 
     fn apply_one(&mut self, action: &CanvasAction) -> Result<()> {
         match action {
+            CanvasAction::Reveal { id } => {
+                let element = self
+                    .drawing
+                    .element(id)
+                    .ok_or_else(|| eyre!("No visible canvas element with ID {}", id.0))?;
+                self.viewport.reveal(element)?;
+                return Ok(());
+            }
             CanvasAction::View { viewport } => {
                 viewport.validate()?;
                 self.viewport = *viewport;

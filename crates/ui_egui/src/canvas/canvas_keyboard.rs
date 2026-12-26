@@ -246,7 +246,7 @@ impl CanvasEditor {
                     }
                     if handled {
                         ui.input_mut(|i| i.consume_key(modifiers, key));
-                        if self.dialog.is_some() {
+                        if self.dialog.is_some() || self.find.focusing {
                             return;
                         }
                     }
@@ -332,6 +332,7 @@ impl CanvasEditor {
             Key::C | Key::X if cmd && !m.shift && !self.doc.selection.is_empty() => {
                 self.copy_selection(key == Key::X)
             }
+            Key::F if cmd && !m.shift && !m.alt && self.can_start_input() => self.find.activate(),
             Key::A if cmd => self.act(CanvasAction::SelectAll),
             Key::D if cmd && !self.doc.selection.is_empty() => {
                 self.act(CanvasAction::Duplicate { delta: [16., 16.] })
@@ -356,6 +357,10 @@ impl CanvasEditor {
                 }
                 if !self.path.is_empty() {
                     self.end_path(true);
+                    return true;
+                }
+                if self.find.open {
+                    self.find.dismiss();
                     return true;
                 }
                 if self.tool == CanvasTool::Select {

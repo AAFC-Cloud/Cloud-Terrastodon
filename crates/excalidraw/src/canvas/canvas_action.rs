@@ -121,6 +121,10 @@ pub enum CanvasAction {
         delta: [f64; 2],
     },
     Delete,
+    /// Reveal a live element without selecting, changing or unlocking it.
+    Reveal {
+        id: ExcalidrawElementId,
+    },
     View {
         viewport: CanvasViewport,
     },

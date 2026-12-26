@@ -176,7 +176,11 @@ try {
         foreach ($extension in 'png','svg') {
             $null = Invoke-ReviewCanvasCommand export $board (Join-Path $root "CT-Groups.$extension") --embed-scene
         }
-        $pages = [ordered]@{Groups="excalidraw/$board"; 'Groups-Overview'='excalidraw'}
+        $pages = [ordered]@{
+            Groups="excalidraw/$board"
+            'Groups-Overview'='excalidraw'
+            Find="excalidraw/$board/find/Source code"
+        }
         foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
         foreach ($extension in 'png','svg') {
             $reopened = Invoke-ReviewCanvasCommand import (Join-Path $root "CT-Groups.$extension")

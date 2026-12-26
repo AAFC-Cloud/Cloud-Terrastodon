@@ -41,6 +41,9 @@ pub(crate) struct CanvasLibrary {
     pub(super) closing: bool,
     pub(super) editors: HashMap<CanvasId, CanvasEditor>,
     sessions: HashMap<CanvasId, CanvasSession>,
+    // One pending window navigation. Consume only when its selected editor
+    // has actually loaded. A search never becomes a persisted tab route.
+    pub(super) pending_find: Option<(CanvasId, String)>,
     pub(super) textures: CanvasTextures,
     pub(super) rows: Vec<CanvasSummary>,
     pub(super) read_errors: Vec<String>,
@@ -75,6 +78,7 @@ impl CanvasLibrary {
             closing: false,
             editors: HashMap::new(),
             sessions: HashMap::new(),
+            pending_find: None,
             textures: CanvasTextures::default(),
             rows: Vec::new(),
             read_errors: Vec::new(),

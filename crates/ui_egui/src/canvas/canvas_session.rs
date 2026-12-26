@@ -14,6 +14,7 @@ pub(super) struct CanvasSession {
     selected_revision: Option<u64>,
     saved_view: bool,
     error: Option<String>,
+    find: Option<String>,
 }
 
 impl CanvasSession {
@@ -26,6 +27,10 @@ impl CanvasSession {
             selected_revision: editor.timeline.selected_revision(),
             saved_view: editor.timeline.current_view,
             error: editor.error.take(),
+            find: editor
+                .find
+                .open
+                .then(|| std::mem::take(&mut editor.find.query)),
         };
         (session != Self::default()).then_some(session)
     }
@@ -37,5 +42,8 @@ impl CanvasSession {
         editor.export = self.export;
         editor.timeline = CanvasTimeline::reopen(self.selected_revision, self.saved_view);
         editor.error = self.error;
+        if let Some(query) = self.find {
+            editor.find.restore(query);
+        }
     }
 }

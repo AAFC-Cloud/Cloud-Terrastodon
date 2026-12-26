@@ -13,6 +13,11 @@ use std::path::PathBuf;
 pub enum CanvasAddress {
     List,
     Shortcuts(Option<String>),
+    Find {
+        id: CanvasId,
+        query: String,
+        revision: Option<u64>,
+    },
     Folders,
     Discover,
     Show {
@@ -51,6 +56,18 @@ impl CanvasLibrary {
                 return Some(CanvasAddress::Shortcuts(
                     (!query.is_empty()).then(|| query.to_owned()),
                 ));
+            }
+            if let Some(editor) = editor
+                && editor.dialog.is_none()
+                && editor.conflict.is_none()
+                && editor.find.open
+                && !editor.find.query.trim().is_empty()
+            {
+                return Some(CanvasAddress::Find {
+                    id,
+                    query: editor.find.query.trim().to_owned(),
+                    revision: (!editor.pending_save()).then_some(editor.summary.revision.number),
+                });
             }
             return Some(CanvasAddress::Show { id, revision: None });
         }

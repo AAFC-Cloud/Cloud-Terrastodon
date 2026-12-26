@@ -1,6 +1,7 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_export_form::CanvasExportForm;
+use super::canvas_find::CanvasFind;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_history_hint::CanvasHistoryHint;
 use super::canvas_paste::CanvasPaste;
@@ -45,6 +46,7 @@ pub(super) struct CanvasEditor {
     pub gesture_surface: Option<Id>,
     pub gesture_seen: bool,
     pub dialog: Option<CanvasDialog>,
+    pub find: CanvasFind,
     pub focus: bool,
     pub busy: bool,
     pub saving: bool,
@@ -79,6 +81,7 @@ impl CanvasEditor {
             gesture_surface: None,
             gesture_seen: false,
             dialog: None,
+            find: CanvasFind::default(),
             focus: true,
             busy: false,
             saving: false,
@@ -122,9 +125,11 @@ impl CanvasEditor {
     }
 
     pub fn clean(&self) -> bool {
-        !self.pending_save()
-            && !self.unseen_failure
-            && self.conflict.is_none()
+        !self.pending_save() && !self.unseen_failure && self.can_start_input()
+    }
+
+    pub fn can_start_input(&self) -> bool {
+        self.conflict.is_none()
             && self.dialog.is_none()
             && self.gesture.is_none()
             && self.path.is_empty()
@@ -140,7 +145,12 @@ impl CanvasEditor {
         }
         if self.busy
             && !actions.iter().all(|action| {
-                matches!(action, CanvasAction::Fit { .. } | CanvasAction::View { .. })
+                matches!(
+                    action,
+                    CanvasAction::Fit { .. }
+                        | CanvasAction::View { .. }
+                        | CanvasAction::Reveal { .. }
+                )
             })
         {
             self.error = Some("Finish the pending operation before editing. You can pan, zoom or paste another image.".into());
@@ -169,6 +179,7 @@ impl CanvasEditor {
                         self.mark_view();
                     }
                 } else {
+                    self.find.invalidate();
                     self.history_hint = Some(CanvasHistoryHint::Edited);
                     self.changes.push(CanvasChange::Save(
                         next.clone(),
@@ -409,6 +420,7 @@ impl CanvasEditor {
         let notices = std::mem::take(&mut writer.notices);
         drop(writer);
         if replaced {
+            self.find.invalidate();
             self.reset_edit_targets();
         }
         if !notices.is_empty() {

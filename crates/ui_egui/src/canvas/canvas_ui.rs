@@ -194,6 +194,7 @@ impl CanvasLibrary {
         self.ensure(ui.ctx(), id);
         let Some(editor) = self.editors.get_mut(&id) else {
             if let Some(e) = self.load_error.get(&id) {
+                self.pending_find.take_if(|(drawing, _)| *drawing == id);
                 ui.colored_label(ui.visuals().error_fg_color, e);
                 if ui.button("Retry").clicked() {
                     self.load_error.remove(&id);
@@ -203,6 +204,14 @@ impl CanvasLibrary {
             }
             return None;
         };
+        if owns && let Some((_, query)) = self.pending_find.take_if(|(drawing, _)| *drawing == id) {
+            if editor.can_start_input() {
+                editor.find.restore(query);
+                editor.find.activate();
+            } else {
+                editor.error = Some("Finish the current canvas action before searching.".into());
+            }
+        }
         if let Some(e) = &editor.conflict {
             ui.colored_label(
                 ui.visuals().error_fg_color,
@@ -351,6 +360,15 @@ impl CanvasEditor {
     ) -> Rect {
         let editable = self.conflict.is_none();
         ui.add_enabled_ui(editable, |ui| self.toolbar(ui, worker));
+        let interactive = owns && editable;
+        let (searching, reveal) = if interactive && self.dialog.is_none() && self.find.open {
+            self.find.show(ui, &self.doc, self.summary.id)
+        } else {
+            (false, None)
+        };
+        if searching {
+            self.focus = !self.find.open;
+        }
         let available = ui.available_size();
         let (_, area) = ui.allocate_space(vec2(available.x.max(1.), (available.y - 32.).max(1.)));
         let response = ui.interact(
@@ -362,10 +380,13 @@ impl CanvasEditor {
         viewport.size = [f64::from(area.width()), f64::from(area.height())];
         let mut surface = CanvasPainter::new(response.id, ui.painter(), area, viewport);
         let dropped = self.drop_images(ui, worker, &surface);
-        let interactive = owns && editable;
         if interactive {
             self.focus |= dropped;
             self.view(viewport);
+            if let Some(action) = reveal {
+                self.act(action);
+                surface.view = self.doc.viewport;
+            }
             if self.focus && self.dialog.is_none() {
                 response.request_focus();
                 self.focus = false;
@@ -373,7 +394,9 @@ impl CanvasEditor {
             if self.gesture_surface != Some(response.id) {
                 self.gesture = None;
             }
-            self.keys(ui, &response, &surface, worker);
+            if !searching {
+                self.keys(ui, &response, &surface, worker);
+            }
             self.pointer(ui, &response, &mut surface);
             if self.dialog.is_some() {
                 self.gesture = None;
@@ -407,6 +430,9 @@ impl CanvasEditor {
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
             .filter(|p| interactive && area.contains(*p));
+        if interactive && self.dialog.is_none() {
+            self.find.highlight(&surface);
+        }
         self.overlay(&surface, pointer);
         ui.painter().rect_stroke(
             area,

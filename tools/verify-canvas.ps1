@@ -81,10 +81,26 @@ try {
     if ($undone.elements -ne 0 -or $undone.title -ne 'Revised flow') {throw 'Undo after rename failed'}
     $old = Invoke-CanvasFixture show $id --revision 1
     if ($old.summary.elements -ne 5 -or $old.summary.revision.number -ne 1) {throw "Historical inspection failed"}
+    $hits = @(Invoke-CanvasFixture find $id 'NEW request' --revision 1)
+    if ($hits.Count -ne 1 -or $hits[0].text -cne 'New request' -or $hits[0].occurrences -ne 1 -or
+            $hits[0].id -ne $inspection.drawing.elements[1].id -or @(Invoke-CanvasFixture find $id 'new request').Count) {
+        throw 'Search did not distinguish the previous label from the current empty revision'
+    }
     $fork = Invoke-CanvasFixture copy $id '  Independent copy  ' --revision 1
     if ($fork.id -eq $id -or $fork.title -cne 'Independent copy' -or
             $fork.elements -ne 5 -or $fork.revision.number -ne 0) {
         throw "Independent drawing copy failed"
+    }
+    $locate = ConvertTo-Json -Depth 6 -Compress -InputObject @(
+        @{op='view'; viewport=@{center=@(12000,6000);zoom=0.05;size=@(820,520)}}
+        @{op='reveal'; id=$hits[0].id}
+    )
+    $located = Invoke-CanvasFixture edit $fork.id --actions $locate
+    $bounds = $hits[0].bounds
+    if ($located.revision.number -ne 0 -or $located.selection.Count -or $located.viewport.zoom -ne 1 -or
+            [Math]::Abs($located.viewport.center[0] - ($bounds.x + $bounds.width / 2)) -gt 1e-6 -or
+            [Math]::Abs($located.viewport.center[1] - ($bounds.y + $bounds.height / 2)) -gt 1e-6) {
+        throw 'Reveal should move the camera to the label without editing the copy'
     }
     $move = ConvertTo-Json -Depth 6 -Compress -InputObject @(
         @{op='select'; ids=@($inspection.drawing.elements[2].id)}

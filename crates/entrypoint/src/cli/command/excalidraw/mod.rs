@@ -7,6 +7,7 @@ mod excalidraw_discover_cli;
 mod excalidraw_edit_actions_argument_cli;
 mod excalidraw_edit_cli;
 mod excalidraw_export_cli;
+mod excalidraw_find_cli;
 mod excalidraw_folders_cli;
 mod excalidraw_history_cli;
 mod excalidraw_icon_cli;

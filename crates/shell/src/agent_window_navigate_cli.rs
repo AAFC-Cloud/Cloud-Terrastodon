@@ -8,6 +8,7 @@ use facet::Facet;
 /// registry/type/NAME, mods, mods/add, chat/ID, chat/ID/context[/rich|/json] and notebook/ID.
 /// Portal pages include home, resources, resource-groups, subscriptions and excalidraw.
 /// Use excalidraw/folders or excalidraw/ID[/editor|/export|/history] for a managed drawing.
+/// Quote "excalidraw/ID/find/SEARCH TEXT" to bring a match into view in the editor.
 #[derive(Debug, Facet)]
 pub struct AgentWindowNavigateArgs {
     #[facet(figue::positional)]

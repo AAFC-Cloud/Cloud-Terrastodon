@@ -321,7 +321,7 @@ impl MyApp {
                         .target()
                     }
                 } else if let Some(route) = page.strip_prefix("excalidraw/") {
-                    crate::canvas::CanvasView::route(route)?
+                    self.canvases.window_route(route)?
                 } else if let Some(route) = page.strip_prefix("notebook/") {
                     use crate::notebook_view::NotebookView;
                     let (id, route) = route.split_once('/').unwrap_or((route, ""));

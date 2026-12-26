@@ -9,6 +9,7 @@ mod canvas_export_form;
 mod canvas_file_drop;
 #[cfg(test)]
 mod canvas_file_drop_tests;
+mod canvas_find;
 mod canvas_gesture;
 mod canvas_history_hint;
 mod canvas_image_issue;

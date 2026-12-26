@@ -18,6 +18,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 
 | Task | Controls |
 | --- | --- |
+| Find text | **Ctrl+F** or **More → Find in drawing**. Press Enter or Down for the next result, Shift+Enter or Up for the previous one. Press Escape to close Find |
 | Search shortcuts | Press **?** or open **More → Keyboard shortcuts**. Search by action or key, including `?` or `Ctrl+-`. Press Escape or choose **Close** to return to your drawing |
 | Rename a drawing | **More → Rename drawing**, type a new name and press Enter. Escape cancels |
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
@@ -54,11 +55,12 @@ Use the process ID from your own running CT window for scripted navigation. The 
 ct agent window navigate excalidraw --current --pid $windowId
 ct agent window navigate excalidraw/folders --current --pid $windowId
 ct agent window navigate "excalidraw/$id/editor" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/find/New request" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
 
-For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles. Use `-Groups` to review aligned cards made from shapes, labels and registry icons.
+For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles. Use `-Groups` to review aligned cards made from shapes, labels and registry icons, then see Find highlight the source label.
 
 When opening an image-heavy drawing, the editor footer counts how many images in the current view have appeared. A repeated image counts once for each visible placement. A preview stays visible as finer detail loads. The image issues menu lists any failures and lets you retry them.
 
@@ -162,6 +164,23 @@ Use `arrow`, `bar`, `circle`, `triangle`, `diamond`, `circle_outline`, `triangle
 
 To review a generated example in the real app and compare the PNG and SVG exports, run `./tools/review-canvas.ps1 -Arrowheads -Sizes 1420x860,980x650` after building the debug executable.
 
+## Find a label or reference
+
+Find ignores case and treats punctuation literally. It starts at a visible match when possible. Named Excalidraw frames come first, then text and captions from top to bottom. A wrapped label still matches the original phrase. Each matching element is one stop. Hover over the count to read the original wording and see repeated occurrences. CT searches local text, including JSON Canvas captions and the displayed address of a CT reference. It never visits a link, runs the command or reads text inside an image.
+
+```powershell
+$hits = @(ct --output-format json excalidraw find $id 'new request' | ConvertFrom-Json)
+if ($hits.Count) {
+    $action = ConvertTo-Json -Compress -InputObject @(@{op='reveal'; id=$hits[0].id})
+    ct excalidraw edit $id --actions $action
+}
+ct excalidraw find $id 'new request' --revision 1
+```
+
+For text starting with a dash, put the options first and separate the text with `--`. For example, `ct excalidraw find --revision 1 $id -- '--review'` searches for the literal word `--review`. The CLI address inserts the separator automatically.
+
+`find` returns the element ID, wording, occurrence count and bounds. It does not change the view. In the editor or with `reveal`, a legible match already in view stays put. A distant or tiny match moves into view without changing the selection or adding an undo step. CT saves that viewport. A match from an older revision can be revealed in the current drawing only if its element still exists. The window route opens Find in a managed drawing and takes the rest of the route as a single line of text, including any slashes. The query stays out of saved tab routes.
+
 ## Semantic actions
 
 Each action is a JSON object. World coordinates are independent of zoom. New shape bounds use positive width and height. See [the CLI smoke test](../tools/verify-canvas.ps1).
@@ -193,6 +212,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `arrowhead` | `at` (`start` or `end`), `shape` | Change just one end of the selected arrows. Use JSON `null` for a plain endpoint |
 | `delete` | — | Remove the selection from the visible scene |
 | `view` | `viewport` with `center`, `zoom`, `size` | Set the visible area and last-open preview without a new revision |
+| `reveal` | `id` of a live element | Bring a label, caption or element into the viewport |
 | `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |
 
 CT never runs an address in a drawing. The reference dialog trims surrounding horizontal spaces and preserves spaces inside the address. Pasting multiple lines keeps them visible for correction. The CLI requires the exact single-line address without surrounding whitespace.

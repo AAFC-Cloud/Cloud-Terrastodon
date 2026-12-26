@@ -1,4 +1,5 @@
 use super::CanvasCoordinate;
+use super::CanvasElement;
 use super::CanvasRect;
 use eyre::Result;
 use eyre::ensure;
@@ -102,6 +103,25 @@ impl CanvasViewport {
         self.zoom = ((self.size[0] * 0.88 / bounds.width.max(1.))
             .min(self.size[1] * 0.88 / bounds.height.max(1.)))
         .min(if allow_zoom_in { 64. } else { 1. });
+    }
+
+    /// Keep context for an already visible result. Use the upstream
+    /// [14 point legibility threshold](https://github.com/excalidraw/excalidraw/blob/82d5847e5/packages/excalidraw/components/SearchMenu.tsx#L216)
+    /// and the actual editor dimensions when bringing small text into view.
+    pub(super) fn reveal(&mut self, element: &CanvasElement) -> Result<()> {
+        let target = element.reveal_bounds();
+        let view = self.bounds();
+        let minimum = (14. / element.font_size).min(64.);
+        if view.contains([target.x, target.y])
+            && view.contains(target.end())
+            && self.zoom >= minimum
+        {
+            return Ok(());
+        }
+        let maximum = self.zoom.max(1.).max(minimum);
+        self.fit(target, true);
+        self.zoom = self.zoom.min(maximum);
+        self.validate()
     }
 
     /// Fit the saved view, including its empty space, inside a thumbnail.

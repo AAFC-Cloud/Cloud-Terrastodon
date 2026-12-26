@@ -121,6 +121,17 @@ impl CanvasEditor {
                     }
                     ui.menu_button("More", |ui| {
                         if ui
+                            .add_enabled(
+                                self.can_start_input(),
+                                Button::new("Find in drawing")
+                                    .shortcut_text(CanvasShortcut::command_key(Key::F)),
+                            )
+                            .clicked()
+                        {
+                            self.find.activate();
+                            ui.close();
+                        }
+                        if ui
                             .add(Button::new("Keyboard shortcuts").shortcut_text("?"))
                             .clicked()
                         {

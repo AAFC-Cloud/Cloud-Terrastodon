@@ -30,6 +30,7 @@ use tokio::time::timeout;
 
 mod alignment;
 mod bends;
+mod find;
 mod groups;
 mod images;
 mod json_canvas;

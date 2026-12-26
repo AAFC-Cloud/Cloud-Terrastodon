@@ -251,6 +251,21 @@ impl CanvasShortcut {
             "Reset zoom",
             &Self::command_key(Key::Num0),
         );
+        add(
+            CanvasShortcutSection::View,
+            "Find in drawing",
+            &Self::command_key(Key::F),
+        );
+        add(
+            CanvasShortcutSection::View,
+            "Next match",
+            "Enter / Down in Find",
+        );
+        add(
+            CanvasShortcutSection::View,
+            "Previous match",
+            "Shift+Enter / Up in Find",
+        );
         add(CanvasShortcutSection::View, "Fit drawing", "Shift+1");
         add(CanvasShortcutSection::View, "Fit selection", "Shift+2");
         add(CanvasShortcutSection::View, "Zoom to selection", "Shift+3");
