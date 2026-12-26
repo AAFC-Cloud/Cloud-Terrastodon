@@ -1,6 +1,7 @@
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_image_issue::CanvasImageIssue;
+use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
 use super::canvas_keyboard::group_shortcuts;
@@ -28,7 +29,9 @@ use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
 use eframe::egui::FontId;
 use eframe::egui::Frame;
+use eframe::egui::Key;
 use eframe::egui::Margin;
+use eframe::egui::Modifiers;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::Sense;
@@ -65,7 +68,12 @@ impl CanvasEditor {
                     ui.add_space(4.);
                     if ui
                         .button("Icons")
-                        .on_hover_text("Search CT icons  ·  Alt+Q")
+                        .on_hover_ui(|ui| {
+                            ui.label(format!(
+                                "Search CT icons  ·  {}",
+                                ui.ctx().format_shortcut(&ICON_KEY)
+                            ));
+                        })
                         .clicked()
                     {
                         self.icons(self.doc.viewport.center);
@@ -112,6 +120,14 @@ impl CanvasEditor {
                         self.end_path(ui.input(|i| !i.modifiers.command && !i.modifiers.ctrl));
                     }
                     ui.menu_button("More", |ui| {
+                        let command = ui.ctx().format_modifiers(Modifiers::COMMAND);
+                        if ui
+                            .add(Button::new("Keyboard shortcuts").shortcut_text("?"))
+                            .clicked()
+                        {
+                            self.shortcuts();
+                            ui.close();
+                        }
                         if ui
                             .add_enabled(
                                 !self.busy && self.drop_blocker().is_none(),
@@ -126,7 +142,10 @@ impl CanvasEditor {
                             self.focus = true;
                             ui.close();
                         }
-                        if ui.button("Paste image    Ctrl+V").clicked() {
+                        if ui
+                            .add(Button::new("Paste image").shortcut_text(format!("{command}+V")))
+                            .clicked()
+                        {
                             self.paste(worker, self.doc.viewport.center);
                             ui.close();
                         }
@@ -141,7 +160,10 @@ impl CanvasEditor {
                             });
                             ui.close();
                         }
-                        if ui.button("Select all    Ctrl+A").clicked() {
+                        if ui
+                            .add(Button::new("Select all").shortcut_text(format!("{command}+A")))
+                            .clicked()
+                        {
                             self.act(CanvasAction::SelectAll);
                             ui.close();
                         }
@@ -163,7 +185,13 @@ impl CanvasEditor {
                                         }
                                     }
                                     if self.doc.can_align() {
-                                        ui.menu_button("Align & distribute", |ui| {
+                                        let distribute = self.doc.can_distribute();
+                                        let title = if distribute {
+                                            "Align & distribute"
+                                        } else {
+                                            "Align"
+                                        };
+                                        ui.menu_button(title, |ui| {
                                             for (direction, name, shortcut) in align_shortcuts() {
                                                 let mut button = Button::new(name);
                                                 if let Some(key) = shortcut {
@@ -177,7 +205,7 @@ impl CanvasEditor {
                                                     ui.close();
                                                 }
                                             }
-                                            if self.doc.can_distribute() {
+                                            if distribute {
                                                 ui.separator();
                                                 for (direction, name, key) in
                                                     distribution_shortcuts()
@@ -253,15 +281,24 @@ impl CanvasEditor {
                                 }
                                 ui.separator();
                             }
-                            if ui.button("Copy    Ctrl+C").clicked() {
+                            if ui
+                                .add(Button::new("Copy").shortcut_text(format!("{command}+C")))
+                                .clicked()
+                            {
                                 self.copy_selection(false);
                                 ui.close();
                             }
-                            if ui.button("Cut    Ctrl+X").clicked() {
+                            if ui
+                                .add(Button::new("Cut").shortcut_text(format!("{command}+X")))
+                                .clicked()
+                            {
                                 self.copy_selection(true);
                                 ui.close();
                             }
-                            if ui.button("Duplicate    Ctrl+D").clicked() {
+                            if ui
+                                .add(Button::new("Duplicate").shortcut_text(format!("{command}+D")))
+                                .clicked()
+                            {
                                 self.act(CanvasAction::Duplicate { delta: [16., 16.] });
                                 ui.close();
                             }
@@ -294,13 +331,14 @@ impl CanvasEditor {
                 ui.weak("Resolve the save conflict above.");
                 return;
             }
+            let command = ui.ctx().format_modifiers(Modifiers::COMMAND);
             let issues_first = ui.available_width() < 420.;
             if issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
                 self.focus = true;
             }
             if ui
                 .button("−")
-                .on_hover_text("Zoom out  ·  Ctrl+−")
+                .on_hover_text(format!("Zoom out  ·  {command}+−"))
                 .clicked()
             {
                 self.zoom(1. / 1.2, None);
@@ -308,13 +346,17 @@ impl CanvasEditor {
             }
             if ui
                 .button(zoom_label(self.doc.viewport.zoom))
-                .on_hover_text("Reset zoom  ·  Ctrl+0")
+                .on_hover_text(format!("Reset zoom  ·  {command}+0"))
                 .clicked()
             {
                 self.zoom(1. / self.doc.viewport.zoom, None);
                 self.focus = true;
             }
-            if ui.button("+").on_hover_text("Zoom in  ·  Ctrl++").clicked() {
+            if ui
+                .button("+")
+                .on_hover_text(format!("Zoom in  ·  {command}++"))
+                .clicked()
+            {
                 self.zoom(1.2, None);
                 self.focus = true;
             }
@@ -335,7 +377,7 @@ impl CanvasEditor {
                     self.can_history(CanvasHistoryAction::Undo),
                     Button::new("Undo"),
                 )
-                .on_hover_text("Ctrl+Z")
+                .on_hover_text(format!("{command}+Z"))
                 .clicked()
             {
                 self.history_action(CanvasHistoryAction::Undo);
@@ -345,7 +387,7 @@ impl CanvasEditor {
                     self.can_history(CanvasHistoryAction::Redo),
                     Button::new("Redo"),
                 )
-                .on_hover_text("Ctrl+Shift+Z / Ctrl+Y")
+                .on_hover_text(format!("{command}+Shift+Z / {command}+Y"))
                 .clicked()
             {
                 self.history_action(CanvasHistoryAction::Redo);
@@ -365,7 +407,7 @@ impl CanvasEditor {
                 } else if !self.path.is_empty() {
                     "Click to bend · Enter to finish".to_owned()
                 } else if self.tool == CanvasTool::Draw(CanvasElementKind::Arrow) {
-                    "Drag to connect · Ctrl for a free arrow".to_owned()
+                    format!("Drag to connect · {command} for a free arrow")
                 } else if self.saving {
                     "Saving…".to_owned()
                 } else if let Some(progress) = images.progress() {
@@ -399,9 +441,8 @@ impl CanvasEditor {
                     format!("{count} {unit}  ·  r{}", self.summary.revision.number)
                 } else if self.doc.selection.len() > 1 {
                     format!(
-                        "{} selected  ·  {}+click for one",
-                        self.doc.selection.len(),
-                        ui.ctx().format_modifiers(eframe::egui::Modifiers::COMMAND)
+                        "{} selected  ·  {command}+click for one",
+                        self.doc.selection.len()
                     )
                 } else {
                     format!(
@@ -619,7 +660,7 @@ fn tool_button(
     tool: CanvasTool,
     active: bool,
     name: &str,
-    key: &str,
+    keys: &[Key],
     side: f32,
 ) -> bool {
     let (r, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
@@ -734,8 +775,10 @@ fn tool_button(
             _ => {}
         },
     }
-    if side >= 31. {
-        let label = key.rsplit(" / ").next().unwrap_or(key);
+    if side >= 31.
+        && let Some(last) = keys.last()
+    {
+        let label = last.name();
         p.text(
             r.right_bottom() - Vec2::splat(2.),
             Align2::RIGHT_BOTTOM,
@@ -746,6 +789,8 @@ fn tool_button(
     }
     response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!("{name}  ·  {key}"))
+        .on_hover_ui(|ui| {
+            ui.label(format!("{name}  ·  {}", CanvasTool::key_names(keys)));
+        })
         .clicked()
 }

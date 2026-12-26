@@ -19,6 +19,7 @@ use super::excalidraw_redo_cli::ExcalidrawRedoArgs;
 use super::excalidraw_remove_folder_cli::ExcalidrawRemoveFolderArgs;
 use super::excalidraw_rename_cli::ExcalidrawRenameArgs;
 use super::excalidraw_restore_cli::ExcalidrawRestoreArgs;
+use super::excalidraw_shortcuts_cli::ExcalidrawShortcutsArgs;
 use super::excalidraw_show_cli::ExcalidrawShowArgs;
 use super::excalidraw_undo_cli::ExcalidrawUndoArgs;
 use cloud_terrastodon_app::CliOutput;
@@ -38,6 +39,8 @@ pub struct ExcalidrawArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum ExcalidrawCommand {
+    /// Search the native canvas keyboard shortcuts and gestures.
+    Shortcuts(ExcalidrawShortcutsArgs),
     /// Search linked CT icons with fuzzy matching.
     Icons(ExcalidrawIconsArgs),
     /// Insert a CT registry icon as a portable vector image.
@@ -89,6 +92,9 @@ pub enum ExcalidrawCommand {
 impl From<CanvasAddress> for ExcalidrawArgs {
     fn from(address: CanvasAddress) -> Self {
         let command = match address {
+            CanvasAddress::Shortcuts(query) => {
+                ExcalidrawCommand::Shortcuts(ExcalidrawShortcutsArgs { query })
+            }
             CanvasAddress::List => ExcalidrawCommand::List(ExcalidrawListArgs {}),
             CanvasAddress::Folders => ExcalidrawCommand::Folders(ExcalidrawFoldersArgs {}),
             CanvasAddress::Discover => ExcalidrawCommand::Discover(ExcalidrawDiscoverArgs {}),
@@ -122,6 +128,7 @@ pub(in crate::cli::command) fn format_canvas_command(address: CanvasAddress) -> 
 impl ExcalidrawArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
+            ExcalidrawCommand::Shortcuts(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Icons(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Icon(args) => Box::pin(args.invoke(executor)).await,
             ExcalidrawCommand::Image(args) => Box::pin(args.invoke(executor)).await,
@@ -217,6 +224,11 @@ mod tests {
     fn canvas_addresses_use_the_registered_cli_and_keep_export_choices() -> Result<()> {
         let app = App::new("cloud_terrastodon", "test");
         let id = CanvasId::new();
+        let filtered =
+            format_canvas_command(CanvasAddress::Shortcuts(Some("distribute vertical".into())))?;
+        assert!(filtered.starts_with("ct excalidraw shortcuts "));
+        #[cfg(windows)]
+        assert!(filtered.contains("'distribute vertical'"), "{filtered}");
         let selected = format_canvas_command(CanvasAddress::Show {
             id,
             revision: Some(2),

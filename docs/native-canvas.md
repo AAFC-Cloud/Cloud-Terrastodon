@@ -18,6 +18,7 @@ While images are being saved you can pan, zoom, fit the current drawing and past
 
 | Task | Controls |
 | --- | --- |
+| Search shortcuts | Press **?** or open **More → Keyboard shortcuts**. Enter part of an action or a key. **?** or Escape closes the guide and returns to your drawing |
 | Rename a drawing | **More → Rename drawing**, type a new name and press Enter. Escape cancels |
 | Select or move | V or 1, drag a selection box, Shift+click to add or remove, Alt+drag to copy |
 | Group or ungroup | Ctrl+G or Ctrl+Shift+G, also available in **More**. Click a group to select it. Ctrl+click or double-click to choose one member. Ctrl+drag a box to select individual members |
@@ -205,6 +206,9 @@ Use `copy-elements --cut` to remove the selection after the destination accepts 
 ## Images and icons
 
 ```powershell
+ct excalidraw shortcuts
+ct excalidraw shortcuts 'arrow'
+ct excalidraw shortcuts 'distribute vertical'
 ct excalidraw icons 'strg acct'
 ct excalidraw icon $id AzureStorageAccountIcon --x 390 --y 40 --width 76
 ct excalidraw image $id ./screenshot.png --width 800

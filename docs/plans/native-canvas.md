@@ -681,6 +681,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Choose the nearest corner and keep its pointer offset. Recompute from the initial geometry when modifiers change. The same bounds drive the drag preview, connected ends and the durable edit. Labels can enforce a minimum size without moving the anchor. Clicking near a handle without dragging no longer resizes. Hover shows the correct diagonal for each corner.
 - Before the change, five focused tests failed on centered drawing, image proportions, handle feedback, label anchoring and an odd-width JSON Canvas node at fractional zoom. All five now pass, including modifier changes, a single undoable revision, exact half-unit center, unchanged exported edge records and integer file coordinates. Passed 216 active core tests, 104 focused editor tests, nightly formatting checks and Clippy across the four affected packages on Windows.
 
+### Search keyboard shortcuts without leaving the editor
+
+- Press **?** or choose **More → Keyboard shortcuts**. Type any combination of words from the action, section or keystroke. Both the editor and `ct excalidraw shortcuts [query]` read the same typed list. Tool aliases and group, spacing, alignment, layer and icon shortcuts come from the handlers. The address bar follows the current search. The native tool set still differs from upstream.
+- The focused editor tests exercise **?** plus its printable text event, Shift+Slash, search, Enter, Ctrl+A, a miss, the menu and return to an unfinished arrow. Checked 890 × 650 and 392 × 380 with actual text clip bounds. The conditional menu now offers **Align** or **Align & distribute** and uses platform modifier names.
+- Windows checks passed 216 active core tests, 106 focused UI tests and four-package Clippy. The rebuilt CLI found the CT icon shortcut, both spacing actions and the three freehand drawing aliases through `tools/verify-canvas.ps1`. The unfiltered command listed 56 actions and gestures.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

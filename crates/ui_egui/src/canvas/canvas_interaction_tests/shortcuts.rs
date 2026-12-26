@@ -1,0 +1,142 @@
+use super::*;
+use crate::canvas::CanvasAddress;
+use crate::canvas::CanvasLibrary;
+use crate::canvas::CanvasShortcut;
+use crate::canvas::CanvasView;
+use crate::canvas::canvas_dialog::CanvasDialog;
+use eframe::egui::Shape;
+
+#[tokio::test]
+async fn shortcut_help_filters_actions_without_leaking_keys_into_the_editor() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            for size in [vec2(890., 650.), vec2(392., 380.)] {
+                let temp = tempfile::tempdir()?;
+                let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+                canvas.size = size;
+                canvas.frame(Vec::new());
+                canvas.key(Key::R, Modifiers::NONE);
+                let before = canvas.editor.summary.clone();
+                // Backends can deliver both the logical keystroke and its
+                // printable character. The opening key must not filter the list.
+                canvas.frame_with(
+                    vec![
+                        Event::Key {
+                            key: Key::Questionmark,
+                            pressed: true,
+                            physical_key: Some(Key::Slash),
+                            repeat: false,
+                            modifiers: Modifiers::SHIFT,
+                        },
+                        Event::Text("?".into()),
+                        Event::Key {
+                            key: Key::Questionmark,
+                            pressed: false,
+                            physical_key: Some(Key::Slash),
+                            repeat: false,
+                            modifiers: Modifiers::SHIFT,
+                        },
+                    ],
+                    Modifiers::SHIFT,
+                );
+                canvas.frame(Vec::new());
+                assert!(!canvas.editor.has_draft());
+                assert!(canvas.editor.drop_blocker().is_some());
+                let Some(CanvasDialog::Shortcuts { query, items }) = &canvas.editor.dialog else {
+                    eyre::bail!("Keyboard guide did not open");
+                };
+                assert!(query.is_empty());
+                assert!(
+                    items
+                        .iter()
+                        .any(|row| row.action == "Rectangle" && row.keys == "R / 2")
+                );
+                canvas.frame(vec![Event::Text(" CT  icON ".into())]);
+                canvas.key(Key::Enter, Modifiers::NONE);
+                canvas.frame(Vec::new());
+                let output = canvas.frame(Vec::new());
+                let visible = |name: &str| {
+                    output.shapes.iter().any(|part| {
+                        matches!(&part.shape, Shape::Text(t) if t.galley.text()==name
+                    && part.clip_rect.contains_rect(Rect::from_min_size(t.pos,t.galley.size())))
+                    })
+                };
+                let expected = CanvasShortcut::search("icon");
+                assert_eq!(expected.len(), 1);
+                assert!(visible("Insert CT icon"));
+                assert!(visible(&expected[0].keys));
+                assert!(!visible("Duplicate"));
+                assert!(matches!(
+                    &canvas.editor.dialog,
+                    Some(CanvasDialog::Shortcuts {items,..}) if items==&expected
+                ));
+                canvas.key(Key::A, Modifiers::COMMAND);
+                canvas.frame(vec![Event::Text("unmatched-key".into())]);
+                canvas.menu_position("No matching shortcuts");
+                canvas.key(Key::Escape, Modifiers::NONE);
+                canvas.frame(Vec::new());
+                assert!(canvas.editor.dialog.is_none());
+                assert_eq!(
+                    canvas.editor.tool,
+                    CanvasTool::Draw(CanvasElementKind::Rectangle)
+                );
+                assert_eq!(canvas.editor.summary.revision, before.revision);
+                canvas.key(Key::Slash, Modifiers::SHIFT);
+                canvas.frame(Vec::new());
+                assert!(matches!(
+                    &canvas.editor.dialog,
+                    Some(CanvasDialog::Shortcuts {query,..}) if query.is_empty()
+                ));
+                canvas.key(Key::Questionmark, Modifiers::NONE);
+                canvas.frame(Vec::new());
+                assert!(canvas.editor.dialog.is_none());
+                let more = canvas.menu_position("More");
+                canvas.click(more);
+                let help = canvas.menu_position("Keyboard shortcuts");
+                canvas.click(help);
+                canvas.frame(Vec::new());
+                canvas.frame(vec![Event::Text("  distribute vertical  ".into())]);
+                canvas.menu_position("Distribute vertically");
+                let mut library = CanvasLibrary::new(canvas.worker.store.clone());
+                library.editors.insert(before.id, canvas.editor);
+                assert_eq!(
+                    library.address(&CanvasView::Editor.target(before.id)),
+                    Some(CanvasAddress::Shortcuts(Some("distribute vertical".into())))
+                );
+                assert_eq!(
+                    library.address(&CanvasView::History.target(before.id)),
+                    Some(CanvasAddress::History(before.id))
+                );
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn help_can_be_closed_without_finishing_a_pending_arrow() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.click(pos2(190., 211.));
+            canvas.click(pos2(412., 228.));
+            let pending = canvas.editor.path.clone();
+            assert_eq!(pending.len(), 2);
+            canvas.key(Key::Questionmark, Modifiers::SHIFT);
+            canvas.frame(Vec::new());
+            assert!(canvas.editor.has_draft());
+            let close = canvas.menu_position("Close");
+            canvas.click(close);
+            canvas.frame(Vec::new());
+            assert!(canvas.editor.dialog.is_none());
+            assert_eq!(canvas.editor.path, pending);
+            assert!(canvas.editor.doc.drawing().elements.is_empty());
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.selected().unwrap().points, pending);
+            Ok(())
+        })
+        .await
+}

@@ -1,5 +1,6 @@
 use super::CanvasLibrary;
 use super::CanvasView;
+use super::canvas_dialog::CanvasDialog;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_excalidraw::CanvasExportOptions;
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq)]
 pub enum CanvasAddress {
     List,
+    Shortcuts(Option<String>),
     Folders,
     Discover,
     Show {
@@ -40,10 +42,18 @@ impl CanvasLibrary {
             PortalTabTarget::Canvas { id, view } => (id, view),
             _ => return None,
         };
+        let editor = self.editors.get(&id);
         if view == CanvasView::Editor {
+            if let Some(CanvasDialog::Shortcuts { query, .. }) =
+                editor.and_then(|e| e.dialog.as_ref())
+            {
+                let query = query.trim();
+                return Some(CanvasAddress::Shortcuts(
+                    (!query.is_empty()).then(|| query.to_owned()),
+                ));
+            }
             return Some(CanvasAddress::Show { id, revision: None });
         }
-        let editor = self.editors.get(&id);
         let revision = editor.and_then(|e| e.timeline.selected_revision());
         if view == CanvasView::History && revision.is_none() {
             return Some(CanvasAddress::History(id));

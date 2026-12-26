@@ -38,6 +38,7 @@ mod lifecycle;
 mod recovery;
 mod references;
 mod resizing;
+mod shortcuts;
 mod split;
 
 struct Drawing {

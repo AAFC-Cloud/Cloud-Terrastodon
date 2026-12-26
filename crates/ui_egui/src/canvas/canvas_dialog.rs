@@ -1,5 +1,7 @@
 use super::canvas_change::CanvasChange;
 use super::canvas_editor::CanvasEditor;
+use super::canvas_keyboard::help_key;
+use super::canvas_shortcut::CanvasShortcut;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
@@ -25,6 +27,10 @@ use eframe::egui::text::CCursorRange;
 use std::path::PathBuf;
 
 pub(super) enum CanvasDialog {
+    Shortcuts {
+        query: String,
+        items: Vec<CanvasShortcut>,
+    },
     Rename {
         value: String,
     },
@@ -153,22 +159,49 @@ impl CanvasEditor {
         true
     }
 
+    pub fn shortcuts(&mut self) {
+        if self.gesture.is_none() && self.dialog.is_none() {
+            self.dialog = Some(CanvasDialog::Shortcuts {
+                query: String::new(),
+                items: CanvasShortcut::search(""),
+            });
+            self.focus = true;
+        }
+    }
+
     pub fn dialog_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
+        let shortcuts = matches!(dialog, CanvasDialog::Shortcuts { .. });
+        if shortcuts
+            && !self.focus
+            && ui.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(event,
+                        Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                            if help_key(*key, *modifiers)
+                    )
+                })
+            })
+        {
+            self.focus = true;
+            return;
+        }
         let mut apply = false;
         let mut rename = None;
         let mut cancel = false;
         let response =
             Modal::new(ui.id().with(("canvas-dialog", self.summary.id))).show(ui.ctx(), |ui| {
-                ui.set_width((ui.ctx().content_rect().width() - 64.).clamp(210., 408.));
+                let width = if shortcuts { 512. } else { 408. };
+                ui.set_width((ui.ctx().content_rect().width() - 64.).clamp(210., width));
                 let editing = matches!(&dialog, CanvasDialog::Text { edit: true, .. });
                 let caption = editing && self.doc.selected().is_some_and(|item| item.has_json_caption());
                 let text_card = editing && self.doc.selected().is_some_and(|item| item.json_node.is_some() && !item.has_json_caption());
                 let existing_label = matches!(&dialog, CanvasDialog::Label { original, .. } if !original.is_empty());
                 let title = match &dialog {
                     CanvasDialog::Text { .. } if caption => "Edit caption",
+                    CanvasDialog::Shortcuts { .. } => "Keyboard shortcuts",
                     CanvasDialog::Rename { .. } => "Rename drawing",
                     CanvasDialog::Icons { .. } => "Insert icon",
                     CanvasDialog::Image { .. } => "Insert image",
@@ -186,7 +219,7 @@ impl CanvasEditor {
                     CanvasDialog::Image { .. } | CanvasDialog::Icons { .. }
                 );
                 let can_submit = self.conflict.is_none() && (!self.busy || queued);
-                if !can_submit {
+                if !can_submit && !shortcuts {
                     ui.weak("Finish the pending operation before applying this change.");
                 }
                 // A single-line TextEdit surrenders focus on Enter. Read the
@@ -199,6 +232,10 @@ impl CanvasEditor {
                 let focused = ui.memory(|m| m.focused());
                 let ready;
                 let field = match &mut dialog {
+                    CanvasDialog::Shortcuts { query, items } => {
+                        ready = false;
+                        CanvasShortcut::show(ui, query, items)
+                    }
                     CanvasDialog::Rename { value } => {
                         ui.weak("Change the drawing name in your library. The view and history stay the same.");
                         let mut output = TextEdit::singleline(value)
@@ -350,6 +387,10 @@ impl CanvasEditor {
                     apply = true;
                 }
                 ui.add_space(10.);
+                if shortcuts {
+                    cancel = ui.button("Close").clicked();
+                    return;
+                }
                 ui.horizontal(|ui| {
                     apply |= ui.add_enabled(ready && can_submit, Button::new(title)).clicked();
                     apply &= can_submit;
@@ -365,6 +406,7 @@ impl CanvasEditor {
             return;
         }
         match dialog {
+            CanvasDialog::Shortcuts { .. } => return,
             CanvasDialog::Rename { .. } => {
                 if let Some(title) = rename {
                     self.special(CanvasChange::Rename(title));

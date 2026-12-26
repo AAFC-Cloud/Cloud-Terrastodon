@@ -17,19 +17,20 @@ use eframe::egui::Modifiers;
 use eframe::egui::Response;
 use eframe::egui::Ui;
 
+pub(super) const GROUP_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+pub(super) const UNGROUP_KEY: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::G);
+pub(super) const ICON_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Q);
+
+pub(super) fn help_key(key: Key, m: Modifiers) -> bool {
+    !(m.command || m.ctrl || m.alt) && (key == Key::Questionmark || (m.shift && key == Key::Slash))
+}
+
 pub(super) fn group_shortcuts(doc: &CanvasDocument) -> [(CanvasAction, KeyboardShortcut, bool); 2] {
     let selection = doc.grouping();
     [
-        (
-            CanvasAction::Group,
-            KeyboardShortcut::new(Modifiers::COMMAND, Key::G),
-            selection.can_group(),
-        ),
-        (
-            CanvasAction::Ungroup,
-            KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::G),
-            selection.can_ungroup(),
-        ),
+        (CanvasAction::Group, GROUP_KEY, selection.can_group()),
+        (CanvasAction::Ungroup, UNGROUP_KEY, selection.can_ungroup()),
     ]
 }
 
@@ -245,6 +246,9 @@ impl CanvasEditor {
                     }
                     if handled {
                         ui.input_mut(|i| i.consume_key(modifiers, key));
+                        if self.dialog.is_some() {
+                            return;
+                        }
                     }
                 }
                 Event::WindowFocused(false) => self.gesture = None,
@@ -280,7 +284,8 @@ impl CanvasEditor {
                 };
                 self.act(CanvasAction::Layer { direction });
             }
-            Key::Q if m.alt && !cmd => self.icons(at),
+            _ if help_key(key, m) => self.shortcuts(),
+            _ if key == ICON_KEY.logical_key && m.alt && !cmd => self.icons(at),
             Key::H | Key::V
                 if m.alt && !cmd && self.path.is_empty() && self.doc.can_distribute() =>
             {

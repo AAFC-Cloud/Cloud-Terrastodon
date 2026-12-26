@@ -18,6 +18,14 @@ function Invoke-CanvasFixture {
     $response | ConvertFrom-Json
 }
 try {
+    $iconHelp = @(Invoke-CanvasFixture shortcuts 'icon CT')
+    $spacingHelp = @(Invoke-CanvasFixture shortcuts 'distribute')
+    $drawingHelp = @(Invoke-CanvasFixture shortcuts 'tools draw 7')
+    if ($iconHelp.Count -ne 1 -or $iconHelp[0].action -cne 'Insert CT icon' -or
+            $iconHelp[0].keys -notmatch '^(Alt|Option)\+Q$' -or $spacingHelp.Count -ne 2 -or
+            $drawingHelp.Count -ne 1 -or $drawingHelp[0].keys -cne 'P / X / 7') {
+        throw 'The keyboard guide must find actual tool aliases, icon insertion and both spacing commands'
+    }
     # Invalid explicit titles fail before publication or even looking up a source.
     foreach ($command in 'new', 'copy', 'rename') {
         $arguments = @($command)
