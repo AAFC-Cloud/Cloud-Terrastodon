@@ -126,9 +126,25 @@ try {
         @{op='label'; text='Ready?'}
     )
     $null = Invoke-CanvasFixture edit $fork.id --actions $label
-    $labeled = (Invoke-CanvasFixture show $fork.id).drawing.elements
+    $withLabel = Invoke-CanvasFixture show $fork.id
+    $labeled = $withLabel.drawing.elements
     if ($labeled.Count -ne 6 -or $labeled[5].text -ne 'Ready?' -or $labeled[3].bounds.x -ne ($inspection.drawing.elements[3].bounds.x + 40)) {
         throw "Label failed to follow the shape or attach to the connector"
+    }
+    # Reading a bound label should sample its owner without selecting it.
+    # Leave the arrow selected for the following bend edit.
+    $ownerStyle = & $Executable --output-format json excalidraw copy-style $fork.id --element $labeled[0].id | Out-String
+    if ($LASTEXITCODE -or !$ownerStyle.Trim().StartsWith('[')) {throw 'Expected shape paint'}
+    $labelStyle = & $Executable --output-format json excalidraw copy-style $fork.id --element $labeled[1].id | Out-String
+    if ($LASTEXITCODE -or $labelStyle.Trim() -cne $ownerStyle.Trim()) {throw 'A bound label should select the paint of its owner'}
+    $missing = & $Executable --output-format json excalidraw copy-style $fork.id --element missing-shape 2>&1 | Out-String
+    if (!$LASTEXITCODE -or $missing -notmatch 'Missing element missing-shape') {
+        throw "A missing style source must identify the unknown ID. $missing"
+    }
+    $unchanged = (Invoke-CanvasFixture show $fork.id).summary
+    if ($unchanged.revision.number -ne $withLabel.summary.revision.number -or
+            $unchanged.selection.Count -ne 1 -or $unchanged.selection[0] -ne $arrow.id) {
+        throw 'Reading paint changed the current revision or selection'
     }
     $null = Invoke-CanvasFixture edit $fork.id --actions '[{"op":"insert_point","index":2,"at":[-12,-130]}]'
     $bent = (Invoke-CanvasFixture show $fork.id).drawing.elements
@@ -533,6 +549,10 @@ try {
     $targets = @($treeItems[4].id,$treeItems[6].id)
     $selection = ConvertTo-Json -InputObject @(@{op='select';ids=$targets}) -Compress
     $base = Invoke-CanvasFixture edit $tree --actions $selection
+    $empty = & $Executable --output-format json excalidraw copy-style $tree --revision $painted.revision.number 2>&1 | Out-String
+    if (!$LASTEXITCODE -or $empty -notmatch '--element') {
+        throw "A historic revision needs an explicit style source. $empty"
+    }
     $prior = & $Executable --output-format json excalidraw copy-style $tree --element $sourceArrow --revision $painted.revision.number | Out-String
     if ($LASTEXITCODE -or $prior.Trim() -cne $sample.Trim()) {throw 'The earlier revision must supply the original paint'}
     $styled = Invoke-CanvasFixture edit $tree --actions $prior
