@@ -952,6 +952,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Narrow editors group both flip actions in one menu. Measure the remaining space on the live egui row so a hint cannot push the canvas down. The focused test drives both menu entries with a pointer and checks one row at 364 and 584 logical points.
 - All 124 active canvas UI tests and scoped Clippy passed. The [crop benchmark](../native-canvas-benchmarks.md#measure-an-interactive-crop) ran separately. Across 960 measured frames at 12.5%, 25%, 100% and 200% it recorded no additional image requests, source decodes, texture uploads or content revisions. Warm CPU p95 was 0.87–0.98 ms including tessellation. The test also verifies the saved frame comes back within two points of the initial press.
 
+### Preserve history when repeating the same image command
+
+- A real store test reproduced a second revision for the same 13-pixel crop of a 160-pixel original. Subtracting normalized texture coordinates changed the recovered width by a rounding step.
+- Compare the exact source rectangle and normalized endpoints before changing the frame. No tolerance discards a deliberate fractional edit. Repeated crops and stationary pans at three widths preserve the whole scene, projection and revision. The regression, all 254 active core tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

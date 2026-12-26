@@ -78,6 +78,29 @@ fn crop_pan_flip_reopen_undo_and_uncrop_keep_the_same_original() -> Result<()> {
 }
 
 #[test]
+fn repeating_a_crop_or_pan_on_fractional_texture_coordinates_is_an_exact_noop() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = CanvasStore::new(dir.path().to_owned());
+    let source = image(&store.assets())?;
+    for width in [13., 22., 57.5] {
+        let original = store.save_copy("Repeated crop".parse()?, &source)?;
+        let bounds = CanvasRect::between([1., 2.], [1. + width, 64.]);
+        let crop = CanvasAction::Crop { bounds };
+        let cropped = store.apply(&original, &[CanvasAction::SelectAll, crop.clone()])?;
+        for action in [crop, CanvasAction::PanCrop { origin: [1., 2.] }] {
+            let repeated = store.apply(&cropped, std::slice::from_ref(&action))?;
+            assert_eq!(
+                repeated.summary.revision.number, cropped.summary.revision.number,
+                "Unexpected revision for {action:?} at width {width}"
+            );
+            assert_eq!(repeated.document.scene(), cropped.document.scene());
+            assert_eq!(repeated.document.drawing(), cropped.document.drawing());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rotated_and_mirrored_handle_preview_keeps_the_same_world_pixels() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

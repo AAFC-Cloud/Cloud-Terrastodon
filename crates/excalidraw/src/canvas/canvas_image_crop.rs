@@ -83,7 +83,22 @@ impl CanvasImageCrop {
             std::mem::swap(&mut first[1], &mut last[1]);
         }
         let frame = item.bounds;
-        let bounds = if matches!(action, CanvasAction::PanCrop { .. }) || pixels == old {
+        // Repeating an absolute command should never advance history. The
+        // width recovered from two texture coordinates can differ by one
+        // rounding step even when the original source rectangle is identical.
+        let pan = matches!(action, CanvasAction::PanCrop { .. });
+        if pixels == old
+            || uv == item.uv
+            || (pan && pixels.x / w == u.min(r) && pixels.y / h == v.min(t))
+        {
+            return Ok(Self {
+                source,
+                pixels: old,
+                bounds: frame,
+                uv: item.uv,
+            });
+        }
+        let bounds = if pan {
             // Dragging the image itself slides pixels under a fixed window.
             frame
         } else {
