@@ -1192,6 +1192,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Repeated the previous 104 views in 20 new test processes. At 1,024 fitted images and 1×, shared loading-frame p95 fell from 14.37 and 13.18 ms to 6.62 and 8.07 ms. First preview fell from 44.56 and 44.63 ms to 23.54 and 25.63 ms. At 2×, loading p95 fell from 17.28 and 16.28 ms to 11.13 and 10.55 ms. Warm timings varied, including a slower compact pass at 4.96 ms. CPU load was 9% before and after.
 - Matched the two CSVs against stdout. The largest single upload frame was 7.998 MiB, peak residency was 104.201 MiB and all 1,392 rapid zoom frames had zero missing tiles, reads, decodes and uploads. Measurements include CPU tessellation and exclude GPU presentation.
 
+### Clip a retraced stroke at the previous endpoint
+
+- Neon identified a third pass that ran past a painted tip. Reproduced two layers of half-opacity paint instead of one. A separate multi-vertex test found an interior dash cap reaching 37 instead of 36.
+- Follow a partial or reversed edge from the last sample. When it continues beyond an existing endpoint, clip the covered section of the temporary paint path and keep the rest for the next edge or the new stroke. Only free ends receive dash caps. The stored geometry stays intact.
+- Checked the actual egui triangles on the covered sections and their extensions, including a partial reversal and a return to the first point. All five targeted tests, 166 active canvas UI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

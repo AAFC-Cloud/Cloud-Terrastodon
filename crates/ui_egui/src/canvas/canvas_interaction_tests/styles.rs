@@ -219,6 +219,73 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                     ],
                 ),
                 (
+                    "tip overshoot",
+                    vec![
+                        [0., 4.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 3.],
+                    ],
+                ),
+                (
+                    "stop and overshoot",
+                    vec![
+                        [0., 4.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [0., 2.],
+                        [0., 5.],
+                    ],
+                ),
+                (
+                    "leading overshoot",
+                    vec![
+                        [0., 4.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [0., 5.],
+                    ],
+                ),
+                (
+                    "two legs",
+                    vec![[0., 4.], [0., 0.], [2.5, 0.], [0., 0.], [0., 5.]],
+                ),
+                (
+                    "return from first",
+                    vec![
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 3.],
+                    ],
+                ),
+                (
+                    "back through vertex",
+                    vec![
+                        [0., 4.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [0., 2.],
+                        [0., -2.],
+                    ],
+                ),
+                (
                     "acute closed tip",
                     vec![
                         [0., 0.],
@@ -280,6 +347,33 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                         }
                         "partial return up the leading leg" => {
                             samples[0] = origin + vec2(2.25, 12.5);
+                        }
+                        "tip overshoot"
+                        | "return from first"
+                        | "stop and overshoot"
+                        | "leading overshoot"
+                        | "two legs"
+                        | "back through vertex" => {
+                            // Each long example crosses a gap in the dashed pattern.
+                            // Probe the continuous solid stroke along both the
+                            // covered part and the extension beyond it.
+                            if pattern == ExcalidrawStrokeStyle::Dashed {
+                                samples = vec![origin + vec2(10.25, 2.5)];
+                            } else if matches!(name, "tip overshoot" | "return from first") {
+                                samples =
+                                    vec![origin + vec2(18.25, 4.75), origin + vec2(18.25, 15.75)];
+                            } else {
+                                let tail = if name == "back through vertex" {
+                                    -12.25
+                                } else {
+                                    35.25
+                                };
+                                samples = vec![
+                                    origin + vec2(2.25, 12.5),
+                                    origin + vec2(2.25, 24.75),
+                                    origin + vec2(2.25, tail),
+                                ];
+                            }
                         }
                         // The dashed version starts with an open eight-unit
                         // run. Only the solid version has a closing miter.

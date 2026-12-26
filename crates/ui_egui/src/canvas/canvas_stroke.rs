@@ -70,16 +70,43 @@ fn bent_return(points: &[Pos2], first: usize, tip: usize, axis: Vec2) -> Option<
         right += 1;
         bent |= off_axis(points[left]) || off_axis(points[right]);
     }
+    // A return can end between two vertices of the leading leg
+    // or continue past its free endpoint, without a second matched pair.
+    if left > first
+        && off_axis(points[left - 1])
+        && let Some(&next) = points.get(right + 1)
+    {
+        bent |= along(points[left], points[left - 1], next);
+    }
     bent.then_some((left, right))
+}
+
+fn along(from: Pos2, toward: Pos2, next: Pos2) -> bool {
+    let leg = toward - from;
+    let travel = next - from;
+    leg.dot(travel) > 0. && leg.normalized().rot90().dot(travel).abs() <= TOLERANCE
 }
 
 /// Follow either adjacent edge of the run we are about to paint.
 /// A third pass can turn at the join or stop partway up the leading
 /// leg. Resume drawing at the first edge that leaves this run.
-fn covered_return(points: &[Pos2], first: usize, tip: usize, join: usize, mut end: usize) -> usize {
+fn covered_return(
+    points: &mut [Pos2],
+    first: usize,
+    tip: usize,
+    join: usize,
+    mut end: usize,
+) -> usize {
+    // At a vertex both adjacent legs are available. In the middle
+    // of a leg, movement in either direction is already covered.
     let mut vertex = join;
     let mut other = join;
     while let Some(&next) = points.get(end + 1) {
+        let here = if other == vertex {
+            points[vertex]
+        } else {
+            points[end]
+        };
         let candidates = if other == vertex {
             [vertex.saturating_sub(1).max(first), (vertex + 1).min(tip)]
         } else {
@@ -91,15 +118,21 @@ fn covered_return(points: &[Pos2], first: usize, tip: usize, join: usize, mut en
         {
             vertex = hit;
             other = hit;
-        } else if let Some(hit) = candidates.into_iter().find(|&i| {
-            let leg = points[i] - points[vertex];
-            let offset = next - points[vertex];
-            let projection = offset.dot(leg);
-            projection > 0.
-                && projection < leg.length_sq()
-                && leg.normalized().rot90().dot(offset).abs() <= TOLERANCE
-        }) {
-            other = hit;
+        } else if let Some(hit) = candidates
+            .into_iter()
+            .find(|&i| along(here, points[i], next))
+        {
+            if (points[hit] - here).dot(next - points[hit]) > 0. {
+                // Clip the old part off this segment. Keep the rest
+                // available for the next edge or for the new stroke.
+                points[end] = points[hit];
+                vertex = hit;
+                other = hit;
+                continue;
+            }
+            if other == vertex {
+                other = hit;
+            }
         } else {
             break;
         }
@@ -160,14 +193,15 @@ pub(super) fn stroke_path(
             continue;
         };
         if let Some((left, right)) = bent_return(&points, first, i, axis) {
-            if first == left {
+            let original = points[right];
+            let end = covered_return(&mut points, first, i, left, right);
+            if first == left && end == right && points[end] == original {
                 // Keep the returning leg connected to the following corner.
                 first = i;
                 start_cap = cap;
                 i = right;
             } else {
                 // Keep the outward leg connected to the preceding corner.
-                let end = covered_return(&points, first, i, left, right);
                 let joined = |v: usize| end < last && points[v].distance(points[end]) <= TOLERANCE;
                 let from = if joined(first) { 0. } else { start_cap };
                 let to = if joined(i) { 0. } else { cap };
@@ -289,6 +323,34 @@ mod tests {
                 "{bounds:?}"
             );
         }
+    }
+
+    #[test]
+    fn extending_a_retraced_leg_past_two_vertices_keeps_only_the_outer_caps() {
+        let a = pos2(0., 0.);
+        let b = pos2(12., 0.);
+        let path = vec![
+            pos2(0., 36.),
+            pos2(0., 24.),
+            a,
+            b,
+            pos2(12., 16.),
+            b,
+            a,
+            pos2(0., 4.),
+            pos2(0., 48.),
+            pos2(-20., 48.),
+        ];
+        let mut strokes = Vec::new();
+        stroke_path(path, Stroke::new(2., Color32::BLACK), 1., |s| {
+            strokes.push(s)
+        });
+        let [Shape::Path(old), Shape::Path(tail)] = strokes.as_slice() else {
+            panic!("Expected an outward stroke and its continuation");
+        };
+        assert_eq!(old.points.first(), Some(&pos2(0., 36.)));
+        assert_eq!(old.points.last(), Some(&pos2(12., 17.)));
+        assert_eq!(tail.points, [pos2(0., 36.), pos2(0., 48.), pos2(-21., 48.)]);
     }
 
     #[test]
