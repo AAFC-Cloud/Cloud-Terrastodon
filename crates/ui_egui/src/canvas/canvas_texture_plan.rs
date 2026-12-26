@@ -257,8 +257,8 @@ impl CanvasTexturePlan {
                 demand.wait = !demand.shrink;
             }
         }
-        // A fitted set may still retain more native detail than it
-        // requests after a zoom-out. Let idle pages yield to that detail.
-        (visible_bytes, pressure || peak > Self::WORKING)
+        // Let idle pages yield both to retained detail after a zoom-out
+        // and to the temporary overlap of a resident and its replacement.
+        (visible_bytes, pressure || peak > Self::WORKING || shrinking)
     }
 }

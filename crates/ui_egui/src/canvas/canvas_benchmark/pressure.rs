@@ -412,6 +412,7 @@ async fn packed_overviews_yield_to_visible_detail_and_cold_pages_replace_warm_im
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
     let mut all = CanvasDocument::open(CanvasScene::blank()?)?;
     let mut first = all.clone();
+    let mut almost = all.clone();
     let mut images = Vec::new();
     // Thirty overlapping 1024px images fill the working budget exactly.
     for i in 0..30u8 {
@@ -420,6 +421,8 @@ async fn packed_overviews_yield_to_visible_detail_and_cold_pages_replace_warm_im
         all = image.place(&all, [0., 0.], Some(1024.0.try_into()?))?;
         if i == 15 {
             first = all.clone();
+        } else if i == 28 {
+            almost = all.clone();
         }
         images.push(image);
     }
@@ -443,6 +446,37 @@ async fn packed_overviews_yield_to_visible_detail_and_cold_pages_replace_warm_im
             "lost the badge during a quick zoom"
         );
         assert_eq!(moving.requests(), reads);
+    }
+    // With 29 native images, a filtered overview and a second page
+    // each fit, but together they consume more than the remaining 4 MiB.
+    // Keeping just one image on that second page pins its full allocation.
+    let grid = thumbnail_grid(&assets, 56, 128, 128., |_| 128, 27)?;
+    let pixel = CanvasRaster::from_rgba(128, 128, [0, 0, 27, 255].repeat(128 * 128))?;
+    let pinned = CanvasImage::paste(&assets, &pixel)?.place(&almost, [0., 0.], None)?;
+    for (keep, detail) in [(false, &almost), (true, &pinned)] {
+        let mut cache = CanvasTextures::default();
+        let small = (&first, 0.125);
+        settle(&ctx, &mut cache, &assets, &[small]).await?;
+        let (_, initial, _) = painted_layout(&ctx, &mut cache, &assets, &[small], 0.);
+        assert_eq!(initial.len(), 1);
+        settle(&ctx, &mut cache, &assets, &[small, (&first, 1.)]).await?;
+        settle(&ctx, &mut cache, &assets, &[(&grid, 1.)]).await?;
+        let sheet = 56 * 130 * 130 * 4;
+        let filtered = 16 * 130 * 130 * 4;
+        assert_eq!(cache.bytes(), 64 * 1024 * 1024 + sheet + filtered);
+        let panes = [small, (detail, 1.)];
+        settle(&ctx, &mut cache, &assets, &panes).await?;
+        let (bytes, ids, _) = painted_layout(&ctx, &mut cache, &assets, &panes, 0.);
+        assert_eq!(bytes, 0);
+        assert_eq!(ids[0] == initial[0], !keep, "wrong page yielded");
+        for image in &images[..29] {
+            assert_eq!(cache.resident(image.digest()).unwrap().size, [1024; 2]);
+        }
+        if keep {
+            assert!(cache.bytes() >= 116 * 1024 * 1024 + sheet);
+        } else {
+            assert_eq!(cache.bytes(), 116 * 1024 * 1024 + filtered);
+        }
     }
     let mut textures = CanvasTextures::default();
     let overview = (&first, 0.0625);
@@ -1161,5 +1195,56 @@ async fn large_upgrades_keep_every_visible_neighbor() -> Result<()> {
             textures.source_decodes() - initial
         );
     }
+
+    // With idle pages, both steady states fit within WORKING. The old
+    // 2048px level and its 4096px replacement only fit together if the
+    // pages yield. Avoid a needless intermediate drop to 1024px.
+    let grid = thumbnail_grid(&assets, 160, 128, 128., |_| 128, 35)?;
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    settle(&ctx, &mut textures, &assets, &[(&grid, 1.)]).await?;
+    let sheets = textures.bytes();
+    let mut warm = images[0].place(&blank, [0., 0.], Some(2048.0.try_into()?))?;
+    let mut full = focus;
+    let high = CanvasTextureBand::bytes([4096; 2]);
+    let mut expected = high;
+    for (i, size) in [
+        (1, [2048, 2048]),
+        (2, [2048, 2048]),
+        (4, [1024, 896]),
+        (5, [1024, 896]),
+    ] {
+        expected += CanvasTextureBand::bytes(size);
+        for target in [&mut warm, &mut full] {
+            *target = images[i].place(target, [0., 0.], Some((size[0] as f64).try_into()?))?;
+        }
+    }
+    settle(&ctx, &mut textures, &assets, &[(&warm, 1.)]).await?;
+    let resident = textures.resident(images[0].digest()).unwrap();
+    assert_eq!(resident.size, [2048; 2]);
+    let old = resident.bytes;
+    assert_eq!(textures.bytes(), expected - high + old + sheets);
+    assert!(expected + sheets <= CanvasTexturePlan::WORKING);
+    assert!(expected + old <= CanvasTextures::BUDGET);
+    assert!(expected + sheets + old > CanvasTextures::BUDGET);
+    let requests = textures.requests();
+    settle(&ctx, &mut textures, &assets, &[(&full, 1.)]).await?;
+    println!(
+        "CTCANVAS overlap active_mib={:.3} idle_mib={:.3} old_mib={:.3} requests={}",
+        expected as f64 / MIB,
+        sheets as f64 / MIB,
+        old as f64 / MIB,
+        textures.requests() - requests
+    );
+    assert_eq!(
+        textures.requests() - requests,
+        1,
+        "unexpected intermediate level"
+    );
+    assert_eq!(
+        textures.resident(images[0].digest()).unwrap().size,
+        [4096; 2]
+    );
+    assert_eq!(textures.bytes(), expected);
     Ok(())
 }

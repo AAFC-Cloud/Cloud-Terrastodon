@@ -1263,6 +1263,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Made the real two-grid regression part of the active suite. Only the two new images are requested, all 29 sharper images remain and the final allocation is 118 MiB. Passed 172 active editor tests, including this case and the provisional square estimates, plus three separately invoked pressure scenarios, six CLI tests and scoped Clippy. The six-source split again peaked at 123.078 MiB without evicting a visible neighbor.
 - Replayed all 20 processes after this change. Checked 104 view rows and 12 zoom sequences against their raw output. The 1,392 zoom frames again showed no misses, reads, decodes or uploads. The largest single frame upload in the other views was 7.998 MiB. At 1×, 1,024 shared thumbnails were ready in 91.42 and 89.06 ms, with warm frame p95 of 2.75 and 2.64 ms. The individual runs took 87.03 and 88.52 ms to fill, with warm p95 of 4.46 and 4.44 ms. System load was 13% at both ends.
 
+### Release idle pages while sharpening a large image
+
+- Neon found that a previous fix covered steady-state pressure but missed the temporary overlap between levels. Reproduced with one square image going from 2,048 to 4,096 pixels per side. The old level used 16.031 MiB, the final visible set 103.312 MiB and idle thumbnails 10.315 MiB. The regression failed at two requests before the change and passed at one after it. egui’s allocation records independently matched the cache on every pass.
+- Kept 29 images sharp beside a visible filtered overview. A completely idle page yielded first and the overview kept its texture. When one tile pinned the other page, CT kept it and released the optional overview instead. The six-source split again peaked at 123.078 MiB with no neighboring evictions.
+- Repeated the three pressure tests separately, all 172 active UI tests, six CLI tests and scoped Clippy. All passed. The preceding full workspace check also passed on `f67155a2`. Updated the benchmark table with the last paired 20-process replay and the two latest 1,024-image bursts. The new pressure case is separate from both measurements.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
