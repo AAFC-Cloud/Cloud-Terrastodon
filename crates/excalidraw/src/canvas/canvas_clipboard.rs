@@ -256,10 +256,11 @@ fn remap_links(
         .and_then(|s| ids.get(&s))
         .ok_or_else(|| eyre!("Missing element ID"))?;
     for key in ["containerId", "frameId"] {
-        if let Some(parent) = string(fields, key)
-            && ids.get(&parent).is_none_or(|to| to.0 != parent)
-        {
-            set(fields.make_mut(), key, &ids.get(&parent).cloned())?;
+        if let Some(parent) = string(fields, key) {
+            let target = ids.get(&parent);
+            if target.is_none_or(|to| to.0 != parent) {
+                set(fields.make_mut(), key, &target.cloned())?;
+            }
         }
     }
     for key in BINDING_KEYS {

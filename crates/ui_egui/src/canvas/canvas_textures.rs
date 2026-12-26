@@ -268,7 +268,9 @@ impl CanvasTextures {
                 self.pending.insert(*key, job);
             }
         }
-        if reclaiming && self.pending.is_empty() {
+        // Each published upload already requested a repaint in receive.
+        // A wait without a job or a publication still needs a new plan.
+        if reclaiming && !published && self.pending.is_empty() {
             self.deferred = true;
             ctx.request_repaint();
         }

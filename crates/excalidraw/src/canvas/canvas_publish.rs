@@ -192,16 +192,22 @@ mod tests {
         let path = temp.path().join("head.json");
         fs::write(&path, b"old")?;
         let denied = Error::from_raw_os_error(5);
+        // An existing export commonly reports AlreadyExists. Check the
+        // access-denied decision separately without depending on a
+        // machine-specific ACL or changing the directory's permissions.
         assert!(!retryable_rename(&denied, &path, false));
 
         let original = path.metadata()?.permissions();
         let mut readonly = original.clone();
         readonly.set_readonly(true);
         fs::set_permissions(&path, readonly)?;
-        assert!(!retryable_rename(&denied, &path, true));
-        let refused = publish_atomic(&path, true, |file| Ok(file.write_all(b"new")?)).unwrap_err();
-        assert!(path.metadata()?.permissions().readonly());
+        let would_retry = retryable_rename(&denied, &path, true);
+        let replacement = publish_atomic(&path, true, |file| Ok(file.write_all(b"new")?));
+        let after = path.metadata();
         fs::set_permissions(&path, original)?;
+        assert!(!would_retry);
+        assert!(after?.permissions().readonly());
+        let refused = replacement.unwrap_err();
         let error = refused.downcast_ref::<Error>().unwrap();
         assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{refused:#}");
         assert_eq!(fs::read(&path)?, b"old");
