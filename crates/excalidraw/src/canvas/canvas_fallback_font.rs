@@ -97,29 +97,44 @@ fn resolve_font_link(path: &Path) -> Result<PathBuf> {
     if info.is_symlink() {
         // Windows can install a font as a link. A direct UNC target would
         // contact its server even for a metadata probe.
-        let target = path.with_file_name(fs::read_link(path)?);
-        ensure!(on_drive(&target), "Skipping a network or device font link");
-        return Ok(target);
+        return font_link_target(path, &fs::read_link(path)?);
     }
     Ok(path.to_owned())
+}
+
+#[cfg(windows)]
+fn font_link_target(entry: &Path, link: &Path) -> Result<PathBuf> {
+    let target = entry.with_file_name(link);
+    ensure!(
+        on_drive(&target),
+        "Skipping a network or device font link to {link:?}"
+    );
+    Ok(target)
 }
 
 #[cfg(windows)]
 #[test]
 fn local_font_links_can_be_relative_or_verbatim_but_never_explicit_shares() {
     let entry = Path::new(r"C:\Windows\Fonts\example.ttc");
-    for target in [
-        r"..\local.ttc",
-        r"D:\fonts\local.ttc",
-        r"\\?\D:\fonts\local.ttc",
-    ] {
-        assert!(on_drive(&entry.with_file_name(target)));
+    let relative = Path::new(r"..\local.ttc");
+    assert!(font_link_target(entry, relative).is_ok());
+    let verbatim = Path::new(r"\\?\C:\Windows\Fonts\example.ttc");
+    assert_eq!(
+        font_link_target(verbatim, relative).unwrap(),
+        Path::new(r"\\?\C:\Windows\local.ttc"),
+    );
+    for target in [r"D:\fonts\local.ttc", r"\\?\D:\fonts\local.ttc"] {
+        assert_eq!(
+            font_link_target(entry, Path::new(target)).unwrap(),
+            Path::new(target)
+        );
     }
     for target in [
         r"\\example.invalid\share\font.ttc",
         r"\\?\UNC\example.invalid\share\font.ttc",
     ] {
-        assert!(!on_drive(&entry.with_file_name(target)));
+        let error = font_link_target(entry, Path::new(target)).unwrap_err();
+        assert!(error.to_string().contains("example.invalid"));
     }
 }
 

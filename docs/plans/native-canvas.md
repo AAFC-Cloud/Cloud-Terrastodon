@@ -1293,6 +1293,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Named each bundled font and the system fallback in parsing errors. Verified an invalid face and the Windows path classifications without contacting a server. The local system fonts used for rendering were regular files. No linked-font installation or other operating system was tested.
 - All 277 active model tests, 173 editor tests, five portal typography tests, three pressure tests, six CLI tests and scoped Clippy passed.
 
+### Review font refresh and image overlap at the boundary
+
+- Repeated the heading change when the fallback face is absent as well as when only its family link is missing. Both the new heading and the glyph survive in the real editor pass. The existing Undo still works.
+- Verified the Windows path example raised in review. Rust resolved the parent component of a relative link under a verbatim drive prefix to the correct absolute target. Kept that valid case. A skipped direct link now includes the rejected target in the debug diagnostic. The test inspects paths without contacting a network or altering installed fonts.
+- With 28 MiB of idle pages the 4096 and 2048 pixel requests keep their dimensions, reserve their full cost and do not wait or shrink. With 36 MiB, idle thumbnails must yield. The caller ends the pass after retiring them and replans before starting a request. The real overlap test issued one request. Six visible sources peaked at 123.078 MiB with no neighbor evictions.
+- The model, UI, typography, pressure and CLI tests and the scoped Clippy run passed. The three separately repeated focused checks are already included in the model and UI counts.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

@@ -1070,12 +1070,21 @@ async fn han_labels_activate_one_local_fallback_and_survive_editing_and_undo() -
             canvas.key(Key::Enter, Modifiers::NONE);
             canvas.drain().await?;
             // Rebuilding the host definitions loses the dynamic registration.
-            // Both lines in the drawing should restore it just once.
+            // The portal queues set_fonts for the new heading in the
+            // same pass as both lines request the missing fallback face.
+            canvas.typography = Some(ShellThemeTypography {
+                heading_font: Some(original[0].clone()),
+                ..Default::default()
+            });
             ctx.set_fonts(build_font_definitions());
             for _ in 0..3 {
                 canvas.frame(vec![]);
             }
             check();
+            ctx.fonts(|fonts| {
+                let heading = ShellThemeTypography::theme_heading_family();
+                assert_eq!(fonts.definitions().families[&heading][0], original[0]);
+            });
             // Rebuild just the family and retain the installed face. In
             // the same pass, choose a different heading in the portal.
             // Repeat with the new theme cached and check both families.

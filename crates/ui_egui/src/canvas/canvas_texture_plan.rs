@@ -299,7 +299,15 @@ fn idle_pages_yield_only_when_the_replacement_needs_their_space() {
         let sheets = mib * 1024 * 1024;
         let (target, _) = plan.target(&loaded);
         assert!(target as usize + sheets <= CanvasTexturePlan::WORKING);
-        let (_, retire) = plan.resolve(&mut loaded, 1, sheets, target);
+        let (reserved, retire) = plan.resolve(&mut loaded, 1, sheets, target);
         assert_eq!(retire, yield_pages, "{mib} MiB of idle pages");
+        if !yield_pages {
+            assert_eq!(reserved, target as usize);
+            for (key, image) in loaded {
+                let demand = &plan.visible[&key];
+                assert!(!demand.wait && !demand.shrink);
+                assert_eq!(Some([demand.side; 2]), image.original);
+            }
+        }
     }
 }
