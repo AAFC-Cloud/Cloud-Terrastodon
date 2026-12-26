@@ -35,6 +35,42 @@ fn pixels(canvas: &Drawing) -> CanvasRect {
 }
 
 #[tokio::test]
+async fn window_crop_request_needs_a_raster_and_respects_a_drag() -> Result<()> {
+    use crate::canvas::canvas_editor_route::CanvasEditorRoute;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = screenshot(&scope, CanvasStore::new(temp.path().to_owned())).await?;
+            let original = canvas.editor.doc.clone();
+            let revision = canvas.editor.summary.revision.number;
+            CanvasEditorRoute::Crop.open(&mut canvas.editor)?;
+            canvas.frame(Vec::new());
+            assert_eq!(
+                canvas.editor.crop_dimensions().as_deref(),
+                Some("320 × 160 px")
+            );
+            let p = canvas.area.center() + vec2(160., 0.);
+            canvas.pointer(p, PointerButton::Primary, true);
+            assert!(CanvasEditorRoute::Crop.open(&mut canvas.editor).is_err());
+            assert!(
+                CanvasEditorRoute::Find("wait".into())
+                    .open(&mut canvas.editor)
+                    .is_err()
+            );
+            canvas.pointer(p, PointerButton::Primary, false);
+            CanvasEditorRoute::Find("next".into()).open(&mut canvas.editor)?;
+            assert!(canvas.editor.crop.is_none() && canvas.editor.find.open);
+            canvas.editor.find.dismiss();
+            canvas.editor.act(CanvasAction::Select { ids: vec![] });
+            assert!(CanvasEditorRoute::Crop.open(&mut canvas.editor).is_err());
+            assert!(canvas.editor.doc.same_content(&original));
+            assert_eq!(canvas.editor.summary.revision.number, revision);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn double_click_enters_crop_and_drag_release_is_one_undoable_edit() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

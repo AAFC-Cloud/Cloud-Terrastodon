@@ -195,7 +195,7 @@ impl CanvasLibrary {
         self.ensure(ui.ctx(), id);
         let Some(editor) = self.editors.get_mut(&id) else {
             if let Some(e) = self.load_error.get(&id) {
-                self.pending_find.take_if(|(drawing, _)| *drawing == id);
+                self.pending_route.take_if(|(drawing, _)| *drawing == id);
                 ui.colored_label(ui.visuals().error_fg_color, e);
                 if ui.button("Retry").clicked() {
                     self.load_error.remove(&id);
@@ -205,13 +205,11 @@ impl CanvasLibrary {
             }
             return None;
         };
-        if owns && let Some((_, query)) = self.pending_find.take_if(|(drawing, _)| *drawing == id) {
-            if editor.can_start_input() {
-                editor.find.restore(query);
-                editor.find.activate();
-            } else {
-                editor.error = Some("Finish the current canvas action before searching.".into());
-            }
+        if owns
+            && let Some((_, request)) = self.pending_route.take_if(|(drawing, _)| *drawing == id)
+            && let Err(error) = request.open(editor)
+        {
+            editor.error = Some(format!("{error:#}"));
         }
         if let Some(e) = &editor.conflict {
             ui.colored_label(

@@ -97,9 +97,12 @@ ct agent window navigate excalidraw --current --pid $windowId
 ct agent window navigate excalidraw/folders --current --pid $windowId
 ct agent window navigate "excalidraw/$id/editor" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/find/New request" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/crop" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
+
+The crop route opens crop mode for the selected embedded raster, without changing the saved image. Select one with `ct excalidraw edit` first. Find and crop mode are temporary controls on the Editor tab.
 
 See [visual checks and performance fixtures](native-canvas-benchmarks.md) to run the same commands in an isolated offscreen window and capture layouts.
 

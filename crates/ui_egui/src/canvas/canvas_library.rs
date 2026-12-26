@@ -1,4 +1,5 @@
 use super::canvas_editor::CanvasEditor;
+use super::canvas_editor_route::CanvasEditorRoute;
 use super::canvas_refresh::CanvasRefresh;
 use super::canvas_result::CanvasResult;
 use super::canvas_session::CanvasSession;
@@ -24,7 +25,6 @@ use cloud_terrastodon_excalidraw::CanvasTitle;
 use eframe::egui::Context;
 use eyre::Result;
 use eyre::bail;
-use eyre::ensure;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -44,8 +44,8 @@ pub(crate) struct CanvasLibrary {
     pub(super) editors: HashMap<CanvasId, CanvasEditor>,
     sessions: HashMap<CanvasId, CanvasSession>,
     // One pending window navigation. Consume only when its selected editor
-    // has actually loaded. A search never becomes a persisted tab route.
-    pub(super) pending_find: Option<(CanvasId, String)>,
+    // has actually loaded. This never becomes a persisted tab route.
+    pub(super) pending_route: Option<(CanvasId, CanvasEditorRoute)>,
     pub(super) textures: CanvasTextures,
     pub(super) rows: Vec<CanvasSummary>,
     pub(super) read_errors: Vec<String>,
@@ -80,7 +80,7 @@ impl CanvasLibrary {
             closing: false,
             editors: HashMap::new(),
             sessions: HashMap::new(),
-            pending_find: None,
+            pending_route: None,
             textures: CanvasTextures::default(),
             rows: Vec::new(),
             read_errors: Vec::new(),
@@ -120,35 +120,26 @@ impl CanvasLibrary {
         }
     }
 
-    /// A route can arrive before the editor. Forget an unconsumed query
+    /// A route can arrive before the editor. Forget an unconsumed request
     /// when the active tab leaves that drawing, including ordinary UI
     /// navigation and switching to pages outside the canvas library.
-    fn retain_find(&mut self, active: &PortalTabTarget) {
-        self.pending_find
+    fn retain_editor_route(&mut self, active: &PortalTabTarget) {
+        self.pending_route
             .take_if(|(id, _)| *active != CanvasView::Editor.target(*id));
     }
 
     pub(crate) fn window_route(&mut self, route: &str) -> Result<PortalTabTarget> {
         if route == "folders" {
-            self.pending_find = None;
+            self.pending_route = None;
             return Ok(PortalTabTarget::CanvasFolders);
         }
         let (id, section) = route.split_once('/').unwrap_or((route, ""));
         let id = id.parse()?;
-        if let ("find", query) = section.split_once('/').unwrap_or((section, "")) {
-            ensure!(
-                !query
-                    .chars()
-                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
-                "Use a single line for a canvas search"
-            );
+        if let Some(request) = CanvasEditorRoute::parse(section)? {
             if let Some(editor) = self.editors.get(&id) {
-                ensure!(
-                    editor.can_start_input(),
-                    "Finish the current canvas action before searching"
-                );
+                request.check(editor)?;
             }
-            self.pending_find = Some((id, query.trim().to_owned()));
+            self.pending_route = Some((id, request));
             return Ok(CanvasView::Editor.target(id));
         }
         let view = match section {
@@ -159,7 +150,7 @@ impl CanvasLibrary {
                 bail!("Unknown canvas view {section}");
             }
         };
-        self.pending_find = None;
+        self.pending_route = None;
         Ok(view.target(id))
     }
 
@@ -472,7 +463,7 @@ impl CanvasLibrary {
 }
 
 pub(crate) fn poll(app: &mut MyApp, ctx: &Context) {
-    app.canvases.retain_find(app.tabs.active());
+    app.canvases.retain_editor_route(app.tabs.active());
     if app.canvases.editors.is_empty()
         && !app.canvases.inventory.pending()
         && !app.canvases.roots.pending()
@@ -516,7 +507,10 @@ mod navigation_tests {
         let target = library.window_route(&format!("{id}/find/{query}"))?;
         assert_eq!(target, CanvasView::Editor.target(id));
         assert!(!facet_json::to_string(&target)?.contains(query));
-        assert_eq!(library.pending_find, Some((id, query.into())));
+        assert_eq!(
+            library.pending_route,
+            Some((id, CanvasEditorRoute::Find(query.into())))
+        );
         assert!(library.window_route("../not-a-document").is_err());
         assert!(library.window_route(&format!("{id}/open.exe")).is_err());
         assert!(
@@ -524,9 +518,21 @@ mod navigation_tests {
                 .window_route(&format!("{id}/find/bad\nquery"))
                 .is_err()
         );
-        assert_eq!(library.pending_find, Some((id, query.into())));
+        assert_eq!(
+            library.pending_route,
+            Some((id, CanvasEditorRoute::Find(query.into())))
+        );
+        let crop = library.window_route(&format!("{id}/crop"))?;
+        assert_eq!(crop, CanvasView::Editor.target(id));
+        assert!(!facet_json::to_string(&crop)?.contains("crop"));
+        assert_eq!(library.pending_route, Some((id, CanvasEditorRoute::Crop)));
+        assert!(
+            library
+                .window_route(&format!("{id}/crop/unexpected"))
+                .is_err()
+        );
         library.window_route("folders")?;
-        assert!(library.pending_find.is_none());
+        assert!(library.pending_route.is_none());
         Ok(())
     }
 
@@ -543,16 +549,16 @@ mod navigation_tests {
         ] {
             let target = library.window_route(&format!("{id}/find/Release"))?;
             tabs.open(target.clone());
-            library.retain_find(tabs.active());
-            assert!(library.pending_find.is_some());
+            library.retain_editor_route(tabs.active());
+            assert!(library.pending_route.is_some());
             let background = tabs.open_background(next);
-            library.retain_find(tabs.active());
-            assert!(library.pending_find.is_some());
+            library.retain_editor_route(tabs.active());
+            assert!(library.pending_route.is_some());
             tabs.select(tabs.index_of(background).unwrap());
-            library.retain_find(tabs.active());
+            library.retain_editor_route(tabs.active());
             tabs.open(target);
-            library.retain_find(tabs.active());
-            assert!(library.pending_find.is_none());
+            library.retain_editor_route(tabs.active());
+            assert!(library.pending_route.is_none());
         }
         Ok(())
     }

@@ -936,6 +936,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - The crop remains attached to its image and source digest. Preview dimensions come from the resident level, with no original read in the pointer handler. Show a third-by-third grid and faint outside strips without compositing over the kept pixels. Arrow previews follow the new frame. Each release uses the typed action, and Esc cancels the drag. Done or an outside click just leaves crop mode.
 - The headless tests caught a lost double-click after a drag. Count pairs per canvas, item and crop handle, independent of egui's global click count. All three new gesture tests and 122 active focused UI tests passed, including release, undo, redo and reopen. Scoped Clippy passed.
 
+### Inspect crop mode from a targeted CT window
+
+- Added the transient `excalidraw/<id>/crop` route alongside Find. It enters crop mode on the selected raster. Both requests wait for an editor owned by that pane, stay out of restored tab state and are forgotten on navigation away. A drag blocks either request.
+- Ten targeted route, crop and Find checks passed. Scoped Clippy and 123 active focused UI tests also passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
