@@ -57,17 +57,31 @@ impl CanvasBinding {
 
     /// Preserve the exact external endpoint on translation, even for older
     /// scenes. On resize keep its displacement from the proportional anchor.
-    fn relocated(&self, p: [f64; 2], old: CanvasRect, new: CanvasRect) -> [f64; 2] {
+    fn relocated(
+        &self,
+        point: [f64; 2],
+        target: &CanvasElement,
+        new: CanvasRect,
+        angle: f64,
+    ) -> [f64; 2] {
+        let old = target.bounds;
+        if old.width == new.width && old.height == new.height && target.angle == angle {
+            return [point[0] + (new.x - old.x), point[1] + (new.y - old.y)];
+        }
+        // Fixed points and the gap from an image edge are measured in
+        // its local axes. Keep the offset when the owner turns or shrinks.
+        let p = target.rotate(point, true);
         let [x, y] = self.fixed_point.unwrap_or_else(|| {
             [
                 (p[0] - old.x) / old.width.max(1.),
                 (p[1] - old.y) / old.height.max(1.),
             ]
         });
-        [
+        let next = [
             p[0] + (new.x - old.x) + x * (new.width - old.width),
             p[1] + (new.y - old.y) + y * (new.height - old.height),
-        ]
+        ];
+        new.rotate(next, angle)
     }
 }
 
@@ -95,7 +109,6 @@ impl CanvasDrawing {
                 let b = item.bounds;
                 if !(item.kind.is_shape() || item.kind == CanvasElementKind::Image)
                     || item.locked
-                    || item.angle != 0.
                     || b.width < 1.
                     || b.height < 1.
                     || !item.hit(point, distance)
@@ -103,7 +116,7 @@ impl CanvasDrawing {
                 {
                     return None;
                 }
-                snap(item, point, adjacent)
+                snap(item, item.rotate(point, true), item.rotate(adjacent, true))
             })
         });
         if last == 1
@@ -130,6 +143,16 @@ impl CanvasDrawing {
         arrow: &CanvasElement,
         transform: impl Fn(&ExcalidrawElementId, CanvasRect) -> Option<CanvasRect>,
     ) -> Option<CanvasElement> {
+        self.follow_frames(arrow, |element| {
+            transform(&element.id, element.bounds).map(|bounds| (bounds, element.angle))
+        })
+    }
+
+    pub(super) fn follow_frames(
+        &self,
+        arrow: &CanvasElement,
+        transform: impl Fn(&CanvasElement) -> Option<(CanvasRect, f64)>,
+    ) -> Option<CanvasElement> {
         if arrow.fixed_route || arrow.angle != 0. || arrow.points.len() < 2 {
             return None;
         }
@@ -137,12 +160,12 @@ impl CanvasDrawing {
         for (side, binding) in arrow.bindings.iter().enumerate() {
             if let Some(binding) = binding
                 && let Some(target) = self.element(&binding.element_id)
-                && let Some(next) = transform(&target.id, target.bounds)
-                && next != target.bounds
+                && let Some((next, angle)) = transform(target)
+                && (next != target.bounds || angle != target.angle)
             {
                 let result = changed.get_or_insert_with(|| arrow.clone());
                 let index = side * (result.points.len() - 1);
-                result.points[index] = binding.relocated(arrow.points[index], target.bounds, next);
+                result.points[index] = binding.relocated(arrow.points[index], target, next, angle);
             }
         }
         let mut result = changed?;
@@ -202,7 +225,7 @@ fn snap(
             fixed_point: Some(fixed),
             mode: Some(CanvasBindingMode::Orbit),
         },
-        tip,
+        target.rotate(tip, false),
     ))
 }
 

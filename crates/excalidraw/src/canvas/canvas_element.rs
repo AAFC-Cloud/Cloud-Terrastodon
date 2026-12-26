@@ -335,13 +335,8 @@ impl CanvasElement {
     }
 
     pub fn rotate(&self, point: [f64; 2], inverse: bool) -> [f64; 2] {
-        if self.angle == 0. {
-            return point;
-        }
-        let [cx, cy] = self.bounds.center();
-        let (s, c) = (if inverse { -self.angle } else { self.angle }).sin_cos();
-        let [dx, dy] = [point[0] - cx, point[1] - cy];
-        [cx + dx * c - dy * s, cy + dx * s + dy * c]
+        self.bounds
+            .rotate(point, if inverse { -self.angle } else { self.angle })
     }
 
     pub fn hit(&self, point: [f64; 2], tolerance: f64) -> bool {

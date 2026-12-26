@@ -41,6 +41,17 @@ impl CanvasRect {
         [self.x + self.width * 0.5, self.y + self.height * 0.5]
     }
 
+    /// Rotate a world point around this rectangle's center.
+    pub(super) fn rotate(self, point: [f64; 2], radians: f64) -> [f64; 2] {
+        if radians == 0. {
+            return point;
+        }
+        let [cx, cy] = self.center();
+        let (s, c) = radians.sin_cos();
+        let [dx, dy] = [point[0] - cx, point[1] - cy];
+        [cx + dx * c - dy * s, cy + dx * s + dy * c]
+    }
+
     pub fn end(self) -> [f64; 2] {
         [self.x + self.width, self.y + self.height]
     }

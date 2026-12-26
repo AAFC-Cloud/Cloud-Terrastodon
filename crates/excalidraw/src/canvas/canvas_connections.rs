@@ -59,17 +59,40 @@ impl CanvasElement {
                     selected.contains(target.0.as_str()).then_some(*delta)
                 })?;
             }
-            CanvasAction::Resize { bounds } => {
+            CanvasAction::Resize { .. } | CanvasAction::FlipImage { .. } => {
+                if !self
+                    .bindings
+                    .iter()
+                    .flatten()
+                    .any(|b| selected.contains(b.element_id.0.as_str()))
+                {
+                    return Ok(());
+                }
+                let frame = |target: &CanvasElement| {
+                    if !selected.contains(target.id.0.as_str()) {
+                        return None;
+                    }
+                    match action {
+                        CanvasAction::Resize { bounds } if *bounds != target.bounds => {
+                            Some((*bounds, target.angle))
+                        }
+                        // The JSON Canvas route follows the node's side,
+                        // independent of its image orientation.
+                        CanvasAction::FlipImage { .. } if !self.json_edge && target.angle != 0. => {
+                            Some((target.bounds, -target.angle))
+                        }
+                        _ => None,
+                    }
+                };
                 if self.fixed_route || self.angle != 0. {
                     let moved = self.bindings.iter().flatten().any(|binding| {
-                        let id = &binding.element_id;
-                        selected.contains(id.0.as_str())
-                            && drawing.element(id).is_some_and(|b| b.bounds != *bounds)
+                        drawing
+                            .element(&binding.element_id)
+                            .and_then(frame)
+                            .is_some()
                     });
                     ensure!(!moved, "{FIXED_ROUTE_MESSAGE}");
-                } else if let Some(arrow) = drawing.follow_targets(self, |target, _| {
-                    selected.contains(target.0.as_str()).then_some(*bounds)
-                }) {
+                } else if let Some(arrow) = drawing.follow_frames(self, frame) {
                     fields.edit(|fields| path_geometry(fields, &arrow.points))?;
                 }
             }

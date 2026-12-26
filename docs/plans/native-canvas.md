@@ -957,6 +957,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A real store test reproduced a second revision for the same 13-pixel crop of a 160-pixel original. Subtracting normalized texture coordinates changed the recovered width by a rounding step.
 - Compare the exact source rectangle and normalized endpoints before changing the frame. No tolerance discards a deliberate fractional edit. Repeated crops and stationary pans at three widths preserve the whole scene, projection and revision. The regression, all 254 active core tests and scoped Clippy passed.
 
+### Keep arrows attached to rotated images
+
+- The read-only Neon review through `68965eae` identified an angle change on image reflection. A 45° imported fixture reproduced a detached endpoint. The fix belongs in the native binding transform. The `update_edges` flag suggested in review controls only JSON Canvas node-side routing.
+- New arrows snap in local image and shape coordinates. For a resize, crop or flip the bound tip keeps its offset from the local anchor. Pure translations still add the exact world-space displacement. JSON Canvas edges retain their node-side semantics.
+- The original regression failed with a tip at y = 32.53 instead of −32.53. The fixed test covers a bend, a free end, a locked arrow and a constrained elbow on both crop and flip. A second test binds a new arrow to a 90° image, then crops the image. All seven crop cases, 256 active core tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

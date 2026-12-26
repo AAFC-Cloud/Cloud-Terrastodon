@@ -127,6 +127,109 @@ fn rotated_and_mirrored_handle_preview_keeps_the_same_world_pixels() -> Result<(
 }
 
 #[test]
+fn new_arrow_snaps_in_the_turned_image_frame_and_preserves_the_local_gap() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut scene = image(&assets)?.scene().clone();
+    set(scene.elements[0].make_mut(), "angle", &FRAC_PI_2)?;
+    let start = CanvasDocument::open(scene)?.apply(&[CanvasAction::SelectAll])?;
+    let doc = start.apply(&[CanvasAction::Path {
+        kind: CanvasElementKind::Arrow,
+        points: vec![[0., 39.], [0., 120.]],
+        curved: false,
+        bind: true,
+    }])?;
+    let arrow = doc.selected().unwrap();
+    let binding = arrow.bindings[0].as_ref().unwrap();
+    assert_eq!(binding.fixed_point, Some([1., 0.5]));
+    assert_eq!(binding.element_id, start.selection[0]);
+    let [x, y] = arrow.points[0];
+    assert!(x.abs() < 1e-10 && y > 40.);
+    let result = assets.prepare_edit(
+        &doc,
+        &[
+            CanvasAction::Select {
+                ids: start.selection,
+            },
+            crop(),
+        ],
+        None,
+    )?;
+    let moved = &result.drawing().elements[1];
+    assert!(moved.points[0][0].abs() < 1e-10);
+    assert!((moved.points[0][1] - (y - 40.)).abs() < 1e-10);
+    assert_eq!(moved.bindings, arrow.bindings);
+    Ok(())
+}
+
+#[test]
+fn rotated_crop_and_flip_follow_imported_bindings_and_protect_fixed_arrows() -> Result<()> {
+    use super::canvas_document::path_geometry;
+    use std::f64::consts::FRAC_1_SQRT_2;
+    use std::f64::consts::FRAC_PI_4;
+
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let start = image(&assets)?;
+    let select = CanvasAction::Select {
+        ids: start.selection.clone(),
+    };
+    let bound = start.apply(&[CanvasAction::Path {
+        kind: CanvasElementKind::Arrow,
+        points: vec![[40., 0.], [100., 100.], [200., 0.]],
+        curved: false,
+        bind: true,
+    }])?;
+    let connector = bound.selected().unwrap();
+    let mut points = connector.points.clone();
+    let x = points[0][0] * FRAC_1_SQRT_2;
+    points[0] = [x, x];
+    let mut scene = bound.scene().clone();
+    set(scene.elements[0].make_mut(), "angle", &FRAC_PI_4)?;
+    path_geometry(scene.elements[1].make_mut(), &points)?;
+    let original = CanvasDocument::open(scene.clone())?.apply(std::slice::from_ref(&select))?;
+    let check = |change: CanvasAction, expected: [f64; 2]| -> Result<()> {
+        let edited = assets.prepare_edit(&original, std::slice::from_ref(&change), None)?;
+        let arrow = &edited.drawing().elements[1];
+        let [a, b] = arrow.points[0];
+        assert!(
+            (a - expected[0]).abs() < 1e-10 && (b - expected[1]).abs() < 1e-10,
+            "{change:?} moved the tip to {:?}, expected {expected:?}",
+            arrow.points[0]
+        );
+        assert_eq!(&arrow.points[1..], &points[1..]);
+        assert_eq!(arrow.bindings, connector.bindings);
+        for key in ["locked", "elbowed"] {
+            let mut protected = scene.clone();
+            set(protected.elements[1].make_mut(), key, &true)?;
+            let doc = CanvasDocument::open(protected.clone())?;
+            let error = assets
+                .prepare_edit(&doc, &[select.clone(), change.clone()], None)
+                .unwrap_err();
+            let expected = if key == "locked" {
+                connector.id.0.as_str()
+            } else {
+                "fixed"
+            };
+            assert!(
+                error.to_string().contains(expected),
+                "{key} failed with {error}"
+            );
+            assert_eq!(doc.scene(), &protected);
+        }
+        Ok(())
+    };
+    check(
+        CanvasAction::FlipImage {
+            axis: CanvasImageFlip::Horizontal,
+        },
+        [x, -x],
+    )?;
+    check(crop(), [x - 40. * FRAC_1_SQRT_2; 2])?;
+    Ok(())
+}
+
+#[test]
 fn crop_repositions_bound_tips_and_respects_locked_routes_atomically() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
