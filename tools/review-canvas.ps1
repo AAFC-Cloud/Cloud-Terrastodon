@@ -8,6 +8,7 @@ param(
     [switch] $ImageBenchmark,
     [switch] $FullColor,
     [switch] $Include256,
+    [switch] $Include1024,
     [switch] $JsonCanvas,
     [switch] $References,
     [switch] $Bends,
@@ -18,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
-if (($Include256 -or $FullColor) -and !$ImageBenchmark) {throw 'Use -Include256 and -FullColor only with -ImageBenchmark.'}
+if (($Include256 -or $Include1024 -or $FullColor) -and !$ImageBenchmark) {throw 'Use -Include256, -Include1024 and -FullColor only with -ImageBenchmark.'}
 if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads, $Groups | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
@@ -297,7 +298,11 @@ try {
         Push-Location (Join-Path $PSScriptRoot '..')
         try {
             $env:CT_CANVAS_BENCHMARK_PROFILE = $env:CLOUD_TERRASTODON_PROFILE
-            $test = if ($FullColor -and $Include256) {
+            $test = if ($FullColor -and $Include1024) {
+                'canvas_benchmark::thousand_full_color_4k_screenshots'
+            } elseif ($Include1024) {
+                'canvas_benchmark::thousand_4k_screenshots'
+            } elseif ($FullColor -and $Include256) {
                 'canvas_benchmark::full_color_4k_contact_sheet'
             } elseif ($FullColor) {
                 'canvas_benchmark::full_color_4k_screenshots'
@@ -316,7 +321,7 @@ try {
         if ($catalog.errors.Count) {throw ($catalog.errors -join [Environment]::NewLine)}
         $drawings = @($catalog.documents)
         $pages = [ordered]@{}
-        $counts = if ($Include256) { 256,64,16,1 } else { 64,16,1 }
+        $counts = if ($Include1024) { 1024,256,64,16,1 } elseif ($Include256) { 256,64,16,1 } else { 64,16,1 }
         foreach ($count in $counts) {
             $drawing = @($drawings | Where-Object { $_.elements -eq $count })
             if ($drawing.Count -ne 1) {throw "Expected one drawing containing $count screenshots"}

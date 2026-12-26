@@ -175,7 +175,7 @@ fn frame(
     (start.elapsed().as_secs_f64() * 1000., uploaded)
 }
 
-fn upload_bytes(output: &eframe::egui::FullOutput) -> usize {
+pub(super) fn upload_bytes(output: &eframe::egui::FullOutput) -> usize {
     output
         .textures_delta
         .set
@@ -532,9 +532,15 @@ async fn large_4k_contact_sheet() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "32 × 32 grid of distinct 4K screenshots. Allow several minutes and 4 GiB of scratch space."]
+#[ignore = "Up to 32 × 32 distinct 4K screenshots. Allow several minutes and 5 GiB of scratch space."]
 async fn thousand_4k_screenshots() -> Result<()> {
-    measure_grids(&[1024], screenshot).await
+    measure_grids(&[1, 16, 64, 256, 1024], screenshot).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Up to 32 × 32 full-color 4K screenshots. Allow several minutes and 12 GiB of scratch space."]
+async fn thousand_full_color_4k_screenshots() -> Result<()> {
+    measure_grids(&[1, 16, 64, 256, 1024], full_color_screenshot).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -686,13 +692,14 @@ async fn measure_grids(
         // Portable documents do not include a CT preview pyramid. Exercise
         // first paint in an empty destination, then a second open in a new
         // egui context that can use only the newly generated previews.
-        let transfer = dir.path().join(format!("transfer-{count}"));
-        std::fs::create_dir(&transfer)?;
-        let portable = transfer.join("source.excalidraw");
+        // The transfer exercises one size at a time. Keep its temporary
+        // library alive through the reopen, independent of the review profile.
+        let transfer = tempfile::tempdir_in(dir.path())?;
+        let portable = transfer.path().join("source.excalidraw");
         CancellationToken::new().with_scope(|scope| {
             store.export(&fixture, &portable, CanvasExportOptions::default(), &scope)
         })?;
-        let other = CanvasStore::new(transfer.join("managed"));
+        let other = CanvasStore::new(transfer.path().join("managed"));
         let size = portable.metadata()?.len();
         let started = Instant::now();
         let imported = other.import(&portable)?;

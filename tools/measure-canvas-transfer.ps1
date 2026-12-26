@@ -97,7 +97,11 @@ if ($PasteBurst) {
         }
         $operation = if ($FullColor) { 'full-color-burst' } else { 'paste-burst' }
         $arguments = @('--ignored', '--exact', $test, '--nocapture', '--test-threads=1')
-        foreach ($count in $Counts) {
+        # Open the create-only CSV as part of this pipeline. The results
+        # directory can otherwise stay empty for minutes, and a failure at
+        # a larger size would lose completed measurements from earlier runs.
+        $Counts | ForEach-Object {
+            $count = $_
             $output = Measure-CanvasProcess $artifacts[0].executable $profilePath $count $operation $arguments
             $run = [regex]::Match($output, 'CTCANVAS (burst=[^\r\n]+)')
             if (!$run.Success -or $output -notmatch '1 passed; 0 failed') {
@@ -111,18 +115,23 @@ if ($PasteBurst) {
             }
             if ([int]$row.burst -ne $count) { throw 'Unexpected image count' }
             Write-Host "CTCANVAS $fields"
-        }
+            $row
+        } | Export-Csv -LiteralPath (Join-Path $root 'measurements.csv') -NoTypeInformation -NoClobber
     } finally {
         Pop-Location
     }
-    $measurements | Export-Csv -LiteralPath (Join-Path $root 'measurements.csv') -NoTypeInformation -NoClobber
     $measurements
     return
 }
 $inputs = (New-Item -ItemType Directory -Path (Join-Path $root 'inputs')).FullName
 $catalog = Invoke-CanvasTransfer $source 0 'list' @('list')
-$sizes = if ($catalog.documents.Count -eq 4) { 1,16,64,256 } else { 1,16,64 }
-if ($catalog.errors.Count -or $catalog.documents.Count -ne $sizes.Count) {throw 'Use a clean 4K review fixture.'}
+$sizes = switch ($catalog.documents.Count) {
+    3 { 1,16,64 }
+    4 { 1,16,64,256 }
+    5 { 1,16,64,256,1024 }
+    default { throw 'Use a clean 4K review fixture.' }
+}
+if ($catalog.errors.Count) {throw 'Use a clean 4K review fixture.'}
 foreach ($count in $sizes) {
     $title = if ($count -eq 1) {'1 screenshot'} else {"$count screenshots"}
     $rows = @($catalog.documents | Where-Object {

@@ -81,6 +81,9 @@ impl Drawing {
         self.time += 0.075;
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            // Keep the same device limit for setup and measured frames.
+            // Changing it mid-run makes egui recreate its font atlas.
+            max_texture_side: Some(4096),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -210,6 +213,7 @@ async fn run_image_burst(
     scope: &CancellationScope,
     screenshot: fn(usize) -> Result<CanvasRaster>,
 ) -> Result<()> {
+    use super::canvas_benchmark::upload_bytes;
     use std::collections::HashSet;
     use std::env;
     use std::env::VarError;
@@ -236,6 +240,11 @@ async fn run_image_burst(
     let mut first = None;
     let mut submitted = 0;
     let mut maximum = 0;
+    let mut slowest = Duration::ZERO;
+    let mut slowest_frame = 0;
+    let mut slowest_ui = Duration::ZERO;
+    let mut slowest_saved = 0;
+    let mut slowest_bytes = 0;
     let mut frames = 0;
     for i in 0..count {
         let center = [(i % columns) as f64 * 808., (i / columns) as f64 * 460.];
@@ -264,7 +273,6 @@ async fn run_image_burst(
         let mut output = canvas.worker.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, canvas.size)),
-                max_texture_side: Some(4096),
                 ..Default::default()
             },
             |ui| {
@@ -277,16 +285,8 @@ async fn run_image_burst(
                     .finish_pass(ui.ctx(), &canvas.worker.store.assets());
             },
         );
-        let bytes: usize = output
-            .textures_delta
-            .set
-            .iter()
-            .filter(|(id, _)| **id != eframe::egui::TextureId::default())
-            .flat_map(|(_, deltas)| deltas)
-            .map(|delta| {
-                delta.image.size().into_iter().product::<usize>() * delta.image.bytes_per_pixel()
-            })
-            .sum();
+        let ui_time = start.elapsed();
+        let bytes = upload_bytes(&output);
         output.textures_delta.clear();
         black_box(
             canvas
@@ -294,7 +294,15 @@ async fn run_image_burst(
                 .ctx
                 .tessellate(output.shapes, output.pixels_per_point),
         );
-        samples.push(start.elapsed().as_secs_f64() * 1000.);
+        let duration = start.elapsed();
+        if duration > slowest {
+            slowest = duration;
+            slowest_frame = frames + 1;
+            slowest_ui = ui_time;
+            slowest_saved = canvas.editor.summary.elements;
+            slowest_bytes = bytes;
+        }
+        samples.push(duration.as_secs_f64() * 1000.);
         submitted += bytes;
         maximum = maximum.max(bytes);
         assert!(bytes <= CanvasTextures::PER_FRAME);
@@ -346,9 +354,13 @@ async fn run_image_burst(
             "No resident texture for {digest}"
         );
     }
+    // Keep the first paste frame in the distribution. Report the maximum
+    // after it separately so startup work cannot mask a later stall.
+    let first_frame = samples[0];
+    let later_max = samples[1..].iter().copied().fold(0., f64::max);
     samples.sort_by(f64::total_cmp);
     println!(
-        "CTCANVAS burst={count} zoom={zoom:.4} enqueue_ms={:.2} first_visible_ms={:.2} half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2}",
+        "CTCANVAS burst={count} zoom={zoom:.4} enqueue_ms={:.2} first_visible_ms={:.2} half_saved_s={:.2} durable_s={:.2} elapsed_s={:.2} frames={frames} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} first_frame_ms={first_frame:.3} later_max_ms={later_max:.3} slowest_frame={slowest_frame} slowest_ui_ms={:.3} slowest_saved={slowest_saved} slowest_upload_bytes={slowest_bytes} over_60hz={} submitted_mib={:.2} max_frame_mib={:.2} peak_resident_mib={:.2} resident_mib={:.2}",
         enqueue.as_secs_f64() * 1000.,
         first.unwrap().as_secs_f64() * 1000.,
         half.unwrap().as_secs_f64(),
@@ -358,6 +370,7 @@ async fn run_image_burst(
         samples[frames * 95 / 100],
         samples[frames * 99 / 100],
         samples[frames - 1],
+        slowest_ui.as_secs_f64() * 1000.,
         samples.iter().filter(|&&ms| ms > 1000. / 60.).count(),
         submitted as f64 / 1048576.,
         maximum as f64 / 1048576.,
