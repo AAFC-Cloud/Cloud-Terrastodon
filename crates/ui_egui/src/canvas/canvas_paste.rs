@@ -92,6 +92,9 @@ impl CanvasEditor {
     }
 
     pub fn paste(&mut self, worker: &CanvasWorker, at: [f64; 2]) {
+        if !self.ready_for_transfer() {
+            return;
+        }
         let clipboard = CanvasSystemClipboard::current();
         self.paste_from(worker, at, move || {
             clipboard
@@ -101,6 +104,9 @@ impl CanvasEditor {
     }
 
     pub(super) fn paste_shortcut(&mut self, worker: &CanvasWorker, at: [f64; 2]) {
+        if !self.ready_for_transfer() {
+            return;
+        }
         let Some(clipboard) = CanvasSystemClipboard::unmatched_release() else {
             return;
         };
@@ -135,7 +141,7 @@ impl CanvasEditor {
         at: [f64; 2],
         paths: Vec<PathBuf>,
     ) {
-        if paths.is_empty() {
+        if paths.is_empty() || !self.ready_for_transfer() {
             return;
         }
         let cols = (paths.len() as f64).sqrt().ceil() as usize;

@@ -1211,6 +1211,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Ran `-Counts 64,1,16,16` on the five-drawing fixture. Checked 39 measurements through discovery of the three selected files. The 197,541,943-byte export matched its re-export, as did the smaller two. The 64-image CLI import took 2,967 ms and a separate paste 3,125 ms. The outer measurement wrapper checked an unset PowerShell exit code after the script finished. Verified the CSV and all three hashes independently, then corrected the wrapper.
 - Rejected an unavailable 37-image request. Matched terminal measurements to CSVs for the 16-image file round trip, a one-image static PNG and SVG (both 3876 × 2196), and the three one-image replay views. Also ran the single-image full-color paste fixture.
 
+### Verify blocked transfers and the first visible label
+
+- Followed Neon’s review through both paste entry points. Check eligibility before querying a Windows sequence or format, and before laying out a dropped grid. Tested Copy and Cut events, Copy as PNG, explicit image paste, the release fallback and a two-file insertion with an unfinished path. Each reports the reason, preserves selection and leaves the paste and save queues empty. No desktop contents were transferred.
+- Verified the rotated label’s transformed center and text alpha in the first egui pass. A failed 0%-opacity layer stays invisible on the drawing and still appears in the issues list. Kept the command-line export flags for compatibility. The exclusive region is enforced before opening a drawing. Added the termination rationale for the stroke continuation walk.
+- Ten focused editor checks, 166 active UI tests and scoped Clippy passed. The visible Zen tool check uses clipped egui text at both 392 × 380 and 990 × 650.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

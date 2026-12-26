@@ -133,6 +133,36 @@ async fn copy_as_png_flushes_selection_without_a_revision_or_desktop_write() -> 
                     .take()
                     .is_some_and(|e| e.contains("Press Enter"))
             );
+            // Exercise the real action entry points as well as the predicate.
+            // With an unfinished path nothing may reach the worker or writer.
+            let rejected = |editor: &mut CanvasEditor| {
+                assert!(!editor.pending_save());
+                assert!(editor.pastes.is_empty());
+                assert_eq!(editor.doc.selection, selected);
+                assert!(
+                    editor
+                        .error
+                        .take()
+                        .is_some_and(|e| e.contains("Press Enter"))
+                );
+            };
+            for event in [Event::Copy, Event::Cut] {
+                canvas.clipboard_frame(vec![event], |_, _, _| panic!("Unexpected paste"));
+                rejected(&mut canvas.editor);
+            }
+            canvas.editor.copy_image();
+            rejected(&mut canvas.editor);
+            canvas.editor.paste(&canvas.worker, [0., 0.]);
+            rejected(&mut canvas.editor);
+            canvas.editor.paste_shortcut(&canvas.worker, [0., 0.]);
+            rejected(&mut canvas.editor);
+            canvas.editor.image_files(
+                &canvas.worker,
+                canvas.editor.doc.viewport,
+                [0., 0.],
+                vec![temp.path().join("a.png"), temp.path().join("b.png")],
+            );
+            rejected(&mut canvas.editor);
             canvas.editor.path.clear();
 
             // Run the focused editor input hook without submitting any

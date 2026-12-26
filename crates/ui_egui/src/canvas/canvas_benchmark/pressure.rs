@@ -512,7 +512,9 @@ async fn overlapping_images_keep_both_layers_around_a_drawing_element() -> Resul
 
 #[test]
 fn cold_image_runs_keep_their_layer_order_rotation_and_opacity() -> Result<()> {
+    use eframe::egui::Color32;
     use eframe::egui::Shape;
+    use eframe::egui::emath::Rot2;
 
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
@@ -525,6 +527,7 @@ fn cold_image_runs_keep_their_layer_order_rotation_and_opacity() -> Result<()> {
             {"id":"d","type":"image","fileId":"f","x":-100,"y":-24,"width":200,"height":48,
              "angle":1.5707963267948966,"opacity":50},
             {"id":"e","type":"image","fileId":"missing","x":0,"y":0,"width":40,"height":24},
+            {"id":"hidden","type":"image","fileId":"absent","x":50,"y":0,"width":40,"height":24,"opacity":0},
             {"id":"offscreen","type":"image","fileId":"f","x":900,"y":900,"width":40,"height":24}
         ],
         "files":{"f":{"id":"f","mimeType":"image/svg+xml","created":1,
@@ -550,8 +553,9 @@ fn cold_image_runs_keep_their_layer_order_rotation_and_opacity() -> Result<()> {
             let images = painter.scene(&doc, &mut textures, None);
             assert_eq!(
                 (images.waiting, images.shown, images.issues.len()),
-                (3, 0, 1)
+                (3, 0, 2)
             );
+            assert_eq!(images.issues[1].element.0, "hidden");
         },
     );
     output.textures_delta.clear();
@@ -562,11 +566,9 @@ fn cold_image_runs_keep_their_layer_order_rotation_and_opacity() -> Result<()> {
         match &part.shape {
             Shape::Mesh(mesh) => meshes.push((index, mesh)),
             Shape::Text(text) if text.galley.text() == "Loading image…" => {
-                label = Some((index, text.angle));
+                label = Some((index, text));
             }
-            Shape::Rect(rect) if rect.fill == eframe::egui::Color32::from_gray(21) => {
-                shape = Some(index)
-            }
+            Shape::Rect(rect) if rect.fill == Color32::from_gray(21) => shape = Some(index),
             _ => {}
         }
     }
@@ -586,10 +588,25 @@ fn cold_image_runs_keep_their_layer_order_rotation_and_opacity() -> Result<()> {
             .iter()
             .all(|v| v.color.a().abs_diff(128) <= 1)
     );
-    let (index, angle) = label.unwrap();
+    let (index, label) = label.unwrap();
     assert!(second < index && index < third);
-    assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
-    assert_eq!(issue.vertices.len(), 4);
+    assert!((label.angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    // TextShape stores the adjusted origin rather than a separate anchor.
+    let center = label.pos + Rot2::from_angle(label.angle) * label.galley.rect.center().to_vec2();
+    assert!(center.distance(bounds.center()) < 0.01);
+    assert!(!label.galley.job.sections.is_empty());
+    assert!(
+        label
+            .galley
+            .job
+            .sections
+            .iter()
+            .all(|s| s.format.color.a().abs_diff(128) <= 1)
+    );
+    // A deliberately invisible element still has a visible entry in the
+    // issues menu. Its placeholder must not obscure the drawing below.
+    assert_eq!(issue.vertices.len(), 8);
+    assert!(issue.vertices[4..].iter().all(|v| v.color.a() == 0));
     assert_ne!(issue.vertices[0].color, pair.vertices[0].color);
     Ok(())
 }

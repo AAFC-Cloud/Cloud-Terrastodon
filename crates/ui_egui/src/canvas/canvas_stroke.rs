@@ -125,6 +125,8 @@ fn covered_return(
             if (points[hit] - here).dot(next - points[hit]) > 0. {
                 // Clip the old part off this segment. Keep the rest
                 // available for the next edge or for the new stroke.
+                // The positive projection puts hit strictly closer to
+                // next than here, so this step cannot cycle at one end.
                 points[end] = points[hit];
                 vertex = hit;
                 other = hit;
