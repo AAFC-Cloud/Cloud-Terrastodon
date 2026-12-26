@@ -8,11 +8,14 @@ Use these fixtures from the repository root with PowerShell 7.3 or later. They w
 cargo build --locked --offline --bin cloud_terrastodon
 ./tools/verify-canvas.ps1
 ./tools/review-canvas.ps1 -Flow -Sizes 1420x860,980x650,760x550
+./tools/review-canvas.ps1 -Crop -Sizes 1420x860,980x650,760x550
 ```
 
 The [CLI checks](../tools/verify-canvas.ps1) create a fresh profile and verify edits, discovery, history and file exchange. The window commands use the debug executable produced by the build above. Each capture targets only the process the script started, with authentication disabled.
 
 For an isolated layout review, build the debug executable and run [review-canvas.ps1](../tools/review-canvas.ps1). It creates synthetic drawings and uses the normal `ct agent window capture` path. The explicit `egui --background-size 1280x800` option opens offscreen without activating the window. The size is in logical points. Screenshots include the display scale. Use `./tools/review-canvas.ps1 -JsonCanvas -Sizes 1420x860,980x650` to compare the official sample with an edited copy in both layouts. The script also writes each drawing as SVG, PNG and JSON Canvas. Use `-Bends` to inspect a selected curved connector and its handles. Use `-Groups` to review aligned cards made from shapes, labels and registry icons, then see Find highlight the source label. Use `-Flow` to create a two-tier ticket flowchart from the branch action and check the editable PNG and SVG against the original Excalidraw export.
+
+Use `-Crop` to render a synthetic 3840 × 2160 build dashboard, keep a 3024 × 1614 region and compare the selected image with its editable crop frame at each window size. The script verifies the source dimensions and checks that opening crop mode does not advance history.
 
 ## Read the measurements
 

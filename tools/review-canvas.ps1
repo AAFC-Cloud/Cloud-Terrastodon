@@ -14,14 +14,15 @@ param(
     [switch] $Bends,
     [switch] $Arrowheads,
     [switch] $Groups,
-    [switch] $Flow
+    [switch] $Flow,
+    [switch] $Crop
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $previousProfile = $env:CLOUD_TERRASTODON_PROFILE
 $previousMods = $env:CTMP_HOME
 if (($Include256 -or $Include1024 -or $FullColor) -and !$ImageBenchmark) {throw 'Use -Include256, -Include1024 and -FullColor only with -ImageBenchmark.'}
-if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads, $Groups, $Flow | Where-Object { $_ }).Count -gt 1) {
+if (@($ImageBenchmark, $JsonCanvas, $References, $Bends, $Arrowheads, $Groups, $Flow, $Crop | Where-Object { $_ }).Count -gt 1) {
     throw 'Choose one review fixture.'
 }
 if (Test-Path -LiteralPath $FixtureRoot) {throw 'Choose a new fixture directory.'}
@@ -120,6 +121,86 @@ function Save-ReviewCanvasLayouts([string]$Size, [System.Collections.IDictionary
 }
 
 try {
+    if ($Crop) {
+        # Render a fictional build dashboard at 3840 by 2160 with CT itself.
+        # The source and the cropped document stay inside this review profile.
+        function Add-ReviewPanel($X, $Y, $Width, $Height, $Color) {
+            @{op='shape'; kind='rectangle'; bounds=@{x=$X; y=$Y; width=$Width; height=$Height}}
+            @{op='style'; stroke=$Color; fill=$Color; weight=1}
+        }
+        function Add-ReviewCaption($X, $Y, $Text, $Color) {
+            @{op='text'; at=@($X,$Y); text=$Text}
+            @{op='style'; stroke=$Color}
+        }
+        $source = (Invoke-ReviewCanvasCommand new 'Build dashboard source').id
+        $navy = '#182946'
+        $gray = '#546680'
+        $indigo = '#5344cb'
+        $green = '#03765d'
+        $content = @(
+            Add-ReviewPanel 0 0 1280 720 '#e9eef7'
+            Add-ReviewPanel 0 0 200 720 $navy
+            Add-ReviewCaption 28 40 'Studio' '#ffffff'
+            Add-ReviewPanel 14 109 170 48 '#384978'
+            Add-ReviewCaption 28 120 'Builds' '#ffffff'
+            Add-ReviewCaption 28 180 'Releases' '#bccce4'
+            Add-ReviewCaption 28 240 'Artifacts' '#bccce4'
+            Add-ReviewCaption 28 300 'Settings' '#bccce4'
+            Add-ReviewCaption 260 38 'Workspace    /    Builds    /    0472' $gray
+            Add-ReviewPanel 244 98 992 522 '#ffffff'
+            Add-ReviewCaption 278 133 'Build 0472    /    Main branch' $navy
+            Add-ReviewPanel 1032 123 166 44 '#d5faee'
+            Add-ReviewCaption 1053 132 'All checks pass' $green
+            Add-ReviewPanel 278 188 920 1 '#dfe6ee'
+            Add-ReviewCaption 278 216 'Duration by stage' $gray
+            Add-ReviewCaption 1059 216 'Total   4m 36s' $navy
+            $i = 0
+            foreach ($stage in @(
+                @{name='Compile'; length=448; time='2m 06s'; color=$indigo}
+                @{name='Tests'; length=312; time='1m 28s'; color='#2c72cd'}
+                @{name='Package'; length=141; time='0m 40s'; color='#168879'}
+                @{name='Publish'; length=78; time='0m 22s'; color='#dda42b'}
+            )) {
+                $y = 273 + 60*$i
+                Add-ReviewCaption 278 $y $stage.name $navy
+                Add-ReviewPanel 448 ($y+2) 600 20 '#e9eef7'
+                Add-ReviewPanel 448 ($y+2) $stage.length 20 $stage.color
+                Add-ReviewCaption 1112 $y $stage.time $navy
+                $i++
+            }
+            Add-ReviewPanel 278 513 920 1 '#dfe6ee'
+            Add-ReviewCaption 278 546 '256 tests passed' $green
+            Add-ReviewCaption 1055 546 'No retries' $gray
+            Add-ReviewCaption 260 654 'Showing one of 24 recent builds' $gray
+            @{op='view'; viewport=@{center=@(640,360); size=@(1280,720); zoom=1}}
+        )
+        $null = Invoke-ReviewCanvasCommand edit $source --actions (ConvertTo-Json -InputObject $content -Depth 6 -Compress)
+        $sourceFile = Join-Path $root 'CT-Build-Dashboard.png'
+        $null = Invoke-ReviewCanvasCommand export $source $sourceFile --current-view --scale 3
+        $board = (Invoke-ReviewCanvasCommand new 'Build duration').id
+        $placed = Invoke-ReviewCanvasCommand image $board $sourceFile --x 0 --y 0 --width 1280
+        $check = Invoke-ReviewCanvasCommand images $board
+        if (($check.status.size -join 'x') -ne '3840x2160') {throw 'Expected a 4K source'}
+        $save = Invoke-ReviewCanvasCommand edit $board --actions '[{"op":"crop","bounds":{"x":708,"y":270,"width":3024,"height":1614}}]'
+        $frame = (Invoke-ReviewCanvasCommand show $board).drawing.elements[0]
+        if ($frame.bounds.width -ne 1008 -or $frame.bounds.height -ne 538 -or
+                $save.selection[0] -ne $placed.selection[0]) {throw 'Unexpected source crop or target'}
+        $portable = Join-Path $root 'CT-Build-Duration.excalidraw'
+        $null = Invoke-ReviewCanvasCommand export $board $portable
+        $null = Invoke-ReviewCanvasCommand export $board (Join-Path $root 'CT-Build-Duration.png')
+        $pages = [ordered]@{Image="excalidraw/$board"; Crop="excalidraw/$board/crop"}
+        foreach ($size in $Sizes) {
+            $width = [int]$size.Split('x')[0]
+            $zoom = if ($width -lt 850) {0.26} elseif ($width -lt 1200) {0.42} else {0.75}
+            $view = ConvertTo-Json -InputObject @(@{op='view'; viewport=@{center=@(0,0); size=@(1024,640); zoom=$zoom}}) -Depth 5 -Compress
+            $null = Invoke-ReviewCanvasCommand edit $board --actions $view
+            Save-ReviewCanvasLayouts $size $pages
+            $after = Invoke-ReviewCanvasCommand show $board
+            if ($after.summary.revision.number -ne $save.revision.number) {throw 'Entering crop mode changed the drawing'}
+        }
+        [pscustomobject]@{Root=$root; Canvas=$board}
+        return
+    }
     if ($Flow) {
         # Make both tiers with the same branch action as the keyboard.
         # Derive the child IDs from each response, never from record names.

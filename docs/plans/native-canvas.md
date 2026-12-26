@@ -6,7 +6,7 @@ Work in progress on `feature/ctmp`, starting at `15c4efed`. Review locally befor
 
 - [Draw, search and exchange files](../native-canvas.md) includes the keyboard controls and the matching CLI action fields. [Visual checks and timing](../native-canvas-benchmarks.md) has commands and measured costs for 1 to 1,024 synthetic 4K screenshots.
 - **Where the work lives.** The Rust canvas model, codecs and local history live in [excalidraw](../../crates/excalidraw/src/canvas/). [The editor](../../crates/ui_egui/src/canvas/) and [CLI](../../crates/entrypoint/src/cli/command/excalidraw/) share the model. Exports always need a fresh destination. CT keeps undo history and managed assets in the profile, outside portable documents.
-- **What to try.** [The CLI smoke test](../../tools/verify-canvas.ps1) exercises import, search, edit, branch, revision, image and folder operations in a fresh profile. [The capture script](../../tools/review-canvas.ps1) uses the same executable and a PID-specific hidden window. Use `-Flow`, `-Groups`, `-JsonCanvas`, `-Bends`, `-Arrowheads`, `-References` or `-ImageBenchmark` separately.
+- **What to try.** [The CLI smoke test](../../tools/verify-canvas.ps1) exercises import, search, edit, branch, revision, image and folder operations in a fresh profile. [The capture script](../../tools/review-canvas.ps1) uses the same executable and a PID-specific hidden window. Use `-Flow`, `-Crop`, `-Groups`, `-JsonCanvas`, `-Bends`, `-Arrowheads`, `-References` or `-ImageBenchmark` separately.
 - **Known tradeoffs.** Large portable imports decode originals before the smaller managed previews become available. A large group release is slower than a warm drag. The renderer approximates fonts, hand-drawn strokes and some embedded images. JSON Canvas conversion reports projected losses, and a CT reference remains inert text. CPU frame measurements exclude the system clipboard and GPU presentation.
 
 The ledger below records decisions and measurements in development order. Later measurements supersede earlier ones for the same fixture and build profile.
@@ -940,6 +940,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 
 - Added the transient `excalidraw/<id>/crop` route alongside Find. It enters crop mode on the selected raster. Both requests wait for an editor owned by that pane, stay out of restored tab state and are forgotten on navigation away. A drag blocks either request.
 - Ten targeted route, crop and Find checks passed. Scoped Clippy and 123 active focused UI tests also passed.
+
+### Exercise real image edits at the Windows entry point
+
+- The debug executable at `68965eae` passed `tools/verify-canvas.ps1` in a fresh profile, including both flip shortcut names, a single revision for crop, pan and mirror, rollback after an invalid pan, reset, undo and import of the portable result. The fixture verifies 12 readable documents and separately reports one deliberately damaged copy.
+- Added `tools/review-canvas.ps1 -Crop`. It builds a fictional dashboard with CT, checks that the PNG is 3840 × 2160, then selects a 3024 × 1614 region. With authentication disabled, six hidden-window captures compared Editor and crop mode at 1420 × 860, 980 × 650 and 760 × 550. Entering crop mode left the revision untouched.
+- The first capture clipped the right handles on the narrowest layout. Centering the full source at 26%, 42% and 75% fixed the fixture. The two narrower captures also showed that the wrapping toolbar needed a separate layout change.
 
 ## Design notes and sources
 

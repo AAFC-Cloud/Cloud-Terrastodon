@@ -32,6 +32,10 @@ try {
             $drawingHelp.Count -ne 1 -or $drawingHelp[0].keys -cne 'P / X / 7') {
         throw 'The keyboard guide must find actual tool aliases, icon insertion and both spacing commands'
     }
+    $flipHelp = @(Invoke-CanvasFixture shortcuts 'flip image')
+    if ($flipHelp.Count -ne 2 -or !($flipHelp.keys -match '^Shift\+H$') -or !($flipHelp.keys -match '^Shift\+V$')) {
+        throw 'Expected both image reflection shortcuts'
+    }
     $branchHelp = @(Invoke-CanvasFixture shortcuts branch)
     if ($branchHelp.Count -ne 2 -or !($branchHelp.keys -match '\+Arrow$') -or !($branchHelp.keys -match 'repeat')) {
         throw 'Branching should explain both a single child and multiple siblings'
@@ -216,6 +220,27 @@ try {
     $check = @(Invoke-CanvasFixture images $id --current-view)
     if ($check.Count -ne 2 -or $check[0].status.kind -ne 'vector' -or $check[1].status.mime -ne 'image/png') { throw 'Original image check failed' }
     if (@(Invoke-CanvasFixture images $id --revision 1).Count) { throw 'A previous revision must not report newer images' }
+    $w, $h = $check[1].status.size
+    $crop = ConvertTo-Json -InputObject @(
+        @{op='select'; ids=@($image.selection[0])}
+        @{op='crop'; bounds=@{x=$w/8; y=$h/8; width=$w/2; height=$h/2}}
+        @{op='pan_crop'; origin=@(($w/4),($h/4))}
+        @{op='flip_image'; axis='horizontal'}
+    ) -Depth 5 -Compress
+    $cropped = Invoke-CanvasFixture edit $id --actions $crop
+    $detail = (Invoke-CanvasFixture show $id).drawing.elements[6]
+    if ($cropped.revision.number -ne $image.revision.number+1 -or $detail.bounds.width -ne 32 -or
+            $detail.uv[0][0] -ne 0.75 -or $detail.uv[0][1] -ne 0.25 -or
+            $detail.uv[1][0] -ne 0.25 -or $detail.uv[1][1] -ne 0.75) {throw 'Image crop used display pixels or an incorrect mirror'}
+    $null = & $Executable --output-format json excalidraw edit $id --actions '[{"op":"flip_image","axis":"vertical"},{"op":"pan_crop","origin":[-1,0]}]' 2>$null
+    if ($LASTEXITCODE -eq 0 -or (Invoke-CanvasFixture show $id).summary.revision.number -ne $cropped.revision.number) {
+        throw 'An invalid crop should reject the entire command'
+    }
+    $null = Invoke-CanvasFixture edit $id --actions '[{"op":"reset_crop"}]'
+    $whole = (Invoke-CanvasFixture show $id).drawing.elements[6]
+    if ($whole.bounds.width -ne 64 -or $whole.uv[0][0] -ne 1 -or $whole.uv[1][0] -ne 0) {throw 'Reset crop lost the reflection'}
+    $null = Invoke-CanvasFixture undo $id
+    $null = Invoke-CanvasFixture edit $id --actions '[{"op":"select","ids":[]},{"op":"fit"}]'
     $out = Join-Path $root 'request.excalidraw'
     $null = Invoke-CanvasFixture export $id $out
     if ((Invoke-CanvasFixture import $out).elements -ne 7) {throw "Drawing round trip failed"}
