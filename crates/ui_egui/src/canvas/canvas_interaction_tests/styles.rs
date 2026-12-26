@@ -194,6 +194,31 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                     ],
                 ),
                 (
+                    "three passes after a turn",
+                    vec![
+                        [0., 1.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                    ],
+                ),
+                (
+                    "partial return up the leading leg",
+                    vec![
+                        [0., 4.],
+                        [0., 0.],
+                        [2.5, 0.],
+                        [2.5, 0.9],
+                        [2.5, 0.],
+                        [0., 0.],
+                        [0., 2.],
+                    ],
+                ),
+                (
                     "acute closed tip",
                     vec![
                         [0., 0.],
@@ -249,8 +274,12 @@ async fn a_hairpin_draws_one_finite_translucent_segment() -> Result<()> {
                         "back through two bends"
                         | "forward through two bends"
                         | "offset return through two bends"
+                        | "three passes after a turn"
                         | "middle branch" => {
                             samples[0] = origin + vec2(10.25, 2.5);
+                        }
+                        "partial return up the leading leg" => {
+                            samples[0] = origin + vec2(2.25, 12.5);
                         }
                         // The dashed version starts with an open eight-unit
                         // run. Only the solid version has a closing miter.

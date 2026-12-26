@@ -73,6 +73,41 @@ fn bent_return(points: &[Pos2], first: usize, tip: usize, axis: Vec2) -> Option<
     bent.then_some((left, right))
 }
 
+/// Follow either adjacent edge of the run we are about to paint.
+/// A third pass can turn at the join or stop partway up the leading
+/// leg. Resume drawing at the first edge that leaves this run.
+fn covered_return(points: &[Pos2], first: usize, tip: usize, join: usize, mut end: usize) -> usize {
+    let mut vertex = join;
+    let mut other = join;
+    while let Some(&next) = points.get(end + 1) {
+        let candidates = if other == vertex {
+            [vertex.saturating_sub(1).max(first), (vertex + 1).min(tip)]
+        } else {
+            [vertex, other]
+        };
+        if let Some(hit) = candidates
+            .into_iter()
+            .find(|&i| points[i].distance(next) <= TOLERANCE)
+        {
+            vertex = hit;
+            other = hit;
+        } else if let Some(hit) = candidates.into_iter().find(|&i| {
+            let leg = points[i] - points[vertex];
+            let offset = next - points[vertex];
+            let projection = offset.dot(leg);
+            projection > 0.
+                && projection < leg.length_sq()
+                && leg.normalized().rot90().dot(offset).abs() <= TOLERANCE
+        }) {
+            other = hit;
+        } else {
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
 fn open(mut run: Vec<Pos2>, stroke: Stroke, start: f32, end: f32) -> Shape {
     let last = run.len() - 1;
     let from = run[0] - run[1];
@@ -132,10 +167,14 @@ pub(super) fn stroke_path(
                 i = right;
             } else {
                 // Keep the outward leg connected to the preceding corner.
-                draw(open(points[first..=i].to_vec(), stroke, start_cap, cap));
-                first = right;
+                let end = covered_return(&points, first, i, left, right);
+                let joined = |v: usize| end < last && points[v].distance(points[end]) <= TOLERANCE;
+                let from = if joined(first) { 0. } else { start_cap };
+                let to = if joined(i) { 0. } else { cap };
+                draw(open(points[first..=i].to_vec(), stroke, from, to));
+                first = end;
                 start_cap = 0.;
-                i = right + 1;
+                i = end + 1;
             }
             continue;
         }

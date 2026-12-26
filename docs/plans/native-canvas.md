@@ -1153,6 +1153,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - With that change the two shared 1,024-image bursts each submitted 7.50 MiB in total, peaked at 2.70 MiB of canvas textures, finished with 35 meshes and saved all images in 28.64 and 29.90 s. Both showed all 1,024 previews before their respective revisions. The tests reopened the documents and checked sample pixels and undo/redo. CPU frame p95 was 11.07 and 11.22 ms, with 5 of 2,505 frames above 16.67 ms. The previous pair measured 10.60 and 10.71 ms. Only the upload traffic shows a clear improvement from the latest scale. At 64 images the individual runs were faster (3.77–3.94 ms p95, shared 4.83–4.85 ms). At 1,024 with sharing, peak process working sets were 194 and 196 MiB, including workers. CPU load was 11% before and 23% after.
 - Passed 270 core and 162 active UI tests plus eight targeted and three explicit pressure checks and scoped Clippy. With six sources split across panes, the cache peaked at 123.08 MiB with no neighboring evictions. These are Windows debug CPU timings, excluding desktop clipboard access and GPU presentation.
 
+### Keep the opacity of overlapping return strokes
+
+- Reproduced Neon's three-pass example in an egui mesh. A dashed, half-opaque stroke covered a sample twice after the third visit to a bend. Walk the already-painted edges after a reversal until the path leaves them. A continuation can stop midway along an earlier leg. Keep dash caps at free endpoints.
+- The new mesh samples pass for both dashed and solid strokes alongside the existing branch, offset and closed-loop cases. Rendered vertices change only on the live canvas. Stored and exported points stay intact. Four focused tests, 162 active UI tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
