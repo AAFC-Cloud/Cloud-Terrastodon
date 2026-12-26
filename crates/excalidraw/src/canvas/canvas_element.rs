@@ -82,12 +82,11 @@ pub struct CanvasElement {
 }
 
 impl CanvasElement {
-    pub(super) fn read(fields: &SceneFields) -> Result<Self> {
-        let id = string(fields, "id")
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| eyre!("Scene element has no ID"))?;
-        let name = string(fields, "type").ok_or_else(|| eyre!("Element {id} has no type"))?;
-        let kind = CanvasElementKind::from_wire(&name);
+    pub(super) fn geometry(
+        fields: &SceneFields,
+        id: &str,
+        kind: CanvasElementKind,
+    ) -> Result<(CanvasRect, Vec<[f64; 2]>)> {
         let scalar = |key: &str| -> Result<f64> {
             let n = number(fields, key)
                 .or_else(|| (kind == CanvasElementKind::Unknown).then_some(0.))
@@ -117,6 +116,16 @@ impl CanvasElement {
             CanvasRect::between([x, y], [x + scalar("width")?, y + scalar("height")?])
         };
         bounds.validate()?;
+        Ok((bounds, points))
+    }
+
+    pub(super) fn read(fields: &SceneFields) -> Result<Self> {
+        let id = string(fields, "id")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| eyre!("Scene element has no ID"))?;
+        let name = string(fields, "type").ok_or_else(|| eyre!("Element {id} has no type"))?;
+        let kind = CanvasElementKind::from_wire(&name);
+        let (bounds, points) = Self::geometry(fields, &id, kind)?;
         let has = |key: &str| non_null(fields, key).is_some();
         let custom = custom_data(fields)
             .wrap_err_with(|| format!("Reading extension fields on element {id}"))?

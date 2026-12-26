@@ -33,6 +33,23 @@ impl CanvasRecord {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// The projection may reuse style and image metadata only if every
+    /// other field, including unknown extensions, is unchanged. Compare
+    /// raw tokens, preserving any differences in numeric representation.
+    pub fn same_except_position(&self, other: &Self) -> bool {
+        fn stable(row: &CanvasRecord) -> impl Iterator<Item = (&str, &str)> {
+            row.iter()
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.as_str(),
+                        "x" | "y" | "updated" | "version" | "versionNonce"
+                    )
+                })
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+        }
+        stable(self).eq(stable(other))
+    }
+
     /// A versioned edit also validates element metadata. Replace the
     /// record only when the change succeeds and actually changes a field.
     pub fn edit(&mut self, change: impl FnOnce(&mut SceneFields) -> Result<()>) -> Result<()> {

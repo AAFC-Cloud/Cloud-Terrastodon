@@ -37,13 +37,7 @@ impl CanvasDrawing {
         let mut elements = Vec::new();
         let mut ids = HashSet::new();
         for fields in scene.elements.iter().filter(|f| !deleted(f)) {
-            let mut item = if let Some(item) = cache.get(fields) {
-                item.clone()
-            } else {
-                let mut item = CanvasElement::read(fields)?;
-                item.layout_card()?;
-                item
-            };
+            let mut item = cache.project(fields)?;
             let id = &item.id.0;
             ensure!(ids.insert(id.clone()), "Repeated visible element ID {id}");
             match CanvasGroupId::read(fields) {

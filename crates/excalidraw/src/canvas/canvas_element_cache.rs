@@ -5,11 +5,12 @@ use super::canvas_record::CanvasRecord;
 use crate::interactive_scene_fields::deleted;
 use crate::interactive_scene_fields::non_null;
 use crate::interactive_scene_fields::token;
+use eyre::Result;
 use std::collections::HashMap;
 
 /// Borrow prepared geometry only for the duration of an edit. The wire ID
-/// locates a candidate across deletions and layer changes. Reuse requires
-/// the exact same immutable fields, even if an ID and version match.
+/// locates a candidate across deletions and layer changes. An ID and
+/// version alone never establish that two rows have the same content.
 #[derive(Default)]
 pub(super) struct CanvasElementCache<'a> {
     by_id: HashMap<&'a str, (&'a CanvasRecord, &'a CanvasElement)>,
@@ -37,12 +38,38 @@ impl<'a> CanvasElementCache<'a> {
         Self { by_id }
     }
 
-    pub fn get(&self, row: &CanvasRecord) -> Option<&'a CanvasElement> {
+    fn candidate(&self, row: &CanvasRecord) -> Option<(&'a CanvasRecord, &'a CanvasElement)> {
         if self.by_id.is_empty() {
             return None;
         }
-        let (original, item) = *self.by_id.get(token(row, "id")?)?;
+        self.by_id.get(token(row, "id")?).copied()
+    }
+
+    /// Reattaching JSON Canvas edges needs only a node's kind and bounds.
+    /// Avoid copying prepared elements or laying out cards for this pass.
+    pub fn get(&self, row: &CanvasRecord) -> Option<&'a CanvasElement> {
+        let (original, item) = self.candidate(row)?;
         original.shares_fields(row).then_some(item)
+    }
+
+    pub fn project(&self, row: &CanvasRecord) -> Result<CanvasElement> {
+        if let Some((original, item)) = self.candidate(row) {
+            if original.shares_fields(row) {
+                return Ok(item.clone());
+            }
+            if original.same_except_position(row) {
+                // Derive geometry from the edited wire values. Adding a
+                // delta to the old rectangle could introduce rounding
+                // differences or lose an imported negative dimension.
+                let mut moved = item.clone();
+                (moved.bounds, moved.points) = CanvasElement::geometry(row, &item.id.0, item.kind)?;
+                moved.layout_card()?;
+                return Ok(moved);
+            }
+        }
+        let mut item = CanvasElement::read(row)?;
+        item.layout_card()?;
+        Ok(item)
     }
 }
 
@@ -56,6 +83,55 @@ mod tests {
     use crate::CanvasScene;
     use crate::interactive_scene_fields::set;
     use eyre::Result;
+
+    #[test]
+    fn moving_mixed_content_reopens_with_the_same_precise_geometry_and_style() -> Result<()> {
+        let draft = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+            CanvasAction::Shape {
+                kind: CanvasElementKind::Rectangle,
+                bounds: CanvasRect::between([103.7, -15.6], [343.7, 134.3]),
+            },
+            CanvasAction::Reference {
+                at: [-340.34, 259.09],
+                address: "ct excalidraw list".parse()?,
+            },
+            CanvasAction::Path {
+                kind: CanvasElementKind::Arrow,
+                points: vec![[120.33, -120.27], [560.2, 300.1], [350.182, 410.4]],
+                curved: true,
+                bind: false,
+            },
+        ])?;
+        let mut scene = draft.scene().clone();
+        set(scene.elements[0].make_mut(), "width", &-201.11)?;
+        let doc = CanvasDocument::open(scene)?;
+        let shift = CanvasAction::Move {
+            delta: [-211.24, 110.39],
+        };
+        let moved = doc.apply(&[CanvasAction::SelectAll, shift.clone()])?;
+        assert_eq!(*moved.drawing(), CanvasDrawing::read(moved.scene())?);
+        assert!(moved.drawing().elements[0].bounds.x < -300.);
+        assert_ne!(
+            moved.drawing().elements[2].points,
+            doc.drawing().elements[2].points
+        );
+        let styled = doc.apply(&[
+            CanvasAction::Select {
+                ids: vec![doc.drawing().elements[0].id.clone()],
+            },
+            CanvasAction::Style {
+                stroke: Some("#116433".into()),
+                fill: None,
+                weight: None,
+                rounded: None,
+                opacity: None,
+            },
+            shift,
+        ])?;
+        assert_eq!(styled.selected().unwrap().stroke, "#116433");
+        assert_eq!(*styled.drawing(), CanvasDrawing::read(styled.scene())?);
+        Ok(())
+    }
 
     #[test]
     fn clearing_a_label_can_promote_an_unchanged_second_claimant() -> Result<()> {
