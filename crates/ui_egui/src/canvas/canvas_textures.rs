@@ -217,7 +217,8 @@ impl CanvasTextures {
         if sheets > 0 && target + sheets as u64 > CanvasTexturePlan::WORKING as u64 {
             self.retire_thumbnails(ctx, true);
         }
-        self.plan
+        let fitted = self
+            .plan
             .resolve(&mut self.loaded, self.tick, sheets, target);
         let mut reclaiming = false;
         self.pending.retain(|key, job| {
@@ -246,7 +247,7 @@ impl CanvasTextures {
             false
         });
         let uploads = self.uploads;
-        self.receive(ctx, target);
+        self.receive(ctx, fitted);
         if self.reclaim_idle {
             self.retire_thumbnails(ctx, false);
             self.reclaim_idle = false;
@@ -436,18 +437,27 @@ impl CanvasTextures {
         let headroom = (CanvasTexturePlan::WORKING as u64)
             .saturating_sub(target)
             .saturating_sub(self.thumbnails.bytes() as u64);
+        let requested = layout.rows;
         layout.limit_rows(self.thumbnails.available().min(headroom as usize));
-        if layout.rows == 0 {
-            // If another drawing still holds the pool, let the next root
-            // frame collect it. An entirely visible pool cannot yield.
-            if self.thumbnails.bytes() > 0 && self.retired_slots.is_none() {
+        // Let a whole group use one page when another drawing still
+        // occupies the last row. Never retire a page just to reserve
+        // speculative slots for future paste arrivals.
+        if layout.rows < requested
+            && self.thumbnails.bytes() > 0
+            && self
+                .plan
+                .active_group(key)
+                .is_some_and(|group| group.needs_more_slots(&layout))
+        {
+            if self.retired_slots.is_none() {
                 self.retire_thumbnails(ctx, false);
             }
-            return if self.retired_slots == Some(true) {
-                CanvasThumbnailUpload::Defer
-            } else {
-                CanvasThumbnailUpload::Dedicated
-            };
+            if self.retired_slots == Some(true) {
+                return CanvasThumbnailUpload::Defer;
+            }
+        }
+        if layout.rows == 0 {
+            return CanvasThumbnailUpload::Dedicated;
         }
         let allocation = layout.bytes();
         if allocation > remaining {
@@ -714,6 +724,79 @@ mod tests {
             eyre::Ok(())
         })
         .await?
+    }
+
+    #[tokio::test]
+    async fn speculative_paste_space_leaves_an_idle_grid_reusable() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let assets = CanvasStore::new(temp.path().to_owned()).assets();
+        let first = thumbnail_grid(&assets, 16, 64, 64., |_| 36, 4)?;
+        let second = thumbnail_grid(&assets, 16, 64, 64., |_| 36, 5)?;
+        let ctx = Context::default();
+        let row = 16 * 66 * 38 * 4;
+        let mut textures = CanvasTextures::with_thumbnail_budget(2 * row);
+        for (doc, queued) in [(&first, 0), (&second, 16), (&first, 0)] {
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(Default::default(), |_| {
+                    for item in &doc.drawing().elements {
+                        let file = doc.scene().asset(item.file_id.as_deref().unwrap()).unwrap();
+                        textures.sample(file, [64., 36.], 2048, Duration::ZERO);
+                    }
+                    textures.note_pending_pastes(doc, queued);
+                    textures.finish_pass(&ctx, &assets);
+                });
+                output.textures_delta.clear();
+                wait_for_tiles(&mut textures).await?;
+            }
+        }
+        assert_eq!(textures.requests(), 32, "The first grid must remain cached");
+        assert_eq!(textures.bytes(), 2 * row);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fitted_previews_leave_room_for_an_adjacent_thumbnail_grid() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let assets = CanvasStore::new(temp.path().to_owned()).assets();
+        let grid = thumbnail_grid(&assets, 16, 64, 64., |_| 36, 5)?;
+        let detail = thumbnail_grid(&assets, 2, 256, 4096., |_| 144, 9)?;
+        let ctx = Context::default();
+        let mut textures = CanvasTextures::default();
+        let paint = |textures: &mut CanvasTextures| {
+            let mut output = ctx.run_ui(Default::default(), |_| {
+                // The two 4K square estimates exceed the entire working
+                // set. Only their first previews are scheduled this pass.
+                for (doc, pixels) in [(&detail, [4096., 2304.]), (&grid, [64., 36.])] {
+                    for element in &doc.drawing().elements {
+                        let file = doc
+                            .scene()
+                            .asset(element.file_id.as_deref().unwrap())
+                            .unwrap();
+                        textures.sample(file, pixels, 4096, Duration::ZERO);
+                    }
+                }
+                textures.finish_pass(&ctx, &assets);
+            });
+            let uploaded = upload_bytes(&output);
+            output.textures_delta.clear();
+            assert!(uploaded <= CanvasTextures::PER_FRAME);
+        };
+        paint(&mut textures);
+        assert_eq!(textures.pending.len(), 18);
+        wait_for_tiles(&mut textures).await?;
+        paint(&mut textures);
+        assert_eq!(textures.loaded.len(), 18);
+        let packed = textures
+            .loaded
+            .values()
+            .filter(|image| image.sheet.is_some())
+            .count();
+        assert_eq!(packed, 16);
+        assert_eq!(textures.thumbnails.bytes(), 16 * 66 * 38 * 4);
+        paint(&mut textures);
+        assert!(textures.settled());
+        assert_eq!(textures.requests(), 18);
+        Ok(())
     }
 
     #[tokio::test]

@@ -52,6 +52,10 @@ impl CanvasThumbnailGroup {
         self.tallest = self.tallest.max(h / w);
     }
 
+    pub fn needs_more_slots(&self, layout: &CanvasThumbnailLayout) -> bool {
+        self.remaining > layout.capacity()
+    }
+
     pub fn assigned(&mut self) {
         // A deferred tile still needs a slot. Only publication removes it
         // from the outstanding count for this pass.

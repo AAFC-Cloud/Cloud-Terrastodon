@@ -258,6 +258,27 @@ async fn one_square_icon_and_fifteen_screenshots_fit_in_one_row() -> Result<()> 
 }
 
 #[tokio::test]
+async fn a_partial_thumbnail_pool_reclaims_an_idle_page_before_splitting_the_next_grid()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let small = thumbnail_grid(&assets, 16, 64, 64., |_| 36, 52)?;
+    let large = thumbnail_grid(&assets, 32, 64, 64., |_| 36, 61)?;
+    let ctx = Context::default();
+    let row = 16 * 66 * 38 * 4;
+    let mut textures = CanvasTextures::with_thumbnail_budget(2 * row);
+    settle(&ctx, &mut textures, &assets, &[(&small, 1.)]).await?;
+    assert_eq!(textures.bytes(), row);
+    let views = [(&large, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (uploaded, meshes, submitted) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert_eq!(textures.requests(), 48);
+    assert_eq!(textures.bytes(), 2 * row);
+    assert_eq!((uploaded, meshes.len(), submitted), (0, 1, 1));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_full_thumbnail_pool_retires_old_pages_before_committing_new_arrivals() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();

@@ -199,14 +199,18 @@ impl CanvasTexturePlan {
         tick: u64,
         sheets: usize,
         target: u64,
-    ) {
+    ) -> u64 {
         self.fit(loaded, sheets, target);
+        // Count only the fitted image levels here. Complete pages are
+        // charged separately when a new thumbnail allocation is considered.
+        let mut fitted = 0;
         let mut active = sheets;
         let mut peak = sheets;
         let mut largest = 0;
         for (key, demand) in &mut self.visible {
             let resident = loaded.get_mut(key);
             let wanted = demand.bytes(resident.as_deref());
+            fitted += wanted as u64;
             let bytes = resident.map_or(0, |image| {
                 image.seen = tick;
                 image.bytes
@@ -218,7 +222,7 @@ impl CanvasTexturePlan {
         // If the whole visible set fits even while replacing its largest
         // resident, no image needs to yield resolution to a neighbor.
         if peak <= Self::WORKING && peak + largest <= CanvasTextures::BUDGET {
-            return;
+            return fitted;
         }
         // If a predecessor and its replacement would overlap the budget,
         // first narrow that one source to its cached detail. Avoid evicting
@@ -238,6 +242,7 @@ impl CanvasTexturePlan {
             if oversized || overlap {
                 if overlap || active + wanted > CanvasTextures::BUDGET {
                     demand.side = demand.side.min(CanvasAssets::MAX_CACHED_SIDE);
+                    fitted = fitted - wanted as u64 + demand.bytes(Some(old)) as u64;
                 }
                 demand.shrink = true;
                 shrinking = true;
@@ -250,5 +255,6 @@ impl CanvasTexturePlan {
                 demand.wait = !demand.shrink;
             }
         }
+        fitted
     }
 }

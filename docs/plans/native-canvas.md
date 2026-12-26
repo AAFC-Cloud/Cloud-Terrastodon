@@ -1217,6 +1217,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Verified the rotated label’s transformed center and text alpha in the first egui pass. A failed 0%-opacity layer stays invisible on the drawing and still appears in the issues list. Kept the command-line export flags for compatibility. The exclusive region is enforced before opening a drawing. Added the termination rationale for the stroke continuation walk.
 - Ten focused editor checks, 166 active UI tests and scoped Clippy passed. The visible Zen tool check uses clipped egui text at both 392 × 380 and 990 × 650.
 
+### Account for fitted previews and reclaim partial thumbnail pools
+
+- Verified both of Neon’s allocation findings. A pair of 4K display requests beside 16 thumbnails left all 16 on individual textures. Switching from a 16-image drawing to a 32-image drawing with only one free row left the new drawing split across 15 meshes in one run. Completion order affects that count.
+- Charge the fitted resolution in the existing planning pass, including subsequent reductions for replacements. When an old sheet would split a visible group, let the next frame reclaim it before allocating. A reservation for future pastes alone cannot evict the previous drawing.
+- The first test now packs all 16 thumbnails. The second renders the 32-image grid with one mesh and no further uploads. The speculative case reopens its first grid without another read. Repeated all three seven more times. Passed 16 focused checks, three additional pressure tests, 169 active UI tests and scoped Clippy. The six-source split peaked at 123.078 MiB, with no neighbor evictions and no more than 8 MiB submitted per frame.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
