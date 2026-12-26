@@ -129,7 +129,10 @@ impl CanvasDocument {
             .elements
             .iter()
             .zip(self.scene.elements.iter().filter(|fields| !deleted(fields)))
-            .filter_map(|(item, fields)| item.locked.then_some((&item.id, fields)))
+            .enumerate()
+            .filter_map(|(order, (item, fields))| {
+                item.locked.then_some((&item.id, (order, fields)))
+            })
             .collect::<HashMap<_, _>>();
         for (item, fields) in next
             .drawing
@@ -137,7 +140,7 @@ impl CanvasDocument {
             .iter()
             .zip(next.scene.elements.iter().filter(|fields| !deleted(fields)))
         {
-            if let Some(original) = protected.remove(&item.id) {
+            if let Some((_, original)) = protected.remove(&item.id) {
                 ensure!(
                     original == fields,
                     "This edit would change locked element {}.",
@@ -145,14 +148,8 @@ impl CanvasDocument {
                 );
             }
         }
-        if !protected.is_empty()
-            && let Some(item) = self
-                .drawing
-                .elements
-                .iter()
-                .find(|item| protected.contains_key(&item.id))
-        {
-            bail!("This edit would remove locked element {}.", item.id.0);
+        if let Some((id, _)) = protected.into_iter().min_by_key(|(_, (order, _))| *order) {
+            bail!("This edit would remove locked element {}.", id.0);
         }
         Ok(())
     }

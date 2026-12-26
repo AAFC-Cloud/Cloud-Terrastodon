@@ -586,29 +586,35 @@ fn mixed_layout_selection(origin: f64, size: f64) -> Result<CanvasDocument> {
 }
 
 #[test]
-fn mixed_node_and_shape_centers_do_not_creep_after_snapping() -> Result<()> {
-    let selected = mixed_layout_selection(0., 100.3)?;
-    let native = selected.drawing().elements.last().unwrap();
-    let json = &selected.drawing().elements[0];
-    for (axis, direction) in [
-        CanvasAlignment::HorizontalCenter,
-        CanvasAlignment::VerticalCenter,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let action = align(direction);
-        let first = selected.apply(std::slice::from_ref(&action))?;
-        let moved = first.drawing().element(&native.id).unwrap().bounds;
-        assert!((moved.center()[axis] - 50.5).abs() < 1e-10);
-        assert_eq!(
-            first.drawing().element(&json.id).unwrap().bounds,
-            json.bounds
-        );
-        assert!(
-            first.apply(&[action])?.same_content(&first),
-            "{direction:?}"
-        );
+fn mixed_centers_align_exactly_on_the_first_press() -> Result<()> {
+    // The last two rectangles start within half a unit on either side
+    // of the node's center. Both can align without moving the node.
+    for (origin, size) in [(0., 100.3), (0.4, 100.4), (1.2, 100.4)] {
+        let selected = mixed_layout_selection(origin, size)?;
+        let native = selected.drawing().elements.last().unwrap();
+        let json = &selected.drawing().elements[0];
+        for (axis, direction) in [
+            CanvasAlignment::HorizontalCenter,
+            CanvasAlignment::VerticalCenter,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let action = align(direction);
+            let first = selected.apply(std::slice::from_ref(&action))?;
+            let moved = first.drawing().element(&native.id).unwrap().bounds;
+            let node = first.drawing().element(&json.id).unwrap().bounds;
+            assert_eq!(node, json.bounds);
+            assert!(
+                (moved.center()[axis] - node.center()[axis]).abs() < 1e-10,
+                "{direction:?}, origin {origin}"
+            );
+            assert_eq!(moved.center()[1 - axis], native.bounds.center()[1 - axis]);
+            assert!(
+                first.apply(&[action])?.same_content(&first),
+                "{direction:?}"
+            );
+        }
     }
     Ok(())
 }

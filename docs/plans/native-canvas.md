@@ -733,6 +733,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - A 3,014 MiB portable copy imported into a fresh library in 64.72 s. The first view decoded 1,024 originals with first preview at 137 ms and last at 11.78 s. Managed reopen took 261 ms, followed by all previews in 146 ms with zero original decodes. The fixture compares source digests and checks decoded pixels at every size. The separate desktop run uses the same renderer in the debug executable from `bdae0b1f` and sizes 1,640 × 900 and 980 × 650. Fitted zoom tracks the actual editor area.
 - A completed run once lost its CSV when its empty output directory disappeared. The burst script now opens create-only output through the pipeline and passes through the same objects as before. Verified the saved rows for ten repeated runs at 1–64 images across both palettes and compared every field with returned results for plain `-Counts 1,16`. File transfer now recognizes the fifth size. The separate five-size static export sweep was not run.
 
+### First-press centering and locked record checks
+
+- Neon identified a reachable half-unit mismatch. Reproduced with the upstream JSON Canvas sample and a slightly wider native shape. Choose the widest or tallest unit constrained by a JSON node when one is present. Unconstrained shapes can reach that snapped center exactly. Without grid constraints, use the original selection bounds. Verified both axes, inputs 0.4 units above and below the target, the untouched axis and a repeated operation. Unequal odd/even JSON nodes still use the nearest attainable center.
+- The proposed locked-ID bypass did not reproduce. Each protected ID comes from the same visible drawing being checked. Keeping original order alongside the fields lets the check report the first missing lock directly and reject any remaining record without a second search.
+- The first-press test failed against `027ba8b5`. The corrected cases passed in 229 active core tests. Nightly formatting, Clippy on the four canvas packages and 109 focused egui tests passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
