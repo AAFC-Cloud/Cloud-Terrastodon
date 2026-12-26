@@ -1204,6 +1204,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Added a CLI regression for competing image areas. It checks that choosing both flags fails before opening a drawing or creating an output. Moved tool labels to an exhaustive match shared by the toolbar, Zen and shortcut list. Checked the visible Rectangle label in both Zen layouts.
 - Verified that the frame begins by polling canvas results before resource navigation. Export options are a request, outside saved drawing or tab state. No data migration is needed. Three focused editor checks, 271 core tests, 166 active UI tests, six CLI tests and scoped Clippy passed.
 
+### Measure selected file transfers without exporting every grid
+
+- The workspace gate passed at `0b313ac1`, including all-feature Clippy. As before, Cargo reports unused dependencies. The first debug rebuild took 159 s.
+- File and static benchmarks now accept `-Counts` on the existing synthetic review directory. As before, check the complete fixture, then export each selected size once. Leaving the flag out keeps all sizes. Paste and view trials still accept repetitions.
+- Ran `-Counts 64,1,16,16` on the five-drawing fixture. Checked 39 measurements through discovery of the three selected files. The 197,541,943-byte export matched its re-export, as did the smaller two. The 64-image CLI import took 2,967 ms and a separate paste 3,125 ms. The outer measurement wrapper checked an unset PowerShell exit code after the script finished. Verified the CSV and all three hashes independently, then corrected the wrapper.
+- Rejected an unavailable 37-image request. Matched terminal measurements to CSVs for the 16-image file round trip, a one-image static PNG and SVG (both 3876 × 2196), and the three one-image replay views. Also ran the single-image full-color paste fixture.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

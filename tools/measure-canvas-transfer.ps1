@@ -15,8 +15,7 @@ param(
     [Parameter(ParameterSetName='Paste')] [switch] $FullColor,
     [Parameter(ParameterSetName='Replay')]
     [Parameter(ParameterSetName='Paste')] [switch] $CompareThumbnails,
-    [Parameter(ParameterSetName='Replay')]
-    [Parameter(ParameterSetName='Paste')] [ValidateRange(1, [int]::MaxValue)] [int[]] $Counts = @(1,16,64),
+    [ValidateNotNullOrEmpty()] [ValidateRange(1, [int]::MaxValue)] [int[]] $Counts = @(1,16,64),
     [string] $FixtureRoot = (Join-Path ([IO.Path]::GetTempPath()) ("ct-canvas-transfer-" + [guid]::NewGuid()))
 )
 
@@ -124,12 +123,17 @@ if (!$PasteBurst) {
         if ($rows.Count -ne 1) {throw "Missing synthetic drawing $title"}
         $drawings[$count] = $rows[0]
     }
-    if ($ReplayViews) {
+    if ($ReplayViews -or $PSBoundParameters.ContainsKey('Counts')) {
         foreach ($count in $Counts) {
             if (!$drawings.ContainsKey($count)) {throw "Generate a fixture containing $count screenshots first."}
         }
+    }
+    if ($ReplayViews) {
         # Keep process metrics for the measured views only.
         $measurements.Clear()
+    } elseif ($PSBoundParameters.ContainsKey('Counts')) {
+        # File outputs use each count as their name. Keep the fixture's numeric order.
+        $sizes = @($sizes | Where-Object { $_ -in $Counts })
     }
 }
 if ($PasteBurst -or $ReplayViews) {

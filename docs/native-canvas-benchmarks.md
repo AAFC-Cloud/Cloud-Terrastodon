@@ -99,6 +99,8 @@ cargo test --locked --offline -p cloud_terrastodon_ui_egui --lib -- a_single_dif
 
 To measure the real CLI with those fixtures, use PowerShell 7.3 or later to run `./tools/measure-canvas-transfer.ps1 -ReviewRoot <review-directory>`. Supply the directory containing the review's `profile` folder. It reports wall time, CPU time and sampled process memory for each command. It also verifies the original image files, a copy and paste between temporary libraries, undo and redo. The printed transfer directory contains the exports and `measurements.csv`.
 
+For a shorter run, add `-Counts 1,16,64` to the file command. This also works with `-StaticExports`. By default the file tests include every size in the fixture. Each requested size is exported once, in increasing order. The review directory must contain each requested drawing.
+
 For a separate full-resolution PNG and SVG run, add `-StaticExports`. The script checks dimensions and writes sizes and SHA-256 hashes to `exports.csv`. Compare those receipts across builds using the same review directory. Full-size exports can take a minute or longer on a debug build.
 
 ## Measure concurrent pastes
