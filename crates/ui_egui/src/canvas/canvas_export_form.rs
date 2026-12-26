@@ -81,10 +81,10 @@ impl CanvasExportForm {
         source: &CanvasSnapshot,
         textures: &mut CanvasTextures,
     ) -> Option<(PathBuf, CanvasExportOptions)> {
-        ui.add_space(14.);
+        ui.add_space(8.);
         let height = ui.available_height().clamp(210., 540.);
-        if ui.available_width() >= 705. {
-            let width = (ui.available_width() * 0.43).clamp(320., 440.);
+        if ui.available_width() >= 520. {
+            let width = (ui.available_width() * 0.43).clamp(295., 440.);
             let mut export = None;
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
@@ -107,8 +107,8 @@ impl CanvasExportForm {
             let options = self.settings(ui);
             let valid = !self.is_image() || options.output_view(&source.document).is_ok();
             let export = self.destination(ui, ready && valid, source.summary.revision.number);
-            ui.add_space(14.);
-            self.preview(ui, (height * 0.38).clamp(104., 212.), source, textures);
+            ui.add_space(8.);
+            self.preview(ui, 212., source, textures);
             export.map(|path| (path, options))
         }
     }
@@ -159,6 +159,7 @@ impl CanvasExportForm {
         ui.add_space(6.);
         let width = ui.available_width().max(1.);
         let intended = (width - 16.) * (view.size[1] / view.size[0]) as f32 + 16.;
+        let height = (ui.available_height() - 6.).clamp(68., height);
         let (_, frame) = ui.allocate_space(vec2(width, intended.clamp(68., height)));
         ui.painter()
             .rect_filled(frame, 6, ui.visuals().faint_bg_color);
@@ -212,9 +213,10 @@ impl CanvasExportForm {
                 );
             }
             CanvasFormat::Png | CanvasFormat::Svg => {
-                ui.checkbox(&mut self.current, "Render only the current viewport");
-                ui.horizontal(|ui| {
-                    ui.label("Output scale");
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.current, "Saved viewport only");
+                    ui.add_space(8.);
+                    ui.label("Scale");
                     ui.add(
                         DragValue::new(&mut self.scale)
                             .range(0.001..=128.)
@@ -257,7 +259,7 @@ impl CanvasExportForm {
     }
 
     fn destination(&mut self, ui: &mut Ui, ready: bool, revision: u64) -> Option<PathBuf> {
-        ui.add_space(16.);
+        ui.add_space(10.);
         ui.label(RichText::new("Destination").strong());
         let hint = format!("New file path ending in .{}", self.format.extension());
         ui.add(
@@ -273,7 +275,7 @@ impl CanvasExportForm {
                 "Use an extension matching the selected file format.",
             );
         }
-        ui.add_space(10.);
+        ui.add_space(6.);
         if ui
             .add_enabled(ready && matches, Button::new(format!("Export r{revision}")))
             .clicked()

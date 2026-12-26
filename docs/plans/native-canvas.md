@@ -1067,6 +1067,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Checked ten stroke cases after tessellation, including open, closed, sampled, oblique and corner-adjacent returns. Each produced finite vertices and one translucent layer at the interior sample. Arbitrary self-intersections can still blend at their crossings.
 - The proposed stale AltGr shortcut failure did not reproduce. Releasing an unused Ctrl+Alt chord and then starting a fresh image-only Ctrl+V already clears the pending style gesture. Kept a regression for that sequence and checked modifier-first releases. Nine focused interaction checks and 143 selected UI tests passed, with scoped Clippy clean.
 
+### Fit the export preview in compact windows
+
+- CT window captures showed the bottom of a drawing cut off until scrolling. The headless layout check reproduced this at 338 × 334 available points. Export now uses the actual remaining height, shares a line for image scale and viewport, and switches to columns when both settings and preview have room.
+- Verified a fully visible preview and destination for default PNG and Excalidraw at three widths, including disjoint paint bounds. Scroll is still available when additional warnings, paths or accessibility settings require more space. The same 143 UI checks and Clippy passed.
+- Built the CT debug executable and ran `./tools/review-canvas.ps1 -Styles -Sizes 1420x860,980x650,760x550`. Verified the full publishing workflow in the 760 × 550 copy and PNG forms, a side-by-side 980 × 650 image preview and equal embedded-scene round trips.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

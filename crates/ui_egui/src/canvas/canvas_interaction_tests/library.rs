@@ -1,5 +1,67 @@
 use super::*;
 
+#[test]
+fn compact_export_shows_whole_preview_alongside_destination() -> Result<()> {
+    use crate::canvas::canvas_export_form::CanvasExportForm;
+    use cloud_terrastodon_excalidraw::CanvasFormat;
+    use eframe::egui::Color32;
+    use eframe::egui::ScrollArea;
+    use eframe::egui::Shape;
+
+    let temp = tempfile::tempdir()?;
+    let store = CanvasStore::new(temp.path().to_owned());
+    let source = store.create("Release".parse()?, None, CanvasScene::blank()?)?;
+    let source = store.apply(
+        &source,
+        &[CanvasAction::Text {
+            at: [0., 0.],
+            text: "For review".into(),
+        }],
+    )?;
+    // Remaining content after shell, title and revision picker.
+    for size in [vec2(338., 334.), vec2(558., 430.), vec2(980., 620.)] {
+        for format in [CanvasFormat::Excalidraw, CanvasFormat::Png] {
+            let ctx = Context::default();
+            let mut textures = CanvasTextures::default();
+            let mut form = CanvasExportForm::default();
+            form.choose_format(format);
+            let frame = Rect::from_min_size(Pos2::ZERO, size);
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(frame),
+                    ..Default::default()
+                },
+                |ui| {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        assert!(form.show(ui, true, &source, &mut textures).is_none());
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            let mut paper = None;
+            let mut destination = None;
+            for clipped in output.shapes {
+                match clipped.shape {
+                    Shape::Rect(rect) if rect.fill == Color32::WHITE => paper = Some(rect.rect),
+                    Shape::Text(text) if text.galley.text().starts_with("New file path") => {
+                        destination = Some(text.galley.rect.translate(text.pos.to_vec2()));
+                    }
+                    _ => {}
+                }
+            }
+            let paper = paper.expect("Missing preview");
+            let destination = destination.expect("Missing destination");
+            assert!(
+                frame.contains_rect(paper)
+                    && frame.contains_rect(destination)
+                    && !paper.intersects(destination),
+                "{size:?} {format:?} {paper:?} {destination:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn history_preview_and_export_follow_the_selected_revision_without_a_write() -> Result<()> {
     use crate::canvas::CanvasAddress;

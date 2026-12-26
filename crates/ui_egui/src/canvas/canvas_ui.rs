@@ -324,8 +324,8 @@ impl CanvasLibrary {
                                     .map(|name| (name, source.document.clone()));
                             }
                         });
-                        ui.label("Create a new local file. Existing files are never replaced.");
-                        ui.add_space(12.);
+                        ui.label("Export to a new file. Existing files stay intact.");
+                        ui.add_space(8.);
                         editor.timeline.picker(ui, worker, &head);
                         if let Some(source) = editor.timeline.source(&head) {
                             editor
