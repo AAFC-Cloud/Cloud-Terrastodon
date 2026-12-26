@@ -4,6 +4,7 @@ use super::canvas_worker::CanvasWorker;
 use crate::background_load;
 use crate::format_timestamp::format_timestamp;
 use cloud_terrastodon_excalidraw::CanvasExportOptions;
+use cloud_terrastodon_excalidraw::CanvasExportRegion;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasRevision;
@@ -286,7 +287,11 @@ impl CanvasTimeline {
         if let Some(snapshot) = self.source(head) {
             let doc = &snapshot.document;
             let options = CanvasExportOptions {
-                current_view: self.current_view,
+                region: if self.current_view {
+                    CanvasExportRegion::View
+                } else {
+                    CanvasExportRegion::All
+                },
                 ..Default::default()
             };
             let view = options.output_view(doc).unwrap_or(doc.viewport);

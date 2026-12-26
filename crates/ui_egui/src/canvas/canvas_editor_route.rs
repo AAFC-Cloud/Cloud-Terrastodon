@@ -1,7 +1,7 @@
 use super::canvas_crop_mode::CanvasCropMode;
 use super::canvas_editor::CanvasEditor;
-use super::canvas_export_region::CanvasExportRegion;
 use super::canvas_view::CanvasView;
+use cloud_terrastodon_excalidraw::CanvasExportRegion;
 use cloud_terrastodon_excalidraw::CanvasFormat;
 use eyre::Result;
 use eyre::ensure;
@@ -26,8 +26,8 @@ impl CanvasEditorRoute {
 
     pub fn parse(section: &str) -> Result<Option<Self>> {
         if let Some(suffix) = section.strip_prefix("export/") {
-            let (extension, region) = match suffix.split_once('/') {
-                Some((extension, area)) => (extension, Some(CanvasExportRegion::parse(area)?)),
+            let (extension, area) = match suffix.split_once('/') {
+                Some((extension, area)) => (extension, Some(area)),
                 None => (suffix, None),
             };
             let format = CanvasFormat::from_extension(extension).ok_or_else(|| {
@@ -37,9 +37,10 @@ impl CanvasEditorRoute {
                 eyre!("Choose one of {choices}")
             })?;
             ensure!(
-                region.is_none() || matches!(format, CanvasFormat::Png | CanvasFormat::Svg),
+                area.is_none() || matches!(format, CanvasFormat::Png | CanvasFormat::Svg),
                 "Choose PNG or SVG to export part of a drawing"
             );
+            let region = area.map(CanvasExportRegion::parse).transpose()?;
             return Ok(Some(Self::Export(format, region)));
         }
         if section == "crop" {

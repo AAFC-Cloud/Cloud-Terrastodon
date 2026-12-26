@@ -342,7 +342,7 @@ The three actions in the first command make one undo step. Resetting the crop ke
 
 ### Export an image
 
-For PNG and SVG, choose **All**, **View** or **Selection**. Window routes accept `/all`, `/view` or `/selection` after `export/png` or `export/svg`. Selection includes attached labels and skips unselected layers, even where they overlap. In the CLI use `--selection` with a saved selection in the current revision. You cannot combine it with `--current-view` or `--embed-scene`. A missing selection stops the export.
+For PNG and SVG, choose **All**, **View** or **Selection**. Window routes accept `/all`, `/view` or `/selection` after `export/png` or `export/svg`. Selection includes attached labels and skips unselected layers, even where they overlap. Changing only the image format keeps the current area. Append `/all` to include the entire drawing. In the CLI use `--selection` with a saved selection in the current revision. You cannot combine it with `--current-view` or `--embed-scene`. A missing selection stops the export.
 
 CLI image exports draw the complete scene by default. Use `--current-view` for the saved viewport and `--scale` for the output size. PNG produces visible pixels. CT renders it in strips, reusing image readers and processed pixels within a shared 64 MiB allowance. Images too large to retain can take longer to export. SVG clipping can leave an entire source image inside the file. Both approximate hand-drawn strokes, fonts, complex SVGs and bindings.
 

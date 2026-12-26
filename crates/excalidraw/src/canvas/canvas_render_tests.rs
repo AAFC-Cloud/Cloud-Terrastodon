@@ -38,9 +38,12 @@ fn clipboard_raster_and_static_png_agree_for_selection_and_full_drawing() -> Res
             panic!("Should offer streaming PNG for a very large clipboard render");
         };
         assert!(error.to_string().contains("export a PNG"));
-        for (doc, selection_only) in [(&mixed, true), (&full, false)] {
+        for (doc, region) in [
+            (&mixed, CanvasExportRegion::Selection),
+            (&full, CanvasExportRegion::All),
+        ] {
             let expected = CanvasExportOptions {
-                selection_only,
+                region,
                 ..Default::default()
             };
             let renderer = CanvasRender::new(doc, &assets, expected)?;
@@ -81,9 +84,9 @@ fn selection_filters_overlapping_layers_before_opening_images_and_keeps_labels()
         ])?;
     assert_eq!(owner.selection.len(), 1);
     assert_eq!(owner.drawing().elements.len(), 2);
-    let render = |doc: &CanvasDocument, selection_only| -> Result<_> {
+    let render = |doc: &CanvasDocument, region| -> Result<_> {
         let options = CanvasExportOptions {
-            selection_only,
+            region,
             scale: Some(1.5),
             ..Default::default()
         };
@@ -96,11 +99,11 @@ fn selection_filters_overlapping_layers_before_opening_images_and_keeps_labels()
         })?;
         Ok((png, svg, renderer.source_reads.get()))
     };
-    let reference = render(&owner, false)?;
+    let reference = render(&owner, CanvasExportRegion::All)?;
     assert_eq!(reference.2, 0);
-    assert_ne!(render(&mixed, false)?.0, reference.0);
+    assert_ne!(render(&mixed, CanvasExportRegion::All)?.0, reference.0);
     fs::write(assets.path(image.digest()), b"unreadable background")?;
-    assert_eq!(render(&mixed, true)?, reference);
+    assert_eq!(render(&mixed, CanvasExportRegion::Selection)?, reference);
     Ok(())
 }
 
@@ -313,7 +316,7 @@ fn flattened_views_and_embedded_exports_have_distinct_contents() -> Result<()> {
             let dest = dir.path().join(format!("view-{embed}.{ext}"));
             let options = CanvasExportOptions {
                 embed_scene: embed,
-                current_view: true,
+                region: CanvasExportRegion::View,
                 scale: Some(1.5),
                 ..Default::default()
             };
@@ -398,7 +401,7 @@ fn cropped_mirrored_image_uses_original_pixels_and_preserves_the_source() -> Res
             &dest,
             CanvasExportOptions {
                 embed_scene: true,
-                current_view: true,
+                region: CanvasExportRegion::View,
                 ..Default::default()
             },
             &scope,
@@ -432,7 +435,7 @@ fn static_layers(
         &doc,
         assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;
@@ -847,7 +850,7 @@ fn a_rotated_layer_ending_on_a_strip_boundary_is_not_read_again() -> Result<()> 
         &doc,
         &assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;
@@ -897,7 +900,7 @@ fn fractional_coordinates_do_not_reopen_an_aligned_png_at_the_next_band() -> Res
         &doc,
         &assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;
@@ -986,7 +989,7 @@ fn bound_shape_and_arrow_labels_keep_their_centers_in_both_renderers() -> Result
         &doc,
         &assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;
@@ -1060,7 +1063,7 @@ fn native_png_rows_match_the_compositor_across_bands_and_clipped_edges() -> Resu
         &doc,
         &assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;
@@ -1131,7 +1134,7 @@ fn transformed_images_share_the_reader_budget_across_png_strips() -> Result<()> 
         &doc,
         &assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;
@@ -1188,7 +1191,7 @@ fn measure_transformed_4k_export() -> Result<()> {
         &doc,
         &assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;
@@ -1239,7 +1242,7 @@ fn streaming_a_clipped_png_still_detects_a_truncated_source() -> Result<()> {
         &doc,
         &assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;
@@ -1303,7 +1306,7 @@ fn cancellation_after_png_data_stops_before_the_next_image_is_opened() -> Result
         &doc,
         &assets,
         CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             ..Default::default()
         },
     )?;

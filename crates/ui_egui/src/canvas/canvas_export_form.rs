@@ -1,7 +1,7 @@
-use super::canvas_export_region::CanvasExportRegion;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasExportOptions;
+use cloud_terrastodon_excalidraw::CanvasExportRegion;
 use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasTitle;
@@ -166,7 +166,7 @@ impl CanvasExportForm {
             view,
             doc,
             textures,
-            options.selection_only.then_some(doc.selection.as_slice()),
+            options.region.layers(doc),
         );
     }
 
@@ -254,8 +254,11 @@ impl CanvasExportForm {
     fn options(&self) -> CanvasExportOptions {
         CanvasExportOptions {
             allow_lossy: self.format == CanvasFormat::JsonCanvas && self.allow_lossy,
-            current_view: self.is_image() && self.region == CanvasExportRegion::View,
-            selection_only: self.is_image() && self.region == CanvasExportRegion::Selection,
+            region: if self.is_image() {
+                self.region
+            } else {
+                CanvasExportRegion::All
+            },
             embed_scene: self.is_image() && self.embed,
             scale: self.is_image().then_some(self.scale),
         }
@@ -323,8 +326,7 @@ mod tests {
                 "Lena's plan.png".into(),
                 CanvasExportOptions {
                     embed_scene: true,
-                    current_view: true,
-                    selection_only: false,
+                    region: CanvasExportRegion::View,
                     scale: Some(1.5),
                     allow_lossy: false,
                 }
@@ -332,7 +334,8 @@ mod tests {
         );
         form.choose_region(CanvasExportRegion::Selection);
         let selection = form.request().unwrap().1;
-        assert!(selection.selection_only && !selection.embed_scene && !selection.current_view);
+        assert_eq!(selection.region, CanvasExportRegion::Selection);
+        assert!(!selection.embed_scene);
         form.choose_region(CanvasExportRegion::View);
         assert!(!form.request().unwrap().1.embed_scene);
         form.format = CanvasFormat::JsonCanvas;

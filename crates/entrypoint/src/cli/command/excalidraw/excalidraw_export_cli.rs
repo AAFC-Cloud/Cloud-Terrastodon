@@ -2,9 +2,11 @@ use super::canvas_operation::register_canvas_operation;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_excalidraw::CanvasExport;
 use cloud_terrastodon_excalidraw::CanvasExportOptions;
+use cloud_terrastodon_excalidraw::CanvasExportRegion;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasStore;
 use eyre::Result;
+use eyre::bail;
 use facet::Facet;
 use std::path::PathBuf;
 
@@ -39,12 +41,19 @@ pub struct ExcalidrawExportArgs {
 
 impl ExcalidrawExportArgs {
     fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasExport> {
+        let region = match (self.current_view, self.selection) {
+            (false, false) => CanvasExportRegion::All,
+            (true, false) => CanvasExportRegion::View,
+            (false, true) => CanvasExportRegion::Selection,
+            (true, true) => {
+                bail!("Choose either --selection or --current-view");
+            }
+        };
         let snapshot = store.open_at(self.id, self.revision)?;
         let options = CanvasExportOptions {
             allow_lossy: self.allow_lossy,
             embed_scene: self.embed_scene,
-            current_view: self.current_view,
-            selection_only: self.selection,
+            region,
             scale: self.scale,
         };
         store.export(&snapshot, &self.path, options, scope)

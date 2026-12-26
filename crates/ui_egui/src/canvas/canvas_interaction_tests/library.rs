@@ -152,6 +152,7 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
     use crate::canvas::canvas_export_form::CanvasExportForm;
     use crate::canvas::canvas_timeline::CanvasTimeline;
     use cloud_terrastodon_excalidraw::CanvasExportOptions;
+    use cloud_terrastodon_excalidraw::CanvasExportRegion;
     use cloud_terrastodon_excalidraw::CanvasHistoryAction;
     use eframe::egui::Shape;
     CancellationToken::new()
@@ -355,12 +356,18 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                         .window_route(&format!("{id}/export/canvas/selection"))
                         .is_err()
                 );
-                for (region, current_view, selection_only) in [
-                    ("view", true, false),
-                    ("selection", false, true),
-                    ("all", false, false),
+                let Err(error) = library.window_route(&format!("{id}/export/unknown/nonsense"))
+                else {
+                    panic!("Expected an unknown format diagnostic")
+                };
+                assert!(error.to_string().contains("export/png"));
+                for (route, region) in [
+                    ("svg/view", CanvasExportRegion::View),
+                    ("svg/selection", CanvasExportRegion::Selection),
+                    ("png", CanvasExportRegion::Selection),
+                    ("svg/all", CanvasExportRegion::All),
                 ] {
-                    let target = library.window_route(&format!("{id}/export/svg/{region}"))?;
+                    let target = library.window_route(&format!("{id}/export/{route}"))?;
                     let (_, request) = library.pending_route.take().unwrap();
                     request.open(library.editors.get_mut(&id).unwrap())?;
                     assert_eq!(
@@ -368,10 +375,14 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                         Some(CanvasAddress::Export {
                             id,
                             revision: head.summary.revision.number,
-                            path: "First draft.svg".into(),
+                            path: if route == "png" {
+                                "First draft.png"
+                            } else {
+                                "First draft.svg"
+                            }
+                            .into(),
                             options: CanvasExportOptions {
-                                current_view,
-                                selection_only,
+                                region,
                                 scale: Some(1.),
                                 ..Default::default()
                             }

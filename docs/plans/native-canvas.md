@@ -1164,6 +1164,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Moved the cancellation checks to the PNG band loop and the boundary after clipboard size validation, before allocation. Kept the per-element checks. An unfinished path already stops Copy as PNG through `ready_for_transfer`. A headless test now checks the guidance and absence of an enqueued copy. No OS clipboard payload was read or written.
 - Checked the installed Windows arboard 3.6.1 implementation against Neon's ordering concern. The setter constructor holds the result of opening the clipboard before CT rechecks the sequence. Delivery already runs on the worker. Kept that code. Tested 271 core and 162 active UI cases, four focused checks and scoped Clippy.
 
+### Choose one export area
+
+- Moved the shared All, View and Selection choice into the typed canvas model. Preview, image export, history and clipboard rendering now use one layer rule. The CLI rejects competing area flags before it opens a drawing. The public flags and file formats stay the same.
+- Switching image formats retains the area until a user explicitly changes it. The window route checks the format before the area. An explicit `/all` resets the choice. An empty selection reports a problem instead of falling back to the full drawing.
+- Passed 271 core, 162 active UI and five CLI tests plus scoped Clippy. The executable check in a fresh local profile confirmed that conflicting flags and a historical revision without a selection each stop the export before creating a file.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

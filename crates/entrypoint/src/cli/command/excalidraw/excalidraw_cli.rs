@@ -25,6 +25,7 @@ use super::excalidraw_shortcuts_cli::ExcalidrawShortcutsArgs;
 use super::excalidraw_show_cli::ExcalidrawShowArgs;
 use super::excalidraw_undo_cli::ExcalidrawUndoArgs;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_excalidraw::CanvasExportRegion;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ui_egui::canvas::CanvasAddress;
 use cloud_terrastodon_ui_egui::format_shell_command;
@@ -128,8 +129,8 @@ impl From<CanvasAddress> for ExcalidrawArgs {
                 revision: Some(revision),
                 allow_lossy: options.allow_lossy,
                 embed_scene: options.embed_scene,
-                current_view: options.current_view,
-                selection: options.selection_only,
+                current_view: options.region == CanvasExportRegion::View,
+                selection: options.region == CanvasExportRegion::Selection,
                 scale: options.scale,
             }),
         };
@@ -292,8 +293,7 @@ mod tests {
             options: CanvasExportOptions {
                 scale: Some(1.75),
                 embed_scene: true,
-                current_view: true,
-                selection_only: false,
+                region: CanvasExportRegion::View,
                 allow_lossy: false,
             },
         };
@@ -319,7 +319,21 @@ mod tests {
         assert_eq!(export.path, std::path::Path::new(path));
         assert_eq!(export.revision, Some(7));
         assert_eq!(export.scale, Some(1.75));
-        assert!(export.current_view && export.embed_scene && !export.allow_lossy);
+        assert!(
+            export.current_view && !export.selection && export.embed_scene && !export.allow_lossy
+        );
+        let selected = CanvasAddress::Export {
+            id,
+            revision: 7,
+            path: "selected layers.svg".into(),
+            options: CanvasExportOptions {
+                region: CanvasExportRegion::Selection,
+                ..Default::default()
+            },
+        };
+        let display = format_canvas_command(selected)?;
+        assert!(display.contains("--selection"), "{display}");
+        assert!(!display.contains("--current-view"), "{display}");
         Ok(())
     }
 }

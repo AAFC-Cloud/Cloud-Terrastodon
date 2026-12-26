@@ -1,4 +1,5 @@
 use super::CanvasDocument;
+use super::CanvasExportRegion;
 use super::CanvasViewport;
 use eyre::Result;
 use eyre::ensure;
@@ -11,10 +12,7 @@ use facet::Facet;
 pub struct CanvasExportOptions {
     pub allow_lossy: bool,
     pub embed_scene: bool,
-    pub current_view: bool,
-    /// Render selected owners and their labels without any scene metadata.
-    #[facet(default)]
-    pub selection_only: bool,
+    pub region: CanvasExportRegion,
     pub scale: Option<f64>,
 }
 
@@ -24,20 +22,16 @@ impl CanvasExportOptions {
     /// Round only the final pixel dimensions to avoid a one-pixel overshoot.
     pub fn output_view(self, doc: &CanvasDocument) -> Result<CanvasViewport> {
         ensure!(
-            !(self.selection_only && self.current_view),
-            "Choose either selection or saved viewport"
-        );
-        ensure!(
-            !(self.selection_only && self.embed_scene),
+            self.region != CanvasExportRegion::Selection || !self.embed_scene,
             "Selection export cannot include the complete editable scene"
         );
         let ratio = self.scale.unwrap_or(1.);
-        let mut view = if self.current_view {
+        let mut view = if self.region == CanvasExportRegion::View {
             doc.viewport
         } else {
-            let bounds = if self.selection_only {
+            let bounds = if let Some(ids) = self.region.layers(doc) {
                 doc.drawing()
-                    .selected_bounds(&doc.selection)
+                    .selected_bounds(ids)
                     .ok_or_else(|| eyre!("Select elements in the current revision first"))?
                     .expand(16.)
             } else {
@@ -79,7 +73,7 @@ mod tests {
             size: [1210., 751.],
         };
         let options = CanvasExportOptions {
-            current_view: true,
+            region: CanvasExportRegion::View,
             scale: Some(2.),
             ..Default::default()
         };

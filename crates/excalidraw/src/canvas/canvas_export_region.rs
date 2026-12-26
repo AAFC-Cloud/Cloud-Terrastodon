@@ -1,10 +1,14 @@
+use super::CanvasDocument;
+use crate::ExcalidrawElementId;
 use eyre::Result;
 use eyre::eyre;
+use facet::Facet;
 
 /// The extent and visibility rule for a static export. A selection is a
 /// layer filter, while a viewport is a crop of the complete drawing.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum CanvasExportRegion {
+#[derive(Clone, Copy, Debug, Default, Eq, Facet, PartialEq)]
+#[repr(u8)]
+pub enum CanvasExportRegion {
     #[default]
     All,
     View,
@@ -13,6 +17,15 @@ pub(super) enum CanvasExportRegion {
 
 impl CanvasExportRegion {
     pub const ALL: [Self; 3] = [Self::All, Self::View, Self::Selection];
+
+    /// The preview and final image must include the same layers. Empty
+    /// selections stay empty until output_view reports the missing selection.
+    pub fn layers(self, doc: &CanvasDocument) -> Option<&[ExcalidrawElementId]> {
+        match self {
+            Self::Selection => Some(doc.selection.as_slice()),
+            Self::All | Self::View => None,
+        }
+    }
 
     pub fn parse(segment: &str) -> Result<Self> {
         match segment {
@@ -39,3 +52,5 @@ impl CanvasExportRegion {
         }
     }
 }
+
+cloud_terrastodon_registry::register_thing!(CanvasExportRegion);

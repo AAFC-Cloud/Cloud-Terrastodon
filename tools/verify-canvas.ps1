@@ -538,6 +538,14 @@ try {
     if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Selection export cannot') -or (Test-Path -LiteralPath $unsafePath)) {
         throw "Selection export must never include the complete scene. $failure"
     }
+    $failure = & $Executable --output-format json excalidraw export $tree $unsafePath --selection --current-view 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Choose either --selection or --current-view') -or (Test-Path -LiteralPath $unsafePath)) {
+        throw "Conflicting export extents must fail before a file is created. $failure"
+    }
+    $failure = & $Executable --output-format json excalidraw export $tree $unsafePath --revision 0 --selection 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or !$failure.Contains('Select elements in the current revision first') -or (Test-Path -LiteralPath $unsafePath)) {
+        throw "A missing selection must not broaden an image export. $failure"
+    }
     $treeFile = Join-Path $root 'tree.excalidraw'
     $null = Invoke-CanvasFixture export $tree $treeFile
     $treeData = (Get-Content -LiteralPath $treeFile -Raw | ConvertFrom-Json).elements

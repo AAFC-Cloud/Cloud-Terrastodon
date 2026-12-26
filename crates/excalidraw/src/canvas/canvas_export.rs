@@ -1,4 +1,5 @@
 use super::CanvasExportOptions;
+use super::CanvasExportRegion;
 use super::CanvasFormat;
 use super::CanvasId;
 use super::CanvasSnapshot;
@@ -50,8 +51,7 @@ impl CanvasStore {
         ensure!(
             matches!(format, CanvasFormat::Png | CanvasFormat::Svg)
                 || (!options.embed_scene
-                    && !options.current_view
-                    && !options.selection_only
+                    && options.region == CanvasExportRegion::All
                     && options.scale.is_none()),
             "Scale, current view, selection and embedded scenes apply only to PNG or SVG"
         );
@@ -243,7 +243,7 @@ mod tests {
         let old = store.open_at(head.summary.id, Some(first.summary.revision.number))?;
         let deselected = store.apply(&head, &[CanvasAction::Select { ids: Vec::new() }])?;
         let selected = CanvasExportOptions {
-            selection_only: true,
+            region: CanvasExportRegion::Selection,
             ..Default::default()
         };
         let out = dir.path().join("out");
@@ -256,9 +256,9 @@ mod tests {
                 (&head, "canvas", selected),
                 (
                     &head,
-                    "png",
+                    "canvas",
                     CanvasExportOptions {
-                        current_view: true,
+                        region: CanvasExportRegion::View,
                         ..selected
                     },
                 ),

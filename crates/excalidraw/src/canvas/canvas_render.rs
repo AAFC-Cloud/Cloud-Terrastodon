@@ -6,6 +6,7 @@ use super::CanvasDocument;
 use super::CanvasElement;
 use super::CanvasElementKind;
 use super::CanvasExportOptions;
+use super::CanvasExportRegion;
 use super::CanvasImageMime;
 use super::CanvasRaster;
 use super::CanvasRect;
@@ -54,7 +55,11 @@ impl CanvasAssets {
     ) -> Result<CanvasRaster> {
         ensure!(!doc.drawing().elements.is_empty(), "The drawing is empty");
         let options = CanvasExportOptions {
-            selection_only: !doc.selection.is_empty(),
+            region: if doc.selection.is_empty() {
+                CanvasExportRegion::All
+            } else {
+                CanvasExportRegion::Selection
+            },
             ..Default::default()
         };
         let render = CanvasRender::new(doc, self, options)?;
@@ -101,7 +106,7 @@ impl<'a> CanvasRender<'a> {
             doc,
             items: doc
                 .drawing()
-                .elements_for(options.selection_only.then_some(doc.selection.as_slice()))
+                .elements_for(options.region.layers(doc))
                 .collect(),
             bounds: frame.bounds(),
             size: frame.size.map(|d| d.ceil() as u32),
