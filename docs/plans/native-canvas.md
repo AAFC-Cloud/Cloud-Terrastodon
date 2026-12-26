@@ -1073,6 +1073,14 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Verified a fully visible preview and destination for default PNG and Excalidraw at three widths, including disjoint paint bounds. Scroll is still available when additional warnings, paths or accessibility settings require more space. The same 143 UI checks and Clippy passed.
 - Built the CT debug executable and ran `./tools/review-canvas.ps1 -Styles -Sizes 1420x860,980x650,760x550`. Verified the full publishing workflow in the 760 × 550 copy and PNG forms, a side-by-side 980 × 650 image preview and equal embedded-scene round trips.
 
+### Size shared thumbnail pages to the actual view
+
+- Reproduced both resource-pressure findings from review. Beside 15 larger images a single 64 px icon took the grid from 999,424 to 5,443,584 bytes. Sixteen different aspect ratios cost 6,783,488 bytes for 184,320 bytes of pixels. Keeping an optional packed overview left only 28 of 30 detail images at native size. A subsequent grid took 32 meshes.
+- Grouped same-resolution demands by painter order and grew pages by whole rows. Odd sizes now use compact landscape, portrait or square strides, with a private gutter around the actual pixels. The pool counts allocated pages, including empty space. A draw only charges its own padded patch for reuse. New allocations yield to the projected primary working set, and can displace unused dedicated textures.
+- Release optional packed overviews at the end of a pass under pressure and collect the slots in the following root frame. Extra filtered levels can use individually evictable textures. The budget counters are private. The benchmark chooses individual textures only on an empty cache.
+- Five focused regressions, 145 selected UI checks and scoped Clippy passed. Four repeats kept all 30 images at native detail using the full 120 MiB working set, followed by a single mesh for the new 256-image grid. The singleton stayed at 999,424 bytes. The mixed grid used at most 540 KiB and two meshes. The three heavier pressure cases passed separately. Six split 4K sources peaked at 123.078 MiB with 8 MiB maximum submission and zero neighbor evictions.
+- A balanced full-color 1,024-image burst showed all placements before the last save. Individual textures took 12.33 and 14.56 ms at p95 compared to 9.47 and 12.03 ms shared. Of 2,629 shared frames, eight exceeded 16.67 ms. There were 77 and 78 meshes at the end. Each new 256-image span initially drew separate images while it filled up. This leaves another opportunity to coalesce a growing grid.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

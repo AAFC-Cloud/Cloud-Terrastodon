@@ -2,6 +2,7 @@ use super::canvas_motion::CanvasMotion;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_resident::CanvasResident;
 use super::canvas_texture_demand::CanvasTextureDemand;
+use super::canvas_texture_sheet::CanvasTextureSheet;
 use super::canvas_textures::CanvasTextures;
 use cloud_terrastodon_excalidraw::CanvasAssetDigest;
 use cloud_terrastodon_excalidraw::CanvasAssets;
@@ -22,6 +23,8 @@ const _: () =
 pub(super) struct CanvasTexturePlan {
     pub visible: HashMap<CanvasAssetDigest, CanvasTextureDemand>,
     cameras: HashMap<Id, CanvasMotion>,
+    // Created only if a new thumbnail page is requested this pass.
+    thumbnail_groups: Vec<[u16; CanvasTextureSheet::SIDE.ilog2() as usize + 1]>,
 }
 
 impl CanvasTexturePlan {
@@ -39,6 +42,28 @@ impl CanvasTexturePlan {
     pub fn finish(&mut self, tick: u64) {
         self.cameras.retain(|_, camera| camera.seen == tick);
         self.visible.clear();
+        self.thumbnail_groups.clear();
+    }
+
+    /// A lone icon in a detailed drawing does not need a page. Count
+    /// neighbors at this level in the same span of the painter's order.
+    pub fn thumbnail_count(&mut self, ordinal: usize, side: usize) -> usize {
+        if self.thumbnail_groups.is_empty() {
+            self.thumbnail_groups.resize(
+                self.visible.len().div_ceil(CanvasTextureSheet::SLOTS),
+                [0; CanvasTextureSheet::SIDE.ilog2() as usize + 1],
+            );
+            for demand in self.visible.values() {
+                if !demand.failed
+                    && (1..=CanvasTextureSheet::SIDE).contains(&(demand.side as usize))
+                {
+                    let group = demand.ordinal / CanvasTextureSheet::SLOTS;
+                    self.thumbnail_groups[group][demand.side.ilog2() as usize] += 1;
+                }
+            }
+        }
+        let group = ordinal / CanvasTextureSheet::SLOTS;
+        usize::from(self.thumbnail_groups[group][side.ilog2() as usize])
     }
 
     pub fn target_bytes(&self, loaded: &HashMap<CanvasAssetDigest, CanvasResident>) -> u64 {
@@ -51,8 +76,13 @@ impl CanvasTexturePlan {
     /// Lower the largest allocation first, with the digest as a stable tie
     /// breaker. Once a preview is available, a 16:9 screenshot costs only its
     /// true pixel footprint, including overlapping texture band borders.
-    fn fit(&mut self, loaded: &HashMap<CanvasAssetDigest, CanvasResident>, sheets: usize) {
-        let mut bytes = self.target_bytes(loaded) + sheets as u64;
+    fn fit(
+        &mut self,
+        loaded: &HashMap<CanvasAssetDigest, CanvasResident>,
+        sheets: usize,
+        target: u64,
+    ) {
+        let mut bytes = target + sheets as u64;
         if bytes <= Self::WORKING as u64 {
             return;
         }
@@ -112,8 +142,9 @@ impl CanvasTexturePlan {
         loaded: &mut HashMap<CanvasAssetDigest, CanvasResident>,
         tick: u64,
         sheets: usize,
+        target: u64,
     ) -> Option<Duration> {
-        self.fit(loaded, sheets);
+        self.fit(loaded, sheets, target);
         let mut wake = Duration::MAX;
         let mut active = sheets;
         let mut peak = sheets;

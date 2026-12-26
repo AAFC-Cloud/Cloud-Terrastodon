@@ -130,6 +130,141 @@ async fn fitted_thumbnails_share_an_image_mesh_and_keep_the_upload_budget() -> R
 }
 
 #[tokio::test]
+async fn mixed_thumbnail_shapes_share_space_without_empty_megabytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    let mut pixels = 0;
+    for i in 0..16u8 {
+        let h = 30 + u32::from(i) * 2;
+        let raw = CanvasRaster::from_rgba(64, h, [i, 46, 64, 255].repeat(64 * h as usize))?;
+        let image = CanvasImage::paste(&assets, &raw)?;
+        doc = image.place(
+            &doc,
+            [
+                (f64::from(i % 4) - 1.5) * 90.,
+                (f64::from(i / 4) - 1.5) * 90.,
+            ],
+            Some(64.0.try_into()?),
+        )?;
+        pixels += 64 * h as usize;
+    }
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let views = [(&doc, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (_, draws, meshes) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    assert!(
+        textures.bytes() <= pixels * 4 * 3,
+        "16 aspect ratios used {} bytes for {} bytes of pixels",
+        textures.bytes(),
+        pixels * 4
+    );
+    assert!(draws.len() <= 2 && meshes <= 2, "one mesh per aspect ratio");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lone_thumbnail_beside_large_images_only_pays_for_its_own_pixels() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    for i in 0..16u8 {
+        let side = if i == 0 { 64 } else { 128 };
+        let raw =
+            CanvasRaster::from_rgba(side, side, [i, 44, 78, 255].repeat((side * side) as usize))?;
+        let image = CanvasImage::paste(&assets, &raw)?;
+        doc = image.place(
+            &doc,
+            [
+                (f64::from(i % 4) - 1.5) * 140.,
+                (f64::from(i / 4) - 1.5) * 140.,
+            ],
+            Some(f64::from(side).try_into()?),
+        )?;
+    }
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    settle(&ctx, &mut textures, &assets, &[(&doc, 1.)]).await?;
+    assert_eq!(textures.bytes(), 4 * (64 * 64 + 15 * 128 * 128));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Exercise a 120 MiB working set and a split view with a packed overview."]
+async fn packed_overviews_yield_to_visible_detail_and_cold_pages_replace_warm_images() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let mut all = CanvasDocument::open(CanvasScene::blank()?)?;
+    let mut first = all.clone();
+    let mut images = Vec::new();
+    // Thirty overlapping 1024px images fill the working budget exactly.
+    for i in 0..30u8 {
+        let pixels = CanvasRaster::from_rgba(1024, 1024, [i, 221, 33, 255].repeat(1024 * 1024))?;
+        let image = CanvasImage::paste(&assets, &pixels)?;
+        all = image.place(&all, [0., 0.], Some(1024.0.try_into()?))?;
+        if i == 15 {
+            first = all.clone();
+        }
+        images.push(image);
+    }
+    let ctx = Context::default();
+    let mut textures = CanvasTextures::default();
+    let overview = (&first, 0.0625);
+    settle(&ctx, &mut textures, &assets, &[overview]).await?;
+    assert_eq!(
+        painted_layout(&ctx, &mut textures, &assets, &[overview], 0.).2,
+        1
+    );
+    settle(&ctx, &mut textures, &assets, &[overview, (&first, 1.)]).await?;
+    let both = [overview, (&all, 1.)];
+    settle(&ctx, &mut textures, &assets, &both).await?;
+    let native = images
+        .iter()
+        .filter(|image| {
+            textures
+                .resident(image.digest())
+                .is_some_and(|r| r.size == [1024; 2])
+        })
+        .count();
+    println!("CTCANVAS split native={native} bytes={}", textures.bytes());
+    for _ in 0..6 {
+        assert_eq!(
+            layout(&ctx, &mut textures, &assets, &both, 0.),
+            0,
+            "unstable levels"
+        );
+    }
+    // Move to a new grid. Each previous resident is smaller than the
+    // required 256-slot sheet. All previous images are now offscreen.
+    let mut grid = CanvasDocument::open(CanvasScene::blank()?)?;
+    for i in 0..=u8::MAX {
+        let pixels = CanvasRaster::from_rgba(64, 64, [i, 41, 218, 255].repeat(64 * 64))?;
+        let image = CanvasImage::paste(&assets, &pixels)?;
+        grid = image.place(&grid, [0., 0.], Some(64.0.try_into()?))?;
+    }
+    let views = [(&grid, 1.)];
+    settle(&ctx, &mut textures, &assets, &views).await?;
+    let (_, draws, meshes) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+    println!(
+        "CTCANVAS new_grid_meshes={meshes} bytes={}",
+        textures.bytes()
+    );
+    assert_eq!(
+        native,
+        images.len(),
+        "the optional pane cost a visible primary"
+    );
+    assert_eq!(
+        (draws.len(), meshes),
+        (1, 1),
+        "offscreen textures prevented batching"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn overlapping_images_keep_both_layers_around_a_drawing_element() -> Result<()> {
     use cloud_terrastodon_excalidraw::CanvasAction;
     use cloud_terrastodon_excalidraw::CanvasElementKind;

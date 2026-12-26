@@ -19,32 +19,52 @@ pub(super) struct CanvasTextureSheet {
     free: Vec<usize>,
     // A resident retains the UV rectangle while the slot is occupied.
     live: Vec<(usize, Weak<Rect>)>,
-    pub bytes: usize,
+    rows: usize,
 }
 
 impl CanvasTextureSheet {
     // A 16x16 page of 64px square tiles with gutters fits in a single
     // upload pass. Wait for at least a row of images before booking one.
     pub const ROW: usize = 16;
-    const SLOTS: usize = Self::ROW * Self::ROW;
-    const SIDE: usize = 64;
+    pub const SLOTS: usize = Self::ROW * Self::ROW;
+    pub const SIDE: usize = 64;
 
     pub fn cell([width, height]: [usize; 2]) -> Option<[usize; 2]> {
-        (width.max(height) <= Self::SIDE && width.min(height) > 0)
-            .then_some([width + 2, height + 2])
+        let side = width.max(height);
+        if side > Self::SIDE || width.min(height) == 0 {
+            return None;
+        }
+        // A few compatible strides cover odd-sized crops and thumbnails.
+        // Preserve the compact footprint of 16:9 landscape or portrait grids.
+        let side = side.next_power_of_two();
+        let short = (side * 9).div_ceil(16);
+        let cell = if height <= short {
+            [side, short]
+        } else if width <= short {
+            [short, side]
+        } else {
+            [side; 2]
+        };
+        Some(cell.map(|n| n + 2))
     }
 
-    pub fn cost([w, h]: [usize; 2]) -> usize {
-        w * h * 4
+    pub fn upload_bytes([w, h]: [usize; 2]) -> usize {
+        (w + 2) * (h + 2) * 4
     }
 
-    pub fn allocation(cell: [usize; 2]) -> usize {
-        Self::cost(cell) * Self::SLOTS
+    pub fn allocation([w, h]: [usize; 2], rows: usize) -> usize {
+        w * h * 4 * Self::ROW * rows
     }
 
-    pub fn new(ctx: &Context, cell: [usize; 2], ordinal: usize) -> Option<Self> {
-        let size = cell.map(|d| d * Self::ROW);
-        let bytes = Self::allocation(cell);
+    pub fn bytes(&self) -> usize {
+        Self::allocation(self.cell, self.rows)
+    }
+
+    pub fn new(ctx: &Context, cell: [usize; 2], ordinal: usize, rows: usize) -> Option<Self> {
+        if !(1..=Self::ROW).contains(&rows) {
+            return None;
+        }
+        let size = [cell[0] * Self::ROW, cell[1] * rows];
         if size.into_iter().max()? > ctx.input(|i| i.max_texture_side) {
             return None;
         }
@@ -57,14 +77,18 @@ impl CanvasTextureSheet {
             texture,
             group: ordinal / Self::SLOTS,
             cell,
-            free: (0..Self::SLOTS).rev().collect(),
+            free: (0..rows * Self::ROW).rev().collect(),
             live: Vec::new(),
-            bytes,
+            rows,
         })
     }
 
-    pub fn accepts(&self, cell: [usize; 2], ordinal: usize) -> bool {
-        self.group == ordinal / Self::SLOTS && self.cell == cell && !self.free.is_empty()
+    pub fn matches(&self, cell: [usize; 2], ordinal: usize) -> bool {
+        self.group == ordinal / Self::SLOTS && self.cell == cell
+    }
+
+    pub fn capacity(&self) -> usize {
+        Self::ROW * self.rows
     }
 
     /// Recycle only at the next root frame. A level retired during a pass
@@ -91,7 +115,8 @@ impl CanvasTextureSheet {
         let [x, y] = [(index % Self::ROW) * dx, (index / Self::ROW) * dy];
         // Repeat edge texels so bilinear filtering at a fractional zoom,
         // rotation or crop cannot sample a neighboring image.
-        let mut padded = Vec::with_capacity(dx * dy);
+        let patch = [w + 2, h + 2];
+        let mut padded = Vec::with_capacity(patch[0] * patch[1]);
         for row in [0].into_iter().chain(0..h).chain([h - 1]) {
             let source = &image.pixels[row * w..(row + 1) * w];
             padded.push(source[0]);
@@ -100,13 +125,13 @@ impl CanvasTextureSheet {
         }
         self.texture.set_partial(
             [x, y],
-            ColorImage::new(self.cell, padded),
+            ColorImage::new(patch, padded),
             TextureOptions::LINEAR,
         );
         let corner = |u: usize, v: usize| {
             pos2(
                 (x + 1 + u) as f32 / (dx * Self::ROW) as f32,
-                (y + 1 + v) as f32 / (dy * Self::ROW) as f32,
+                (y + 1 + v) as f32 / (dy * self.rows) as f32,
             )
         };
         let uv = Arc::new(Rect::from_min_max(corner(0, 0), corner(w, h)));
@@ -126,7 +151,7 @@ fn adjacent_slots_keep_their_borders_and_their_own_transformed_samples() {
     use std::f64::consts::FRAC_PI_2;
 
     let ctx = Context::default();
-    let mut sheet = CanvasTextureSheet::new(&ctx, [4; 2], 0).unwrap();
+    let mut sheet = CanvasTextureSheet::new(&ctx, [4; 2], 0, 1).unwrap();
     let mut first = CanvasResident::new(2, [2; 2], None);
     let blank = ColorImage::filled([2; 2], Color32::BLACK);
     assert!(sheet.upload(&blank, &mut first));
@@ -176,12 +201,13 @@ fn adjacent_slots_keep_their_borders_and_their_own_transformed_samples() {
         (pos2(45., 40.), pos2(7., 1.)),
         (pos2(45., 60.), pos2(6., 1.)),
     ] {
-        assert!(
-            mesh.vertices
-                .iter()
-                .any(|vertex| vertex.pos.distance(pos) < 0.01
-                    && (vertex.uv * 64.).distance(sample) < 0.001)
-        );
+        assert!(mesh.vertices.iter().any(|vertex| {
+            vertex.pos.distance(pos) < 0.01
+                && (vertex.uv.to_vec2() * vec2(64., 4.))
+                    .to_pos2()
+                    .distance(sample)
+                    < 0.001
+        }));
     }
     assert!(sheet.collect());
     let mut next = CanvasResident::new(2, [2; 2], None);

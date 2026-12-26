@@ -248,7 +248,6 @@ async fn run_image_burst(
 ) -> Result<()> {
     use super::canvas_benchmark::percentile;
     use super::canvas_benchmark::upload_bytes;
-    use super::canvas_thumbnail_pool::CanvasThumbnailPool;
     use burst_grid::BurstGrid;
     use cloud_terrastodon_excalidraw::CanvasHistoryAction;
     use std::collections::HashSet;
@@ -270,7 +269,7 @@ async fn run_image_burst(
         Err(e) => return Err(e.into()),
     };
     if individual {
-        canvas.textures.thumbnails = CanvasThumbnailPool::new(0);
+        canvas.textures = CanvasTextures::individual();
     }
     let shared = u8::from(!individual);
     let mut grid = BurstGrid::new(count);
