@@ -1,4 +1,6 @@
 use super::CanvasAlignment;
+use super::CanvasBranchCount;
+use super::CanvasBranchDirection;
 use super::CanvasDistribution;
 use super::CanvasElementKind;
 use super::CanvasLayerMove;
@@ -21,6 +23,12 @@ pub enum CanvasAction {
     Shape {
         kind: CanvasElementKind,
         bounds: CanvasRect,
+    },
+    /// Create connected children in one undoable row or column.
+    Branch {
+        direction: CanvasBranchDirection,
+        #[facet(default)]
+        count: CanvasBranchCount,
     },
     Path {
         kind: CanvasElementKind,
@@ -140,6 +148,7 @@ impl CanvasAction {
     pub fn label(actions: &[Self]) -> &'static str {
         match actions {
             [CanvasAction::Shape { .. }] => "Draw shape",
+            [CanvasAction::Branch { .. }] => "Add flowchart branch",
             [CanvasAction::Path { .. }] => "Draw path",
             [CanvasAction::Text { .. }] => "Add text",
             [CanvasAction::Label { text }] if text.trim().is_empty() => "Remove label",

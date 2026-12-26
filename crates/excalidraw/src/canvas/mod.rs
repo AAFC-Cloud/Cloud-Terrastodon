@@ -13,6 +13,10 @@ mod canvas_binding;
 mod canvas_binding_mode;
 #[cfg(test)]
 mod canvas_binding_tests;
+mod canvas_branch_count;
+mod canvas_branch_direction;
+#[cfg(test)]
+mod canvas_branch_tests;
 mod canvas_card;
 mod canvas_card_kind;
 mod canvas_card_line;
@@ -117,6 +121,8 @@ pub use canvas_asset_digest::*;
 pub use canvas_assets::*;
 pub use canvas_binding::*;
 pub use canvas_binding_mode::*;
+pub use canvas_branch_count::*;
+pub use canvas_branch_direction::*;
 pub use canvas_card::*;
 pub use canvas_card_kind::*;
 pub use canvas_card_line::*;

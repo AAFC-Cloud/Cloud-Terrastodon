@@ -398,6 +398,28 @@ impl CanvasDocument {
                 }
                 self.push(record)?;
             }
+            CanvasAction::Branch { direction, count } => {
+                let start = self.drawing.elements.len();
+                let (records, parent) = direction.records(self, *count)?;
+                Arc::make_mut(&mut self.scene).elements.extend(records);
+                self.rebuild(base, false)?;
+                let added = &self.drawing.elements[start..];
+                let child = added
+                    .first()
+                    .ok_or_else(|| eyre!("Missing new flowchart node"))?;
+                self.selection = vec![child.id.clone()];
+                let extent = added
+                    .iter()
+                    .fold(parent, |b, item| b.union(item.visible_bounds()));
+                let view = self.viewport.bounds();
+                if !view.contains([extent.x, extent.y]) || !view.contains(extent.end()) {
+                    let zoom = self.viewport.zoom;
+                    self.viewport.fit(extent, true);
+                    self.viewport.zoom = self.viewport.zoom.min(zoom);
+                    self.viewport.validate()?;
+                }
+                return Ok(());
+            }
             CanvasAction::Path {
                 kind,
                 points,
@@ -569,7 +591,7 @@ impl CanvasDocument {
 
     /// Resolve a projected element back to its original row. Imported
     /// tombstones stay in place and never claim a visible element's ID.
-    fn record_index(&self, id: &ExcalidrawElementId) -> Result<usize> {
+    pub(super) fn record_index(&self, id: &ExcalidrawElementId) -> Result<usize> {
         self.scene
             .elements
             .iter()

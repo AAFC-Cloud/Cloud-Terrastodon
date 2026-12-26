@@ -876,6 +876,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Each step now borrows the document immediately before it. JSON Canvas paste similarly takes the post-insertion projection as the base for restacking. Lock checks still compare the final transaction to the original document. The same synthetic batch now took 59.35 and 59.87 ms. This is end-to-end geometry processing for four actions, excluding the executable startup, disk and display.
 - The four timing runs validated 1,800 drawings against full reads, including the new annotation, selection and group checks. All 242 core tests and scoped Clippy passed.
 
+### Grow a flowchart from a selected shape
+
+- Checked upstream App and element flowchart code and tests at 82d5847e5. Follow its 100-unit spacing, centered siblings, positive tie break and connected component collision rule. Unrelated objects do not push a new row aside. A typed branch action creates any positive u16 child count and the arrows as one undo step. Both ports and reciprocal bindings survive Excalidraw interchange.
+- New children carry the source shape's paint without copying links, label text, frame membership, group IDs or metadata. Start with a single unrotated, editable box, ellipse or diamond. Imported JSON Canvas cards keep their type. CT draws regular editable bends at right angles initially. Dragging a child preserves the port but does not continuously solve an elbow route. Adjust the view just enough to keep the parent and new row visible.
+- Scoped Clippy and 246 active core tests passed. New cases exercise single and multiple children, repeat creation, connected siblings, styling, reciprocal attachment, move and history, and reject invalid counts, multi-selection, rotation and locked sources. Keyboard preview and a live CLI run follow separately.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.
