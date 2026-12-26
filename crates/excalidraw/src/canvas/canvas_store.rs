@@ -336,7 +336,7 @@ impl CanvasStore {
 
     pub fn apply(&self, base: &CanvasSnapshot, actions: &[CanvasAction]) -> Result<CanvasSnapshot> {
         ensure!(!actions.is_empty(), "Specify at least one canvas action");
-        let next = base.document.apply(actions)?;
+        let next = self.assets().prepare_edit(&base.document, actions, None)?;
         let label = CanvasAction::label(actions);
         self.commit(base, next, label)
     }

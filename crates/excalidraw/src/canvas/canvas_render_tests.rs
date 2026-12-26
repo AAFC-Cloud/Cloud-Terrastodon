@@ -323,11 +323,11 @@ fn cropped_mirrored_image_uses_original_pixels_and_preserves_the_source() -> Res
 /// Compare PNG output with the actual flattened SVG render. This resolver
 /// accepts the self-contained data URLs emitted by our writer and cannot
 /// resolve paths. Production imports still refuse both kinds of references.
-fn static_views(
+fn static_layers(
     assets: &CanvasAssets,
     scene: CanvasScene,
     size: [f64; 2],
-) -> Result<[CanvasRaster; 2]> {
+) -> Result<(CanvasRaster, usvg::Tree)> {
     let doc = CanvasDocument::open(scene)?.apply(&[CanvasAction::View {
         viewport: CanvasViewport {
             size,
@@ -354,17 +354,91 @@ fn static_views(
             ..Default::default()
         },
     )?;
-    let [w, h] = renderer.size;
+    let mut png = Vec::new();
+    CancellationToken::new().with_scope(|scope| renderer.png(&mut png, &scope))?;
+    Ok((CanvasRaster::decode(&png)?.0, tree))
+}
+
+fn static_views(
+    assets: &CanvasAssets,
+    scene: CanvasScene,
+    size: [f64; 2],
+) -> Result<[CanvasRaster; 2]> {
+    let (png, tree) = static_layers(assets, scene, size)?;
+    let [w, h] = png.size();
     let mut pixels = Pixmap::new(w, h).unwrap();
     resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
     let mut rgba = pixels.take();
     CanvasRaster::unpremultiply(&mut rgba);
-    let mut png = Vec::new();
-    CancellationToken::new().with_scope(|scope| renderer.png(&mut png, &scope))?;
-    Ok([
-        CanvasRaster::decode(&png)?.0,
-        CanvasRaster::from_rgba(w, h, rgba)?,
-    ])
+    Ok([png, CanvasRaster::from_rgba(w, h, rgba)?])
+}
+
+#[test]
+fn semantic_image_crop_and_pan_agree_in_png_and_svg() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let assets = CanvasStore::new(dir.path().to_owned()).assets();
+    let colors = [
+        [240, 0, 0, 255],
+        [0, 240, 0, 255],
+        [0, 0, 240, 255],
+        [240, 240, 0, 255],
+    ];
+    let bytes = (0..64 * 32).flat_map(|i| colors[(i % 64) / 16]).collect();
+    let source = CanvasRaster::from_rgba(64, 32, bytes)?;
+    let doc = CanvasImage::paste(&assets, &source)?.place(
+        &CanvasDocument::open(CanvasScene::blank()?)?,
+        [0., 0.],
+        Some(64.0.try_into()?),
+    )?;
+    let edits = facet_json::from_str::<Vec<CanvasAction>>(
+        r#"[
+        {"op":"crop","bounds":{"x":16,"y":0,"width":32,"height":32}},
+        {"op":"pan_crop","origin":[8,0]},
+        {"op":"flip_image","axis":"horizontal"}
+    ]"#,
+    )?;
+    let edited = assets.prepare_edit(&doc, &edits, None)?;
+    let (png, tree) = static_layers(&assets, edited.scene().clone(), [48., 48.])?;
+    assert_eq!(pixel(&png, 4, 24), [255; 4]);
+    assert_eq!(pixel(&png, 12, 24), colors[2]);
+    assert_eq!(pixel(&png, 24, 24), colors[1]);
+    assert_eq!(pixel(&png, 36, 24), colors[0]);
+    assert_eq!(pixel(&png, 44, 24), [255; 4]);
+
+    // CT's resvg build deliberately omits raster rendering. Inspect the
+    // parsed SVG image, its absolute transform and enclosing clip instead.
+    fn image_layer(group: &usvg::Group) -> Option<(&usvg::Image, Option<Rect>)> {
+        for node in group.children() {
+            let child = match node {
+                usvg::Node::Image(image) => Some((image.as_ref(), None)),
+                usvg::Node::Group(inner) => image_layer(inner),
+                _ => None,
+            };
+            if let Some((image, clip)) = child {
+                let clip = clip.or_else(|| {
+                    let mask = group.clip_path()?;
+                    mask.root()
+                        .children()
+                        .first()?
+                        .bounding_box()
+                        .transform(mask.transform().post_concat(group.abs_transform()))
+                });
+                return Some((image, clip));
+            }
+        }
+        None
+    }
+    let (image, clip) = image_layer(tree.root()).unwrap();
+    let usvg::ImageKind::PNG(data) = image.kind() else {
+        panic!("Expected a PNG source")
+    };
+    assert_eq!(**data, source.png()?);
+    assert_eq!(clip, Rect::from_xywh(8., 8., 32., 32.));
+    assert_eq!(
+        image.abs_transform(),
+        Transform::from_row(-1., 0., 0., 1., 48., 8.)
+    );
+    Ok(())
 }
 
 fn striped_vector(assets: &CanvasAssets, bounds: CanvasRect) -> Result<CanvasScene> {

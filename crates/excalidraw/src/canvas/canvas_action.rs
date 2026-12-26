@@ -3,6 +3,7 @@ use super::CanvasBranchCount;
 use super::CanvasBranchDirection;
 use super::CanvasDistribution;
 use super::CanvasElementKind;
+use super::CanvasImageFlip;
 use super::CanvasLayerMove;
 use super::CanvasOpacity;
 use super::CanvasPathEnd;
@@ -86,6 +87,19 @@ pub enum CanvasAction {
     Resize {
         bounds: CanvasRect,
     },
+    /// Absolute pixels in the original, unmirrored raster. Retained
+    /// pixels stay in place as the visible frame changes.
+    Crop {
+        bounds: CanvasRect,
+    },
+    /// Change the source's top left pixel within a fixed crop frame.
+    PanCrop {
+        origin: [f64; 2],
+    },
+    ResetCrop,
+    FlipImage {
+        axis: CanvasImageFlip,
+    },
     /// Insert immediately before the specified existing point.
     InsertPoint {
         index: usize,
@@ -165,6 +179,10 @@ impl CanvasAction {
             [CanvasAction::Layer { .. }] => "Change layer order",
             [CanvasAction::Delete] => "Delete",
             [CanvasAction::Resize { .. }] => "Resize",
+            [CanvasAction::Crop { .. }] => "Crop image",
+            [CanvasAction::PanCrop { .. }] => "Reposition image",
+            [CanvasAction::ResetCrop] => "Reset crop",
+            [CanvasAction::FlipImage { .. }] => "Flip image",
             [CanvasAction::SetPoint { .. }] => "Edit path",
             [CanvasAction::InsertPoint { .. }] => "Add bend",
             [CanvasAction::RemovePoint { .. }] => "Remove bend",

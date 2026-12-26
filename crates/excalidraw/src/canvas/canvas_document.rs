@@ -1,4 +1,5 @@
 use super::CanvasAction;
+use super::CanvasAsset;
 use super::CanvasAssetDigest;
 use super::CanvasAssets;
 use super::CanvasCard;
@@ -8,6 +9,7 @@ use super::CanvasElement;
 use super::CanvasElementKind;
 use super::CanvasGroupId;
 use super::CanvasGroupSelection;
+use super::CanvasImageCrop;
 use super::CanvasImageMime;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
@@ -159,13 +161,26 @@ impl CanvasDocument {
 
     /// Return a complete new state or leave the old one untouched on failure.
     pub fn apply(&self, actions: &[CanvasAction]) -> Result<Self> {
+        self.apply_with_image_sizes(actions, |_| {
+            Err(eyre!("Cropping requires original image dimensions"))
+        })
+    }
+
+    /// Crop actions alone need the natural size. A desktop drag can use the
+    /// dimensions already loaded with its texture. File-backed commands use
+    /// the verified asset header, once per distinct source in the batch.
+    pub fn apply_with_image_sizes(
+        &self,
+        actions: &[CanvasAction],
+        mut size: impl FnMut(&CanvasAsset) -> Result<[u32; 2]>,
+    ) -> Result<Self> {
         // Compare each action with the projection it starts from. For
         // instance, grouping a sheet and then annotating it should only
         // decode that new group once. Check locks for the whole batch.
         let mut current = Cow::Borrowed(self);
         for action in actions {
             let mut next = current.as_ref().clone();
-            next.apply_one(action, &current)?;
+            next.apply_one(action, &current, &mut size)?;
             current = Cow::Owned(next);
         }
         let next = current.into_owned();
@@ -302,7 +317,12 @@ impl CanvasDocument {
         Ok(())
     }
 
-    fn apply_one(&mut self, action: &CanvasAction, base: &Self) -> Result<()> {
+    fn apply_one(
+        &mut self,
+        action: &CanvasAction,
+        base: &Self,
+        size: &mut dyn FnMut(&CanvasAsset) -> Result<[u32; 2]>,
+    ) -> Result<()> {
         match action {
             CanvasAction::Reveal { id } => {
                 let element = self
@@ -491,7 +511,26 @@ impl CanvasDocument {
                     .selected()
                     .ok_or_else(|| eyre!("Select exactly one element"))?;
                 let bounds = self.drawing.fit_label(owner, *bounds)?;
-                self.edit_selection(&CanvasAction::Resize { bounds })?;
+                self.edit_selection(&CanvasAction::Resize { bounds }, None)?;
+            }
+            CanvasAction::Crop { .. } | CanvasAction::PanCrop { .. } | CanvasAction::ResetCrop => {
+                let item = self
+                    .selected()
+                    .filter(|item| item.kind == CanvasElementKind::Image && !item.locked)
+                    .ok_or_else(|| eyre!("Select one unlocked image to crop"))?;
+                let asset = item
+                    .file_id
+                    .as_deref()
+                    .and_then(|id| self.scene.asset(id))
+                    .filter(|asset| asset.digest().is_some() && !asset.is_svg())
+                    .ok_or_else(|| eyre!("Cropping requires an embedded raster image"))?;
+                let source = size(asset)?;
+                let crop = CanvasImageCrop::resolve(item, source, action)?;
+                if !crop.changes(item) {
+                    return Ok(());
+                }
+                let bounds = crop.bounds();
+                self.edit_selection(&CanvasAction::Resize { bounds }, Some(crop))?;
             }
             CanvasAction::Group | CanvasAction::Ungroup => {
                 let outer = matches!(action, CanvasAction::Group).then(CanvasGroupId::fresh);
@@ -533,7 +572,8 @@ impl CanvasDocument {
             | CanvasAction::InsertPoint { .. }
             | CanvasAction::RemovePoint { .. }
             | CanvasAction::SetReference { .. }
-            | CanvasAction::SetText { .. } => self.edit_selection(action)?,
+            | CanvasAction::FlipImage { .. }
+            | CanvasAction::SetText { .. } => self.edit_selection(action, None)?,
         }
         let update_edges = matches!(
             action,
@@ -541,6 +581,8 @@ impl CanvasDocument {
                 | CanvasAction::Align { .. }
                 | CanvasAction::Distribute { .. }
                 | CanvasAction::Resize { .. }
+                | CanvasAction::Crop { .. }
+                | CanvasAction::ResetCrop
                 | CanvasAction::Delete
         );
         self.rebuild(base, update_edges)
@@ -659,7 +701,7 @@ impl CanvasDocument {
             CanvasTextLayout::for_container(owner.kind, owner.bounds, value, font, line)?;
         if bounds != owner.bounds {
             // Expanding the box also moves its connected arrow endpoints.
-            self.edit_selection(&CanvasAction::Resize { bounds })?;
+            self.edit_selection(&CanvasAction::Resize { bounds }, None)?;
             self.rebuild(base, true)?;
             owner.bounds = bounds;
         }
@@ -708,7 +750,11 @@ impl CanvasDocument {
         Ok(())
     }
 
-    fn edit_selection(&mut self, action: &CanvasAction) -> Result<()> {
+    fn edit_selection(
+        &mut self,
+        action: &CanvasAction,
+        crop: Option<CanvasImageCrop>,
+    ) -> Result<()> {
         ensure!(
             !self.selection.is_empty(),
             "Select at least one element first"
@@ -720,6 +766,7 @@ impl CanvasDocument {
                 | CanvasAction::RemovePoint { .. }
                 | CanvasAction::SetReference { .. }
                 | CanvasAction::SetText { .. }
+                | CanvasAction::FlipImage { .. }
                 | CanvasAction::Resize { .. }
         ) {
             ensure!(self.selection.len() == 1, "Select exactly one element");
@@ -775,9 +822,16 @@ impl CanvasDocument {
                     translate(fields, *delta)
                 }
                 CanvasAction::Delete => set(fields, "isDeleted", &true),
+                CanvasAction::FlipImage { axis } => axis.apply(item, fields),
                 CanvasAction::Resize { bounds } => {
                     validate_box(*bounds)?;
                     ensure!(!item.kind.is_path(), "Edit path points directly");
+                    if let Some(crop) = crop {
+                        crop.write(fields)?;
+                        if *bounds == item.bounds {
+                            return Ok(());
+                        }
+                    }
                     set(fields, "x", &bounds.x)?;
                     set(fields, "y", &bounds.y)?;
                     set(fields, "width", &bounds.width)?;

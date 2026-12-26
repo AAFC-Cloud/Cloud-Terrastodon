@@ -923,6 +923,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Extended the external clipboard test to cover a locked shape label and a rotated arrow. Both keep the sender's shape height, attachment and relative path geometry after placement and reopening. Moved the branch source query beside selection on the document.
 - Both targeted regressions, all 248 active core tests and scoped Clippy passed.
 
+### Edit original image crops and mirrors through the document and CLI
+
+- Studied upstream `packages/element/src/cropElement.ts`, its tests and the Crop and Flip actions at 82d5847e5. Added `crop`, `pan_crop`, `reset_crop` and `flip_image` to the typed action batch. Handle edits keep retained pixels fixed, panning keeps the frame fixed and reflection keeps the unmirrored source crop. The original raster and unknown nested crop fields survive. Standard full-image crops reset to null. Cropping targets one raster. Flipping also works on a single SVG image.
+- The CLI reads the selected original's verified header once per source per batch, before entering its save deferral. The document takes a size resolver so the UI can pass dimensions from an available preview with no file reads. Crop and attachment changes share the resize path and lock checks. The entire batch has a single undo step.
+- Five new regressions check crop geometry, a rotated mirror, out-of-range rejection, metadata, resizing an attached tip, rollback with a locked arrow, undo and redo, and image output. Compared PNG color samples with the embedded PNG bytes, clipping path and absolute transform in the parsed SVG. CT's pinned resvg build omits raster rendering in SVG, so this last check uses its parser directly.
+- 253 active core tests, five entrypoint tests and Clippy on both crates passed. The portal checks immediately before the change passed 27 tests across tabs, typography and shell.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

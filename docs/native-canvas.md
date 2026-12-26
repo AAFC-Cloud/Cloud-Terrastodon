@@ -208,6 +208,10 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `move`, `duplicate` | `delta` | Translate or duplicate the selection |
 | `layer` | `direction` | Move the selection one step with `backward` or `forward`, or all the way with `back` or `front` |
 | `resize` | `bounds` | Set the selected shape's position and dimensions |
+| `crop` | `bounds` | Keep a rectangle in original image pixels. The frame changes and retained pixels stay in place |
+| `pan_crop` | `origin` | Set the top-left source pixel `[x,y]` while keeping the frame in place |
+| `reset_crop` | | Extend the current frame to show the entire source at the current scale |
+| `flip_image` | `axis` | Reflect one selected image horizontally (`horizontal`) or vertically (`vertical`) |
 | `set_point` | `index`, `at`, optional `bind` | Move one path vertex by zero-based index |
 | `insert_point` | `index`, `at` | Bend a line or arrow by inserting a new point immediately before an existing noninitial point |
 | `remove_point` | `index` | Remove one interior vertex. Existing endpoints and attachments stay in place |
@@ -271,6 +275,21 @@ Large clipboard images with up to 256 distinct colors can use a lossless PNG pal
 Use `icons` for fuzzy search and pass the exact returned key to `icon`. Image and icon widths must be positive and finite, in world units. The optional `--x` and `--y` coordinates can be negative. Each omitted coordinate defaults to that axis of the saved viewport center. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
 
 If an image fails to load, open the **image issues** menu at the bottom of Editor. **Preview only** means CT could show a reduced image while the original failed to load. The menu identifies each affected element and explains the problem. After correcting the source, choose **Retry visible images**. A preview cannot replace a missing original during export.
+
+### Crop a screenshot
+
+Source pixels are measured from the original image's top left, before any flip. `ct excalidraw images $id` reports the original size. Select one embedded raster image. For a 3840 × 2160 screenshot, this example keeps the center 1920 × 1080 pixels, slides the source under that frame 100 pixels to the left and flips the result.
+
+```powershell
+ct excalidraw edit $id --actions '[
+  {"op":"crop","bounds":{"x":960,"y":540,"width":1920,"height":1080}},
+  {"op":"pan_crop","origin":[1060,540]},
+  {"op":"flip_image","axis":"horizontal"}
+]'
+ct excalidraw edit $id --actions '[{"op":"reset_crop"}]'
+```
+
+The three actions in the first command make one undo step. Resetting the crop keeps the flip and the new placement. A crop must fit within the source. CT can flip vector icons but only crops raster images. Cropping keeps all of the source in history and editable exports. To share only visible pixels, export a PNG with scene embedding turned off.
 
 ### Export an image
 

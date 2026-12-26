@@ -48,6 +48,10 @@ mod canvas_icon_key;
 mod canvas_id;
 mod canvas_image;
 mod canvas_image_check;
+mod canvas_image_crop;
+#[cfg(test)]
+mod canvas_image_crop_tests;
+mod canvas_image_flip;
 #[cfg(test)]
 mod canvas_image_format_tests;
 mod canvas_image_input;
@@ -147,6 +151,8 @@ pub use canvas_icon_key::*;
 pub use canvas_id::*;
 pub use canvas_image::*;
 pub use canvas_image_check::*;
+pub use canvas_image_crop::*;
+pub use canvas_image_flip::*;
 pub use canvas_image_input::*;
 pub use canvas_image_level::*;
 pub use canvas_image_mime::*;

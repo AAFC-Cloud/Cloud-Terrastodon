@@ -1,5 +1,8 @@
+use super::CanvasAction;
 use super::CanvasAssetDigest;
+use super::CanvasDocument;
 use super::CanvasImageLevel;
+use super::CanvasImageMime;
 use super::CanvasRaster;
 use super::canvas_png_palette::CanvasPngPalette;
 use super::canvas_publish::publish_atomic;
@@ -8,10 +11,12 @@ use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use image::ImageReader;
 use png::BitDepth;
 use png::ColorType;
 use png::Decoder;
 use png::DecodingError;
+use std::collections::HashMap;
 use std::fs;
 use std::fs::File;
 use std::io::BufRead;
@@ -22,6 +27,7 @@ use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
 use std::path::PathBuf;
+use teamy_cancellation::CancellationScope;
 
 /// Immutable, content-addressed original images shared by local revisions.
 /// No imported file ID, URL or document path is used as a filename.
@@ -33,6 +39,36 @@ pub struct CanvasAssets {
 impl CanvasAssets {
     /// Largest level supported by the local pyramid for fast scale changes.
     pub const MAX_CACHED_SIDE: u32 = CanvasPyramid::DETAIL_SIDE;
+
+    /// Prepare a complete edit before entering the save deferral. This
+    /// only reads originals selected by a crop, never other scene assets.
+    pub fn prepare_edit(
+        &self,
+        document: &CanvasDocument,
+        actions: &[CanvasAction],
+        scope: Option<&CancellationScope>,
+    ) -> Result<CanvasDocument> {
+        let mut sizes = HashMap::new();
+        document.apply_with_image_sizes(actions, |asset| {
+            let digest = asset.digest().ok_or_else(|| eyre!("Missing image data"))?;
+            if let Some(&size) = sizes.get(digest) {
+                return Ok(size);
+            }
+            if let Some(scope) = scope {
+                scope.bail_if_cancelled()?;
+            }
+            let bytes = self.read(digest)?;
+            let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+            ensure!(
+                reader.format().and_then(CanvasImageMime::raster).is_some(),
+                "Unsupported raster image"
+            );
+            let (width, height) = reader.into_dimensions()?;
+            let size = [width, height];
+            sizes.insert(*digest, size);
+            Ok(size)
+        })
+    }
 
     pub(super) fn path(&self, digest: &CanvasAssetDigest) -> PathBuf {
         self.directory.join(digest.to_string())

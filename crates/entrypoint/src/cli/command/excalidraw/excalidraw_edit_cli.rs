@@ -22,7 +22,9 @@ impl ExcalidrawEditArgs {
     fn perform(self, store: &CanvasStore, scope: &CancellationScope) -> Result<CanvasSummary> {
         let base = store.open(self.id)?;
         let actions = self.actions.as_slice();
-        let next = base.document.apply(actions)?;
+        let next = store
+            .assets()
+            .prepare_edit(&base.document, actions, Some(scope))?;
         scope.with_deferral("Saving canvas edits", |_| {
             Ok(store
                 .commit(&base, next, CanvasAction::label(actions))?
