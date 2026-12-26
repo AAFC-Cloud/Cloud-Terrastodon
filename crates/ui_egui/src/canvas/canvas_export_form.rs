@@ -172,6 +172,19 @@ impl CanvasExportForm {
         );
     }
 
+    pub fn choose_format(&mut self, format: CanvasFormat) {
+        if self.format == format {
+            return;
+        }
+        self.format = format;
+        if !self.path.is_empty() {
+            self.path = PathBuf::from(self.path.trim().trim_matches('"'))
+                .with_extension(format.extension())
+                .display()
+                .to_string();
+        }
+    }
+
     fn settings(&mut self, ui: &mut Ui) -> CanvasExportOptions {
         ui.label(RichText::new("File format").strong());
         ui.horizontal_wrapped(|ui| {
@@ -181,15 +194,8 @@ impl CanvasExportForm {
                 (CanvasFormat::Png, "PNG"),
                 (CanvasFormat::Svg, "SVG"),
             ] {
-                if ui
-                    .selectable_value(&mut self.format, format, label)
-                    .clicked()
-                    && !self.path.is_empty()
-                {
-                    self.path = PathBuf::from(&self.path)
-                        .with_extension(format.extension())
-                        .display()
-                        .to_string();
+                if ui.selectable_label(self.format == format, label).clicked() {
+                    self.choose_format(format);
                 }
             }
         });

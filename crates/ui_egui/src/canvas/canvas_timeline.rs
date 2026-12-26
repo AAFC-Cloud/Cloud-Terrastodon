@@ -92,6 +92,13 @@ impl CanvasTimeline {
         }
     }
 
+    pub fn return_to_head(&mut self) {
+        if self.selected.take().is_some() {
+            self.snapshot = None;
+            self.error = None;
+        }
+    }
+
     fn select(&mut self, worker: &CanvasWorker, head: &CanvasSnapshot, number: u64) {
         let selected = (number != head.summary.revision.number).then_some(number);
         if self.selected == selected {

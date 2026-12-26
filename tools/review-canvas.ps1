@@ -265,7 +265,11 @@ try {
                 @($arrows | Where-Object stroke_style -EQ dotted).Count -ne 1) {
             throw 'Expected five connected arrows, including two returns and a fast path.'
         }
-        $pages = [ordered]@{Styles="excalidraw/$board"}
+        $pages = [ordered]@{
+            Styles="excalidraw/$board"
+            'Styles-PNG'="excalidraw/$board/export/png"
+            'Styles-Copy'="excalidraw/$board/export/excalidraw"
+        }
         Save-EditableCanvasExports $board 'CT-Publishing-Workflow'
         foreach ($size in $Sizes) { Save-ReviewCanvasLayouts $size $pages }
         [pscustomobject]@{Root=$root; Canvas=$board}

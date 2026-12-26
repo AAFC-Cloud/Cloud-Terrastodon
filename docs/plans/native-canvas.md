@@ -1055,6 +1055,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Added the missing CLI cases from review to `./tools/verify-canvas.ps1`. A bound label gives the same reusable paint as its shape. An unknown ID names the missing element. A historical revision with no explicit ID directs the caller to `--element`. Reading paint preserved the active arrow selection and revision, and the next edit could insert its bend.
 - The full executable smoke test passed against a fresh synthetic profile with 12 healthy drawings and one deliberately damaged entry. The desktop and command-line workflows share these selection semantics.
 
+### Open editable-copy and image export from the editor
+
+- Compared `shortcuts.ts` and `actionExport.tsx` at 82d5847e5. Ctrl+S prepares a new Excalidraw file. Ctrl+Shift+E prepares PNG with SVG a click away. Both are discoverable via More → Export and shortcut search. The existing autosave and no-overwrite rules still apply. Neither shortcut starts a write.
+- Explicit `excalidraw/<id>/export/{excalidraw,png,svg,canvas}` window routes and both shortcuts choose the current revision, keeping the destination stem. Plain Export keeps a selected historical revision. A live path, drag, focused text field or inactive pane keeps its input.
+- Four focused headless regressions, 142 selected UI tests and scoped Clippy passed. The rebuilt offline executable opened both presets via targeted window navigation on three hidden surfaces at 760 × 550, 980 × 650 and 1420 × 860. Embedded PNG and SVG imports returned the same editable scene as the Excalidraw export. On narrower surfaces the preview currently needs a short scroll, which is the next layout follow-up.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

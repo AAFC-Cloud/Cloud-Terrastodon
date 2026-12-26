@@ -181,6 +181,34 @@ async fn history_preview_and_export_follow_the_selected_revision_without_a_write
                 assert!(reopened.timeline.current_view);
                 assert!(reopened.timeline.source(&head).is_none());
                 assert_eq!(library.address(&CanvasView::Export.target(id)), export);
+                // An explicit editor export targets the current drawing.
+                // Keep the filename, even when restoring a historic form.
+                let target = library.window_route(&format!("{id}/export/png"))?;
+                assert_eq!(target, CanvasView::Export.target(id));
+                assert!(
+                    library
+                        .window_route(&format!("{id}/export/png/draft.png"))
+                        .is_err()
+                );
+                let (drawing, request) = library.pending_route.take().unwrap();
+                assert_eq!(drawing, id);
+                request.open(library.editors.get_mut(&id).unwrap())?;
+                assert_eq!(
+                    library.address(&target),
+                    Some(CanvasAddress::Export {
+                        id,
+                        revision: head.summary.revision.number,
+                        path: "First draft.png".into(),
+                        options: cloud_terrastodon_excalidraw::CanvasExportOptions {
+                            scale: Some(1.),
+                            ..Default::default()
+                        }
+                    })
+                );
+                assert_eq!(
+                    store.open(id)?.summary.revision.number,
+                    head.summary.revision.number
+                );
                 worker.tracker.finish(&scope).await?;
             }
             Ok(())

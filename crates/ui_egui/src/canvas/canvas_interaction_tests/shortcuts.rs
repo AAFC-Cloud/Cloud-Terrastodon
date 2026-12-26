@@ -143,6 +143,52 @@ async fn shortcut_help_filters_actions_without_leaking_keys_into_the_editor() ->
 }
 
 #[tokio::test]
+async fn save_and_export_keys_open_their_formats_without_editing_or_ending_a_path() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasFormat;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let head = canvas.editor.summary.revision.number;
+            let image = Modifiers::COMMAND | Modifiers::SHIFT;
+            canvas.key(Key::E, image);
+            assert_eq!(canvas.editor.export_request.take(), Some(CanvasFormat::Png));
+            assert_eq!(canvas.editor.tool, CanvasTool::Select);
+            canvas.key(Key::S, Modifiers::COMMAND);
+            assert_eq!(
+                canvas.editor.export_request.take(),
+                Some(CanvasFormat::Excalidraw)
+            );
+            for (key, mods) in [
+                (Key::S, image),
+                (Key::E, Modifiers::COMMAND),
+                (Key::E, image | Modifiers::ALT),
+            ] {
+                canvas.key(key, mods);
+                assert!(canvas.editor.export_request.is_none());
+            }
+
+            canvas.key(Key::A, Modifiers::NONE);
+            canvas.click(pos2(190., 211.));
+            canvas.click(pos2(412., 228.));
+            let draft = canvas.editor.path.clone();
+            assert_eq!(draft.len(), 2);
+            canvas.key(Key::S, Modifiers::COMMAND);
+            canvas.key(Key::E, image);
+            assert!(canvas.editor.export_request.is_none());
+            assert_eq!(canvas.editor.path, draft);
+            assert!(canvas.editor.doc.drawing().elements.is_empty());
+            assert_eq!(canvas.editor.summary.revision.number, head);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.drain().await?;
+            assert_eq!(canvas.editor.doc.selected().unwrap().points, draft);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn help_can_be_closed_without_finishing_a_pending_arrow() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

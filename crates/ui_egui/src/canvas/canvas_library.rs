@@ -125,7 +125,7 @@ impl CanvasLibrary {
     /// navigation and switching to pages outside the canvas library.
     fn retain_editor_route(&mut self, active: &PortalTabTarget) {
         self.pending_route
-            .take_if(|(id, _)| *active != CanvasView::Editor.target(*id));
+            .take_if(|(id, route)| *active != route.view().target(*id));
     }
 
     pub(crate) fn window_route(&mut self, route: &str) -> Result<PortalTabTarget> {
@@ -139,8 +139,9 @@ impl CanvasLibrary {
             if let Some(editor) = self.editors.get(&id) {
                 request.check(editor)?;
             }
+            let target = request.view().target(id);
             self.pending_route = Some((id, request));
-            return Ok(CanvasView::Editor.target(id));
+            return Ok(target);
         }
         let view = match section {
             "" | "editor" => CanvasView::Editor,

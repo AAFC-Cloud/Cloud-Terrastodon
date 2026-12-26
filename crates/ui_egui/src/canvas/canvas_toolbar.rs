@@ -7,6 +7,7 @@ use super::canvas_keyboard::ICON_KEY;
 use super::canvas_keyboard::align_shortcuts;
 use super::canvas_keyboard::branch_shortcuts;
 use super::canvas_keyboard::distribution_shortcuts;
+use super::canvas_keyboard::export_shortcuts;
 use super::canvas_keyboard::flip_shortcuts;
 use super::canvas_keyboard::group_shortcuts;
 use super::canvas_keyboard::layer_shortcuts;
@@ -155,6 +156,21 @@ impl CanvasEditor {
                             self.find.activate();
                             ui.close();
                         }
+                        ui.menu_button("Export", |ui| {
+                            for (format, label, shortcut) in export_shortcuts() {
+                                if ui
+                                    .add_enabled(
+                                        self.can_start_input(),
+                                        Button::new(format!("{label}…"))
+                                            .shortcut_text(CanvasShortcut::binding(shortcut)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.export_request = Some(format);
+                                    ui.close();
+                                }
+                            }
+                        });
                         if ui
                             .add(Button::new("Keyboard shortcuts").shortcut_text("?"))
                             .clicked()

@@ -88,6 +88,8 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Move backward or forward one layer | Ctrl+[ or Ctrl+] or **More → Layer**. Add Shift to send to the back or bring to the front. On macOS use Command and add Option for the back or front |
 | Pan or zoom | Space+drag, middle drag, H or scroll to pan. Ctrl+scroll zooms at the pointer. Ctrl with + or − zooms in or out. Ctrl+0 resets zoom. These commands take priority if the same key also acts as a bracket on another keyboard layout |
 | Frame content | Shift+1 for the drawing, Shift+2 for the selection or Shift+3 to allow zooming in on the selection |
+| Save an editable copy | Ctrl+S or **More → Export → Save Excalidraw copy** opens Export for the current drawing. Choose a new filename and confirm the export |
+| Export an image | Ctrl+Shift+E or **More → Export → Export PNG** opens PNG settings for the current drawing. Switch to SVG for vector output |
 | Undo or redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y |
 
 ### Navigate a running window
@@ -101,8 +103,12 @@ ct agent window navigate "excalidraw/$id/editor" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/find/New request" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/crop" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/export" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/export/excalidraw" --current --pid $windowId
+ct agent window navigate "excalidraw/$id/export/png" --current --pid $windowId
 ct agent window navigate "excalidraw/$id/history" --current --pid $windowId
 ```
+
+The plain Export route keeps your selected revision. Add `/excalidraw`, `/canvas`, `/png` or `/svg` to prepare that format from the current revision. The editor shortcuts do the same. They open the form without writing a file. Check the destination, viewport and embedding options before exporting. Use `ct excalidraw export` for a direct file export.
 
 The crop route opens crop mode for the selected embedded raster. If the image is fully offscreen, CT shows it once. A visible image keeps its current view. Entering this mode never changes the saved image. Select one with `ct excalidraw edit` first. Find and crop mode are temporary controls on the Editor tab.
 
