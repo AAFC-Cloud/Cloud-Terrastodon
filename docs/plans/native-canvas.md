@@ -917,6 +917,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Checked the other review hypotheses against the surrounding code. Clipboard transfer checks the active gesture, replacing a document clears edit targets, and Find includes Close in its focus set. The earlier 0e21f389 binary and 421f116a differed only in scripts and documentation. Rebuild and rerun the full CLI verification after the next changes.
 - The split and branch tests passed, along with 119 active focused UI tests in total and scoped Clippy.
 
+### Cover grouped transactions and clipboard constraints outside the timing suite
+
+- Added the small unignored grouped annotation sequence from Neon's review. It groups shapes, adds a labeled box, moves it by a fractional amount and checks the result against a fresh read. A second run adds one last action that would pull a locked connector. CT rejects the entire transaction, identifies the arrow and leaves the original scene intact.
+- Extended the external clipboard test to cover a locked shape label and a rotated arrow. Both keep the sender's shape height, attachment and relative path geometry after placement and reopening. Moved the branch source query beside selection on the document.
+- Both targeted regressions, all 248 active core tests and scoped Clippy passed.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

@@ -119,6 +119,19 @@ impl CanvasDocument {
         self.drawing.element(id)
     }
 
+    /// A branch starts from one editable shape. When selecting just one
+    /// member of a group, new children are independent of that group.
+    pub fn branch_source(&self) -> Option<&CanvasElement> {
+        self.selected().filter(|item| {
+            item.kind.is_shape()
+                && !item.locked
+                && item.angle == 0.
+                && item.json_node.is_none()
+                && item.bounds.width > 0.
+                && item.bounds.height > 0.
+        })
+    }
+
     /// Reopening and undo/redo keep the editable subset of the current
     /// selection. An insertion may have been undone or a previously
     /// independent label may now belong to a shape.

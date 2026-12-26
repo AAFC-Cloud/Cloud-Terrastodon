@@ -145,6 +145,61 @@ fn nested_groups_round_trip_and_duplicates_have_independent_group_ids() -> Resul
 }
 
 #[test]
+fn grouped_batch_carries_a_new_label_and_checks_existing_locks_at_commit() -> Result<()> {
+    let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
+        rectangle(0.),
+        rectangle(320.),
+        CanvasAction::Path {
+            kind: CanvasElementKind::Arrow,
+            points: vec![[146., 40.], [314., 40.]],
+            curved: false,
+            bind: true,
+        },
+    ])?;
+    let mut scene = base.scene().clone();
+    set(scene.elements[2].make_mut(), "locked", &true)?;
+    let original = CanvasDocument::open(scene.clone())?;
+    let first = original.drawing().elements[0].id.clone();
+    let arrow = original.drawing().elements[2].id.clone();
+    let mut batch = vec![
+        CanvasAction::SelectAll,
+        CanvasAction::Group,
+        rectangle(700.),
+        CanvasAction::Label {
+            text: "Review".into(),
+        },
+        CanvasAction::Move { delta: [15.5, -8.] },
+    ];
+    let next = original.apply(&batch)?;
+    let added = next.selected().unwrap();
+    assert_eq!([added.bounds.x, added.bounds.y], [715.5, -8.]);
+    assert!(added.group_ids.is_empty());
+    assert_eq!(
+        next.drawing().label_for(&added.id).unwrap().text.as_deref(),
+        Some("Review")
+    );
+    assert_eq!(next.drawing().element(&first).unwrap().group_ids.len(), 1);
+    assert_eq!(
+        next.drawing(),
+        CanvasDocument::open(next.scene().clone())?.drawing()
+    );
+
+    // An indirect edit of the locked connector invalidates the entire batch.
+    batch.push(CanvasAction::Select { ids: vec![first] });
+    batch.push(CanvasAction::Move { delta: [0., 60.] });
+    let Err(error) = original.apply(&batch) else {
+        panic!("A late move changed the locked arrow");
+    };
+    let error = error.to_string();
+    assert!(
+        error.contains("locked") && error.contains(&arrow.0),
+        "{error}"
+    );
+    assert_eq!(original.scene(), &scene);
+    Ok(())
+}
+
+#[test]
 fn grouping_never_rewrites_locked_members_unreadable_ids_or_a_different_frame() -> Result<()> {
     let base = CanvasDocument::open(CanvasScene::blank()?)?.apply(&[
         rectangle(0.),

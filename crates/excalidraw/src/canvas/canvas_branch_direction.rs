@@ -35,21 +35,6 @@ pub enum CanvasBranchDirection {
 
 const GAP: f64 = 100.;
 
-impl CanvasDocument {
-    /// Only an independent, editable shape can start a branch. JSON
-    /// Canvas cards and groups retain their original interchange roles.
-    pub fn branch_source(&self) -> Option<&CanvasElement> {
-        self.selected().filter(|item| {
-            item.kind.is_shape()
-                && !item.locked
-                && item.angle == 0.
-                && item.json_node.is_none()
-                && item.bounds.width > 0.
-                && item.bounds.height > 0.
-        })
-    }
-}
-
 impl CanvasBranchDirection {
     fn axis(self) -> usize {
         usize::from(matches!(self, Self::Up | Self::Down))

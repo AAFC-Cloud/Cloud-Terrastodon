@@ -511,11 +511,21 @@ fn pasted_labels_do_not_move_protected_connectors() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
     let blank = CanvasDocument::open(CanvasScene::blank()?)?;
-    for (index, key) in [(2, "locked"), (2, "elbowed"), (3, "locked")] {
+    for (index, key) in [
+        (1, "locked"),
+        (2, "locked"),
+        (2, "elbowed"),
+        (2, "angle"),
+        (3, "locked"),
+    ] {
         let mut source = diagram()?.scene().clone();
         // An external authoring tool left less room than the first line.
         set(source.elements[0].make_mut(), "height", &14.)?;
-        set(source.elements[index].make_mut(), key, &true)?;
+        if key == "angle" {
+            set(source.elements[index].make_mut(), key, &0.25)?;
+        } else {
+            set(source.elements[index].make_mut(), key, &true)?;
+        }
         let original = CanvasDocument::open(source)?;
         let wire = original.scene().excalidraw_json(&assets)?;
         let pasted = CanvasClipboard::read(&wire, &assets)?
@@ -536,8 +546,10 @@ fn pasted_labels_do_not_move_protected_connectors() -> Result<()> {
             "Ready?"
         );
         assert!(
-            arrow.locked
+            pasted.drawing().label_for(&owner.id).unwrap().locked
+                || arrow.locked
                 || arrow.fixed_route
+                || arrow.angle == 0.25
                 || pasted.drawing().label_for(&arrow.id).unwrap().locked
         );
         assert_eq!(arrow.bindings[0].as_ref().unwrap().element_id, owner.id);
