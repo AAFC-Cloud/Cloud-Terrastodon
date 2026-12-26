@@ -1015,7 +1015,7 @@ async fn clearing_an_existing_label_in_the_dialog_is_undoable_and_empty_image_pa
 
 #[tokio::test]
 async fn han_labels_activate_one_local_fallback_and_survive_editing_and_undo() -> Result<()> {
-    use cloud_terrastodon_excalidraw::canvas_cjk_font;
+    use cloud_terrastodon_excalidraw::CanvasFallbackFont;
     use cloud_terrastodon_ui_shell::portal_typography::build_font_definitions;
     use cloud_terrastodon_ui_shell::portal_typography::canvas_font_family;
     use eframe::egui::FontId;
@@ -1038,8 +1038,17 @@ async fn han_labels_activate_one_local_fallback_and_survive_editing_and_undo() -
 
             canvas.frame(vec![Event::Text("春\n春".into())]);
             canvas.frame(vec![]);
+            // A cold probe runs on a worker. Rendering continues using the
+            // bundled stack until the worker requests another frame.
+            timeout(Duration::from_secs(10), async {
+                while !CanvasFallbackFont::checked() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
             canvas.frame(vec![]);
-            let available = canvas_cjk_font("春").is_some();
+            canvas.frame(vec![]);
+            let available = CanvasFallbackFont::cached().is_some();
             let check = || {
                 ctx.fonts_mut(|fonts| {
                     let chain = &fonts.definitions().families[&family];

@@ -329,7 +329,7 @@ fn png_reports_actual_glyph_substitutions_without_losing_the_editable_label() ->
 
 #[test]
 fn han_raster_uses_an_available_local_outline_or_reports_the_missing_character() -> Result<()> {
-    use crate::canvas_cjk_font;
+    use crate::CanvasFallbackFont;
     let dir = tempfile::tempdir()?;
     let assets = CanvasStore::new(dir.path().to_owned()).assets();
     let blank = CanvasDocument::open(CanvasScene::blank()?)?;
@@ -341,8 +341,9 @@ fn han_raster_uses_an_available_local_outline_or_reports_the_missing_character()
             }])?;
             assets.clipboard_image(&doc, &scope)
         };
-        assert!(canvas_cjk_font("Café 🚀").is_none());
-        if canvas_cjk_font("春").is_some() {
+        assert!(!CanvasFallbackFont::needed("Café 🚀"));
+        assert!(CanvasFallbackFont::needed("春"));
+        if CanvasFallbackFont::load().is_some() {
             let han = draw("春")?;
             assert!(han.bytes() != draw("?")?.bytes());
             assert!(han.bytes().as_chunks::<4>().0.iter().any(|p| p[0] < 100));

@@ -19,19 +19,27 @@ pub(super) struct CanvasGlyphs {
 impl CanvasGlyphs {
     pub fn line(line: &str, size: f32, missing: &OnceCell<char>) -> Result<(String, f64)> {
         let mut pen = Self::default();
-        let size = Size::new(size);
-        let (faces, extra) = CanvasFont::scaled(line, |font| {
+        let em = size;
+        let size = Size::new(em);
+        let at_size = |font: &'static CanvasFont| {
             (
                 &font.characters,
                 font.face.outline_glyphs(),
                 font.face.glyph_metrics(size, LocationRef::default()),
             )
-        })?;
+        };
+        let faces = CanvasFont::bundled()?.each_ref().map(at_size);
+        let extra = CanvasFont::for_raster(line)?.map(at_size);
         for ch in CanvasFont::characters(line) {
-            let (id, (_, glyphs, metrics)) = faces
+            let bundled = faces
                 .iter()
-                .chain(&extra)
-                .find_map(|face| face.0.map(ch).map(|id| (id, face)))
+                .find_map(|face| face.0.map(ch).map(|id| (id, face)));
+            let (id, (_, glyphs, metrics)) = bundled
+                .or_else(|| {
+                    let face = extra.as_ref()?;
+                    let id = face.0.map(ch)?;
+                    (ch.is_whitespace() || face.1.get(id).is_some()).then_some((id, face))
+                })
                 .or_else(|| {
                     missing.get_or_init(|| ch);
                     faces[0].0.map('?').map(|id| (id, &faces[0]))
@@ -43,9 +51,11 @@ impl CanvasGlyphs {
                     &mut pen,
                 )?;
             }
-            if let Some(width) = metrics.advance_width(id) {
-                pen.x += width;
-            }
+            // Keep the same one-em cell that layout reserved for this
+            // character, even if a local face uses a different advance.
+            pen.x += bundled
+                .and_then(|_| metrics.advance_width(id))
+                .unwrap_or(em);
         }
         Ok((pen.path, f64::from(pen.x)))
     }

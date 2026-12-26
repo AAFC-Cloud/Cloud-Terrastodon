@@ -10,11 +10,11 @@ use cloud_terrastodon_excalidraw::CanvasDashPattern;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
+use cloud_terrastodon_excalidraw::CanvasFallbackFont;
 use cloud_terrastodon_excalidraw::CanvasRect;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use cloud_terrastodon_excalidraw::ExcalidrawStrokeStyle;
-use cloud_terrastodon_excalidraw::canvas_cjk_font;
 use cloud_terrastodon_excalidraw::canvas_rgba;
 use cloud_terrastodon_ui_shell::portal_typography::canvas_font_family;
 use eframe::egui::Align2;
@@ -33,12 +33,14 @@ use eframe::egui::StrokeKind;
 use eframe::egui::TextStyle;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
+use eframe::egui::ViewportId;
 use eframe::egui::emath::Rot2;
 use eframe::egui::epaint::TextShape;
 use eframe::egui::epaint::text::FontInsert;
 use eframe::egui::epaint::text::FontPriority;
 use eframe::egui::epaint::text::InsertFontFamily;
 use eframe::egui::vec2;
+use std::cell::Cell;
 use std::cell::OnceCell;
 
 pub(super) const ACCENT: Color32 = Color32::from_rgb(88, 78, 210);
@@ -50,6 +52,7 @@ pub(super) struct CanvasPainter {
     pub area: Rect,
     pub view: CanvasViewport,
     document_family: OnceCell<FontFamily>,
+    fallback_checked: Cell<bool>,
 }
 
 impl CanvasPainter {
@@ -58,46 +61,81 @@ impl CanvasPainter {
             id,
             paint: painter.with_clip_rect(area),
             document_family: OnceCell::new(),
+            fallback_checked: Cell::new(false),
             area,
             view,
         }
     }
 
-    fn family(ctx: &Context) -> FontFamily {
-        let family = canvas_font_family();
-        // A plain egui host already uses the canvas face as its default.
-        if ctx.fonts(|fonts| fonts.definitions().families.contains_key(&family)) {
-            family
-        } else {
-            FontFamily::Proportional
-        }
+    const FALLBACK: &str = "ct-canvas-cjk";
+
+    // One font-definition lookup per drawing surface, independent of the
+    // number of text lines. The host can replace its fonts between passes.
+    fn family(ctx: &Context) -> (FontFamily, bool) {
+        ctx.fonts(|fonts| {
+            let definitions = fonts.definitions();
+            let name = canvas_font_family();
+            let family = if definitions.families.contains_key(&name) {
+                name
+            } else {
+                FontFamily::Proportional
+            };
+            let checked = definitions.font_data.contains_key(Self::FALLBACK)
+                || (CanvasFallbackFont::checked() && CanvasFallbackFont::cached().is_none());
+            (family, checked)
+        })
     }
 
     fn document_font(&self, size: f32, text: &str) -> FontId {
         let ctx = self.paint.ctx();
-        let family = self.document_family.get_or_init(|| Self::family(ctx));
-        Self::include_fallback(ctx, family, text);
+        let family = self.document_family.get_or_init(|| {
+            let (family, checked) = Self::family(ctx);
+            self.fallback_checked.set(checked);
+            family
+        });
+        if !self.fallback_checked.get() && CanvasFallbackFont::needed(text) {
+            self.fallback_checked.set(true);
+            Self::include_fallback(ctx, family);
+        }
         FontId::new(size.clamp(2., 256.), family.clone())
     }
 
     pub(super) fn editing_font(ui: &Ui, text: &str) -> FontId {
-        let family = Self::family(ui.ctx());
-        Self::include_fallback(ui.ctx(), &family, text);
+        let (family, checked) = Self::family(ui.ctx());
+        if !checked && CanvasFallbackFont::needed(text) {
+            Self::include_fallback(ui.ctx(), &family);
+        }
         FontId::new(TextStyle::Body.resolve(ui.style()).size, family)
     }
 
-    fn include_fallback(ctx: &Context, family: &FontFamily, text: &str) {
-        let Some(data) = canvas_cjk_font(text) else {
-            return;
-        };
-        const NAME: &str = "ct-canvas-cjk";
-        if ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(NAME)) {
+    fn include_fallback(ctx: &Context, family: &FontFamily) {
+        let id = Id::new(Self::FALLBACK);
+        if !CanvasFallbackFont::checked() {
+            // The first label can require a large system collection. Never
+            // read that file or wait on another thread in an egui pass.
+            let start = ctx.data_mut(|data| {
+                if data.get_temp::<bool>(id).is_some() {
+                    return false;
+                }
+                data.insert_temp(id, true);
+                true
+            });
+            if start {
+                let ctx = ctx.clone();
+                tokio::task::spawn_blocking(move || {
+                    if CanvasFallbackFont::load().is_some() {
+                        ctx.request_repaint();
+                    }
+                });
+            }
             return;
         }
+        let Some(font) = CanvasFallbackFont::cached() else {
+            return;
+        };
         // add_font only becomes visible on the following pass. More than
         // one visible line or split pane can request the same face now.
-        let pass = ctx.cumulative_pass_nr();
-        let id = Id::new(NAME);
+        let pass = ctx.cumulative_pass_nr_for(ViewportId::ROOT);
         let pending = ctx.data_mut(|data| {
             let pending = data.get_temp::<u64>(id) == Some(pass);
             data.insert_temp(id, pass);
@@ -107,8 +145,8 @@ impl CanvasPainter {
             return;
         }
         ctx.add_font(FontInsert::new(
-            NAME,
-            FontData::from_static(data),
+            Self::FALLBACK,
+            FontData::from_static(font.data()),
             vec![InsertFontFamily {
                 family: family.clone(),
                 priority: FontPriority::Lowest,

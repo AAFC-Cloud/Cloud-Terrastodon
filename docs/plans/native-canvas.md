@@ -1249,6 +1249,13 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Passed both focused switch tests, 171 active editor tests, four pressure tests, six CLI checks and scoped Clippy. The split six-source case retained every visible neighbor with a peak of 123.078 MiB. In 20 fresh processes, verified all fields for 104 view rows and 12 transition rows against the test output. There were no missing frames, reads, decodes or uploads in 1,392 rapid zoom frames. The highest upload across all views was 7.998 MiB in a frame. See the [measurement notes](../native-canvas-benchmarks.md) for the 1,024-image timings, including the slower individual-texture load.
 - Repeated full-color 4K paste at 1, 16, 64, 256 and twice at 1,024. For the two 1,024-image queues at 3.125% zoom, first previews took 45 and 57 ms. All images were visible by 29.45 and 28.15 s. Final saves took 30.68 and 28.25 s. CPU frame p95 was 9.09 and 9.55 ms, with no sampled frame above 16.67 ms. The process working set peaked at 196 and 194 MiB. Load was 2% before the six trials and 31% after. The synthetic harness excludes OS clipboard transfer and GPU presentation.
 
+### Resolve missing glyphs without reading fonts during paint
+
+- Confirmed the independent review’s mixed-line example on Windows. The installed font contained ①, but an isolated line with that character recorded a substitution because it contained no Han. The red assertion reported `Some('①')`.
+- Test bundled character coverage for each line. The editor requests a local font on a blocking worker and checks font definitions only once per surface. Static export probes for local outlines when required. Scene measurement uses bundled metrics and one em for other characters. A font arriving later cannot change a document’s wrapping. Unavailable glyphs still produce a warning for PNG.
+- Kept the known local path list and added Noto locations for two more Linux distributions. Use normal system links on Unix. Windows skips placeholder files and does not follow symlinked fonts. No external font is packaged with a drawing. Only Windows was available for this test.
+- The four focused glyph checks, all 275 active model tests, the cold font editor test in a fresh process, all 171 active editor checks and scoped Clippy passed. The preceding workspace gate on `8e1a4430` also passed and reported six existing Cargo manifest warnings.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

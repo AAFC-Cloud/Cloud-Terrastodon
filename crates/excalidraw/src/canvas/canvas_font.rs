@@ -1,18 +1,14 @@
-use super::canvas_discovery::online_only;
+use super::canvas_fallback_font::CanvasFallbackFont;
 use epaint_default_fonts::EMOJI_ICON;
 use epaint_default_fonts::NOTO_EMOJI_REGULAR;
 use epaint_default_fonts::UBUNTU_LIGHT;
 use eyre::Result;
-use eyre::ensure;
 use eyre::eyre;
 use skrifa::FontRef;
 use skrifa::MetadataProvider;
 use skrifa::charmap::Charmap;
 use skrifa::instance::LocationRef;
 use skrifa::instance::Size;
-use std::fs;
-use std::path::Path;
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// The editor, world-space layout and PNG renderer share these typefaces.
@@ -31,15 +27,9 @@ impl CanvasFont {
         })
     }
 
-    // Keep the same bundled order as egui's proportional family. Resolve
-    // the optional collection only for text that can use it.
-    pub fn scaled<T>(
-        text: &str,
-        configure: impl Fn(&'static Self) -> T,
-    ) -> Result<([T; 3], Option<T>)> {
+    pub fn bundled() -> Result<&'static [Self; 3]> {
         static BUNDLED: OnceLock<Result<[CanvasFont; 3]>> = OnceLock::new();
-        static CJK: OnceLock<Result<CanvasFont>> = OnceLock::new();
-        let faces = BUNDLED
+        BUNDLED
             .get_or_init(|| {
                 Ok([
                     Self::read(UBUNTU_LIGHT)?,
@@ -48,12 +38,19 @@ impl CanvasFont {
                 ])
             })
             .as_ref()
-            .map_err(|error| eyre!("Reading the bundled canvas typefaces failed. {error:#}"))?;
-        let extra = canvas_cjk_font(text)
-            .map(|data| CJK.get_or_init(|| Self::read(data)).as_ref())
+            .map_err(|error| eyre!("Reading the bundled canvas typefaces failed. {error:#}"))
+    }
+
+    /// Only PNG generation loads the optional outlines synchronously.
+    pub fn for_raster(line: &str) -> Result<Option<&'static Self>> {
+        static FALLBACK: OnceLock<Result<CanvasFont>> = OnceLock::new();
+        if !CanvasFallbackFont::needed(line) {
+            return Ok(None);
+        }
+        CanvasFallbackFont::load()
+            .map(|font| FALLBACK.get_or_init(|| Self::read(font.data())).as_ref())
             .transpose()
-            .map_err(|error| eyre!("Reading the local canvas typeface failed. {error:#}"))?;
-        Ok((faces.each_ref().map(&configure), extra.map(configure)))
+            .map_err(|error| eyre!("Reading the local canvas typeface failed. {error:#}"))
     }
 
     /// Format controls can affect shaping, but have no outlines or advances
@@ -73,102 +70,61 @@ impl CanvasFont {
         })
     }
 
-    pub fn measure(source: &str, font_size: f64) -> Result<impl Fn(&str) -> f64 + use<>> {
-        let (faces, extra) = Self::scaled(source, |font| {
+    // Scene geometry must not change as a local font loads, or between
+    // machines. Reserve one em for each glyph outside the bundled faces.
+    // PNG uses the same advance even when it draws a substitute.
+    pub fn measure(font_size: f64) -> Result<impl Fn(&str) -> f64 + use<>> {
+        let faces = Self::bundled()?.each_ref().map(|font| {
             (
                 &font.characters,
                 font.face
                     .glyph_metrics(Size::new(font_size as f32), LocationRef::default()),
             )
-        })?;
-        let advance = move |ch| {
-            faces
-                .iter()
-                .chain(&extra)
-                .find_map(|(map, metrics)| metrics.advance_width(map.map(ch)?))
-                .map(f64::from)
-        };
-        let missing = advance('?').unwrap_or(font_size * 0.6);
+        });
         Ok(move |word: &str| {
             Self::characters(word)
-                .map(|ch| advance(ch).unwrap_or(missing))
+                .map(|ch| {
+                    faces
+                        .iter()
+                        .find_map(|(map, metrics)| metrics.advance_width(map.map(ch)?))
+                        .map(f64::from)
+                        .unwrap_or(font_size)
+                })
                 .sum()
         })
     }
 }
 
-/// An optional Han and kana fallback for drawing content. Only probe known
-/// system font files, once per process, and share their bytes with egui.
-pub fn canvas_cjk_font(text: &str) -> Option<&'static [u8]> {
-    if text.is_ascii()
-        || !text.chars().any(|ch| {
-            matches!(ch,
-                '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' |
-                '\u{ff01}'..='\u{ffef}' | '\u{20000}'..='\u{323af}'
-            )
-        })
-    {
-        return None;
-    }
-    static BYTES: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    BYTES
-        .get_or_init(|| {
-            for path in system_fonts() {
-                match read_face(&path) {
-                    Ok(data) => return Some(data),
-                    Err(error) => {
-                        tracing::debug!(?path, %error, "Skipping unavailable canvas font")
-                    }
-                }
-            }
-            None
-        })
-        .as_deref()
-}
+#[test]
+fn mixed_text_keeps_unbundled_symbols_on_lines_without_han() -> Result<()> {
+    use super::canvas_glyphs::CanvasGlyphs;
+    use std::cell::OnceCell;
 
-fn read_face(path: &Path) -> Result<Vec<u8>> {
-    let info = fs::symlink_metadata(path)?;
-    ensure!(
-        info.is_file() && !online_only(&info),
-        "Not a local font file"
-    );
-    let bytes = fs::read(path)?;
-    let face = FontRef::from_index(&bytes, 0)?;
-    let available = face
-        .charmap()
-        .map('春')
-        .is_some_and(|id| face.outline_glyphs().get(id).is_some());
-    ensure!(available, "Missing Han outlines");
-    Ok(bytes)
-}
-
-#[cfg(windows)]
-fn system_fonts() -> impl Iterator<Item = PathBuf> {
-    use std::path::Component;
-    use std::path::Prefix;
-    let dir = std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .filter(|path| {
-            path.is_absolute()
-                && matches!(
-                    path.components().next(),
-                    Some(Component::Prefix(root)) if matches!(root.kind(), Prefix::Disk(_))
-                )
-        })
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("Fonts");
-    ["msyh.ttc", "msjh.ttc", "msgothic.ttc", "YuGothM.ttc"]
-        .into_iter()
-        .map(move |name| dir.join(name))
-}
-
-#[cfg(not(windows))]
-fn system_fonts() -> impl Iterator<Item = PathBuf> {
-    [
-        "/System/Library/Fonts/PingFang.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
+    let measure = CanvasFont::measure(30.)?;
+    let symbol = "①";
+    let joined = "春①";
+    let before = [measure(symbol), measure(joined)];
+    let missing = OnceCell::new();
+    let (ink, width) = CanvasGlyphs::line(symbol, 30., &missing)?;
+    let can_draw = if CanvasFallbackFont::needed(symbol) {
+        CanvasFallbackFont::load()
+            .map(|data| CanvasFont::read(data.data()))
+            .transpose()?
+            .is_some_and(|font| {
+                font.characters
+                    .map('①')
+                    .is_some_and(|id| font.face.outline_glyphs().get(id).is_some())
+            })
+    } else {
+        true
+    };
+    assert_eq!(missing.get().copied(), (!can_draw).then_some('①'));
+    assert!(!ink.is_empty());
+    let (_, together) = CanvasGlyphs::line(joined, 30., &missing)?;
+    let after = CanvasFont::measure(30.)?;
+    assert_eq!([after(symbol), after(joined)], before);
+    assert!((width - before[0]).abs() < 0.01);
+    assert!((together - before[1]).abs() < 0.01);
+    assert_eq!(after("\u{10fffd}"), 30.);
+    Ok(())
 }
