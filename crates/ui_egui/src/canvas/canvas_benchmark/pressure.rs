@@ -24,6 +24,7 @@ fn painted_layout(
     views: &[(&CanvasDocument, f64)],
     offset: f32,
 ) -> (usize, Vec<TextureId>, usize) {
+    use eframe::egui::Shape;
     use eframe::egui::epaint::Primitive;
 
     let mut output = ctx.run_ui(
@@ -59,9 +60,15 @@ fn painted_layout(
     assert_eq!(actual, textures.bytes());
     assert!(actual <= CanvasTextures::BUDGET);
     output.textures_delta.clear();
-    let submitted = output.shapes.iter().filter(|s| {
-        matches!(&s.shape, eframe::egui::Shape::Mesh(mesh) if mesh.texture_id != TextureId::default())
-    }).count();
+    let submitted = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Mesh(mesh) => Some(mesh.texture_id),
+            _ => None,
+        })
+        .filter(|id| *id != TextureId::default())
+        .count();
     let displayed = ctx
         .tessellate(output.shapes, output.pixels_per_point)
         .into_iter()
@@ -261,6 +268,22 @@ async fn packed_overviews_yield_to_visible_detail_and_cold_pages_replace_warm_im
         (1, 1),
         "offscreen textures prevented batching"
     );
+
+    // The first few arrivals after a full page belong to the same grid.
+    // They should share one row even when each arrived on a different pass.
+    for i in 0..4u8 {
+        let pixels = CanvasRaster::from_rgba(64, 64, [i, 39, 218, 255].repeat(64 * 64))?;
+        let image = CanvasImage::paste(&assets, &pixels)?;
+        grid = image.place(&grid, [0., 0.], Some(64.0.try_into()?))?;
+        let views = [(&grid, 1.)];
+        settle(&ctx, &mut textures, &assets, &views).await?;
+        let (_, draws, meshes) = painted_layout(&ctx, &mut textures, &assets, &views, 0.);
+        assert_eq!(
+            (draws.len(), meshes),
+            (2, 2),
+            "new arrivals fragmented one row"
+        );
+    }
     Ok(())
 }
 

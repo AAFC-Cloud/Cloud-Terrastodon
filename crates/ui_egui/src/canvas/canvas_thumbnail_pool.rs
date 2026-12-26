@@ -63,14 +63,13 @@ impl CanvasThumbnailPool {
             .any(|page| page.matches(cell, ordinal) && page.upload(image, level))
     }
 
-    pub fn rows(&self, cell: [usize; 2], ordinal: usize, count: usize) -> usize {
+    pub fn rows(&self, cell: [usize; 2], ordinal: usize, desired: usize) -> usize {
         let occupied: usize = self
             .pages
             .iter()
             .filter(|page| page.matches(cell, ordinal))
             .map(CanvasTextureSheet::capacity)
             .sum();
-        let desired = count.next_power_of_two();
         // A newly visible drawing can reuse the same ordinals as an
         // unrelated warm grid. Those slots will be reclaimed under pressure.
         let slots = if occupied < desired {

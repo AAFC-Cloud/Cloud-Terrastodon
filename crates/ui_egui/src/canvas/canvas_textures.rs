@@ -410,11 +410,11 @@ impl CanvasTextures {
             self.upload_bytes += cost;
             return true;
         }
-        let count = self.plan.thumbnail_count(ordinal, cell[0].max(cell[1]) - 2);
-        if count < CanvasTextureSheet::ROW {
+        let slots = self.plan.thumbnail_slots(ordinal, cell[0].max(cell[1]) - 2);
+        if slots == 0 {
             return false;
         }
-        let rows = self.thumbnails.rows(cell, ordinal, count);
+        let rows = self.thumbnails.rows(cell, ordinal, slots);
         let allocation = CanvasTextureSheet::allocation(cell, rows);
         if allocation > self.thumbnails.available() {
             self.reclaim_idle = self.thumbnails.bytes() > 0;

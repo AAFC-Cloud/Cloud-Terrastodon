@@ -1081,6 +1081,11 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Five focused regressions, 145 selected UI checks and scoped Clippy passed. Four repeats kept all 30 images at native detail using the full 120 MiB working set, followed by a single mesh for the new 256-image grid. The singleton stayed at 999,424 bytes. The mixed grid used at most 540 KiB and two meshes. The three heavier pressure cases passed separately. Six split 4K sources peaked at 123.078 MiB with 8 MiB maximum submission and zero neighbor evictions.
 - A balanced full-color 1,024-image burst showed all placements before the last save. Individual textures took 12.33 and 14.56 ms at p95 compared to 9.47 and 12.03 ms shared. Of 2,629 shared frames, eight exceeded 16.67 ms. There were 77 and 78 meshes at the end. Each new 256-image span initially drew separate images while it filled up. This leaves another opportunity to coalesce a growing grid.
 
+### Keep the next row of an incoming grid together
+
+- Growing a full 256-image sheet by two images produced three meshes. When the preceding span is entirely at the same level, the next group can now start with one row. The focused regression stays at two meshes after each of four separately settled arrivals. The mixed and singleton memory checks still pass, as do the full 145 UI checks and scoped Clippy.
+- Repeated the full-color 1,024-image balanced paste comparison. Shared trials finished with 35 and 34 meshes (previously 77 and 78). All 1,024 placements were previewed, no source decodes were needed by the renderer, and saving completed in 31.57 and 29.99 s. Tessellation p95 was 1.01 and 0.85 ms versus 1.94 and 1.91 ms for individual textures. End-to-end CPU frame p95 was noisier at 12.00 and 9.06 ms shared versus 11.51 and 11.30 ms individual. No consistent end-to-end gain is claimed from this boundary change.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

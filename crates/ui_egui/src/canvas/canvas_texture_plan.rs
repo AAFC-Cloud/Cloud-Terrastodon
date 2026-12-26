@@ -47,7 +47,7 @@ impl CanvasTexturePlan {
 
     /// A lone icon in a detailed drawing does not need a page. Count
     /// neighbors at this level in the same span of the painter's order.
-    pub fn thumbnail_count(&mut self, ordinal: usize, side: usize) -> usize {
+    pub fn thumbnail_slots(&mut self, ordinal: usize, side: usize) -> usize {
         if self.thumbnail_groups.is_empty() {
             self.thumbnail_groups.resize(
                 self.visible.len().div_ceil(CanvasTextureSheet::SLOTS),
@@ -63,7 +63,20 @@ impl CanvasTexturePlan {
             }
         }
         let group = ordinal / CanvasTextureSheet::SLOTS;
-        usize::from(self.thumbnail_groups[group][side.ilog2() as usize])
+        let band = side.ilog2() as usize;
+        let count = usize::from(self.thumbnail_groups[group][band]);
+        // A burst crosses a page boundary one image at a time. If the
+        // preceding page is entirely at this scale, reserve the first row
+        // immediately. Sparse icons still use dedicated textures.
+        if count >= CanvasTextureSheet::ROW {
+            count.next_power_of_two()
+        } else if group > 0
+            && usize::from(self.thumbnail_groups[group - 1][band]) == CanvasTextureSheet::SLOTS
+        {
+            CanvasTextureSheet::ROW
+        } else {
+            0
+        }
     }
 
     pub fn target_bytes(&self, loaded: &HashMap<CanvasAssetDigest, CanvasResident>) -> u64 {
