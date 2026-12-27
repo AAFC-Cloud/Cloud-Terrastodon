@@ -267,15 +267,21 @@ impl CanvasTexturePlan {
 fn idle_pages_yield_only_when_the_replacement_needs_their_space() {
     use super::canvas_texture_band::CanvasTextureBand;
 
-    // One 2048px square sharpens to 4096px next to a second 2048px
-    // square. Both steady states fit with either amount of page storage.
-    // Only the larger one blocks staging alongside the old resolution.
-    for (mib, yield_pages) in [(28, false), (36, true)] {
+    // A 2048px square sharpens to 4096px. Its neighbor is already at
+    // 2048px or also needs an upgrade. Both steady states fit. Only the
+    // larger page pool blocks staging alongside the old resolution.
+    for (mib, yield_pages, neighbor) in [
+        (28, false, 2048),
+        (36, true, 2048),
+        (28, false, 1024),
+        (36, true, 1024),
+    ] {
         let mut plan = CanvasTexturePlan::default();
         let mut loaded = HashMap::new();
         for side in [4096, 2048] {
             let key: CanvasAssetDigest = format!("{side:064x}").parse().unwrap();
-            let mut resident = CanvasResident::new(2048, [2048; 2], Some([side; 2]));
+            let current = if side == 4096 { 2048 } else { neighbor };
+            let mut resident = CanvasResident::new(current, [current as usize; 2], Some([side; 2]));
             resident.bytes = CanvasTextureBand::bytes(resident.size);
             loaded.insert(key, resident);
             plan.visible.insert(
@@ -301,7 +307,11 @@ fn idle_pages_yield_only_when_the_replacement_needs_their_space() {
         assert!(target as usize + sheets <= CanvasTexturePlan::WORKING);
         let (reserved, retire) = plan.resolve(&mut loaded, 1, sheets, target);
         assert_eq!(retire, yield_pages, "{mib} MiB of idle pages");
-        if !yield_pages {
+        if yield_pages {
+            // Keep the larger resident during the shrink. Reserve the
+            // neighbor's requested size even while its upgrade is paused.
+            assert_eq!(reserved, 2 * CanvasTextureBand::bytes([2048; 2]));
+        } else {
             assert_eq!(reserved, target as usize);
         }
         for (key, image) in loaded {

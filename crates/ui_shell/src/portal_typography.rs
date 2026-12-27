@@ -1185,6 +1185,41 @@ mod tests {
     }
 
     #[test]
+    fn heading_change_and_canvas_relink_share_the_next_pass_without_a_system_font() {
+        let context = Context::default();
+        let mut initial = build_font_definitions();
+        let heading = ShellThemeTypography::theme_heading_family();
+        let canvas = canvas_font_family();
+        // The editor test exercises actual glyphs on supported hosts. Here,
+        // register a bundled face under the same key on every platform.
+        let fallback = initial.font_data["Ubuntu-Light"].clone();
+        initial
+            .font_data
+            .insert(CANVAS_FALLBACK_FACE.into(), fallback);
+        assert_ne!(initial.families[&heading][0], "Hack");
+        let mut expected = initial.families[&canvas].clone();
+        expected.push(CANVAS_FALLBACK_FACE.into());
+        context.set_fonts(initial);
+        let changed = ShellThemeTypography {
+            heading_font: Some("Hack".into()),
+            ..Default::default()
+        };
+        let mut output = context.run_ui(RawInput::default(), |ui| {
+            assert!(sync_theme_fonts(ui, &changed));
+        });
+        output.textures_delta.clear();
+        let mut output = context.run_ui(RawInput::default(), |ui| {
+            ui.fonts_mut(|fonts| {
+                let families = &fonts.definitions().families;
+                assert_eq!(families[&heading][0], "Hack");
+                assert_eq!(families[&canvas], expected);
+            });
+            assert!(!sync_theme_fonts(ui, &changed));
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
     fn sync_theme_fonts_caches_by_family_tuple_and_only_rebuilds_on_change() {
         let context = Context::default();
         install(&context);

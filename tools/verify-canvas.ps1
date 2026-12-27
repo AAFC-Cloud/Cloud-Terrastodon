@@ -516,6 +516,26 @@ try {
     if ($fromCard.card.kind -ne 'resource' -or $fromCard.reference -cne $address -or $fromCard.id -ne $reference.id) {
         throw 'The portable card lost its identity or address'
     }
+    # Exercise restore across fresh processes. Each call must reopen the
+    # correct head, even though undo and redo now use different steps.
+    $previous = (Invoke-CanvasFixture show $links).summary
+    $returned = Invoke-CanvasFixture restore $links 1
+    $reopened = Invoke-CanvasFixture show $links
+    if ($returned.revision.number -ne ($previous.revision.number + 1) -or
+            $returned.revision.undo -ne $previous.revision.number -or
+            $returned.revision.scene -ne 1 -or $returned.selection.Count -or
+            $reopened.summary.revision.number -ne $returned.revision.number -or
+            $reopened.drawing.elements[0].reference -cne $reference.reference) {
+        throw 'Restore did not publish the old address as a new undoable step'
+    }
+    $null = Invoke-CanvasFixture undo $links
+    if ((Invoke-CanvasFixture show $links).drawing.elements[0].reference -cne $address) {
+        throw 'Undo after restore lost the newer address'
+    }
+    $null = Invoke-CanvasFixture redo $links
+    if ((Invoke-CanvasFixture show $links).drawing.elements[0].reference -cne $reference.reference) {
+        throw 'Redo after restore did not return to the chosen address'
+    }
     # Use a separate document to test branch selection, history and the
     # portable arrow bindings. Multi-child creation is one edit.
     $tree = (Invoke-CanvasFixture new 'Triage flow').id

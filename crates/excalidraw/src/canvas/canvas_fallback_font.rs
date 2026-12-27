@@ -47,7 +47,7 @@ impl CanvasFallbackFont {
                     match read_face(&path) {
                         Ok(data) => return Some(Self(data)),
                         Err(error) => {
-                            tracing::debug!(?path, %error, "Skipping unavailable canvas font")
+                            tracing::debug!(?path, error = %format_args!("{error:#}"), "Skipping unavailable canvas font")
                         }
                     }
                 }
@@ -171,10 +171,13 @@ fn chained_font_links_reach_the_local_file_and_reject_cycles() -> Result<()> {
     symlink_file(r"..\local.ttc", fonts.join("middle.ttc"))?;
     let installed = fonts.join("installed.ttc");
     symlink_file("middle.ttc", &installed)?;
-    let (resolved, info) = resolve_font_link(&installed)?;
-    assert!(info.is_file());
-    assert!(!fs::symlink_metadata(&resolved)?.is_symlink());
-    assert_eq!(fs::canonicalize(resolved)?, font);
+    // Try the ordinary path used by WINDIR as well as its verbatim form.
+    for entry in [dir.path().join(r"Fonts\installed.ttc"), installed] {
+        let (resolved, info) = resolve_font_link(&entry)?;
+        assert!(info.is_file());
+        assert!(!fs::symlink_metadata(&resolved)?.is_symlink());
+        assert_eq!(fs::canonicalize(resolved)?, font);
+    }
 
     let first = fonts.join("first.ttc");
     symlink_file("second.ttc", &first)?;
