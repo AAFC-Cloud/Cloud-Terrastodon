@@ -1316,6 +1316,12 @@ cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- canvas_inter
 - Repeated font relinking and a heading change on the same pass with a bundled face registered under the fallback key. This covers systems without a Han typeface. The editor test separately exercises real glyphs when available. Extended the image reservation test so the 2048-pixel neighbor can itself be waiting to upgrade. Under pressure its full request remains reserved while the other image makes space.
 - The focused runs passed 277 model, 10 shell, 175 editor and window, three pressure and six CLI tests, plus the separately invoked Windows file-link test. The largest pressure case reached 123.078 MiB, with no neighboring image evictions.
 
+### Confirm the restored state with a pending redo
+
+- The final read-only review found no blocking issue in `b54fea3e..b9a0634b`. Confirmed one test gap independently. In PowerShell, an absent `selection` property has a count of zero. The previous assertion could mistake a missing property for an empty array.
+- The verification script now checks for an actual selected card and an existing redo branch first. Restore must return an empty selection array and clear redo. Reopening in another process must show the same state. Undo and redo then switch between the two exact addresses. The Windows build at `b9a0634b` passed the expanded workflow with twelve synthetic drawings and one deliberately damaged entry.
+- Matched the earlier 100% editor region and Overview difference counts in a second pair of hidden windows on `b9a0634b`. The fit comparison rounded to 85.47 before restart and 85.46 afterwards. Peak preview channel difference across the two processes was 37. In 67 of the 22,176 preview pixels, at least one channel differed by more than 16. The saved document and viewport values did not change.
+
 ## Design notes and sources
 
 - Existing `ExcalidrawScene` emits a deliberately narrow discovery diagram. Its sibling `ExcalidrawInteractiveDocument` preserves extension fields as JSON at the transport boundary. Reuse that boundary and keep typed editable geometry separate from binary storage. Avoid reparsing the scene during paint.

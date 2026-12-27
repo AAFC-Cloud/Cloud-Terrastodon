@@ -516,17 +516,30 @@ try {
     if ($fromCard.card.kind -ne 'resource' -or $fromCard.reference -cne $address -or $fromCard.id -ne $reference.id) {
         throw 'The portable card lost its identity or address'
     }
-    # Exercise restore across fresh processes. Each call must reopen the
-    # correct head, even though undo and redo now use different steps.
-    $previous = (Invoke-CanvasFixture show $links).summary
+    # Leave a redo branch and a selected card. Restore should clear both
+    # but still be undoable when the next process opens this document.
+    $pending = Invoke-CanvasFixture edit $links --actions '[{"op":"set_reference","address":"ct excalidraw folders"}]'
+    $previous = Invoke-CanvasFixture undo $links
+    if ($previous.selection.Count -ne 1 -or $previous.selection[0] -cne $reference.id -or
+            $null -eq $previous.revision.redo -or $previous.revision.redo -ne $pending.revision.number) {
+        throw "Expected the selected card and pending redo before restore. $($previous | ConvertTo-Json -Depth 4 -Compress)"
+    }
     $returned = Invoke-CanvasFixture restore $links 1
     $reopened = Invoke-CanvasFixture show $links
+    foreach ($state in $returned, $reopened.summary) {
+        if ($state.selection -isnot [array] -or $state.selection.Count -ne 0 -or
+                $null -ne $state.revision.redo) {
+            throw "Restore must clear selection and redo. $($state | ConvertTo-Json -Depth 4 -Compress)"
+        }
+    }
     if ($returned.revision.number -ne ($previous.revision.number + 1) -or
             $returned.revision.undo -ne $previous.revision.number -or
-            $returned.revision.scene -ne 1 -or $returned.selection.Count -or
+            $returned.revision.scene -ne 1 -or
             $reopened.summary.revision.number -ne $returned.revision.number -or
             $reopened.drawing.elements[0].reference -cne $reference.reference) {
-        throw 'Restore did not publish the old address as a new undoable step'
+        $step = $returned.revision | ConvertTo-Json -Compress
+        $saved = $reopened.drawing.elements[0].reference
+        throw "Unexpected restore from r$($previous.revision.number). Got $step, reopened r$($reopened.summary.revision.number) with '$saved'"
     }
     $null = Invoke-CanvasFixture undo $links
     if ((Invoke-CanvasFixture show $links).drawing.elements[0].reference -cne $address) {
