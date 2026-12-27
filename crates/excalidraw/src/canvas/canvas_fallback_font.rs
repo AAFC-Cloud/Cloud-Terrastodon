@@ -63,11 +63,12 @@ impl CanvasFallbackFont {
 
 fn read_face(path: &Path) -> Result<Vec<u8>> {
     #[cfg(windows)]
-    let path = &resolve_font_link(path)?;
+    let (path, info) = resolve_font_link(path)?;
+    #[cfg(not(windows))]
     let info = fs::metadata(path)?;
     ensure!(
         info.is_file() && !online_only(&info),
-        "Not a local font file"
+        "Not a local font file: {path:?}"
     );
     let bytes = fs::read(path)?;
     let face = FontRef::from_index(&bytes, 0)?;
@@ -91,15 +92,33 @@ fn on_drive(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn resolve_font_link(path: &Path) -> Result<PathBuf> {
-    let info = fs::symlink_metadata(path)?;
-    ensure!(!online_only(&info), "Font is marked for recall");
-    if info.is_symlink() {
-        // Windows can install a font as a link. A direct UNC target would
-        // contact its server even for a metadata probe.
-        return font_link_target(path, &fs::read_link(path)?);
+fn resolve_font_link(path: &Path) -> Result<(PathBuf, fs::Metadata)> {
+    use eyre::WrapErr;
+    use std::collections::HashSet;
+    use std::path::absolute;
+
+    let mut entry = path.to_owned();
+    let mut visited = HashSet::new();
+    loop {
+        // Windows can install a font as a link. Check each file target
+        // before a metadata call can follow the next link to a server.
+        let info = fs::symlink_metadata(&entry)
+            .wrap_err_with(|| format!("Checking font path {entry:?}"))?;
+        if !info.is_symlink() {
+            return Ok((entry, info));
+        }
+        ensure!(
+            !online_only(&info),
+            "Font link {entry:?} is marked for recall"
+        );
+        ensure!(
+            visited.insert(absolute(&entry)?),
+            "Font link cycle at {entry:?}"
+        );
+        let link =
+            fs::read_link(&entry).wrap_err_with(|| format!("Reading font link {entry:?}"))?;
+        entry = font_link_target(&entry, &link)?;
     }
-    Ok(path.to_owned())
 }
 
 #[cfg(windows)]
@@ -136,6 +155,33 @@ fn local_font_links_can_be_relative_or_verbatim_but_never_explicit_shares() {
         let error = font_link_target(entry, Path::new(target)).unwrap_err();
         assert!(error.to_string().contains("example.invalid"));
     }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires permission to create Windows file symlinks"]
+fn chained_font_links_reach_the_local_file_and_reject_cycles() -> Result<()> {
+    use std::os::windows::fs::symlink_file;
+    let dir = tempfile::tempdir()?;
+    let base = fs::canonicalize(dir.path())?;
+    let fonts = base.join("Fonts");
+    fs::create_dir(&fonts)?;
+    let font = base.join("local.ttc");
+    fs::write(&font, b"local font path test")?;
+    symlink_file(r"..\local.ttc", fonts.join("middle.ttc"))?;
+    let installed = fonts.join("installed.ttc");
+    symlink_file("middle.ttc", &installed)?;
+    let (resolved, info) = resolve_font_link(&installed)?;
+    assert!(info.is_file());
+    assert!(!fs::symlink_metadata(&resolved)?.is_symlink());
+    assert_eq!(fs::canonicalize(resolved)?, font);
+
+    let first = fonts.join("first.ttc");
+    symlink_file("second.ttc", &first)?;
+    symlink_file("first.ttc", fonts.join("second.ttc"))?;
+    let error = resolve_font_link(&first).unwrap_err();
+    assert!(error.to_string().contains("cycle"));
+    Ok(())
 }
 
 #[cfg(windows)]

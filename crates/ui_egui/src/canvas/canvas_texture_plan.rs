@@ -303,10 +303,20 @@ fn idle_pages_yield_only_when_the_replacement_needs_their_space() {
         assert_eq!(retire, yield_pages, "{mib} MiB of idle pages");
         if !yield_pages {
             assert_eq!(reserved, target as usize);
-            for (key, image) in loaded {
-                let demand = &plan.visible[&key];
+        }
+        for (key, image) in loaded {
+            let demand = &plan.visible[&key];
+            if !yield_pages {
                 assert!(!demand.wait && !demand.shrink);
                 assert_eq!(Some([demand.side; 2]), image.original);
+            } else if image.original == Some([4096; 2]) {
+                // If every page is still visible the fallback plan is
+                // used. Stage only the image that needs more detail.
+                assert!(demand.shrink && !demand.wait);
+                assert!(demand.side <= CanvasAssets::MAX_CACHED_SIDE);
+            } else {
+                assert!(demand.wait && !demand.shrink);
+                assert_eq!(demand.side, 2048);
             }
         }
     }

@@ -22,7 +22,7 @@ cargo build --locked --bin cloud_terrastodon
 .\target\debug\cloud_terrastodon.exe egui --auth-source none
 ```
 
-Select **Excalidraw** in the main navigation. **Overview** lists recently edited drawings. Each row shows the last zoom level and a preview of the area you left open. Hover over the thumbnail to enlarge that same view, including its empty space.
+Select **Excalidraw** in the main navigation. In a compact window, scroll the icon column to the yellow pencil on a purple outline. Drag it higher in the column to keep it in reach. **Overview** lists recently edited drawings. Each row shows the last zoom level and a preview of the area you left open. Hover over the thumbnail to enlarge that same view, including its empty space.
 
 Use **Folders** to configure discovery roots, then **Scan folders**. New drawings and imported copies open in **Editor**. If you navigate away before the operation finishes, CT opens the result in a background tab. When two panes show the same drawing, the selected pane sets the saved viewport. Both panes share the center and zoom.
 
@@ -356,7 +356,7 @@ For PNG and SVG, choose **All**, **View** or **Selection**. Window routes accept
 
 CLI image exports draw the complete scene by default. Use `--current-view` for the saved viewport and `--scale` for the output size. PNG produces visible pixels. CT renders it in strips, reusing image readers and processed pixels within a shared 64 MiB allowance. Images too large to retain can take longer to export. SVG clipping can leave an entire source image inside the file. Both approximate hand-drawn strokes, fonts, complex SVGs and bindings.
 
-When text needs a glyph outside the bundled fonts, CT checks known local fonts in the background. On Windows it checks known names in the system Fonts directory. Direct links to drive paths are supported. CT skips explicit network link targets and files marked for remote recall. Many systems supply a font with Han, kana and additional symbols. CT reserves one em of width for each unbundled character, so a font finishing its load cannot change the stored geometry. The font stays on your machine. Appearance can vary by system, especially for combined emoji and scripts that need shaping. A PNG export reports the first unavailable character by Unicode code point and draws a question mark. **Copy as PNG** leaves the clipboard untouched if a character would be replaced. SVG and editable scenes retain the text.
+When text needs a glyph outside the bundled fonts, CT checks known local fonts in the background. On Windows it checks known names in the system Fonts directory. CT checks the target at each file link. It skips cycles, explicit network or device targets and files marked for remote recall. Windows still controls mapped drives and linked parent directories. Many systems supply a font with Han, kana and additional symbols. CT reserves one em of width for each unbundled character, so a font finishing its load cannot change the stored geometry. The font stays on your machine. Appearance can vary by system, especially for combined emoji and scripts that need shaping. A PNG export reports the first unavailable character by Unicode code point and draws a question mark. **Copy as PNG** leaves the clipboard untouched if a character would be replaced. SVG and editable scenes retain the text.
 
 **Review before sharing.** `--embed-scene` includes the full editable document, original assets and deleted or offscreen content. Leave it off when only visible pixels should be shared and choose PNG.
 

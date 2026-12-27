@@ -1076,13 +1076,16 @@ async fn han_labels_activate_one_local_fallback_and_survive_editing_and_undo() -
                 heading_font: Some(original[0].clone()),
                 ..Default::default()
             });
-            ctx.set_fonts(build_font_definitions());
-            for _ in 0..3 {
-                canvas.frame(vec![]);
-            }
+            let initial = build_font_definitions();
+            let heading = ShellThemeTypography::theme_heading_family();
+            assert_ne!(initial.families[&heading][0], original[0]);
+            ctx.set_fonts(initial);
+            // Inspect the very next pass after the registration request.
+            // A third pass could conceal a lost update by retrying it.
+            canvas.frame(vec![]);
+            canvas.frame(vec![]);
             check();
             ctx.fonts(|fonts| {
-                let heading = ShellThemeTypography::theme_heading_family();
                 assert_eq!(fonts.definitions().families[&heading][0], original[0]);
             });
             // Rebuild just the family and retain the installed face. In
@@ -1098,12 +1101,10 @@ async fn han_labels_activate_one_local_fallback_and_survive_editing_and_undo() -
                     .families
                     .insert(family.clone(), original.clone());
                 ctx.set_fonts(definitions);
-                for _ in 0..3 {
-                    canvas.frame(vec![]);
-                }
+                canvas.frame(vec![]);
+                canvas.frame(vec![]);
                 check();
                 ctx.fonts(|fonts| {
-                    let heading = ShellThemeTypography::theme_heading_family();
                     assert_eq!(fonts.definitions().families[&heading][0], "Hack");
                 });
             }
