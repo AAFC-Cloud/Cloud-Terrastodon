@@ -518,6 +518,9 @@ specific account, tenant, organization, project, or Helix server.
 | Tracked Helix servers, defaults, and Innovation Suite URL | `ct helix server list`, `show`, `add`, `remove`, `default`, and `set-innovation-suite-url` |
 | Helix work orders and exact-ID lookup | `ct helix work-order list` and `ct helix work-order show <work-order-id>` |
 | Helix Shared Ticket Console and ticket details | `ct helix ticket list` and `ct helix ticket show <record-id>` |
+| [Excalidraw Overview and Folders](native-canvas.md#find-and-exchange-drawings) | `ct excalidraw list`, `new`, `import`, `rename`, `copy`, `folders`, `add-folder`, `remove-folder` and `discover`. Discovery starts with no roots. |
+| [Excalidraw Editor](native-canvas.md#semantic-actions) | `ct excalidraw show <id>`, `edit <id> --actions <json>`, `find`, `shortcuts`, `icons`, `icon`, `image`, `images`, `copy-style`, `copy-elements` and `paste-elements`. Editing actions include selection, view changes and inert tab references. |
+| [Excalidraw History and Export](native-canvas.md#revisions-and-copies) | `ct excalidraw history <id>`, `undo <id>`, `redo <id>`, `restore <id> <revision>` and `export <id> <path> [--revision <revision>]`. Exports require a new path. |
 | Agent Chat model inventory and metadata, local conversation, and server startup | `ct ollama model list`, `ct ollama model show <model>`, `ct ollama run <model>`, and `ct ollama server start` |
 | Agent Chat thread titles and system prompt template | `ct agent chat rename <chat-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
 | Rules & Profiles | `ct safety profile list`, `show <id>`, `create <id> [--from <source>]` and `use <id>` |

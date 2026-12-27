@@ -1,5 +1,9 @@
 # Interactive Excalidraw files
 
+To draw, paste screenshots or import a local copy, open **Excalidraw** in `ct egui`.
+The [native editor guide](native-canvas.md) covers the matching CLI actions,
+revision history, file discovery and export.
+
 For object exploration and discovery planning, use
 [`ct ratatui --excalidraw …`](object-explorer.md#excalidraw-rendering-and-discovery-planning).
 Ctrl-O renders a slot and Ctrl-U renders the current tab; the terminal owns the

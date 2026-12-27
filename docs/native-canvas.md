@@ -387,4 +387,4 @@ CT reads only matching file nodes whose names contain the complete content hash 
 
 CT checks and stages the originals before creating the folder, then publishes the drawing last. If an original is missing or damaged, fix the source and try the same export path again. If a disk error interrupts the final renames, CT identifies any partially published folder. Its files stay in place. Choose a new name for the next export.
 
-See [the implementation ledger](plans/native-canvas.md) for evidence and limitations.
+See the [implementation plan](plans/native-canvas.md) for current limitations and the [verification record](plans/native-canvas-verification.md) for test evidence.
