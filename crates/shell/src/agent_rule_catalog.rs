@@ -75,6 +75,7 @@ impl AgentRuleCatalog {
                 continue;
             };
             let entry = ShellRuleEntry {
+                revision: Some(active.revision),
                 id: record.id.clone(),
                 expression: expression.clone(),
             };

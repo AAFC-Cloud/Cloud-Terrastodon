@@ -304,6 +304,31 @@ impl RuleHistoryView {
 
     pub fn details(ui: &mut Ui, entry: &RuleHistoryEntry) -> Option<PortalTabOpen> {
         let mut open = Self::matched_rules(ui, entry);
+        ui.collapsing("Historical policy evidence", |ui| {
+            if let Some(audit) = &entry.audit {
+                ui.label(format!("Check: {:?}", audit.mode));
+                ui.monospace(format!("Snapshot SHA-256: {}", audit.snapshot_id));
+                if let Some(snapshot) = &audit.snapshot {
+                    ui.weak("Metadata only. Historical rule source is not archived.");
+                    ui.label(format!("Engine {} · schema {}", snapshot.engine_version, snapshot.schema));
+                    if let Some(registry) = &snapshot.linked_registry_sha256 {
+                        ui.monospace(format!("Linked registry SHA-256: {registry}"));
+                    }
+                    for (rule, outcome) in snapshot.ordered_rules.iter().zip(&audit.outcomes) {
+                        let revision = rule.revision.map_or_else(|| "unversioned".into(), |r| format!("revision {r}"));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{} · {} · {:?}", rule.id, revision, outcome));
+                            if rule.mandatory_baseline { ui.weak("Mandatory"); }
+                            ui.monospace(&rule.source_sha256);
+                        });
+                    }
+                } else {
+                    ui.weak("Historical policy metadata unavailable or pruned. Current rules are not a substitute.");
+                }
+            } else {
+                ui.weak("No revision witness was recorded for this check.");
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.strong("Request type");
             open = PortalTabOpen::from_navigation_response(&ui.link("$request"), || {
@@ -448,6 +473,7 @@ mod tests {
                 id: rule.clone(),
                 verdict: RuleVerdict::Deny,
             }],
+            audit: None,
             argument_shapes: vec![],
             effects: None,
             attempt_id: None,

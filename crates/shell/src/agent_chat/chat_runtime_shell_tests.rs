@@ -66,6 +66,7 @@ async fn shared_azure_schema_requires_both_selectors_for_agents() -> Result<()> 
                 "az tenant show-default should be registered as a read-only shell operation"
             );
             let devops_only = ShellRuleEngine::new(vec![ShellRuleEntry {
+                revision: None,
                 id: ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID.parse()?,
                 expression: ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()?,

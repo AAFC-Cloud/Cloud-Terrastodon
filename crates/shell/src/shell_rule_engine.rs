@@ -3,9 +3,11 @@ use crate::CloudTerrastodonShellExpression;
 use crate::CommandProfileId;
 use crate::RuleContribution;
 use crate::RuleEvaluationContext;
+use crate::RuleEvaluationOutcome;
 use crate::RuleVerdict;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
+use crate::rule_evaluation_trace::RuleEvaluationTrace;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::OperationAuthorizationAskDetails;
@@ -25,7 +27,7 @@ use teamy_cancellation::CancellationToken;
 
 tokio::task_local! {
     // Observation is local to one evaluation. Never include argument values.
-    static EXPLANATION: std::cell::RefCell<Vec<RuleContribution>>;
+    static EXPLANATION: std::cell::RefCell<RuleEvaluationTrace>;
 }
 
 /// Evaluates ordered `ct` shell authorization rules in isolated subshells,
@@ -42,6 +44,13 @@ impl ShellRuleEngine {
     pub(crate) async fn explain<T>(
         evaluation: impl Future<Output = T>,
     ) -> (T, Vec<RuleContribution>) {
+        let (result, trace) = Self::explain_audited(evaluation).await;
+        (result, trace.contributions)
+    }
+
+    pub(crate) async fn explain_audited<T>(
+        evaluation: impl Future<Output = T>,
+    ) -> (T, RuleEvaluationTrace) {
         EXPLANATION
             .scope(Default::default(), async {
                 let result = evaluation.await;
@@ -62,9 +71,13 @@ impl ShellRuleEngine {
     pub fn with_shipped_built_ins() -> Result<Self> {
         let entries = ShellRuleExpression::shipped_built_ins()?
             .into_iter()
-            .map(|(id, _, _, expression)| {
+            .map(|(id, revision, _, expression)| {
                 let id: AgentRuleId = id.parse()?;
-                eyre::Ok(ShellRuleEntry { id, expression })
+                eyre::Ok(ShellRuleEntry {
+                    id,
+                    expression,
+                    revision: Some(revision),
+                })
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self::new(entries))
@@ -96,18 +109,21 @@ impl ShellRuleEngine {
                 let active = policy.shell_rule_engine()?.with_decision_log(
                     OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?,
                 );
-                let (result, contributions) =
-                    futures::executor::block_on(Self::explain(active.inspect(request)));
+                let (result, trace) =
+                    futures::executor::block_on(Self::explain_audited(active.inspect(request)));
                 if matches!(result?, OperationAuthorizationDecision::Permit(_)) {
                     return Ok(());
                 }
                 // Chat scope is enforced before ChatReview can admit the
                 // proposal. Preserve the rejected attempt at that boundary.
-                store.history().record(
+                // This trace describes the attempted exception policy, not the
+                // separate initial baseline rejection or an admission receipt.
+                store.history().record_audited(
                     &AuthorizationDecisionRequest::execution(request.clone()),
                     policy.active_profile_id(),
                     RuleVerdict::Deny,
-                    contributions,
+                    trace,
+                    crate::RuleCheckMode::ChatScopeRejection,
                 );
             }
             eyre::bail!("{}", d.format_diagnostic());
@@ -274,14 +290,16 @@ impl ShellRuleEngine {
         // chat grant from a generic command permit. Denials still short-circuit.
         let mut chat_access = false;
         let baseline = |e: &&ShellRuleEntry| e.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID;
-        for entry in self
-            .rules
-            .iter()
-            .filter(|entry| !baseline(entry))
-            .chain(self.rules.iter().filter(baseline))
-        {
+        let ordered = || {
+            self.rules
+                .iter()
+                .filter(|entry| !baseline(entry))
+                .chain(self.rules.iter().filter(baseline))
+        };
+        let _ = EXPLANATION.try_with(|trace| trace.borrow_mut().begin(ordered()));
+        for (index, entry) in ordered().enumerate() {
             cancellation.bail_if_cancelled()?;
-            let (contribution, granted) = Self::evaluate_expression(
+            let evaluated = Self::evaluate_expression(
                 &entry.id,
                 &entry.expression,
                 request,
@@ -289,13 +307,23 @@ impl ShellRuleEngine {
                 cancellation,
                 chat_access,
             )
-            .await?;
+            .await;
+            let _ = EXPLANATION.try_with(|trace| {
+                let outcome = match &evaluated {
+                    Ok((Some(decision), _)) => RuleVerdict::from(decision).into(),
+                    Ok((None, _)) => RuleEvaluationOutcome::Abstain,
+                    Err(_) if cancellation.is_cancelled() => RuleEvaluationOutcome::Cancelled,
+                    Err(_) => RuleEvaluationOutcome::Error,
+                };
+                trace.borrow_mut().outcome(index, outcome);
+            });
+            let (contribution, granted) = evaluated?;
             chat_access |= granted;
             let _ = EXPLANATION.try_with(|trace| {
                 if let Some(decision) = &contribution
                     && !matches!(decision, OperationAuthorizationDecision::Abstain)
                 {
-                    trace.borrow_mut().push(RuleContribution {
+                    trace.borrow_mut().contributions.push(RuleContribution {
                         id: entry.id.clone(),
                         verdict: RuleVerdict::from(decision),
                     });
@@ -384,6 +412,7 @@ mod tests {
     {
         let expression = r#"if { echo true } { deny --reason "blocked {here}; still | quoted" }"#;
         let engine = ShellRuleEngine::new(vec![ShellRuleEntry {
+            revision: None,
             id: "saved-rule".parse()?,
             expression: expression.parse()?,
         }]);
@@ -432,6 +461,7 @@ mod tests {
                         .enumerate()
                         .map(|(i, text)| {
                             Ok(ShellRuleEntry {
+                                revision: None,
                                 id: format!("test-{i}").parse()?,
                                 expression: text.parse()?,
                             })

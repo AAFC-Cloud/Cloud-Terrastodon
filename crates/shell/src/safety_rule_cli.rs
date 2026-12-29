@@ -2,12 +2,14 @@ use crate::AgentApprovalStore;
 use crate::AgentShellCommand;
 use crate::CommandProfileId;
 use crate::SafetyRuleAddArgs;
+use crate::SafetyRuleConvertArgs;
 use crate::SafetyRuleListArgs;
 use crate::SafetyRuleReviewArgs;
 use crate::SafetyRuleShowArgs;
 use crate::SafetyRuleTemplateArgs;
 use crate::SafetyRuleTestArgs;
 use crate::ShellRuleExpression;
+use crate::StructuredRuleConversion;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -33,6 +35,8 @@ pub enum SafetyRuleCommand {
     Show(SafetyRuleShowArgs),
     /// Generate an editable shell rule for read-only or account-scoped access.
     Template(SafetyRuleTemplateArgs),
+    /// Convert rule source and structured JSON without enabling or saving anything.
+    Convert(SafetyRuleConvertArgs),
     /// Propose a command rule for review.
     Add(SafetyRuleAddArgs),
     /// Decide whether a rule revision is enabled.
@@ -50,7 +54,7 @@ impl SafetyRuleArgs {
             SafetyRuleCommand::Add(args) => &mut args.profile,
             SafetyRuleCommand::Review(args) => &mut args.profile,
             SafetyRuleCommand::Test(args) => &mut args.profile,
-            SafetyRuleCommand::Template(_) => return,
+            SafetyRuleCommand::Template(_) | SafetyRuleCommand::Convert(_) => return,
         };
         profile.get_or_insert_with(|| selected.clone());
     }
@@ -73,6 +77,7 @@ impl SafetyRuleArgs {
             SafetyRuleCommand::List(args) => args.invoke_with_store(store),
             SafetyRuleCommand::Show(args) => args.invoke(store),
             SafetyRuleCommand::Template(args) => args.invoke(),
+            SafetyRuleCommand::Convert(args) => args.invoke(),
             SafetyRuleCommand::Add(args) => args.invoke_with_store(scope, store, origin),
             SafetyRuleCommand::Review(args) => {
                 ensure!(
@@ -93,6 +98,7 @@ impl SafetyRuleArgs {
             SafetyRuleCommand::List(args) => AgentShellCommand::for_args(args),
             SafetyRuleCommand::Show(args) => AgentShellCommand::for_args(args),
             SafetyRuleCommand::Template(args) => AgentShellCommand::for_args(args),
+            SafetyRuleCommand::Convert(args) => AgentShellCommand::for_args(args),
             SafetyRuleCommand::Add(args) => args.prepare(rule_change),
             SafetyRuleCommand::Review(_) => {
                 bail!(
@@ -108,6 +114,7 @@ impl SafetyRuleArgs {
             SafetyRuleCommand::List(args) => args.static_source_shape(),
             SafetyRuleCommand::Show(args) => args.static_source_shape(),
             SafetyRuleCommand::Template(_) => ShellRuleExpression::SHAPE,
+            SafetyRuleCommand::Convert(_) => StructuredRuleConversion::SHAPE,
             SafetyRuleCommand::Add(args) => args.static_source_shape(),
             SafetyRuleCommand::Review(args) => args.static_source_shape(),
             SafetyRuleCommand::Test(args) => args.static_source_shape(),

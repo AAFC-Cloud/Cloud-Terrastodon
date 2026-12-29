@@ -1,3 +1,4 @@
+use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::DenyContinuationMode;
 use cloud_terrastodon_execution::DenyResponseDraft;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch as Arguments;
@@ -8,11 +9,13 @@ use cloud_terrastodon_execution::PermitResponseDraft;
 use cloud_terrastodon_execution::ReviewResponseDraft as Draft;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Button;
+use eframe::egui::ComboBox;
 use eframe::egui::DragValue;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use eyre::Result;
 use eyre::bail;
+use eyre::ensure;
 use eyre::eyre;
 use jiff::Error as JiffError;
 use jiff::SignedDuration;
@@ -34,6 +37,11 @@ pub(crate) struct ReviewResponseDraftEditor {
     save_denial: bool,
     match_fields: Vec<String>,
     permit_fields: Vec<String>,
+    reviewed_fields: Option<Vec<String>>,
+    permit_fields_locked: bool,
+    reviewed_arguments: CanonicalOperationArguments,
+    reviewed_operation: String,
+    reviewed_argument_shapes: Vec<String>,
     all_commands: bool,
 }
 
@@ -42,13 +50,20 @@ impl ReviewResponseDraftEditor {
         let Draft::Permit(permit) = Draft::allow_once(request)? else {
             bail!("Missing single-use permit");
         };
+        let reviewed_fields = Self::visible_permit_fields(request)?
+            .map(|fields| fields.into_keys().collect::<Vec<_>>());
+        let reviewed_arguments = request
+            .canonical_arguments
+            .clone()
+            .ok_or_else(|| eyre!("Missing canonical arguments"))?;
         let mut editor = Self {
             deny: DenyResponseDraft {
                 reason: String::new(),
                 scope: permit.scope.clone(),
                 continuation: DenyContinuationMode::Continue,
             },
-            bounded_uses: permit.max_uses,
+            // A single-call draft needs one use, but that is not a reusable limit.
+            bounded_uses: None,
             permit,
             is_permit: true,
             defer_promotion: false,
@@ -57,7 +72,12 @@ impl ReviewResponseDraftEditor {
             disclosure_locked: false,
             save_denial: false,
             match_fields: vec![],
-            permit_fields: vec![],
+            permit_fields: reviewed_fields.clone().unwrap_or_default(),
+            permit_fields_locked: reviewed_fields.is_none(),
+            reviewed_fields,
+            reviewed_arguments,
+            reviewed_operation: request.operation.clone(),
+            reviewed_argument_shapes: request.argument_shapes.clone(),
             all_commands: false,
         };
         editor.sync_terms()?;
@@ -117,7 +137,17 @@ impl ReviewResponseDraftEditor {
         }
     }
 
+    fn validate_reviewed_identity(&self, request: &Request) -> Result<()> {
+        ensure!(
+            self.reviewed_operation == request.operation
+                && self.reviewed_argument_shapes == request.argument_shapes,
+            "The reviewed command or argument schema changed; reopen this review"
+        );
+        Ok(())
+    }
+
     pub fn saved_denial(&self, request: &Request) -> Result<Option<ShellRuleExpression>> {
+        self.validate_reviewed_identity(request)?;
         if self.is_permit || !self.save_denial {
             return Ok(None);
         }
@@ -203,32 +233,260 @@ impl ReviewResponseDraftEditor {
                     "This chat",
                 );
             }
+            // Global is deliberately origin-separated. Never expose an
+            // unqualified Global grant from the one-invocation review.
+            let caller = request.effective_caller();
+            if caller.origin() == request.origin
+                && !(caller.chat_id().is_some()
+                    && caller.origin() == cloud_terrastodon_execution::ExecutionOrigin::User)
+            {
+                ui.selectable_value(
+                    &mut self.permit.scope,
+                    Scope::GlobalForOrigin(request.origin),
+                    "Global (this origin)",
+                );
+            }
             eyre::Ok(())
         })
-        .inner
+        .inner?;
+        ensure!(
+            self.permit.scope == Scope::one_call(request)?
+                || matches!(
+                    self.permit.scope,
+                    Scope::Cell { .. }
+                        | Scope::Notebook { .. }
+                        | Scope::Thread(_)
+                        | Scope::GlobalForOrigin(_)
+                ),
+            "Choose a scope offered by this review"
+        );
+        ensure!(
+            self.permit
+                .scope
+                .matches_for_caller(&request.effective_caller(), context),
+            "The selected scope does not cover the reviewed caller and invocation"
+        );
+        if let Scope::GlobalForOrigin(origin) = &self.permit.scope {
+            ui.colored_label(ui.visuals().warn_fg_color,
+                format!("Global scope: matching calls to this command across conversations and notebooks for {origin}."));
+        }
+        Ok(())
     }
 
-    fn show_arguments(&mut self, ui: &mut Ui, request: &Request) -> Result<()> {
-        if !self.single() {
-            let fields = ShellRuleExpression::denial_arguments(request)?;
-            if !fields.is_empty() {
-                ui.collapsing("Match selected arguments", |ui| {
-                    ui.label("Select fields to match. Leave all clear for an exact match.");
-                    Self::select_fields(ui, fields, &mut self.permit_fields);
-                });
-            }
+    /// Top-level canonical argument keys are the selectable units. Nested
+    /// structures are pinned as a whole, including nulls. If any key is not
+    /// addressable or content is unavailable, permit selection is exact-only.
+    fn visible_permit_fields(request: &Request) -> Result<Option<BTreeMap<String, String>>> {
+        let canonical = request
+            .canonical_arguments
+            .as_ref()
+            .ok_or_else(|| eyre!("Missing canonical arguments"))?;
+        if request.has_hidden_inputs()
+            || request
+                .presented_arguments
+                .as_ref()
+                .is_some_and(|presentation| {
+                    presentation
+                        .slots
+                        .iter()
+                        .any(|slot| slot.unresolved_note.is_some())
+                })
+        {
+            return Ok(None);
         }
-        self.permit.argument_match = if self.single() || self.permit_fields.is_empty() {
-            Arguments::StructurallyEquivalent(
+        let Some(object) = canonical.value.as_object() else {
+            return Ok(None);
+        };
+        let mut fields = BTreeMap::new();
+        for (name, value) in object.iter() {
+            let name = name.as_str();
+            if name.is_empty() || name.contains('.') {
+                return Ok(None);
+            }
+            fields.insert(name.to_owned(), facet_json::to_string(value)?);
+        }
+        Ok(Some(fields))
+    }
+
+    fn editable_permit_fields(
+        &self,
+        request: &Request,
+    ) -> Result<Option<BTreeMap<String, String>>> {
+        self.validate_reviewed_identity(request)?;
+        let available = Self::visible_permit_fields(request)?;
+        match (&self.reviewed_fields, available) {
+            (Some(reviewed), Some(fields)) => {
+                ensure!(
+                    reviewed.iter().eq(fields.keys()),
+                    "The reviewed argument keys changed; reopen this review"
+                );
+                ensure!(
+                    self.permit_fields
+                        .iter()
+                        .all(|field| fields.contains_key(field)),
+                    "A selected argument is no longer available; reopen this review"
+                );
+                Ok((!self.permit_fields_locked).then_some(fields))
+            }
+            // A request with hidden/unavailable arguments, or a request whose
+            // visibility changed, cannot broaden its exact matcher.
+            _ => Ok(None),
+        }
+    }
+
+    fn effective_argument_match(&self, request: &Request) -> Result<Arguments> {
+        let fields = self.editable_permit_fields(request)?;
+        let exact = || -> Result<Arguments> {
+            Ok(Arguments::StructurallyEquivalent(
                 request
                     .canonical_arguments
                     .clone()
                     .ok_or_else(|| eyre!("Missing canonical arguments"))?,
-            )
-        } else {
-            Arguments::selected_fields(request, &self.permit_fields)?
+            ))
         };
+        let Some(fields) = fields.filter(|fields| !fields.is_empty()) else {
+            return exact();
+        };
+        if self.single()
+            || fields
+                .keys()
+                .all(|field| self.permit_fields.contains(field))
+        {
+            exact()
+        } else if self.permit_fields.is_empty() {
+            // An empty selection is unrestricted only here: this exact command
+            // and a known, nonempty, fully visible reviewed argument schema.
+            Ok(Arguments::AnyArguments)
+        } else {
+            Arguments::selected_fields(request, &self.permit_fields)
+        }
+    }
+
+    fn show_arguments(&mut self, ui: &mut Ui, request: &Request) -> Result<()> {
+        // Fail closed even for a caller inspecting draft() while Submit is
+        // disabled: never leave an earlier unrestricted matcher in the draft.
+        self.permit.argument_match = Arguments::StructurallyEquivalent(
+            request
+                .canonical_arguments
+                .clone()
+                .unwrap_or_else(|| self.reviewed_arguments.clone()),
+        );
+        let fields = self.editable_permit_fields(request)?;
+        if fields.is_none() {
+            // Once field visibility is lost, reopening is required before a
+            // previously selected wildcard or partial match can be used again.
+            self.permit_fields_locked = true;
+        }
+        if let Some(fields) = fields.filter(|fields| !fields.is_empty()) {
+            if self.single() {
+                ui.label("Exact arguments (one call)");
+                ui.add_enabled_ui(false, |ui| {
+                    let mut all = fields.keys().cloned().collect();
+                    Self::select_fields(ui, fields, &mut all);
+                });
+            } else {
+                ui.label("Match checked arguments (all checked = exact, none = any)");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Match all (exact)").clicked() {
+                        self.permit_fields = fields.keys().cloned().collect();
+                    }
+                    if ui.button("Clear all (any)").clicked() {
+                        self.permit_fields.clear();
+                    }
+                });
+                Self::select_fields(ui, fields, &mut self.permit_fields);
+            }
+        } else {
+            ui.label("Exact reviewed arguments (hidden, unavailable, or no selectable arguments)");
+        }
+        self.permit.argument_match = self.effective_argument_match(request)?;
+        if matches!(self.permit.argument_match, Arguments::AnyArguments) {
+            ui.colored_label(ui.visuals().warn_fg_color,
+                "Any arguments for this command — future matching calls can use different arguments.");
+        }
         Ok(())
+    }
+
+    const DURATION_PRESETS: [(&str, &str); 10] = [
+        ("No expiry", ""),
+        ("1 min", "PT1M"),
+        ("5 min", "PT5M"),
+        ("10 min", "PT10M"),
+        ("15 min", "PT15M"),
+        ("30 min", "PT30M"),
+        ("1 hour", "PT1H"),
+        ("2 hours", "PT2H"),
+        ("4 hours", "PT4H"),
+        ("8 hours", "PT8H"),
+    ];
+
+    fn parse_span_text(text: &str) -> Result<Option<Span>, JiffError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        match text.parse::<Span>() {
+            Ok(span) => Ok(Some(span)),
+            Err(error) => {
+                // Same ISO/friendly-duration interpretation used by shell permit.
+                // Calendar months/years must parse as a real Span; humantime's
+                // approximations are not an acceptable fallback for expiry.
+                let ambiguous = text.split(|c: char| !c.is_alphabetic()).any(|unit| {
+                    matches!(
+                        unit,
+                        "M" | "month" | "months" | "y" | "yr" | "yrs" | "year" | "years"
+                    )
+                });
+                if ambiguous {
+                    return Err(error);
+                }
+                let Ok(duration) = humantime::parse_duration(text) else {
+                    return Err(error);
+                };
+                let iso = if duration.subsec_nanos() == 0 {
+                    format!("PT{}S", duration.as_secs())
+                } else {
+                    format!("PT{}.{:09}S", duration.as_secs(), duration.subsec_nanos())
+                };
+                iso.parse::<Span>().map(Some)
+            }
+        }
+    }
+
+    fn duration_preset(text: &str) -> Option<usize> {
+        let selected = Self::parse_span_text(text).ok()?;
+        Self::DURATION_PRESETS.iter().position(|(_, iso)| {
+            match (selected, Self::parse_span_text(iso).ok().flatten()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    a.fieldwise() == b.fieldwise()
+                        || Duration::try_from(a)
+                            .ok()
+                            .zip(Duration::try_from(b).ok())
+                            .is_some_and(|(a, b)| a == b)
+                }
+                _ => false,
+            }
+        })
+    }
+
+    fn show_duration_preset(&mut self, ui: &mut Ui) {
+        let selected = Self::duration_preset(&self.timespan);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Grant duration preset");
+            ComboBox::from_id_salt("grant-duration-preset")
+                .selected_text(selected.map_or("Custom", |index| Self::DURATION_PRESETS[index].0))
+                .show_ui(ui, |ui| {
+                    for (index, (label, iso)) in Self::DURATION_PRESETS.iter().enumerate() {
+                        if ui
+                            .selectable_label(selected == Some(index), *label)
+                            .clicked()
+                        {
+                            self.timespan = (*iso).to_owned();
+                        }
+                    }
+                });
+        });
     }
 
     fn span_input(
@@ -246,11 +504,7 @@ impl ReviewResponseDraftEditor {
             )
             .labelled_by(label.id);
         });
-        if text.trim().is_empty() {
-            Ok(None)
-        } else {
-            text.trim().parse().map(Some)
-        }
+        Self::parse_span_text(text)
     }
 
     fn show_terms(&mut self, ui: &mut Ui, request: &Request, mut errors: Vec<String>) -> bool {
@@ -271,6 +525,7 @@ impl ReviewResponseDraftEditor {
                 }
             });
             self.permit.max_uses = self.bounded_uses;
+            self.show_duration_preset(ui);
             match Self::span_input(
                 ui,
                 "Grant timespan",
@@ -309,6 +564,68 @@ impl ReviewResponseDraftEditor {
         errors.is_empty()
     }
 
+    fn show_preview(&self, ui: &mut Ui, request: &Request, valid: bool) {
+        ui.group(|ui| {
+            ui.strong("Review decision preview");
+            if !valid {
+                ui.colored_label(ui.visuals().error_fg_color,
+                    "Invalid form — Submit is disabled. Correct the fields to preview the grant.");
+                return;
+            }
+            ui.label(format!("Command: {}", request.operation));
+            if self.is_permit {
+                ui.label("Typed permit (persisted grant; not a shell rule)");
+                let permit = &self.permit;
+                ui.label(format!("Scope: {}", permit.scope));
+                let args = match &permit.argument_match {
+                    Arguments::AnyArguments => "Any arguments for this command",
+                    Arguments::StructurallyEquivalent(_) => "Exact reviewed arguments (no additional keys)",
+                    Arguments::Fields(_) => "Match the checked argument values",
+                    _ => "Existing typed argument constraint",
+                };
+                ui.label(format!("Arguments: {args}"));
+                if !request.has_hidden_inputs()
+                    && let Ok(Some(fields)) = self.editable_permit_fields(request)
+                {
+                    for (name, value) in fields {
+                        if matches!(permit.argument_match, Arguments::StructurallyEquivalent(_))
+                            || (matches!(permit.argument_match, Arguments::Fields(_)) && self.permit_fields.contains(&name))
+                        {
+                            ui.monospace(format!("{name} = {value}"));
+                        }
+                    }
+                }
+                ui.label(format!("Uses: {}", permit.max_uses.map_or_else(|| "Unlimited".to_owned(), |count| count.to_string())));
+                ui.label(format!("Expiry: {}", permit.grant_timespan.map_or_else(|| {
+                    if self.single() { "Single invocation".to_owned() } else { "No expiry".to_owned() }
+                }, |span| format!("{span} after granting"))));
+                ui.label(format!("Execution timeout: {}", permit.execution_timeout.map_or_else(|| "Default".to_owned(), |duration| humantime::format_duration(duration).to_string())));
+                let disclosure = match permit.output_disclosure {
+                    Output::ShareAutomatically => "Share automatically",
+                    Output::ReviewOutputFirst => "Review output first",
+                    Output::KeepHiddenFromModel => "Keep hidden from model",
+                };
+                ui.label(format!("Output disclosure: {disclosure}"));
+                ui.label(format!("Pipeline input constraint: {}", if permit.pipeline_match.is_some() { "Reviewed input pinned" } else { "None" }));
+                ui.label(format!("Reviewed resource grants: {}", permit.resource_grants.len()));
+                ui.label(format!("Note: {}", permit.note.as_deref().unwrap_or("(none)")));
+                if self.defer_promotion {
+                    ui.label("Future calls: decide separately after reviewing results");
+                }
+            } else {
+                ui.label("Typed denial for reviewed call");
+                ui.label(format!("Scope: {}", self.deny.scope));
+                ui.label(format!("Reason: {}", self.deny.reason));
+                ui.label(format!("Continuation: {:?}", self.deny.continuation));
+                ui.label("Uses, expiry, execution timeout and output disclosure: not applicable to denying this call");
+                if let Ok(Some(rule)) = self.saved_denial(request) {
+                    ui.strong("Additional saved denial rule (shell source)");
+                    ui.monospace(rule.diagnostic_definition());
+                }
+            }
+        });
+    }
+
     /// A promotion only grants future calls. It does not change the completed
     /// invocation or decide whether to disclose its output.
     pub fn show_promotion(&mut self, ui: &mut Ui, request: &Request) -> bool {
@@ -327,7 +644,9 @@ impl ReviewResponseDraftEditor {
         if let Err(error) = self.sync_terms() {
             errors.push(error.to_string());
         }
-        self.show_terms(ui, request, errors)
+        let valid = self.show_terms(ui, request, errors);
+        self.show_preview(ui, request, valid);
+        valid
     }
 
     pub fn show(&mut self, ui: &mut Ui, request: &Request, force: bool) -> bool {
@@ -337,14 +656,19 @@ impl ReviewResponseDraftEditor {
         });
         if !self.is_permit {
             let mut valid = true;
+            if let Err(error) = self.validate_reviewed_identity(request) {
+                ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                valid = false;
+            }
             if !request.effective_caller().is_human()
                 && let Err(error) = self.show_denial_scope(ui, request)
             {
                 ui.colored_label(ui.visuals().error_fg_color, error.to_string());
                 valid = false;
             }
-            ui.label("Reason");
-            ui.text_edit_multiline(&mut self.deny.reason);
+            let label = ui.label("Reason");
+            ui.text_edit_multiline(&mut self.deny.reason)
+                .labelled_by(label.id);
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(
                     &mut self.deny.continuation,
@@ -357,6 +681,7 @@ impl ReviewResponseDraftEditor {
                     "Stop",
                 );
             });
+            self.show_preview(ui, request, valid);
             return valid;
         }
         let mut errors = Vec::new();
@@ -369,6 +694,7 @@ impl ReviewResponseDraftEditor {
         let valid = self.show_terms(ui, request, errors);
         if request.scope_context.tool_call_id.is_some() {
             if self.disclosure_locked {
+                self.permit.output_disclosure = Output::KeepHiddenFromModel;
                 ui.label("Keep hidden");
             } else {
                 ui.horizontal_wrapped(|ui| {
@@ -395,6 +721,7 @@ impl ReviewResponseDraftEditor {
         } else {
             self.defer_promotion = false;
         }
+        self.show_preview(ui, request, valid);
         valid
     }
 
@@ -533,6 +860,189 @@ mod tests {
             )?;
             Ok(submission)
         }
+    }
+
+    #[test]
+    fn reusable_argument_matching_defaults_exact_and_requires_explicit_clear_all() -> Result<()> {
+        let mut form = Form::new(chat())?;
+        form.frame(vec![]);
+        assert_eq!(form.editor.permit.scope, Scope::one_call(&form.request)?);
+        assert_eq!(form.editor.permit.max_uses, Some(1));
+        assert!(matches!(
+            form.editor.permit.argument_match,
+            Arguments::StructurallyEquivalent(_)
+        ));
+        assert!(form.shows("Review decision preview"));
+        form.click("This chat");
+        assert_eq!(form.editor.permit.max_uses, None);
+        assert!(matches!(
+            form.editor.permit.argument_match,
+            Arguments::StructurallyEquivalent(_)
+        ));
+        assert_eq!(
+            Some(&form.editor.permit_fields),
+            form.editor.reviewed_fields.as_ref()
+        );
+        form.click("Clear all (any)");
+        assert_eq!(form.editor.permit.argument_match, Arguments::AnyArguments);
+        assert!(form.shows("Arguments: Any arguments for this command"));
+        form.click("One call");
+        assert!(matches!(
+            form.editor.permit.argument_match,
+            Arguments::StructurallyEquivalent(_)
+        ));
+        assert_eq!(form.editor.permit.max_uses, Some(1));
+        form.click("This chat");
+        assert_eq!(form.editor.permit.argument_match, Arguments::AnyArguments);
+        form.click("Match all (exact)");
+        assert!(matches!(
+            form.editor.permit.argument_match,
+            Arguments::StructurallyEquivalent(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_or_changed_argument_schema_never_silently_keeps_wildcard() -> Result<()> {
+        use cloud_terrastodon_execution::CanonicalOperationArguments;
+        let mut form = Form::new(chat())?;
+        form.frame(vec![]);
+        form.click("This chat");
+        form.click("Clear all (any)");
+        assert_eq!(form.editor.permit.argument_match, Arguments::AnyArguments);
+        form.request.argument_provenance.insert(
+            FieldProvenancePath::parse("text")?,
+            ValueProvenance::new().mark_hidden(),
+        );
+        form.frame(vec![]);
+        assert!(matches!(
+            form.editor.permit.argument_match,
+            Arguments::StructurallyEquivalent(_)
+        ));
+        assert!(!form.shows("Clear all (any)"));
+        form.request.argument_provenance.clear();
+        form.frame(vec![]);
+        assert!(matches!(
+            form.editor.permit.argument_match,
+            Arguments::StructurallyEquivalent(_)
+        ));
+        assert!(!form.shows("Clear all (any)"));
+        form.request.canonical_arguments = Some(CanonicalOperationArguments::from_json_str(
+            r#"{"changed": null}"#,
+        )?);
+        form.frame(vec![]);
+        assert!(form.shows("The reviewed argument keys changed; reopen this review"));
+        assert!(matches!(
+            form.editor.permit.argument_match,
+            Arguments::StructurallyEquivalent(_)
+        ));
+        form.click("Submit");
+        assert!(form.submitted.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn partial_argument_match_checks_null_and_unaddressable_or_empty_arguments_stay_exact()
+    -> Result<()> {
+        use cloud_terrastodon_execution::CanonicalOperationArguments;
+        let mut form = Form::new(chat())?;
+        form.request.canonical_arguments = Some(CanonicalOperationArguments::from_json_str(
+            r#"{"alpha":null,"beta":2}"#,
+        )?);
+        form.editor = ReviewResponseDraftEditor::new(&form.request)?;
+        form.frame(vec![]);
+        form.click("This chat");
+        form.click("beta = 2");
+        let Arguments::Fields(fields) = &form.editor.permit.argument_match else {
+            panic!("Expected a partial typed argument matcher");
+        };
+        assert_eq!(fields.len(), 1);
+        let mut alternate = form.request.clone();
+        alternate.canonical_arguments = Some(CanonicalOperationArguments::from_json_str(
+            r#"{"alpha":null,"beta":99}"#,
+        )?);
+        assert!(form.editor.permit.argument_match.matches(&alternate));
+        alternate.canonical_arguments = Some(CanonicalOperationArguments::from_json_str(
+            r#"{"beta":99}"#,
+        )?);
+        assert!(!form.editor.permit.argument_match.matches(&alternate));
+        for json in ["{}", r#"{"cannot.address":42}"#] {
+            form.request.canonical_arguments =
+                Some(CanonicalOperationArguments::from_json_str(json)?);
+            form.editor = ReviewResponseDraftEditor::new(&form.request)?;
+            form.frame(vec![]);
+            form.click("This chat");
+            assert!(!form.shows("Clear all (any)"));
+            assert!(matches!(
+                form.editor.permit.argument_match,
+                Arguments::StructurallyEquivalent(_)
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_global_grant_is_origin_separated() -> Result<()> {
+        let mut form = Form::new(chat())?;
+        form.frame(vec![]);
+        assert_eq!(form.editor.permit.scope, Scope::one_call(&form.request)?);
+        form.click("Global (this origin)");
+        assert_eq!(
+            form.editor.permit.scope,
+            Scope::GlobalForOrigin(ExecutionOrigin::Agent)
+        );
+        assert_eq!(form.editor.permit.max_uses, None);
+        assert!(matches!(
+            form.editor.permit.argument_match,
+            Arguments::StructurallyEquivalent(_)
+        ));
+        let log = Log::in_memory();
+        form.submit()?.submit(&log, None)?;
+        let mut another = form.request.clone();
+        another.caller = None;
+        another.scope_context = ScopeContext::default()
+            .with_thread_id("another-chat")
+            .with_tool_call_id("another-call");
+        assert!(matches!(
+            log.inspect_at(&another, Timestamp::now())?,
+            Decision::Permit(_)
+        ));
+        another.origin = ExecutionOrigin::User;
+        assert!(!matches!(
+            log.inspect_at(&another, Timestamp::now())?,
+            Decision::Permit(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn friendly_duration_and_preset_equivalence() -> Result<()> {
+        let parse = ReviewResponseDraftEditor::parse_span_text;
+        assert!(parse("")?.is_none());
+        assert_eq!(
+            Duration::try_from(parse("5 minutes")?.unwrap())?,
+            Duration::from_secs(300)
+        );
+        assert_eq!(ReviewResponseDraftEditor::duration_preset("60m"), Some(6));
+        assert_eq!(ReviewResponseDraftEditor::duration_preset("PT5M"), Some(2));
+        assert_eq!(ReviewResponseDraftEditor::duration_preset("PT17M"), None);
+        assert!(parse("bad span").is_err());
+        let mut form = Form::new(chat())?;
+        form.frame(vec![]);
+        form.click("This chat");
+        form.replace("PT1H or empty for no expiry", "5 minutes");
+        form.replace("PT30S or empty for default", "30 seconds");
+        let log = Log::in_memory();
+        form.submit()?.submit(&log, None)?;
+        let Decision::Permit(grant) = log.inspect_at(&form.request, Timestamp::now())? else {
+            panic!("Missing permit configured with friendly durations");
+        };
+        assert_eq!(
+            Duration::try_from(grant.grant_timespan.unwrap())?,
+            Duration::from_secs(300)
+        );
+        assert_eq!(grant.execution_timeout, Some(Duration::from_secs(30)));
+        Ok(())
     }
 
     #[test]

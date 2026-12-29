@@ -422,10 +422,13 @@ async fn deferred_grants_publish_with_disclosure_unless_the_reply_stops() -> Res
                 .accesskit_update
                 .unwrap()
                 .nodes;
+            // Read-only diagnostic text also exposes a multiline selection
+            // surface. Target the actual editable denial reason, not a result.
+            assert!(nodes.iter().any(|(_, node)| node.role() == Role::MultilineTextInput && node.is_read_only()));
             let target_node = nodes
                 .iter()
-                .find(|(_, node)| node.role() == Role::MultilineTextInput)
-                .unwrap()
+                .find(|(_, node)| node.role() == Role::MultilineTextInput && !node.is_read_only())
+                .expect("Editable denial reason")
                 .0;
             page.frame(
                 &disclosure,
@@ -800,15 +803,15 @@ async fn inline_disclosure_rule_saves_enabled_prepare_error_rule_and_respects_wi
     deny_page.click(&deny_chat, "Withhold");
     let labels = deny_page.labels(&deny_chat);
     assert!(
-        labels
-            .iter()
-            .any(|text| text.contains("deny --reason") && text.contains("prepare-error")),
+        labels.iter().any(|text| text.contains("deny --reason")
+            && text.contains("ResultDisclosureOutcomeKind::PrepareError")),
         "Expected withhold deny preview in {labels:?}"
     );
     assert!(
-        !labels
-            .iter()
-            .any(|text| text.contains("prepare-error") && text.contains("permit")),
+        !labels.iter().any(
+            |text| text.contains("ResultDisclosureOutcomeKind::PrepareError")
+                && text.contains("permit")
+        ),
         "Withhold mode must never preview a permit rule: {labels:?}"
     );
     let withheld = deny_page.submit(&deny_chat).await?;

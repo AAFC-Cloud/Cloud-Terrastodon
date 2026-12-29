@@ -34,7 +34,7 @@ impl DisclosureRuleScope {
 
     /// Canonical template rule for automatically sharing parse and prepare errors with the model.
     pub fn share_prepare_errors_expression() -> Result<ShellRuleExpression> {
-        r#"$request | match ResultDisclosure { if { $variant.outcome_kind | is '"prepare-error"' } { permit } }"#
+        r#"$request | match ResultDisclosure { if { $variant.outcome_kind | is ResultDisclosureOutcomeKind::PrepareError } { permit } }"#
             .parse()
     }
 
@@ -202,7 +202,7 @@ impl DisclosureRuleScope {
                     return Self::share_prepare_errors_expression();
                 }
                 format!(
-                    r#"$request | match ResultDisclosure {{ if {{ $variant.outcome_kind | is '"prepare-error"' }} {{ {action} }} }}"#
+                    r#"$request | match ResultDisclosure {{ if {{ $variant.outcome_kind | is ResultDisclosureOutcomeKind::PrepareError }} {{ {action} }} }}"#
                 )
                 .parse()
             }
@@ -216,7 +216,7 @@ impl DisclosureRuleScope {
                     "Read-only rule scope requires read-only commands"
                 );
                 format!(
-                    r#"if {{ $request.read_only() | is true }} {{ $request | match ResultDisclosure {{ if {{ $variant.outcome_kind | is '"prepare-error"' }} {{ {action} }} }} }}"#
+                    r#"if {{ $request.read_only() | is true }} {{ $request | match ResultDisclosure {{ if {{ $variant.outcome_kind | is ResultDisclosureOutcomeKind::PrepareError }} {{ {action} }} }} }}"#
                 )
                 .parse()
             }
@@ -230,7 +230,7 @@ impl DisclosureRuleScope {
                 })?;
                 let op_arg = ShellTokenStream::quote_argument(&facet_json::to_string(&operation)?);
                 format!(
-                    r#"if {{ $request.operation | is {op_arg} }} {{ $request | match ResultDisclosure {{ if {{ $variant.outcome_kind | is '"prepare-error"' }} {{ {action} }} }} }}"#
+                    r#"if {{ $request.operation | is {op_arg} }} {{ $request | match ResultDisclosure {{ if {{ $variant.outcome_kind | is ResultDisclosureOutcomeKind::PrepareError }} {{ {action} }} }} }}"#
                 )
                 .parse()
             }
@@ -285,6 +285,7 @@ mod tests {
     use super::DisclosureRuleScope;
     use crate::AgentApprovalPolicy;
     use crate::AgentApprovalRule;
+    use crate::ShellRuleExpression;
     use cloud_terrastodon_execution::AuthorizationDecisionRequest;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -456,6 +457,12 @@ mod tests {
             prepare_error(Some("example::DeleteCommand"), Some(vec![Effect::Write]));
         let read_output = output_request("example::HelpCommand", vec![Effect::Read], false);
         let other_output = output_request("example::OtherCommand", vec![Effect::Read], false);
+        let mut execution_error = read_output.clone();
+        let AuthorizationDecisionRequest::ResultDisclosure(disclosure) = &mut execution_error
+        else {
+            unreachable!("output_request always makes a disclosure request");
+        };
+        disclosure.outcome_kind = ResultDisclosureOutcomeKind::ExecutionError;
         let exec = execution_request("example::HelpCommand", vec![Effect::Read]);
 
         let eval = |rule: &crate::ShellRuleExpression,
@@ -488,6 +495,19 @@ mod tests {
             AgentApprovalRule::Allow
         );
         assert_eq!(eval(&share_prepare, &read_output)?, AgentApprovalRule::Ask);
+        assert_eq!(
+            eval(&share_prepare, &execution_error)?,
+            AgentApprovalRule::Ask
+        );
+        assert!(
+            share_prepare
+                .diagnostic_definition()
+                .contains("ResultDisclosureOutcomeKind::PrepareError")
+        );
+        // Saved rules using the prior JSON spelling are still supported.
+        let legacy: ShellRuleExpression = r#"$request | match ResultDisclosure { if { $variant.outcome_kind | is '"prepare-error"' } { permit } }"#.parse()?;
+        assert_eq!(eval(&legacy, &read_prepare)?, AgentApprovalRule::Allow);
+        assert_eq!(eval(&legacy, &read_output)?, AgentApprovalRule::Ask);
 
         // PrepareErrors (withhold with multiline, quotes, and leading dash): denies prepare errors cleanly.
         for (raw_reason, expected_reason) in [

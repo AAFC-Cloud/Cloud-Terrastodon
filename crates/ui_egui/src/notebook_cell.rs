@@ -1831,6 +1831,7 @@ impl NotebookCell {
 fn test_read_profile() -> Result<CommandProfile> {
     Ok(CommandProfile {
         rules: vec![cloud_terrastodon_shell::ShellRuleEntry {
+            revision: None,
             id: "reads".parse()?,
             expression: "if { $request.read_only | is true } { permit }".parse()?,
         }],

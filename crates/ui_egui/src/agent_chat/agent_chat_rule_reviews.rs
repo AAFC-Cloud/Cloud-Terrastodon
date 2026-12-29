@@ -586,6 +586,7 @@ fn show_shell_rule_authoring(
         .default_open(false)
         .show(ui, |ui| {
             let template_preview = template_controls(ui, draft).and_then(Result::ok);
+            draft.structured_editor.show(ui, &mut draft.expression);
             ui.add_enabled_ui(existing.is_none(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Rule ID");

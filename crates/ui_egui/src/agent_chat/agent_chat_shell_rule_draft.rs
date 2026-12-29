@@ -1,5 +1,6 @@
 use super::shell_rule_check::ShellRuleCheck;
 use super::shell_rule_template_draft::ShellRuleTemplateDraft;
+use super::structured_rule_editor::StructuredRuleEditor;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::AgentRuleRecord;
 use cloud_terrastodon_shell::ShellRuleExpression;
@@ -15,6 +16,7 @@ pub(super) struct AgentChatShellRuleDraft {
     pub id: String,
     pub description: String,
     pub expression: String,
+    pub structured_editor: StructuredRuleEditor,
     pub builder: ShellRuleTemplateDraft,
     pub template_check: ShellRuleCheck<ShellRuleTemplateDraft>,
     pub expression_check: ShellRuleCheck<String>,

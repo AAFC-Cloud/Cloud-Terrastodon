@@ -102,18 +102,19 @@ impl CommandProfile {
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
-        let (result, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
+        let (result, trace) = futures::executor::block_on(ShellRuleEngine::explain_audited(
             self.evaluate_at(request, &[], Some(decision_log), false, now, cancellation),
         ));
         let decision = result?;
         if matches!(&decision, OperationAuthorizationDecision::Deny(_))
             || matches!(&decision, OperationAuthorizationDecision::Ask(ask) if !ask.requires_confirmation)
         {
-            history.record(
+            history.record_audited(
                 &AuthorizationDecisionRequest::execution(request.clone()),
                 &self.id,
                 RuleVerdict::from(&decision),
-                contributions,
+                trace,
+                crate::RuleCheckMode::AdmissionInspect,
             );
         }
         Ok(decision)
@@ -206,6 +207,7 @@ mod tests {
             eyre::Ok(CommandProfilePolicy::new(
                 CommandProfile {
                     rules: vec![crate::ShellRuleEntry {
+                        revision: None,
                         id: "reads".parse()?,
                         expression: "if { $request.read_only | is true } { permit }".parse()?,
                     }],
@@ -385,6 +387,7 @@ mod chat_scope_parity {
                     let engine = ShellRuleEngine::new(vec![
                         ShellRuleEngine::chat_baseline()?,
                         ShellRuleEntry {
+                            revision: None,
                             id: "reviewed".parse()?,
                             expression: action.parse()?,
                         },

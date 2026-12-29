@@ -75,14 +75,19 @@ impl CommandProfilePolicy {
             return self.decide(request, consume);
         };
         Box::pin(async move {
-            let (result, contributions) =
-                ShellRuleEngine::explain(self.decide(request, consume)).await;
+            let (result, trace) =
+                ShellRuleEngine::explain_audited(self.decide(request, consume)).await;
             let decision = result?;
-            history.record(
+            history.record_audited(
                 &AuthorizationDecisionRequest::execution(request.clone()),
                 &self.profile.id,
                 RuleVerdict::from(&decision),
-                contributions,
+                trace,
+                if consume {
+                    crate::RuleCheckMode::AdmissionEvaluate
+                } else {
+                    crate::RuleCheckMode::AdmissionInspect
+                },
             );
             Ok(decision)
         })

@@ -105,6 +105,7 @@ mod tests {
     #[tokio::test]
     async fn disclosure_requires_the_approved_source_and_single_projection() -> Result<()> {
         let policy = ShellRuleEngine::new(vec![ShellRuleEntry {
+            revision: None,
             id: "projection".parse()?,
             expression: format!(
                 "declassify --source-type {} --lineage {} --field name",

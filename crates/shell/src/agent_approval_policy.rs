@@ -262,7 +262,7 @@ impl AgentApprovalPolicy {
         let mut ask = false;
         let now = Timestamp::now();
         for (request, needs_pipeline_input) in requests {
-            let (result, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
+            let (result, trace) = futures::executor::block_on(ShellRuleEngine::explain_audited(
                 CancellationToken::new().with_async_scope(async |cancel| {
                     engine.evaluate_rules(request, now, &cancel).await
                 }),
@@ -277,11 +277,12 @@ impl AgentApprovalPolicy {
                 _ => AgentApprovalRule::Ask,
             };
             if let Some(history) = history {
-                history.record(
+                history.record_audited(
                     request,
                     self.active_profile_id(),
                     RuleVerdict::from(rule),
-                    contributions,
+                    trace,
+                    crate::RuleCheckMode::Disclosure,
                 );
             }
             match rule {
@@ -310,6 +311,7 @@ impl AgentApprovalPolicy {
             })
             .ok_or_else(|| eyre::eyre!("No proposal ID available"))?;
         self.active_shell_rules.push(ShellRuleEntry {
+            revision: None,
             id: id.parse()?,
             expression: rule,
         });
@@ -329,9 +331,13 @@ impl AgentApprovalPolicy {
             .find(|entry| entry.id == id)
         {
             existing.expression = expression;
+            existing.revision = None;
         } else {
-            self.active_shell_rules
-                .push(ShellRuleEntry { id, expression });
+            self.active_shell_rules.push(ShellRuleEntry {
+                id,
+                expression,
+                revision: None,
+            });
         }
         Ok(())
     }
@@ -370,7 +376,7 @@ impl AgentApprovalPolicy {
             });
         }
 
-        let (decision, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
+        let (decision, trace) = futures::executor::block_on(ShellRuleEngine::explain_audited(
             CancellationToken::new()
                 .with_async_scope(async |scope| engine.evaluate_rules(&tagged, now, &scope).await),
         ));
@@ -422,6 +428,7 @@ impl AgentApprovalPolicy {
             }
         };
 
+        let contributions = &trace.contributions;
         let decision_reason = if contributions.len() > 1
             || !contributions.is_empty() && matched_rule_ids.is_empty()
         {
@@ -438,11 +445,12 @@ impl AgentApprovalPolicy {
             decision_reason
         };
         if let Some(history) = history {
-            history.record(
+            history.record_audited(
                 &tagged,
                 self.active_profile_id(),
                 RuleVerdict::from(configured_rule),
-                contributions,
+                trace,
+                crate::RuleCheckMode::AdmissionInspect,
             );
         }
         Ok(AgentCommandRuleEvaluation {

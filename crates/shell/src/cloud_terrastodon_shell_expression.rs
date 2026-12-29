@@ -2620,7 +2620,7 @@ mod tests {
                 let output = help(input)?;
                 let tree = output.peek_facet().unwrap().get::<ShellHelpCommand>()?;
                 assert_eq!(tree.path, "safety rule");
-                assert_eq!(tree.subcommands.len(), 5);
+                assert_eq!(tree.subcommands.len(), 6);
                 let text = render_text(&output)?;
                 assert!(text.contains("safety rule add"));
                 assert!(text.contains("safety rule list"));
@@ -2632,6 +2632,7 @@ mod tests {
                 output.peek_facet().unwrap().get::<Vec<String>>()?,
                 &[
                     "safety rule add",
+                    "safety rule convert",
                     "safety rule list",
                     "safety rule show",
                     "safety rule template",
@@ -3491,10 +3492,12 @@ r#"permit --scope thread --message "allowed by rule-two" "#,
 
         let engine = ShellRuleEngine::new(vec![
             ShellRuleEntry {
+                revision: None,
                 id: "rule-one".parse()?,
                 expression: rule_one,
             },
             ShellRuleEntry {
+                revision: None,
                 id: "rule-two".parse()?,
                 expression: rule_two,
             },
@@ -3515,10 +3518,12 @@ r#"permit --scope thread --message "allowed by rule-two" "#,
                 // Verify local variables from rule-one never leak into a subsequent rule.
                 let leak_engine = ShellRuleEngine::new(vec![
                     ShellRuleEntry {
+                        revision: None,
                         id: "set-local".parse()?,
                         expression: r#"$leaked = "secret""#.parse()?,
                     },
                     ShellRuleEntry {
+                        revision: None,
                         id: "read-leaked".parse()?,
                         expression: leak_probe,
                     },

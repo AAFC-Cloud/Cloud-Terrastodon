@@ -1,3 +1,4 @@
+use super::agent_chat_message_body::show_copyable_layout;
 use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
@@ -37,7 +38,6 @@ use cloud_terrastodon_shell::agent_chat::ChatToolCall;
 use cloud_terrastodon_shell::agent_chat::QueuedMessage;
 use eframe::egui::Frame;
 use eframe::egui::Id;
-use eframe::egui::Label;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eyre::Result;
@@ -348,11 +348,8 @@ impl DurableReview {
     ) -> Result<Option<ChatReviewChoice>> {
         match self {
             Self::Execution { editors, output } => {
-                ui.add(
-                    Label::new(rule_highlight(ui, &call.expression()?))
-                        .wrap()
-                        .selectable(true),
-                );
+                let highlighted = rule_highlight(ui, &call.expression()?);
+                show_copyable_layout(ui, highlighted);
                 let mut valid = !editors.is_empty();
                 let stage_count = editors.len();
                 for (position, (index, request, editor)) in editors.iter_mut().enumerate() {
@@ -545,11 +542,8 @@ impl DurableReview {
                                         .corner_radius(4)
                                         .inner_margin(6.0)
                                         .show(ui, |ui| {
-                                            ui.add(
-                                                Label::new(rule_highlight(ui, &preview))
-                                                    .wrap()
-                                                    .selectable(true),
-                                            );
+                                            let highlighted = rule_highlight(ui, &preview);
+                                            show_copyable_layout(ui, highlighted);
                                         });
                                     ui.weak(format!(
                                         "Saves and enables this {} rule in Profile · {} on Submit",

@@ -1,6 +1,7 @@
 use crate::AgentShellCommand;
 use crate::RuleEvaluationContext;
 use crate::ShellComparison;
+use crate::qualified_enum_variant::QualifiedEnumVariant;
 use crate::rule_operand::RuleOperand;
 use crate::rule_request_path::RuleRequestPath;
 use cloud_terrastodon_app::CliOutput;
@@ -17,8 +18,9 @@ use teamy_cancellation::CancellationScope;
 
 #[derive(Clone, Facet)]
 pub struct IsCommand {
-    /// Compare a JSON value. Rules also accept request references, `unset`
-    /// (missing or null), and enum literals such as ExecutionOrigin::Agent or pat.
+    /// Compare a JSON value or a qualified registered enum variant such as
+    /// ResultDisclosureOutcomeKind::PrepareError. Rules also accept request
+    /// references, `unset` (missing or null), and context-dependent aliases.
     #[facet(figue::positional)]
     pub expected: Option<String>,
     /// Compare with ==, !=, <, <=, >, >= or not. Equality is the default.
@@ -119,6 +121,16 @@ impl IsCommand {
                     ),
                 "Request predicates and enum variants only support equality or `is not`"
             );
+        } else if request_path.is_none() && self.qualified_enum_variant()?.is_some() {
+            ensure!(
+                !self.one_of
+                    && self.except_arguments.is_none()
+                    && matches!(
+                        self.comparison,
+                        None | Some(ShellComparison::Eq | ShellComparison::Ne)
+                    ),
+                "Enum variants only support equality or `is not`"
+            );
         } else if self.expected.is_some() {
             let expected = self.expected_value()?;
             ensure!(
@@ -136,6 +148,13 @@ impl IsCommand {
             "Choose either --one-of or --except-arguments"
         );
         Ok(())
+    }
+
+    fn qualified_enum_variant(&self) -> Result<Option<QualifiedEnumVariant>> {
+        match self.expected.as_deref() {
+            Some(source) => QualifiedEnumVariant::parse(source),
+            None => Ok(None),
+        }
     }
 
     fn expected_value(&self) -> Result<Value> {
@@ -249,6 +268,13 @@ impl IsCommand {
                     .unwrap_or(false))
             });
         }
+        if let Some(variant) = self.qualified_enum_variant()? {
+            let negate = self.comparison == Some(ShellComparison::Ne);
+            return input.project_facet(|actual| {
+                scope.bail_if_cancelled()?;
+                Ok(variant.matches(actual)? != negate)
+            });
+        }
         let expected = self.expected_value()?;
         input.project_facet(|actual| {
             scope.bail_if_cancelled()?;
@@ -274,6 +300,57 @@ mod tests {
     use eyre::Result;
     use std::sync::Arc;
     use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn qualified_enum_literal_requires_registered_type_and_real_enum_value() -> Result<()> {
+        use super::IsCommand;
+        use super::QualifiedEnumVariant;
+        use cloud_terrastodon_app::CliOutput;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_execution::ResultDisclosureOutcomeKind;
+        use facet_reflect::Peek;
+        let source = "ResultDisclosureOutcomeKind::PrepareError";
+        let operand = QualifiedEnumVariant::parse(source)?.expect("qualified enum");
+        assert!(operand.matches(Peek::new(&ResultDisclosureOutcomeKind::PrepareError))?);
+        assert!(!operand.matches(Peek::new(&ResultDisclosureOutcomeKind::ExecutionError))?);
+        assert!(!operand.matches(Peek::new(&ResultDisclosureOutcomeKind::Output))?);
+        assert!(operand.matches(Peek::new(&ExecutionOrigin::Agent)).is_err());
+        assert!(
+            operand
+                .matches(Peek::new(&"prepare-error".to_owned()))
+                .is_err()
+        );
+        assert!(QualifiedEnumVariant::parse("ResultDisclosureOutcomeKind::Missing").is_err());
+        assert!(
+            QualifiedEnumVariant::parse(r#""ResultDisclosureOutcomeKind::PrepareError""#)?
+                .is_none()
+        );
+        CancellationToken::new().with_scope(|scope| {
+            let negated = IsCommand {
+                expected: Some(source.to_owned()),
+                comparison: Some(crate::ShellComparison::Ne),
+                present: false,
+                missing: false,
+                one_of: false,
+                except_arguments: None,
+                starts_with: None,
+                ends_with: None,
+            };
+            negated.prepare_in_rule(None)?;
+            assert!(
+                negated
+                    .clone()
+                    .invoke(Some(CliOutput::facet("prepare-error".to_owned())), &scope)
+                    .is_err()
+            );
+            let actual = negated.invoke(
+                Some(CliOutput::facet(ResultDisclosureOutcomeKind::Output)),
+                &scope,
+            )?;
+            assert!(*actual.peek_facet().unwrap().get::<bool>()?);
+            Ok(())
+        })
+    }
 
     #[tokio::test]
     async fn is_compares_values_and_preserves_null_and_equality() -> Result<()> {

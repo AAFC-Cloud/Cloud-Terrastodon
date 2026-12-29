@@ -37,6 +37,9 @@ pub struct RuleHistoryEntry {
     /// Policy outcome for this stage, before the user answers a prompt.
     pub decision: RuleVerdict,
     pub contributions: Vec<RuleContribution>,
+    /// Absent in legacy checks or when no rule set actually ran.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub audit: Option<crate::RuleAuditWitness>,
     pub command: String,
     pub operation: String,
     /// Qualified registry label only. Never capture the receiver or raw shell arguments.
@@ -96,6 +99,7 @@ impl RuleHistoryEntry {
             phase,
             decision,
             contributions,
+            audit: None,
             command: COMMANDS
                 .get(&operation_request.operation)
                 .copied()

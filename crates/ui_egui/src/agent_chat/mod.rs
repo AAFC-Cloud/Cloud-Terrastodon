@@ -52,6 +52,7 @@ mod rule_highlight;
 mod rule_profiles;
 mod shell_rule_check;
 mod shell_rule_template_draft;
+mod structured_rule_editor;
 
 pub(crate) use agent_chat_attachment::AgentChatAttachment;
 pub(crate) use agent_chat_bubble_palette::AgentChatBubblePalette;

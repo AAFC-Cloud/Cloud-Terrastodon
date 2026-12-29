@@ -4,6 +4,7 @@ use super::agent_chat_bubble_role::AgentChatBubbleRole;
 use super::agent_chat_bubble_style::AgentChatBubbleStyle;
 use super::agent_chat_composer::show_thumbnail;
 use super::agent_chat_message_body::plain_message_text;
+use super::agent_chat_message_body::show_copyable_layout;
 use super::agent_chat_message_body::show_markdown;
 use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
@@ -429,6 +430,7 @@ pub(super) fn show_message_with_actions(
         || inline_edit_resend;
 
     let mut triggered_action: Option<AgentChatBubbleAction> = None;
+    let mut text_context_menu = false;
 
     let (bubble_response, ()) = show_aligned_bubble(ui, alignment, bubble_width, style, |ui| {
         let mut action_labels = Vec::new();
@@ -620,17 +622,17 @@ pub(super) fn show_message_with_actions(
                         .min_scrolled_height(320.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.add(
-                                Label::new(DiagnosticReportView::new(report).layout_job())
-                                    .selectable(true)
-                                    .wrap(),
+                            let response = show_copyable_layout(
+                                ui,
+                                DiagnosticReportView::new(report).layout_job(),
                             );
+                            text_context_menu = response.secondary_clicked();
                         });
                 });
         } else if label == "Tool command" {
             AgentChatTerminalStyle::show_command(ui, text);
         } else if matches!(label, "Tool" | "Error") {
-            show_terminal_text(ui, text);
+            text_context_menu = show_terminal_text(ui, text).secondary_clicked();
         } else {
             show_markdown(ui, text);
         }
@@ -648,7 +650,8 @@ pub(super) fn show_message_with_actions(
     let bubble_rect = bubble_response.rect;
     ui.data_mut(|data| data.insert_temp(rect_id, bubble_rect));
 
-    let open_menu = ui.rect_contains_pointer(bubble_rect)
+    let open_menu = !text_context_menu
+        && ui.rect_contains_pointer(bubble_rect)
         && ui.input(|input| input.pointer.secondary_clicked());
     Popup::menu(&bubble_response)
         .at_pointer_fixed()

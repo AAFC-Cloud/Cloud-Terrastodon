@@ -32,6 +32,14 @@ cloud_terrastodon_registry::register_fn_ref!(
 );
 
 cloud_terrastodon_registry::register_fn_ref!(
+    CallerPrincipal => Option<String>,
+    kind = FunctionKind::Projection,
+    label = "notebook_id",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = |caller: &CallerPrincipal| caller.notebook_id().map(str::to_owned),
+);
+
+cloud_terrastodon_registry::register_fn_ref!(
     CallerPrincipal => ExecutionOrigin,
     kind = FunctionKind::Projection,
     label = "origin",

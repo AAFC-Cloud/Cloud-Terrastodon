@@ -2,10 +2,13 @@ use crate::AgentApprovalStore;
 use crate::AgentRuleId;
 use crate::CommandProfileId;
 use crate::RuleCheckId;
+use crate::RuleCheckMode;
 use crate::RuleContribution;
 use crate::RuleHistoryEntry;
 use crate::RuleHistoryObserver;
+use crate::RulePolicySnapshot;
 use crate::RuleVerdict;
+use crate::rule_evaluation_trace::RuleEvaluationTrace;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use eyre::Result;
 use eyre::WrapErr;
@@ -54,21 +57,68 @@ impl RuleHistory {
         decision: RuleVerdict,
         contributions: Vec<RuleContribution>,
     ) {
-        let Some(entry) = RuleHistoryEntry::from_request(request, profile, decision, contributions)
+        self.record_entry(request, profile, decision, contributions, None);
+    }
+
+    pub(crate) fn record_audited(
+        &self,
+        request: &AuthorizationDecisionRequest,
+        profile: &CommandProfileId,
+        decision: RuleVerdict,
+        trace: RuleEvaluationTrace,
+        mode: RuleCheckMode,
+    ) {
+        let audit = match trace.witness(profile, mode) {
+            Ok(audit) => audit,
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "Could not identify policy snapshot");
+                None
+            }
+        };
+        self.record_entry(request, profile, decision, trace.contributions, audit);
+    }
+
+    fn record_entry(
+        &self,
+        request: &AuthorizationDecisionRequest,
+        profile: &CommandProfileId,
+        decision: RuleVerdict,
+        contributions: Vec<RuleContribution>,
+        audit: Option<(RulePolicySnapshot, crate::RuleAuditWitness)>,
+    ) {
+        let Some(mut entry) =
+            RuleHistoryEntry::from_request(request, profile, decision, contributions)
         else {
             return;
         };
+        let snapshot = audit.map(|(snapshot, witness)| {
+            entry.audit = Some(witness);
+            snapshot
+        });
         if let Some(observer) = &self.observer {
-            observer.checked(&entry, (!request.has_hidden_inputs()).then_some(request));
+            let mut observed = entry.clone();
+            if let Some(audit) = &mut observed.audit {
+                audit.snapshot = snapshot.clone();
+            }
+            observer.checked(&observed, (!request.has_hidden_inputs()).then_some(request));
         }
-        if let Err(error) = self.append(&entry) {
+        if let Err(error) = self.append_with_snapshot(&entry, snapshot.as_ref()) {
             // A history write failure cannot change a live decision, including
             // one that has already consumed a limited-use permit.
             tracing::warn!(error = %format!("{error:#}"), "Could not save rule history");
         }
     }
 
+    #[cfg(test)]
     fn append(&self, entry: &RuleHistoryEntry) -> Result<()> {
+        self.append_with_snapshot(entry, None)
+    }
+
+    fn append_with_snapshot(
+        &self,
+        entry: &RuleHistoryEntry,
+        snapshot: Option<&RulePolicySnapshot>,
+    ) -> Result<()> {
         let mut line = facet_json::to_string(entry)?;
         line.push('\n');
         ensure!(
@@ -83,6 +133,12 @@ impl RuleHistory {
             .truncate(false)
             .open(self.directory.join("rule-history.lock"))?;
         lock.lock().wrap_err("Locking rule history")?;
+        if let Some(snapshot) = snapshot
+            && let Err(error) = self.retain_snapshot(snapshot)
+        {
+            // Retain the check and unresolved reference; history failure is not authority.
+            tracing::warn!(error = %format!("{error:#}"), "Could not save policy snapshot");
+        }
         let path = self.directory.join("rule-history.ndjson");
         let mut file = OpenOptions::new()
             .read(true)
@@ -120,6 +176,65 @@ impl RuleHistory {
         Ok(())
     }
 
+    /// Read committed, bounded metadata. Invalid or torn records do not become
+    /// authoritative definitions; a missing snapshot stays visibly unresolved.
+    fn snapshots(&self) -> Result<Vec<RulePolicySnapshot>> {
+        let path = self.directory.join("rule-policy-snapshots.ndjson");
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            file.metadata()?.len() <= Self::MAX_BYTES,
+            "Policy snapshot file exceeds retention limit"
+        );
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes
+            .split_inclusive(|byte| *byte == b'\n')
+            .filter(|line| line.ends_with(b"\n"))
+            .filter_map(|line| facet_json::from_slice(line).ok())
+            .collect())
+    }
+
+    // Called under the existing writer lock; atomically replace only when a new
+    // definition set appears. Both count and bytes are bounded. Rotation may
+    // leave old checks with an explicit unavailable snapshot, never a current
+    // definition substituted by name.
+    fn retain_snapshot(&self, snapshot: &RulePolicySnapshot) -> Result<()> {
+        let id = snapshot.id()?;
+        let mut snapshots = self.snapshots()?;
+        if snapshots
+            .iter()
+            .any(|prior| prior.id().is_ok_and(|prior_id| prior_id == id))
+        {
+            return Ok(());
+        }
+        snapshots.push(snapshot.clone());
+        let mut lines = Vec::new();
+        let mut total = 0_u64;
+        for snapshot in snapshots.iter().rev().take(Self::LIMIT) {
+            let mut line = facet_json::to_string(snapshot)?;
+            line.push('\n');
+            let length = line.len() as u64;
+            if total + length > Self::MAX_BYTES {
+                break;
+            }
+            total += length;
+            lines.push(line);
+        }
+        ensure!(!lines.is_empty(), "Policy snapshot exceeds retention limit");
+        let mut replacement = NamedTempFile::new_in(&self.directory)?;
+        for line in lines.iter().rev() {
+            replacement.write_all(line.as_bytes())?;
+        }
+        replacement
+            .persist(self.directory.join("rule-policy-snapshots.ndjson"))
+            .wrap_err("Publishing policy snapshots")?;
+        Ok(())
+    }
+
     /// Cheap change detection for open history tabs across processes.
     /// The append length catches changes within the filesystem's clock tick.
     pub fn revision(&self) -> Result<Option<(SystemTime, u64)>> {
@@ -154,6 +269,15 @@ impl RuleHistory {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error).wrap_err("Loading rule history"),
         };
+        let snapshots: HashMap<_, _> = self
+            .snapshots()
+            .unwrap_or_else(|error| {
+                tracing::warn!(error = %format!("{error:#}"), "Could not read policy snapshots");
+                Vec::new()
+            })
+            .into_iter()
+            .filter_map(|snapshot| snapshot.id().ok().map(|id| (id, snapshot)))
+            .collect();
         drop(lock);
         let mut entries: Vec<RuleHistoryEntry> = Vec::new();
         let mut latest = HashMap::new();
@@ -166,6 +290,15 @@ impl RuleHistory {
             let mut entry: RuleHistoryEntry =
                 facet_json::from_slice(line).wrap_err("Reading a saved rule history entry")?;
             entry.check_id.resolve_legacy(line)?;
+            if let Some(audit) = &mut entry.audit {
+                audit.snapshot = snapshots
+                    .get(&audit.snapshot_id)
+                    .filter(|snapshot| {
+                        snapshot.profile == entry.profile
+                            && snapshot.ordered_rules.len() == audit.outcomes.len()
+                    })
+                    .cloned();
+            }
             let selected = profile.is_none_or(|id| *id == entry.profile)
                 && rule
                     .is_none_or(|id| entry.contributions.iter().any(|matched| &matched.id == id));
@@ -197,6 +330,7 @@ impl RuleHistory {
                         && prior.method == entry.method
                         && prior.argument_shapes == entry.argument_shapes
                         && prior.contributions == entry.contributions
+                        && prior.audit == entry.audit
                         && prior.effects == entry.effects
                     {
                         continue;
@@ -309,8 +443,11 @@ mod tests {
         );
         history.record(&exec_request, &profile, RuleVerdict::Ask, vec![]);
         let latest = preview.list(&store)?;
-        assert_eq!(latest.len(), 1);
+        // Legacy no-witness checks must not hide a check with known revisions.
+        assert_eq!(latest.len(), 2);
         assert_ne!(latest[0].check_id, initial[0].check_id);
+        assert!(latest[0].audit.is_none());
+        assert!(latest[1].audit.is_some());
         let exact = SafetyHistoryArgs {
             check: Some(initial[0].check_id),
             ..Default::default()
@@ -334,7 +471,7 @@ mod tests {
         );
         let reopened = AgentApprovalStore::new(dir.path().into());
         let rows = preview.list(&reopened)?;
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].phase, RulePhase::Disclosure);
         assert_eq!(rows[1].decision, RuleVerdict::Permit);
         assert_eq!(rows[2].decision, RuleVerdict::Ask);
@@ -347,7 +484,7 @@ mod tests {
         assert!(matched.list(&reopened)?.is_empty());
         matched.rule = None;
         assert_eq!(matched.list(&reopened)?, vec![rows[2].clone()]);
-        assert_eq!(SafetyHistoryArgs::default().list(&reopened)?.len(), 4);
+        assert_eq!(SafetyHistoryArgs::default().list(&reopened)?.len(), 5);
         let text = fs::read_to_string(dir.path().join("rule-history.ndjson"))?;
         for excluded in [
             "private-input",
@@ -357,6 +494,180 @@ mod tests {
         ] {
             assert!(!text.contains(excluded));
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn audit_retains_exact_revisions_and_short_circuit_order_without_rule_literals()
+    -> Result<()> {
+        use crate::RuleCheckMode;
+        use crate::RuleEvaluationOutcome as Outcome;
+        use crate::ShellRuleEngine;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let profile_id = CommandProfileId::base();
+        let history = store.history();
+        let tagged = AuthorizationDecisionRequest::execution(request(
+            NotebookId::new(),
+            NotebookCellId::new(),
+        )?);
+        let abstain_id: AgentRuleId = "audit-abstain".parse()?;
+        let deny_id: AgentRuleId = "audit-deny".parse()?;
+        let suffix_id: AgentRuleId = "audit-suffix".parse()?;
+        let abstain = store.propose_shell_rule(
+            Some(&abstain_id),
+            r#"if { $request.origin | is '"agent"' } { deny --reason "synthetic-rule-secret" }"#
+                .parse()?,
+            None,
+        )?;
+        store.review_rule(&abstain_id, abstain.current.revision, true)?;
+        let deny = store.propose_shell_rule(
+            Some(&deny_id),
+            r#"deny --reason "synthetic-deny-secret""#.parse()?,
+            None,
+        )?;
+        store.review_rule(&deny_id, deny.current.revision, true)?;
+        let suffix = store.propose_shell_rule(Some(&suffix_id), "permit".parse()?, None)?;
+        store.review_rule(&suffix_id, suffix.current.revision, true)?;
+        let before = store.load()?.shell_rule_engine()?;
+        let revision = deny.current.revision;
+        for _ in 0..3 {
+            let (decision, trace) = ShellRuleEngine::explain_audited(
+                CancellationToken::new().with_async_scope(async |scope| {
+                    before
+                        .evaluate_rules(&tagged, Timestamp::now(), &scope)
+                        .await
+                }),
+            )
+            .await;
+            assert!(matches!(
+                decision?,
+                cloud_terrastodon_execution::OperationAuthorizationDecision::Deny(_)
+            ));
+            history.record_audited(
+                &tagged,
+                &profile_id,
+                RuleVerdict::Deny,
+                trace,
+                RuleCheckMode::AdmissionInspect,
+            );
+        }
+        let initial = history.recent(None)?.remove(0);
+        let witness = initial.audit.as_ref().unwrap();
+        let snapshot = witness.snapshot.as_ref().unwrap();
+        let position = |id: &AgentRuleId| {
+            snapshot
+                .ordered_rules
+                .iter()
+                .position(|rule| &rule.id == id)
+                .unwrap()
+        };
+        assert_eq!(witness.outcomes[position(&abstain_id)], Outcome::Abstain);
+        assert_eq!(witness.outcomes[position(&deny_id)], Outcome::Deny);
+        assert_eq!(
+            witness.outcomes[position(&suffix_id)],
+            Outcome::NotEvaluated
+        );
+        assert_eq!(
+            snapshot.ordered_rules[position(&deny_id)].revision,
+            Some(revision)
+        );
+        assert_eq!(history.snapshots()?.len(), 1);
+        assert!(snapshot.ordered_rules.last().unwrap().mandatory_baseline);
+
+        // Pending revision must not replace the actually enabled definition.
+        let revised = store.propose_shell_rule(Some(&deny_id), "require-review".parse()?, None)?;
+        let pending = store.load()?.shell_rule_engine()?;
+        assert_eq!(
+            pending
+                .rules()
+                .iter()
+                .find(|rule| rule.id == deny_id)
+                .unwrap()
+                .revision,
+            Some(revision)
+        );
+        store.review_rule(&deny_id, revised.current.revision, false)?;
+        store.delete_rule(&deny_id, revised.current.revision)?;
+        let after = store.load()?.shell_rule_engine()?;
+        let (decision, trace) = ShellRuleEngine::explain_audited(
+            CancellationToken::new().with_async_scope(async |scope| {
+                after
+                    .evaluate_rules(&tagged, Timestamp::now(), &scope)
+                    .await
+            }),
+        )
+        .await;
+        history.record_audited(
+            &tagged,
+            &profile_id,
+            RuleVerdict::from(&decision?),
+            trace,
+            RuleCheckMode::AdmissionInspect,
+        );
+        let reopened = AgentApprovalStore::new(dir.path().into());
+        let old = SafetyHistoryArgs {
+            check: Some(initial.check_id),
+            ..Default::default()
+        }
+        .list(&reopened)?;
+        assert_eq!(old, vec![initial.clone()]);
+        assert_eq!(history.snapshots()?.len(), 2);
+        for path in ["rule-history.ndjson", "rule-policy-snapshots.ndjson"] {
+            let text = fs::read_to_string(dir.path().join(path))?;
+            assert!(!text.contains("synthetic-rule-secret"));
+            assert!(!text.contains("synthetic-deny-secret"));
+            assert!(!text.contains("private-input"));
+        }
+        // An unavailable archive must not silently resolve to a same-ID current rule.
+        fs::write(dir.path().join("rule-policy-snapshots.ndjson"), b"")?;
+        let missing = SafetyHistoryArgs {
+            check: Some(initial.check_id),
+            ..Default::default()
+        }
+        .list(&reopened)?;
+        let missing = missing[0].audit.as_ref().unwrap();
+        assert_eq!(missing.snapshot_id, witness.snapshot_id);
+        assert!(missing.snapshot.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn policy_snapshot_retention_is_bounded_and_content_addressed() -> Result<()> {
+        use crate::RulePolicySnapshot;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let history = store.history();
+        let mut snapshot = RulePolicySnapshot {
+            schema: 1,
+            engine_version: "synthetic".into(),
+            profile: CommandProfileId::base(),
+            linked_registry_sha256: None,
+            ordered_rules: vec![],
+        };
+        history.retain_snapshot(&snapshot)?;
+        let first_id = snapshot.id()?;
+        history.retain_snapshot(&snapshot)?;
+        assert_eq!(history.snapshots()?.len(), 1);
+        for revision in 1..=RuleHistory::LIMIT {
+            snapshot.engine_version = format!("synthetic-{revision}");
+            history.retain_snapshot(&snapshot)?;
+        }
+        let retained = history.snapshots()?;
+        assert_eq!(retained.len(), RuleHistory::LIMIT);
+        assert!(
+            retained
+                .iter()
+                .all(|snapshot| snapshot.id().unwrap() != first_id)
+        );
+        assert_eq!(retained.last(), Some(&snapshot));
+        assert!(
+            dir.path()
+                .join("rule-policy-snapshots.ndjson")
+                .metadata()?
+                .len()
+                <= RuleHistory::MAX_BYTES
+        );
         Ok(())
     }
 

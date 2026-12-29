@@ -4,14 +4,17 @@ use eframe::egui::Align;
 use eframe::egui::Frame;
 use eframe::egui::Label;
 use eframe::egui::Layout;
+use eframe::egui::Response;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Stroke;
+use eframe::egui::TextEdit;
 use eframe::egui::TextStyle;
 use eframe::egui::Ui;
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::scroll_area::DragScroll;
 use eframe::egui::scroll_area::ScrollSource;
+use eframe::egui::text::CCursorRange;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 use egui_extras::Column;
@@ -26,14 +29,85 @@ pub(super) fn plain_message_text(text: &str) -> String {
     }
 }
 
-pub(super) fn show_terminal_text(ui: &mut Ui, text: &str) {
+/// A read-only, syntax-highlighted text block with a local selection and copy menu.
+/// Egui's TextEdit cursor treats *any* pointer press as a new selection. Preserve
+/// the prior selection when the secondary button opens the menu instead.
+/// Returns the text response so a surrounding bubble can avoid opening its own menu.
+pub(super) fn show_copyable_layout(ui: &mut Ui, job: LayoutJob) -> Response {
+    // Keep the cursor local to this widget and this exact displayed text; a changed
+    // disclosure rule or result must never inherit a selection from the previous one.
+    let id = ui.next_auto_id().with("copyable-read-only").with(&job.text);
+    ui.skip_ahead_auto_ids(1);
+    let selection_id = id.with("context-menu-selection");
+    let secondary_pressed = ui.input(|input| input.pointer.secondary_pressed());
+    let previous_selection = secondary_pressed
+        .then(|| TextEdit::load_state(ui.ctx(), id))
+        .flatten()
+        .and_then(|state| state.cursor.char_range())
+        .filter(|range| !range.is_empty());
+    let mut text = job.text.as_str();
+    let mut output = TextEdit::multiline(&mut text)
+        .id(id)
+        .font(TextStyle::Monospace)
+        .frame(Frame::NONE)
+        .margin(0)
+        .desired_rows(1)
+        .desired_width(f32::INFINITY)
+        .layouter(&mut |ui, _, wrap_width| {
+            let mut job = job.clone();
+            job.wrap.max_width = wrap_width;
+            ui.painter().layout_job(job)
+        })
+        .show(ui);
+    // Egui's immutable text buffer prevents mutation, but TextEdit currently
+    // reports the same AccessKit role as an editable field. Explicitly expose
+    // read-only semantics while keeping selection and keyboard copying available.
+    ui.ctx()
+        .accesskit_node_builder(id, |node| node.set_read_only());
+    if secondary_pressed && output.response.contains_pointer() {
+        ui.data_mut(|data| data.insert_temp(selection_id, previous_selection));
+        if let Some(selection) = previous_selection {
+            output.state.cursor.set_char_range(Some(selection));
+            output.state.store(ui.ctx(), id);
+            output.response.request_focus();
+            ui.ctx().request_repaint();
+        }
+    }
+    // Use the selection at secondary press, not the cursor TextEdit moves when
+    // the popup is opened or a menu item receives focus.
+    let selection = ui
+        .data(|data| data.get_temp::<Option<CCursorRange>>(selection_id))
+        .flatten();
+    let selected = selection.map(|range| range.slice_str(text));
+    output.response.context_menu(|ui| {
+        if ui
+            .add_enabled(
+                selected.is_some_and(|value| !value.is_empty()),
+                eframe::egui::Button::new("Copy selection"),
+            )
+            .clicked()
+            && let Some(selected) = selected
+        {
+            ui.ctx().copy_text(selected.to_owned());
+            ui.close();
+        }
+        if ui.button("Copy all").clicked() {
+            ui.ctx().copy_text(text.to_owned());
+            ui.close();
+        }
+    });
+    output.response.response
+}
+
+pub(super) fn show_terminal_text(ui: &mut Ui, text: &str) -> Response {
     if !text.contains('\x1b') {
-        ui.add(
-            Label::new(RichText::new(escape_display(text)).monospace())
-                .selectable(true)
-                .wrap(),
+        let job = LayoutJob::simple(
+            escape_display(text),
+            TextStyle::Monospace.resolve(ui.style()),
+            ui.visuals().text_color(),
+            ui.available_width(),
         );
-        return;
+        return show_copyable_layout(ui, job);
     }
     Frame::new()
         .fill(TerminalTextStyle::BACKGROUND)
@@ -43,8 +117,9 @@ pub(super) fn show_terminal_text(ui: &mut Ui, text: &str) {
             let font = TextStyle::Monospace.resolve(ui.style());
             let layout =
                 TerminalTextStyle::default().layout_job(text, &font, TerminalTextStyle::FOREGROUND);
-            ui.add(Label::new(layout).selectable(true).wrap());
-        });
+            show_copyable_layout(ui, layout)
+        })
+        .inner
 }
 
 pub(crate) fn show_markdown(ui: &mut Ui, text: &str) {
@@ -369,6 +444,97 @@ mod tests {
             table_cells(r"| one \| two | three |"),
             Some(vec![r"one \| two", "three"]),
         );
+    }
+
+    #[test]
+    fn secondary_click_preserves_read_only_selection_and_copies_only_on_menu_action() {
+        use eframe::egui::Context;
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+        use eframe::egui::OutputCommand;
+        use eframe::egui::PointerButton;
+        use eframe::egui::Pos2;
+        use eframe::egui::RawInput;
+        use eframe::egui::Rect;
+        use eframe::egui::Shape;
+        use eframe::egui::Vec2;
+        use eframe::egui::text::CCursor;
+
+        const TEXT: &str = "alpha βeta gamma";
+        let context = Context::default();
+        let draw = |events: Vec<Event>| {
+            let mut response = None;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 320.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let job = LayoutJob::simple(
+                        TEXT.to_owned(),
+                        TextStyle::Monospace.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                        ui.available_width(),
+                    );
+                    response = Some(show_copyable_layout(ui, job));
+                },
+            );
+            output.textures_delta.clear();
+            (output, response.expect("Rendered read-only text"))
+        };
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let copied_text = |output: &eframe::egui::FullOutput| {
+            output.platform_output.commands.iter().find_map(|command| {
+                if let OutputCommand::CopyText(text) = command {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            })
+        };
+        fn text_center(shape: &Shape, text: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(item) if item.galley.text() == text => {
+                    Some(item.visual_bounding_rect().center())
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|item| text_center(item, text)),
+                _ => None,
+            }
+        }
+        let (_, response) = draw(Vec::new());
+        let pos = response.rect.left_center() + Vec2::new(20.0, 0.0);
+        draw(vec![Event::PointerMoved(pos)]);
+        // Establish a nonempty Unicode selection in this exact text widget.
+        context.memory_mut(|mem| mem.request_focus(response.id));
+        let mut state = TextEdit::load_state(&context, response.id).unwrap_or_default();
+        let selection = CCursorRange::two(CCursor::new(6), CCursor::new(10));
+        state.cursor.set_char_range(Some(selection));
+        state.store(&context, response.id);
+        let (pressed, _) = draw(vec![button(pos, PointerButton::Secondary, true)]);
+        assert_eq!(copied_text(&pressed), None);
+        assert_eq!(
+            TextEdit::load_state(&context, response.id).and_then(|state| state.cursor.char_range()),
+            Some(selection),
+        );
+        let (released, _) = draw(vec![button(pos, PointerButton::Secondary, false)]);
+        assert_eq!(copied_text(&released), None);
+        let (menu, _) = draw(Vec::new());
+        let copy_pos = menu
+            .shapes
+            .iter()
+            .find_map(|item| text_center(&item.shape, "Copy selection"))
+            .expect("Right-click opens the selection menu");
+        draw(vec![Event::PointerMoved(copy_pos)]);
+        let (menu_press, _) = draw(vec![button(copy_pos, PointerButton::Primary, true)]);
+        assert_eq!(copied_text(&menu_press), None);
+        let (menu_release, _) = draw(vec![button(copy_pos, PointerButton::Primary, false)]);
+        assert_eq!(copied_text(&menu_release).as_deref(), Some("βeta"));
     }
 
     #[test]

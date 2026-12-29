@@ -465,7 +465,7 @@ mod tests {
                 );
 
                 // Narrowing via `match ResultDisclosure { ... }` accesses `outcome_kind` and permits!
-                let match_rule = r#"if { $request.read_only() | is true } { $request | match ResultDisclosure { if { $variant.outcome_kind | is '"prepare-error"' } { permit } } }"#;
+                let match_rule = r#"if { $request.read_only() | is true } { $request | match ResultDisclosure { if { $variant.outcome_kind | is ResultDisclosureOutcomeKind::PrepareError } { permit } } }"#;
                 let expr =
                     CloudTerrastodonShellExpression::parse_cached_rule_expression(match_rule)?;
                 expr.validate_for_rule_evaluation()?;

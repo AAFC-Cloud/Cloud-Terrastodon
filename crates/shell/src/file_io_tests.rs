@@ -250,6 +250,7 @@ async fn scoped_file_lease_and_unicode() -> Result<()> {
             ));
             let root = dir.path().canonicalize()?;
             let engine = ShellRuleEngine::new(vec![ShellRuleEntry {
+                revision: None,
                 id: "test-files".parse()?,
                 expression: format!("permit --read-under '{}'", root.display()).parse()?,
             }]);
@@ -618,6 +619,7 @@ async fn permit_create_new_under_and_name_prefix_scopes_end_to_end() -> Result<(
 
             // Verify `is --starts-with` / `is --ends-with` inside rules as well.
             let prefix_rule_engine = ShellRuleEngine::new(vec![ShellRuleEntry {
+                revision: None,
                 id: "match-open-prefix".parse()?,
                 expression: format!(
                     r#"if {{ $request | is Execution }} {{ if {{ $request.operation | is --starts-with "cloud_terrastodon_shell::" }} {{ if {{ $request.operation | is --ends-with "OpenCommand" }} {{ permit --read-under '{}' }} }} }}"#,
@@ -809,6 +811,7 @@ async fn files_list_respects_filters_recursion_protection_and_read_under() -> Re
             );
 
             let prefix_engine = Arc::new(ShellRuleEngine::new(vec![ShellRuleEntry {
+                revision: None,
                 id: "read-prefix-only".parse()?,
                 expression: format!(
                     "if {{ $request | is Execution }} {{ permit --read-under '{}' --name-prefix \"clip\" }}",
