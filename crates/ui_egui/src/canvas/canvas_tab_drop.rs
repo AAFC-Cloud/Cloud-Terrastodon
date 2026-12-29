@@ -41,7 +41,7 @@ impl CanvasTabDrop {
         pointer: Pos2,
         library: &CanvasLibrary,
         tabs: &PortalTabs,
-        name: impl Fn(Option<PortalTabId>, &PortalTabTarget) -> Option<String>,
+        name: impl Fn(Option<PortalTabId>, &PortalTabTarget, Option<String>) -> Option<String>,
         address: impl Fn(PortalTabId) -> Option<String>,
     ) -> Result<Option<Self>> {
         let Some(CanvasSurface { id, area, .. }) = CanvasSurface::current(ui, pane) else {
@@ -56,13 +56,13 @@ impl CanvasTabDrop {
         let link = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx())
             .and_then(|drag| {
                 super::canvas_resource_link::address(drag.open.target())
-                    .map(|a| (drag.source_tab, a))
+                    .map(|a| (drag.source_tab, a, Some(drag.title.clone())))
             })
             .or_else(|| {
                 DragAndDrop::payload::<ShellNavigationDrag<PortalTabTarget>>(ui.ctx()).and_then(
                     |drag| {
                         super::canvas_resource_link::address(&drag.target)
-                            .map(|a| (drag.source_tab, a))
+                            .map(|a| (drag.source_tab, a, Some(drag.title.clone())))
                     },
                 )
             });
@@ -114,11 +114,11 @@ impl CanvasTabDrop {
                 .flat_map(|drag| drag.tabs(tabs))
                 .map(|tab| {
                     address(tab)
-                        .map(|a| (Some(tab), a))
+                        .map(|a| (Some(tab), a, None))
                         .ok_or_else(|| eyre!("Tab {} has no address to insert.", tab.0))
                 });
             for (index, entry) in addresses.chain(link.map(Ok)).enumerate() {
-                let (source, address) = entry?;
+                let (source, address, label) = entry?;
                 let spacing = CanvasCard::RESOURCE_SIZE[1] + 16.;
                 let at = [center[0], center[1] + index as f64 * spacing];
                 let target = super::canvas_resource_link::target(&address);
@@ -126,11 +126,12 @@ impl CanvasTabDrop {
                     at,
                     address: address.try_into()?,
                 });
-                // Snapshot the source tab's name so the drawing works offline.
+                // Snapshot the source name so the drawing works offline.
                 if let Some(target @ PortalTabTarget::Subscription(id)) = target {
                     let subtitle = id.to_string();
-                    let title = name(source, &target)
-                        .filter(|n| !n.trim().is_empty() && n != &subtitle)
+                    let is_name = |s: &String| !s.trim().is_empty() && s != &subtitle;
+                    let title = name(source, &target, label.filter(is_name))
+                        .filter(is_name)
                         .unwrap_or_else(|| "Azure subscription".to_owned());
                     actions.push(CanvasAction::SetCard {
                         presentation: CanvasCardPresentation {
@@ -154,8 +155,9 @@ pub(crate) fn tab_drop(app: &mut MyApp, ui: &Ui, pane: PortalPaneId, pointer: Po
         pointer,
         &app.canvases,
         &app.tabs,
-        |tab, target| {
-            (!app.egui_config.demo_mode).then(|| app.tab_rail_title_for(tab, target).into_owned())
+        |tab, target, label| {
+            (!app.egui_config.demo_mode)
+                .then(|| label.unwrap_or_else(|| app.tab_rail_title_for(tab, target).into_owned()))
         },
         |tab| {
             app.tabs
@@ -198,6 +200,114 @@ mod tests {
     use eframe::egui::RawInput;
     use eframe::egui::Rect;
     use eframe::egui::pos2;
+
+    #[test]
+    fn subscription_drag_uses_inventory_name_without_a_loaded_catalogue() -> Result<()> {
+        use crate::reflected_table::ReflectedTable;
+        use crate::reflected_table_column::ReflectedTableColumn;
+        use crate::resource_inventory_row::ResourceInventoryRow;
+        use cloud_terrastodon_azure::Resource;
+        use cloud_terrastodon_azure::ResourceType;
+        use cloud_terrastodon_azure::ScopeImpl;
+        use eframe::egui::Id;
+        use eframe::egui::Shape;
+        use std::collections::HashMap;
+
+        let uuid = "00000000-0000-0000-0000-000000000001";
+        let subscription = uuid.parse()?;
+        let mut resource = Resource {
+            id: ScopeImpl::Subscription(subscription),
+            kind: ResourceType::MICROSOFT_DOT_RESOURCES_SLASH_SUBSCRIPTIONS,
+            name: uuid.into(),
+            location: None,
+            tags: Default::default(),
+            properties: Default::default(),
+        };
+        resource.properties.display_name = Some("Example engineering".into());
+        let row = ResourceInventoryRow::new(&resource, Some(subscription), None, None);
+        let columns = [ReflectedTableColumn::new("Name", "name")
+            .with_link("id")
+            .with_icon(ResourceInventoryRow::icon)];
+        let table = ReflectedTable::new("subscriptions", &columns);
+        let mut checked = HashMap::new();
+        let dir = tempfile::tempdir()?;
+        let mut library = CanvasLibrary::new(CanvasStore::new(dir.path().to_owned()));
+        let snapshot = library
+            .store
+            .create("Destination".parse()?, None, CanvasScene::blank()?)?;
+        let id = snapshot.summary.id;
+        library.editors.insert(id, CanvasEditor::new(snapshot));
+        let mut tabs = PortalTabs::default();
+        tabs.open(CanvasView::Editor.target(id));
+        let pane = tabs.active_pane();
+        let ctx = Context::default();
+        let area = Rect::from_min_size(pos2(520., 50.), vec2(420., 500.));
+        let mut frame = |events| {
+            let mut claimed = None;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_max_width(480.);
+                    assert!(
+                        table
+                            .show(ui, [&row], |_| Id::new("row"), &mut checked)
+                            .is_none()
+                    );
+                    CanvasSurface::remember(ui, pane, id, area);
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                        claimed = CanvasTabDrop::claim(
+                            ui,
+                            pane,
+                            pos,
+                            &library,
+                            &tabs,
+                            |_, _, label| label,
+                            |_| panic!("unexpected tab"),
+                        )
+                        .unwrap();
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            (output, claimed)
+        };
+        let start = frame(vec![])
+            .0
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(t) if t.galley.text() == row.name => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(start), button(start, true)]);
+        frame(vec![Event::PointerMoved(area.center())]);
+        let drop = frame(vec![button(area.center(), false)]).1.unwrap();
+        let [
+            CanvasAction::Reference { address, .. },
+            CanvasAction::SetCard { presentation },
+        ] = drop.actions.as_slice()
+        else {
+            panic!("expected a subscription card");
+        };
+        assert_eq!(address.as_str(), format!("/subscriptions/{uuid}"));
+        assert_eq!(presentation.title, "Example engineering");
+        assert_eq!(presentation.subtitle, uuid);
+        assert!(!DragAndDrop::has_any_payload(&ctx));
+        Ok(())
+    }
 
     #[test]
     fn live_surface_accepts_one_inert_reference_without_moving_the_tab() -> Result<()> {
@@ -244,9 +354,17 @@ mod tests {
                 }
                 // A stale rectangle from a previous frame must not claim the drop.
                 assert!(
-                    CanvasTabDrop::claim(ui, pane, pos, &library, &tabs, |_, _| None, resolve)
-                        .unwrap()
-                        .is_none()
+                    CanvasTabDrop::claim(
+                        ui,
+                        pane,
+                        pos,
+                        &library,
+                        &tabs,
+                        |_, _, label| label,
+                        resolve
+                    )
+                    .unwrap()
+                    .is_none()
                 );
                 CanvasSurface::remember(ui, pane, id, area);
                 assert!(
@@ -256,16 +374,23 @@ mod tests {
                         Pos2::ZERO,
                         &library,
                         &tabs,
-                        |_, _| None,
+                        |_, _, label| label,
                         resolve
                     )
                     .unwrap()
                     .is_none()
                 );
-                let drop =
-                    CanvasTabDrop::claim(ui, pane, pos, &library, &tabs, |_, _| None, resolve)
-                        .unwrap()
-                        .unwrap();
+                let drop = CanvasTabDrop::claim(
+                    ui,
+                    pane,
+                    pos,
+                    &library,
+                    &tabs,
+                    |_, _, label| label,
+                    resolve,
+                )
+                .unwrap()
+                .unwrap();
                 assert_eq!(drop.id, id);
                 assert_eq!(drop.actions.len(), usize::from(!pressed));
                 assert_eq!(
@@ -311,7 +436,7 @@ mod tests {
                             point,
                             &library,
                             &tabs,
-                            |_, _| None,
+                            |_, _, label| label,
                             |_| panic!("unexpected tab"),
                         )
                         .unwrap()
@@ -362,7 +487,7 @@ mod tests {
                         pos,
                         &library,
                         &tabs,
-                        |source, _| {
+                        |source, _, _| {
                             assert_eq!(source, Some(tab));
                             Some("Test subscription".into())
                         },
@@ -417,7 +542,7 @@ mod tests {
                     pos,
                     &library,
                     &tabs,
-                    |_, _| None,
+                    |_, _, label| label,
                     |_| panic!("blocked drops must not resolve addresses"),
                 );
                 if pressed {

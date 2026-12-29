@@ -326,6 +326,22 @@ impl ReflectedTableLink for PortalTabOpen {
     ) -> Option<Self> {
         Self::from_link_response(response, build)
     }
+
+    fn from_cell_response(
+        response: &Response,
+        field: &str,
+        text: &str,
+        build: impl FnOnce() -> Option<Self>,
+    ) -> Option<Self> {
+        Self::from_link_with_drag(response, build, |drag| {
+            if matches!(field, "name" | "subscription_name" | "display_name")
+                && matches!(drag.open.target(), PortalTabTarget::Subscription(_))
+                && !matches!(text.trim(), "" | "—")
+            {
+                drag.title = text.to_owned();
+            }
+        })
+    }
 }
 
 #[cfg(test)]

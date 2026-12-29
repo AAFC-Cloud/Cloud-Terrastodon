@@ -15,6 +15,16 @@ pub trait ReflectedTableLink: Sized {
         response: &Response,
         build: impl FnOnce() -> Option<Self>,
     ) -> Option<Self>;
+
+    /// A linked cell can display a different field from the navigation key.
+    fn from_cell_response(
+        response: &Response,
+        _field: &str,
+        _text: &str,
+        build: impl FnOnce() -> Option<Self>,
+    ) -> Option<Self> {
+        Self::from_link_response(response, build)
+    }
 }
 
 impl ReflectedTableLink for () {

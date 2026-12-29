@@ -1681,14 +1681,17 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                             {
                                                 selection = Some((index, !checked));
                                             } else if let Some(link) = open {
-                                                if let Some(open) =
-                                                    O::from_link_response(&response, || {
+                                                if let Some(open) = O::from_cell_response(
+                                                    &response,
+                                                    column.field,
+                                                    &text,
+                                                    || {
                                                         Some(match self.scope_link {
                                                             Some(scope) => scope(link),
                                                             None => link,
                                                         })
-                                                    })
-                                                {
+                                                    },
+                                                ) {
                                                     navigation = Some(open);
                                                 }
                                             } else if response.clicked()
