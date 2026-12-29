@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::DEVOPS_PROJECT_ICON;
 use crate::inventory_table::show_inventory_result_count;
 use crate::portal_tab_open::PortalTabOpen;
@@ -13,7 +14,6 @@ use eframe::egui::Id;
 use eframe::egui::Ui;
 use std::collections::HashMap;
 use std::sync::Arc;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// Browse projects in the selected organization with its chosen credential.
 pub(crate) fn azure_devops_projects_ui(
@@ -50,7 +50,7 @@ pub(crate) fn azure_devops_projects_ui(
         Loadable::Failed { error, .. } => {
             ui.label("Could not load projects.");
             ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
         }
         Loadable::Loaded {

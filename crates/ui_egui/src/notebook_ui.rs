@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::background_load::receive;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::page_icon;
 use crate::load_state::LoadState;
 use crate::notebook_cell::NotebookCell;
@@ -48,7 +49,6 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use eframe::egui::UiBuilder;
 use eframe::egui::vec2;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) const GROUP_ACCESS_REVIEW_NOTEBOOK: &str =
     include_str!("../assets/group-access-review.notebook.json");
@@ -154,7 +154,7 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
             });
         }
         if let Some(error) = &app.notebooks.error {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         }
     });
     if let Some(id) = open_created {
@@ -209,9 +209,7 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
     }
 
     if let Some(error) = &app.notebooks.error {
-        ui.collapsing("Notebook store error", |ui| {
-            DiagnosticReportView::new(error).show(ui)
-        });
+        ui.collapsing("Notebook store error", |ui| show_diagnostic(ui, error));
     }
 
     ui.add_space(8.0);
@@ -345,7 +343,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
         }
         ui.heading("Notebook unavailable");
         if let Some(error) = &app.notebooks.error {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         }
         if let Some(open) =
             PortalTabOpen::from_navigation_response(&ui.link("Back to Notebooks"), || {
@@ -395,7 +393,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                 }
                 if let Some(error) = &workspace.last_error {
                     ui.collapsing("Notebook persistence error", |ui| {
-                        DiagnosticReportView::new(error).show(ui)
+                        show_diagnostic(ui, error)
                     });
                 }
             }

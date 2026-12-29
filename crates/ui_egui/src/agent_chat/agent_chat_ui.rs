@@ -8,6 +8,7 @@ use super::rule_profiles::show_profiles;
 use crate::app::MyApp;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::format_token_count::format_token_count;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_page::PortalPage;
@@ -34,7 +35,6 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 use egui_extras::Column;
 use std::path::PathBuf;
-use teamy_tracing::gui::DiagnosticReportView;
 
 fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     let mut open = None;
@@ -78,7 +78,7 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                 }
             }
             if let Some(error) = &app.agent_chat.creating_error {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
                 if ui.button("Dismiss").clicked() {
                     app.agent_chat.creating_error = None;
                 }

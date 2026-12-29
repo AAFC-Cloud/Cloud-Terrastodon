@@ -1,6 +1,7 @@
 use crate::background_load::launch;
 use crate::background_load::receive;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
 use eframe::egui::Button;
@@ -18,7 +19,6 @@ use std::fmt::Display;
 use std::hash::Hash;
 use std::sync::mpsc::Receiver;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 type Deletion<I> = Receiver<Result<Vec<(I, Result<()>)>>>;
 
@@ -125,7 +125,7 @@ impl<I: Copy + Debug + Display + Eq + Hash + Send + Sync + 'static> JournalInven
             }
         });
         for report in &self.failures {
-            DiagnosticReportView::new(report).show(ui);
+            show_diagnostic(ui, report);
         }
         if let Some(items) = review {
             let mut confirm = false;

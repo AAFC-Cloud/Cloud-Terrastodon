@@ -8,6 +8,7 @@ use facet::Facet;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
+use std::io::Read;
 use std::io::Write;
 use std::path::PathBuf;
 use tempfile::NamedTempFile;
@@ -42,6 +43,19 @@ impl ArtifactFile {
         fs::read(&self.path)
             .map(Some)
             .wrap_err("reading artifact file")
+    }
+
+    /// Bound inspection even when a regular file grows during the read.
+    pub fn preview(&self, limit: u64) -> Result<Vec<u8>> {
+        ensure!(
+            self.parent.exists_checked()? && self.is_regular_file()?,
+            "Artifact file is no longer available"
+        );
+        let mut bytes = Vec::new();
+        fs::File::open(&self.path)?
+            .take(limit)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// Remove a mutable selector only after checking its owner-relative address.
@@ -132,7 +146,7 @@ impl ArtifactFile {
     }
 
     fn encode_json<T: for<'a> Facet<'a>>(value: &T) -> Result<Vec<u8>> {
-        facet_json::to_string(value)
+        facet_json::to_string_pretty(value)
             .map(String::into_bytes)
             .wrap_err("encoding artifact metadata")
     }

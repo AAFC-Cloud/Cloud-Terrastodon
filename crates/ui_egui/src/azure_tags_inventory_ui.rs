@@ -3,6 +3,7 @@ use crate::azure_account_management::sign_in_again_button;
 use crate::azure_tag_inventory::AzureTagInventory;
 use crate::azure_tag_inventory_entry::AzureTagInventoryEntry;
 use crate::azure_tag_inventory_row::AzureTagInventoryRow;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::TAG_ICON;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
@@ -20,7 +21,6 @@ use eframe::egui::Ui;
 use itertools::Itertools;
 use std::collections::HashMap;
 use std::sync::Arc;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn azure_tags_inventory_ui(app: &mut MyApp, ui: &mut Ui) {
     if app.show_azure_authentication_required(ui) {
@@ -42,7 +42,7 @@ pub(crate) fn azure_tags_inventory_ui(app: &mut MyApp, ui: &mut Ui) {
             ui.label("Tags could not be loaded.");
             let sign_in = sign_in_again_button(ui);
             ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
             if sign_in {
                 app.open_selected_account_sign_in();

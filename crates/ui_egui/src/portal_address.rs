@@ -278,7 +278,7 @@ impl PortalAddress {
             | PortalTabTarget::ThemeResource { .. } => {
                 return Ok(Some("ct ui show".into()));
             }
-            PortalTabTarget::TabHistory => return Ok(None),
+            PortalTabTarget::Diagnostic { .. } | PortalTabTarget::TabHistory => return Ok(None),
             PortalTabTarget::AuthorizationRequest { check, .. } => {
                 return format_shell_command(
                     "ct safety history".into(),
@@ -682,7 +682,7 @@ impl PortalAddress {
             },
             PortalTabTarget::AuthorizationRequest { check, .. } => check.to_string(),
             PortalTabTarget::RuleActivity { rule, .. } => rule.to_string(),
-            PortalTabTarget::TabHistory => return None,
+            PortalTabTarget::Diagnostic { .. } | PortalTabTarget::TabHistory => return None,
             PortalTabTarget::RuleHistory(profile) => profile.as_ref()?.to_string(),
             PortalTabTarget::RuleProfile { profile, rule } => rule
                 .as_ref()

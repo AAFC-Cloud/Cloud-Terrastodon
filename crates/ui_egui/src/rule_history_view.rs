@@ -4,6 +4,7 @@ use crate::authorization_session::AuthorizationSession;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::chat_view::ChatView;
+use crate::diagnostic_page::show_diagnostic;
 use crate::notebook_view::NotebookView;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -29,7 +30,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 type HistorySnapshot = (
     Option<(SystemTime, u64)>,
@@ -137,13 +137,13 @@ impl RuleHistoryView {
         );
         match state {
             Err(error) => {
-                DiagnosticReportView::new(&DiagnosticReport::new(error)).show(ui);
+                show_diagnostic(ui, &DiagnosticReport::new(error));
             }
             Ok(state) => {
                 if let Some(records) = state.visible() {
                     match &records.1 {
                         Err(error) => {
-                            DiagnosticReportView::new(error).show(ui);
+                            show_diagnostic(ui, error);
                         }
                         Ok(rows) => {
                             open = ui

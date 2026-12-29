@@ -1,5 +1,6 @@
 use crate::authorization_request_view::AuthorizationRequestView;
 use crate::canvas::CanvasView;
+use crate::diagnostic_view::DiagnosticView;
 use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_user_section::EntraUserSection;
@@ -45,6 +46,7 @@ use cloud_terrastodon_ui_shell::shell_theme_section::ShellThemeSection;
 use facet::Facet;
 use std::borrow::Cow;
 use std::path::PathBuf;
+use uuid::Uuid;
 
 /// The identity of a view that can be opened in the portal.
 #[derive(Clone, Debug, Eq, Facet, PartialEq)]
@@ -52,6 +54,11 @@ use std::path::PathBuf;
 pub enum PortalTabTarget {
     ChatCreate,
     TabHistory,
+    /// Session-only reference. No diagnostic data or paths enter tab history.
+    Diagnostic {
+        id: Uuid,
+        view: DiagnosticView,
+    },
     AuthorizationRequest {
         check: RuleCheckId,
         view: AuthorizationRequestView,
@@ -181,6 +188,7 @@ impl PortalTabTarget {
         match self {
             Self::Page(page) => Cow::Borrowed(page.title()),
             Self::Registry(view) => view.title(),
+            Self::Diagnostic { view, .. } => Cow::Borrowed(view.title()),
             Self::ChatCreate => Cow::Borrowed("Create chat"),
             Self::Chat { view, .. } => Cow::Borrowed(view.label()),
             Self::ModAdd => Cow::Borrowed("Add mod"),
@@ -307,6 +315,7 @@ impl PortalTabTarget {
         match self {
             Self::Page(page) => *page,
             Self::Registry(_) => PortalPage::Registry,
+            Self::Diagnostic { .. } => PortalPage::Logs,
             Self::TabHistory | Self::AuthorizationRequest { .. } | Self::RuleHistory(None) => {
                 PortalPage::History
             }

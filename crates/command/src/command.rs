@@ -13,6 +13,7 @@ use bstr::BString;
 use bstr::ByteSlice;
 use cloud_terrastodon_auth_types::AuthenticationSelection;
 use cloud_terrastodon_cache::ArtifactEntry;
+use cloud_terrastodon_cache::ArtifactFailure;
 use cloud_terrastodon_cache::ArtifactFilePath;
 use cloud_terrastodon_cache::ArtifactObservation;
 use cloud_terrastodon_cache::ArtifactRetention;
@@ -621,21 +622,38 @@ impl CommandBuilder {
             return match decoded {
                 Ok(value) => Ok(loaded.decoded(value)),
                 Err(error) => {
-                    cancellation.finish_required(
-                        "invalidate rejected command output and retain its diagnosis",
-                        |child| async move {
-                            entry.reject(&child).await?;
-                            let mut artifacts = loaded.artifacts;
-                            artifacts.diagnostics.extend(self.diagnostics(summary, None, Some(&error))?);
-                            let directory = if let Some(attempt) = entry.begin_attempt(self.artifact_inputs()?, &child).await? {
-                                Some(attempt.finish(artifacts, ArtifactObservation::now(), &child).await?.directory().to_path_buf())
-                            } else { None };
-                            Err(error).wrap_err(format!(
-                                "Canonical cached command decoding failed; called from {}; artifacts: {directory:?}",
-                                RelativeLocation::from(caller)
-                            ))
-                        },
-                    ).await
+                    cancellation
+                        .finish_required(
+                            "invalidate rejected command output and retain its diagnosis",
+                            |child| async move {
+                                entry.reject(&child).await?;
+                                let mut artifacts = loaded.artifacts;
+                                artifacts.diagnostics.extend(self.diagnostics(
+                                    summary,
+                                    None,
+                                    Some(&error),
+                                )?);
+                                let stored = if let Some(attempt) =
+                                    entry.begin_attempt(self.artifact_inputs()?, &child).await?
+                                {
+                                    Some(
+                                        attempt
+                                            .finish(artifacts, ArtifactObservation::now(), &child)
+                                            .await?,
+                                    )
+                                } else {
+                                    None
+                                };
+                                Err(error).wrap_err(ArtifactFailure::new(
+                                    format!(
+                                        "Canonical cached command decoding failed; called from {}",
+                                        RelativeLocation::from(caller)
+                                    ),
+                                    stored,
+                                ))
+                            },
+                        )
+                        .await
                 }
             };
         }
@@ -649,46 +667,56 @@ impl CommandBuilder {
         }
         let outcome = self.run_uncached(cancellation).await;
         let observation = ArtifactObservation::now();
-        cancellation.finish_required(
-            "decode the command outcome and retain its artifacts",
-            |child| async move {
-                let (output, decoded) = match outcome {
-                    Ok((output, _retry)) => {
-                        let (output, decoded) = self.decode(output, decoder).await?;
-                        (Some(output), decoded)
-                    }
-                    Err(error) => (None, Err(error)),
-                };
-                let stored = if let Some(attempt) = attempt {
-                    let payload = output
-                        .as_ref()
-                        .map(facet_json::to_vec)
-                        .transpose()
-                        .wrap_err("Serializing command output for artifact retention")?
-                        .unwrap_or_default();
-                    let artifacts = ArtifactSet {
-                        payload,
-                        diagnostics: self.diagnostics(summary, output.as_ref(), decoded.as_ref().err())?,
-                    };
-                    Some(attempt.finish(artifacts, observation, &child).await?)
-                } else { None };
-                match decoded {
-                    Ok(value) => {
-                        if reusable && let Some(stored) = &stored {
-                            entry.publish(stored, &child).await?;
+        cancellation
+            .finish_required(
+                "decode the command outcome and retain its artifacts",
+                |child| async move {
+                    let (output, decoded) = match outcome {
+                        Ok((output, _retry)) => {
+                            let (output, decoded) = self.decode(output, decoder).await?;
+                            (Some(output), decoded)
                         }
-                        Ok(WorkOutput::new(value, observation))
+                        Err(error) => (None, Err(error)),
+                    };
+                    let stored = if let Some(attempt) = attempt {
+                        let payload = output
+                            .as_ref()
+                            .map(|value| {
+                                facet_json::to_string_pretty(value).map(String::into_bytes)
+                            })
+                            .transpose()
+                            .wrap_err("Serializing command output for artifact retention")?
+                            .unwrap_or_default();
+                        let artifacts = ArtifactSet {
+                            payload,
+                            diagnostics: self.diagnostics(
+                                summary,
+                                output.as_ref(),
+                                decoded.as_ref().err(),
+                            )?,
+                        };
+                        Some(attempt.finish(artifacts, observation, &child).await?)
+                    } else {
+                        None
+                    };
+                    match decoded {
+                        Ok(value) => {
+                            if reusable && let Some(stored) = &stored {
+                                entry.publish(stored, &child).await?;
+                            }
+                            Ok(WorkOutput::new(value, observation))
+                        }
+                        Err(error) => Err(error).wrap_err(ArtifactFailure::new(
+                            format!(
+                                "Command execution or canonical decoding failed; called from {}",
+                                RelativeLocation::from(caller)
+                            ),
+                            stored,
+                        )),
                     }
-                    Err(error) => {
-                        let directory = stored.as_ref().map(|stored| stored.directory());
-                        Err(error).wrap_err(format!(
-                            "Command execution or canonical decoding failed; called from {}; artifacts: {directory:?}",
-                            RelativeLocation::from(caller),
-                        ))
-                    }
-                }
-            },
-        ).await
+                },
+            )
+            .await
     }
 
     fn decode_json<T: FromCommandOutput>(output: &CommandOutput) -> Result<T> {
@@ -1090,16 +1118,16 @@ impl CommandBuilder {
                         executor.cancellation(),
                     )
                     .await?;
-                eyre::Ok(Some(stored.directory().to_path_buf()))
+                eyre::Ok(Some(stored))
             } else {
                 Ok(None)
             }
         }
         .await;
         match retained {
-            Ok(directory) => error.wrap_err(format!(
-                "Command output mapping or validation failed; called from {}; artifacts: {directory:?}",
-                RelativeLocation::from(caller),
+            Ok(stored) => error.wrap_err(ArtifactFailure::new(
+                format!("Command output mapping or validation failed; called from {}", RelativeLocation::from(caller)),
+                stored,
             )),
             Err(retention_error) => error.wrap_err(format!(
                 "Command output mapping or validation failed; could not retain diagnostics: {retention_error:#}"

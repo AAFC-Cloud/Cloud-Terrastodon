@@ -1,8 +1,8 @@
 use super::agent_chat_model_load::AgentChatModelLoad;
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use eframe::egui::Button;
 use eframe::egui::Ui;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(super) fn show_model_status(ui: &mut Ui, app: &mut MyApp) {
     let catalogue = &app.agent_chat.models;
@@ -47,9 +47,7 @@ pub(super) fn show_model_status(ui: &mut Ui, app: &mut MyApp) {
     }
     if let Some((action, error)) = &catalogue.error {
         ui.colored_label(ui.visuals().error_fg_color, action.failure());
-        ui.collapsing("Error details", |ui| {
-            DiagnosticReportView::new(error).show(ui)
-        });
+        ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
     } else if !offline && catalogue.models.is_empty() && catalogue.ctmp_errors.is_empty() {
         ui.label("No models installed on Ollama or active CTMP model providers.");
     }
@@ -59,9 +57,7 @@ pub(super) fn show_model_status(ui: &mut Ui, app: &mut MyApp) {
             format!("Could not load models from CTMP provider `{mod_id}`"),
         );
         ui.push_id(("ctmp-model-error", mod_id), |ui| {
-            ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui)
-            });
+            ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
         });
     }
 }

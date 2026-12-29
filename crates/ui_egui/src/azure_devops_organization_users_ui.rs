@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::azure_devops_organization_user_row::AzureDevOpsOrganizationUserRow;
 use crate::azure_devops_user_license_draft::AzureDevOpsUserLicenseDraft;
+use crate::diagnostic_page::show_diagnostic;
 use crate::entra_directory_ui::loaded;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
@@ -8,7 +9,6 @@ use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::Ui;
 use std::collections::HashMap;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_azure_devops_organization_users(
     app: &mut MyApp,
@@ -60,9 +60,7 @@ pub(crate) fn show_azure_devops_organization_users(
                 }
                 Some(Loadable::Failed { error, .. }) => {
                     ui.label("Could not complete the access level change.");
-                    ui.collapsing("Change details", |ui| {
-                        DiagnosticReportView::new(error).show(ui)
-                    });
+                    ui.collapsing("Change details", |ui| show_diagnostic(ui, error));
                 }
                 _ => {}
             }

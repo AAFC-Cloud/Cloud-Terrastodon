@@ -13,6 +13,7 @@ use crate::rest_request_fingerprint::RestRequestFingerprint;
 use cloud_terrastodon_auth_types::AuthenticationSelection;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_cache::ArtifactEntry;
+use cloud_terrastodon_cache::ArtifactFailure;
 use cloud_terrastodon_cache::ArtifactFilePath;
 use cloud_terrastodon_cache::ArtifactObservation;
 use cloud_terrastodon_cache::ArtifactRetention;
@@ -539,11 +540,14 @@ impl RestRequest {
                         entry.reject(&scope).await?;
                         let mut artifacts = loaded.artifacts;
                         artifacts.diagnostics.extend(self.diagnostics(None, Some(&error))?);
-                        if let Some(attempt) = entry.begin_attempt(self.inputs()?, &scope).await? { attempt.finish(artifacts, ArtifactObservation::now(), &scope).await?; }
-                        eyre::Ok(())
+                        if let Some(attempt) = entry.begin_attempt(self.inputs()?, &scope).await? {
+                            return eyre::Ok(Some(attempt.finish(artifacts, ArtifactObservation::now(), &scope).await?));
+                        }
+                        eyre::Ok(None)
                     }.await;
                     let error = match retained {
-                        Ok(()) => error,
+                        Ok(stored) => return Err(error).wrap_err(ArtifactFailure::new(
+                            format!("Canonical REST cache decoding failed; called from {}", RelativeLocation::from(caller)), stored)),
                         Err(retention) => error.wrap_err(format!("Rejecting or retaining the failed REST artifact also failed: {retention:#}")),
                     };
                     Err(error).wrap_err_with(|| format!("Canonical REST cache decoding failed; called from {}", RelativeLocation::from(caller)))
@@ -563,7 +567,7 @@ impl RestRequest {
             let diagnostics = self.diagnostics(response.as_ref(), decoded.as_ref().err());
             let stored = async {
                 if let Some(attempt) = attempt {
-                    let payload = response.as_ref().map(facet_json::to_vec).transpose().wrap_err("Serializing REST response for artifact retention")?.unwrap_or_default();
+                    let payload = response.as_ref().map(|value| facet_json::to_string_pretty(value).map(String::into_bytes)).transpose().wrap_err("Serializing REST response for artifact retention")?.unwrap_or_default();
                     eyre::Ok(Some(attempt.finish(ArtifactSet { payload, diagnostics: diagnostics? }, observed, &scope).await?))
                 } else { Ok(None) }
             }.await;
@@ -574,13 +578,10 @@ impl RestRequest {
                     Ok(WorkOutput::new(value, observed))
                 }
                 Err(error) => match stored {
-                    Ok(stored) => Err(error).wrap_err_with(|| {
-                        format!(
-                            "REST execution or decoding failed; called from {}; artifacts: {:?}",
-                            RelativeLocation::from(caller),
-                            stored.as_ref().map(|value| value.directory())
-                        )
-                    }),
+                    Ok(stored) => Err(error).wrap_err(ArtifactFailure::new(
+                        format!("REST execution or decoding failed; called from {}", RelativeLocation::from(caller)),
+                        stored,
+                    )),
                     Err(retention) => Err(error).wrap_err_with(|| {
                         format!(
                             "REST execution or decoding failed; called from {}; retaining its artifacts also failed: {retention:#}",
@@ -1000,26 +1001,32 @@ impl RestRequest {
                 .begin_attempt(self.inputs()?, executor.cancellation())
                 .await?
             {
-                attempt
+                let stored = attempt
                     .finish(
                         ArtifactSet {
-                            payload: facet_json::to_vec(response).wrap_err(
-                                "Serializing REST response for caller-policy diagnostics",
-                            )?,
+                            payload: facet_json::to_string_pretty(response)
+                                .map(String::into_bytes)
+                                .wrap_err(
+                                    "Serializing REST response for caller-policy diagnostics",
+                                )?,
                             diagnostics: self.diagnostics(Some(response), Some(&error))?,
                         },
                         ArtifactObservation::now(),
                         executor.cancellation(),
                     )
                     .await?;
+                return eyre::Ok(Some(stored));
             }
-            eyre::Ok(())
+            eyre::Ok(None)
         }
         .await;
         match retained {
-            Ok(()) => error.wrap_err(format!(
-                "REST caller policy failed; called from {}",
-                RelativeLocation::from(caller)
+            Ok(stored) => error.wrap_err(ArtifactFailure::new(
+                format!(
+                    "REST caller policy failed; called from {}",
+                    RelativeLocation::from(caller)
+                ),
+                stored,
             )),
             Err(retention) => error.wrap_err(format!(
                 "REST caller policy failed; retaining diagnostics failed: {retention:#}"

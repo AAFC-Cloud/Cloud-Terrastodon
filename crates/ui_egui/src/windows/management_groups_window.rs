@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::azure_account_management::sign_in_again_button;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::page_icon;
 use crate::management_group_inventory_row::ManagementGroupInventoryRow;
 use crate::portal_page::PortalPage;
@@ -12,7 +13,6 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use eframe::egui::Id;
 use eframe::egui::Ui;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 
 const COLUMNS: &[ReflectedTableColumn] = &[
     ReflectedTableColumn::new("Name", "group.display_name")
@@ -41,7 +41,7 @@ pub(crate) fn management_groups_ui(app: &mut MyApp, ui: &mut Ui) {
         Loadable::Failed { error, .. } => {
             ui.label("Could not load management groups");
             ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
             if sign_in_again_button(ui) {
                 app.open_selected_account_sign_in();

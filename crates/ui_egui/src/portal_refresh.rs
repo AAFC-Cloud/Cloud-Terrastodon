@@ -48,7 +48,8 @@ impl MyApp {
             .ready_azure_authentication_for(content.authentication)
             .is_some();
         match target {
-            PortalTabTarget::TabHistory
+            PortalTabTarget::Diagnostic { .. }
+            | PortalTabTarget::TabHistory
             | PortalTabTarget::Operation { .. }
             | PortalTabTarget::Chat { .. }
             | PortalTabTarget::ChatCreate
@@ -416,7 +417,8 @@ impl MyApp {
             | PortalTabTarget::Canvas { .. } => self.canvases.refresh(target),
             PortalTabTarget::Page(PortalPage::Notebooks) => self.notebooks.refresh_summaries(),
             PortalTabTarget::Notebook { .. } => self.notebooks.refresh_summaries(),
-            PortalTabTarget::TabHistory
+            PortalTabTarget::Diagnostic { .. }
+            | PortalTabTarget::TabHistory
             | PortalTabTarget::Operation { .. }
             | PortalTabTarget::Chat { .. }
             | PortalTabTarget::ChatCreate

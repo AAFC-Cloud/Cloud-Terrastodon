@@ -4,6 +4,7 @@ use crate::azure_account_operation_event::AzureAccountOperationEvent;
 use crate::azure_account_operation_origin::AzureAccountOperationOrigin;
 use crate::azure_account_registration_form::source_label;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_auth::AccountSignInPrompt;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
@@ -20,7 +21,6 @@ use eyre::Result;
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -213,7 +213,7 @@ impl AzureAccountOperation {
             .show(ctx, |ui| {
                 ui.label(error.report.to_string());
                 ui.collapsing("Error details", |ui| {
-                    DiagnosticReportView::new(error).show(ui);
+                    show_diagnostic(ui, error);
                 });
                 ui.button("Close").clicked()
             })

@@ -1,4 +1,6 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::DiagnosticPage;
+use crate::diagnostic_page::full_report;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_log_exclusion::DEFAULT_LOG_EXCLUSIONS;
 use crate::portal_log_exclusion::PortalLogExclusion;
@@ -429,6 +431,11 @@ pub(crate) fn log_record_text(record: &LogRecord) -> String {
 }
 
 pub(crate) fn show_record(ui: &mut Ui, record: &LogRecord) {
+    DiagnosticPage::log_actions(ui, record);
+    show_record_fields(ui, record, false);
+}
+
+pub(crate) fn show_record_fields(ui: &mut Ui, record: &LogRecord, full: bool) {
     ui.label(escape_display(&record.message));
     ui.monospace(escape_display(&record.target));
     if let Some(file) = &record.file {
@@ -439,7 +446,7 @@ pub(crate) fn show_record(ui: &mut Ui, record: &LogRecord) {
                 .map_or_else(|| file.to_owned(), |line| format!("{file}:{line}")),
         );
     }
-    show_fields(ui, &record.fields);
+    show_fields(ui, &record.fields, full);
     for (index, span) in record.spans.iter().enumerate() {
         let name = escape_display(&span.name);
         if span.fields.is_empty() {
@@ -447,12 +454,12 @@ pub(crate) fn show_record(ui: &mut Ui, record: &LogRecord) {
         } else {
             CollapsingHeader::new(name)
                 .id_salt(index)
-                .show(ui, |ui| show_fields(ui, &span.fields));
+                .show(ui, |ui| show_fields(ui, &span.fields, full));
         }
     }
 }
 
-fn show_fields(ui: &mut Ui, fields: &[(String, LogValue)]) {
+fn show_fields(ui: &mut Ui, fields: &[(String, LogValue)], full: bool) {
     for (name, value) in fields {
         let name = escape_display(name);
         match value {
@@ -460,7 +467,12 @@ fn show_fields(ui: &mut Ui, fields: &[(String, LogValue)]) {
                 ui.monospace(format!("{name} · {}", escape_display(value)));
             }
             LogValue::Report(report) => {
-                ui.collapsing(name, |ui| DiagnosticReportView::new(report).show(ui));
+                if full {
+                    ui.strong(name);
+                    full_report(ui, report);
+                } else {
+                    ui.collapsing(name, |ui| DiagnosticReportView::new(report).show(ui));
+                }
             }
         }
     }

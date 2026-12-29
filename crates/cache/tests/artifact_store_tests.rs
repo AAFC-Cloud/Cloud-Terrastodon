@@ -677,3 +677,38 @@ async fn failed_publication_quarantines_even_a_restored_old_selection_until_reco
         })
         .await
 }
+
+#[tokio::test]
+async fn failed_attempt_supports_confined_preview_and_path_free_copy() -> eyre::Result<()> {
+    use cloud_terrastodon_cache::ArtifactFailure;
+    use cloud_terrastodon_cache::ArtifactFilePath;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temporary = tempfile::tempdir()?;
+            let cache = WorkCache::new(temporary.path())?;
+            let entry = read_entry(&cache, "preview")?;
+            let stored = finish(&entry, b"synthetic payload", &scope).await?;
+            let path = stored.directory().to_owned();
+            let error = eyre::eyre!("unknown field")
+                .wrap_err(ArtifactFailure::new("decode failed".into(), Some(stored)))
+                .wrap_err("worker");
+            let failure = error.downcast_ref::<ArtifactFailure>().unwrap();
+            let text = failure.without_directory(&format!("{error:#} {path:?} {}", path.display()));
+            assert!(text.contains("unknown field") && text.contains("decode failed"));
+            assert!(!text.contains("artifacts-v2"));
+            assert_eq!(failure.checked_directory()?, path);
+            assert_eq!(failure.files()?.len(), 2);
+            assert_eq!(
+                failure.preview(&ArtifactFilePath::new("payload.bin")?, 3)?,
+                b"syn"
+            );
+            assert!(
+                failure
+                    .preview(&ArtifactFilePath::new("other.txt")?, 10)
+                    .is_err()
+            );
+            assert!(fs::read_to_string(path.join("manifest.json"))?.contains('\n'));
+            Ok(())
+        })
+        .await
+}

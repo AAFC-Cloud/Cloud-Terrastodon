@@ -2,6 +2,7 @@ use crate::add_mod::AddMod;
 use crate::background_load::launch;
 use crate::background_load::receive;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::format_timestamp;
 use crate::mod_details::ModDetails;
 use crate::portal_page::PortalPage;
@@ -33,7 +34,6 @@ use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// UI selections are keyed by the full mod and build identity. Sorting and
 /// external upgrades can never transfer a checkmark to a different build.
@@ -152,7 +152,7 @@ impl ModManager {
 
     pub(crate) fn show_catalogue_status(&self, ui: &mut Ui) {
         if let Some(error) = &self.error {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         } else if !cloud_terrastodon_shell::host_catalogue_enabled() {
             ui.weak("Provider catalogue disabled.");
         } else {
@@ -327,7 +327,7 @@ impl ModManager {
             return (false, None);
         }
         if let Some(error) = &self.error {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         }
         let mut builtins = None;
         let mut open = None;
@@ -380,7 +380,7 @@ impl ModManager {
         if let Some(error) = &self.error
             && (self.snapshot.is_some() || matches!(target, PortalTabTarget::ModAdd))
         {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
             if ui.button("Dismiss").clicked() {
                 self.error = None;
             }

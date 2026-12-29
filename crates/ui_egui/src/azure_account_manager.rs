@@ -4,6 +4,7 @@ use crate::azure_account_details::AzureAccountDetails;
 use crate::azure_account_inventory_row::AzureAccountInventoryRow;
 use crate::azure_account_manager_page::AzureAccountManagerPage;
 use crate::azure_account_registration_form::AzureAccountRegistrationForm;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
 use crate::reflected_table::ReflectedTable;
@@ -22,7 +23,6 @@ use eframe::egui::Ui;
 use eyre::Result;
 use std::collections::HashMap;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// Manage local account registrations and their credentials from the GUI.
 #[derive(Default)]
@@ -138,7 +138,7 @@ impl AzureAccountManager {
     ) -> Option<AzureAccountAction> {
         if let Some(error) = &self.error {
             ui.collapsing(error.report.to_string(), |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
         }
         let response = ui

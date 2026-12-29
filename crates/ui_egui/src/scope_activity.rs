@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_tab_target::PortalTabTarget;
@@ -15,7 +16,6 @@ use eframe::egui::Button;
 use eframe::egui::Ui;
 use std::sync::Arc;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn scope_activity_ui(app: &mut MyApp, ui: &mut Ui, origin: &PortalResourceScope) {
     if !app.azure.scope_activity.contains_key(origin) {
@@ -103,7 +103,7 @@ pub(crate) fn scope_activity_ui(app: &mut MyApp, ui: &mut Ui, origin: &PortalRes
             ui.label("Could not load activity for the requested scope.");
             let retry = ui.button("Retry request").clicked();
             ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
             if retry {
                 load_scope_activity(app, origin, true);

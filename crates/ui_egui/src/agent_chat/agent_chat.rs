@@ -9,6 +9,7 @@ use crate::app::MyApp;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::chat_view::ChatView;
+use crate::diagnostic_page::show_diagnostic;
 use crate::journal_inventory::JournalInventory;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
@@ -42,7 +43,6 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 // Only the visible editor owns a strong reference. Workers may return the
 // acquired lock or failed save to that editor, but cannot recreate it.
@@ -247,7 +247,7 @@ impl AgentChat {
         if let Some(error) = &self.rules_error {
             ui.collapsing(
                 "Could not update approvals. Reload in Rules & Profiles.",
-                |ui| DiagnosticReportView::new(error).show(ui),
+                |ui| show_diagnostic(ui, error),
             );
         }
     }

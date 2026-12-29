@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::azure_devops_pipeline_variable_row::AzureDevOpsPipelineVariableRow;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
@@ -16,7 +17,6 @@ use cloud_terrastodon_command::app_work::Loadable;
 use cloud_terrastodon_execution::ExecutableRequest;
 use eframe::egui::Id;
 use eframe::egui::Ui;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_azure_devops_pipeline_variables(
     app: &mut MyApp,
@@ -34,7 +34,7 @@ pub(crate) fn show_azure_devops_pipeline_variables(
     let objects = app.azure.pipeline_variable_objects.get(&id);
     if let Some(Loadable::Failed { error, .. }) = objects {
         ui.collapsing("Could not resolve Entra objects", |ui| {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         });
     }
     let rows = AzureDevOpsPipelineVariable::list(definition, objects.and_then(Loadable::as_loaded))

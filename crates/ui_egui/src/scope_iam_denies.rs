@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
@@ -14,7 +15,6 @@ use eframe::egui::Id;
 use eframe::egui::Ui;
 use std::sync::Arc;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn load_scope_iam_denies(app: &mut MyApp, scope: &ScopeImpl, refresh: bool) {
     match app.azure.scope_iam.denies.get(scope) {
@@ -85,7 +85,7 @@ pub(crate) fn show_scope_iam_denies(app: &mut MyApp, ui: &mut Ui, id: Id, scope:
             show_denies(app, ui, id, &rows);
         }
         Some(Loadable::Failed { error, .. }) => {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         }
         _ => {
             ui.spinner();

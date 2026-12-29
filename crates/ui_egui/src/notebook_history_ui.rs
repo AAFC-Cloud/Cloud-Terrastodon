@@ -2,6 +2,7 @@ use crate::agent_chat::show_markdown;
 use crate::app::MyApp;
 use crate::background_load::load;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::format_timestamp;
 use crate::notebook_view::NotebookView;
 use crate::portal_tab_open::PortalTabOpen;
@@ -30,7 +31,6 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use std::sync::Arc;
 use std::time::Duration;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// Render the Sync.in / PiratePad-style History timeline scrubber blade for one Notebook.
 pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: NotebookId) {
@@ -61,7 +61,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
         Err(error) => {
             let report = capture_gui_failure(error, "Could not load notebook history");
             ui.label("Could not load this notebook's append-only revision log.");
-            DiagnosticReportView::new(&report).show(ui);
+            show_diagnostic(ui, &report);
             return;
         }
     };
@@ -245,7 +245,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
         }
         Err(error) => {
             let report = capture_gui_failure(error, "Could not load this revision");
-            DiagnosticReportView::new(&report).show(ui);
+            show_diagnostic(ui, &report);
             return;
         }
     };

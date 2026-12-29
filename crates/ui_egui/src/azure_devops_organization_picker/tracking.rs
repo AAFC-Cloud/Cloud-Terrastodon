@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::azure_devops_organization_tracking_form::AzureDevOpsOrganizationTrackingForm;
+use crate::diagnostic_page::show_diagnostic;
 use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::TrackedAzureDevOpsOrganization;
@@ -15,7 +16,6 @@ use eframe::egui::Ui;
 use eyre::Result;
 use std::future::Future;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 
 impl MyApp {
     pub(crate) fn reload_tracked_azure_devops_organizations(&mut self) {
@@ -85,7 +85,7 @@ impl MyApp {
                     CollapsingHeader::new("Error details")
                         .id_salt("tracked_azure_devops_organizations")
                         .show(ui, |ui| {
-                            DiagnosticReportView::new(error).show(ui);
+                            show_diagnostic(ui, error);
                         });
                 }
             }

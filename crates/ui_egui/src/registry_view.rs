@@ -1,6 +1,7 @@
 mod registry_definition_tab;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::icon_preview;
 use crate::portal_address::format_shell_command;
 use crate::portal_page::PortalPage;
@@ -35,7 +36,6 @@ use registry_definition_tab::RegistryDefinitionTab;
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// A shareable registry destination. Type identity is preserved through
 /// navigation, including types with identical short display names.
@@ -111,7 +111,7 @@ impl RegistryView {
             Ok(Some(index)) => match index.as_ref() {
                 Ok(index) => ui.push_id(self, |ui| self.show_loaded(ui, index)).inner,
                 Err(error) => {
-                    DiagnosticReportView::new(error).show(ui);
+                    show_diagnostic(ui, error);
                     None
                 }
             },

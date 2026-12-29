@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::azure_account_management::sign_in_again_button;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_resource_scope::network_security_group_id;
 use crate::reflected_value::ReflectedValue;
@@ -25,7 +26,6 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use eframe::egui::Ui;
 use std::sync::Arc;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// The account's loaded record for a resource, using the richest available schema.
 pub(crate) enum ResourceSnapshot {
@@ -242,7 +242,7 @@ fn show_load_status<T>(ui: &mut Ui, load: &Loadable<T>, label: &str, sign_in: &m
         Loadable::Failed { error, .. } => {
             ui.label(format!("{label} could not be loaded."));
             ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
             return ui
                 .horizontal(|ui| {

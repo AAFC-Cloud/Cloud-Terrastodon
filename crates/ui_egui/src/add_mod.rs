@@ -1,6 +1,7 @@
 use crate::background_load::launch;
 use crate::background_load::receive;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::mod_manager::primary;
 use crate::mod_progress::ModProgress;
 use crate::path_executable::PathExecutable;
@@ -24,7 +25,6 @@ use eyre::WrapErr;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 #[derive(Default)]
 pub(crate) struct AddMod {
@@ -182,7 +182,7 @@ impl AddMod {
                         }
                     });
                     if let Some(error) = &self.error {
-                        DiagnosticReportView::new(error).show(ui);
+                        show_diagnostic(ui, error);
                     }
                 });
             });
@@ -226,7 +226,7 @@ impl AddMod {
                     ui.add_enabled(ready, primary("Review build")).clicked() || (ready && enter);
             });
             if let Some(error) = &self.error {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             }
             ui.add_space(8.0);
             ui.strong("Executables on PATH");

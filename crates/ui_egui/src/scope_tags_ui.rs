@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::response_tooltip::ResponseTooltip;
@@ -19,7 +20,6 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use egui_extras::Column;
 use egui_extras::TableBuilder;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn scope_tags_ui(app: &mut MyApp, ui: &mut Ui, scope: &PortalResourceScope) {
     if !supports_tags(scope) {
@@ -48,7 +48,7 @@ pub(crate) fn scope_tags_ui(app: &mut MyApp, ui: &mut Ui, scope: &PortalResource
         Loadable::Failed { error, .. } => {
             ui.label("Azure did not return tags for this resource.");
             ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
         }
         Loadable::Loaded { .. } => {
@@ -102,7 +102,7 @@ fn show_tag_editor(ui: &mut Ui, editor: &mut ScopeTagsEditor) -> bool {
             "Could not apply tags. Your draft is still available.",
         );
         ui.collapsing("Error details", |ui| {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         });
     }
 

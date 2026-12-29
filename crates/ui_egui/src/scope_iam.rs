@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_section_tabs::portal_section_tabs;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
@@ -25,7 +26,6 @@ use eframe::egui::Ui;
 use std::sync::Arc;
 use std::time::Instant;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 use tokio::runtime::Handle;
 use tracing::warn;
 
@@ -58,7 +58,7 @@ pub(crate) fn scope_iam_ui(app: &mut MyApp, ui: &mut Ui, scope: &ScopeImpl) {
     let inventory = match &app.azure.scope_iam.inventory {
         Loadable::Loaded { value, .. } => value,
         Loadable::Failed { error, .. } => {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
             return;
         }
         Loadable::Loading { .. } | Loadable::NotLoaded => {
@@ -116,12 +116,12 @@ pub(crate) fn scope_iam_ui(app: &mut MyApp, ui: &mut Ui, scope: &ScopeImpl) {
                         show_role_assignments(app, ui, id, rows);
                     }
                 }
-                Err(error) => DiagnosticReportView::new(error).show(ui),
+                Err(error) => show_diagnostic(ui, error),
             }
         }
         ScopeIamSection::Roles => match &snapshot.roles {
             Ok(rows) => show_roles(app, ui, id, rows),
-            Err(error) => DiagnosticReportView::new(error).show(ui),
+            Err(error) => show_diagnostic(ui, error),
         },
         ScopeIamSection::DenyAssignments => {}
     }

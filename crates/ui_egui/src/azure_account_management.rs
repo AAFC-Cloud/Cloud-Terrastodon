@@ -7,6 +7,7 @@ use crate::azure_account_picker::AzureAccountPicker;
 use crate::azure_account_picker_action::AzureAccountPickerAction;
 use crate::azure_account_sign_in_method::AzureAccountSignInMethod;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::entra_directory_ui::loaded;
 use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
@@ -31,7 +32,6 @@ use eframe::egui::Ui;
 use std::sync::Arc;
 use teamy_cancellation::CancellationError;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// This shortcut opens the account details. Signing in still requires its own action.
 pub(crate) fn sign_in_again_button(ui: &mut Ui) -> bool {
@@ -439,14 +439,14 @@ impl MyApp {
         if let Some(error) = self.account_picker.selection_error(self.tabs.active_id()) {
             CollapsingHeader::new("Account operation failed")
                 .id_salt(("tenant-account-operation-error", tenant))
-                .show(ui, |ui| DiagnosticReportView::new(error).show(ui));
+                .show(ui, |ui| show_diagnostic(ui, error));
         }
         let accounts = match &self.account_picker.catalogue {
             Ok(catalogue) => Some(catalogue),
             Err(error) => {
                 CollapsingHeader::new("Could not read registered accounts")
                     .id_salt(("tenant-account-catalogue-error", tenant))
-                    .show(ui, |ui| DiagnosticReportView::new(error).show(ui));
+                    .show(ui, |ui| show_diagnostic(ui, error));
                 None
             }
         };

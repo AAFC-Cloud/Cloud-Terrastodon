@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::pim_activation_assignment::PimActivationAssignment;
 use crate::portal_page::PortalPage;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
@@ -16,7 +17,6 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use std::time::Duration;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 use teamy_tracing::gui::escape_display;
 
 /// An activation draft pinned to the account and role shown when it was opened.
@@ -151,7 +151,7 @@ pub(crate) fn show_pim_activation(app: &mut MyApp, ui: &mut Ui, page: PortalPage
                             }
                             Loadable::Failed { error, .. } => {
                                 ui.label("Could not load the activation policy.");
-                                ui.collapsing("Error details", |ui| DiagnosticReportView::new(error).show(ui));
+                                ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
                             }
                             Loadable::Loaded { value, .. } => {
                                 let maximum_minutes = value.as_secs() / 60;
@@ -186,7 +186,7 @@ pub(crate) fn show_pim_activation(app: &mut MyApp, ui: &mut Ui, page: PortalPage
                     }
                     Loadable::Failed { error, .. } => {
                         ui.label("Could not confirm the activation request.");
-                        ui.collapsing("Error details", |ui| DiagnosticReportView::new(error).show(ui));
+                        ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
                     }
                 }
                 let label = if matches!(draft.submission, Loadable::NotLoaded) { "Cancel" } else { "Close" };

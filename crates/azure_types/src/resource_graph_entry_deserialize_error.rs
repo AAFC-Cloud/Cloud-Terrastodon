@@ -1,4 +1,5 @@
 use eyre::Report;
+use facet::Shape;
 use std::error::Error;
 use std::fmt::Display;
 use std::fmt::Formatter;
@@ -11,6 +12,7 @@ use std::fmt::Formatter;
 pub struct ResourceGraphEntryDeserializeError {
     // Keep the row, requested target, and cause together as one decode failure;
     // the row decoder constructs this diagnostic relationship.
+    pub target: &'static Shape,
     index: usize,
     type_name: &'static str,
     entry_json: String,
@@ -19,12 +21,14 @@ pub struct ResourceGraphEntryDeserializeError {
 
 impl ResourceGraphEntryDeserializeError {
     pub(crate) fn new(
+        target: &'static Shape,
         index: usize,
         type_name: &'static str,
         entry_json: String,
         source: Report,
     ) -> Self {
         Self {
+            target,
             index,
             type_name,
             entry_json,

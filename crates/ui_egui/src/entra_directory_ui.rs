@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::entra_application_authentication_ui::show_entra_application_authentication;
 use crate::entra_application_registration_azure_roles_ui::show_entra_application_azure_roles;
 use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
@@ -60,7 +61,6 @@ use eframe::egui::Vec2;
 use std::borrow::Cow;
 use std::hash::Hash;
 use std::sync::Arc;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_entra_directory(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
     let (id, section) = match *target {
@@ -750,7 +750,7 @@ pub(crate) fn loaded<'a, T>(
             ui.label(failure);
             CollapsingHeader::new("Error details")
                 .id_salt(failure)
-                .show(ui, |ui| DiagnosticReportView::new(error).show(ui));
+                .show(ui, |ui| show_diagnostic(ui, error));
             None
         }
         Loadable::Loading { .. } | Loadable::NotLoaded => {

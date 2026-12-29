@@ -6,6 +6,7 @@ use crate::azure_tenant_management_update::AzureTenantManagementUpdate;
 use crate::azure_tracked_tenant_catalogue::AzureTrackedTenantCatalogue;
 use crate::azure_tracked_tenant_row::AzureTrackedTenantRow;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::gui_work_cache::GuiWorkCache;
 use crate::icons::page_icon;
 use crate::inventory_table::show_inventory_result_count;
@@ -35,7 +36,6 @@ use eframe::egui::Ui;
 use std::collections::HashMap;
 use std::sync::Arc;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -236,7 +236,7 @@ impl AzureTenantManager {
         {
             ui.colored_label(Color32::DARK_RED, "Tenant operation failed");
             ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
         }
     }
@@ -338,7 +338,7 @@ impl AzureTenantManager {
                 );
                 CollapsingHeader::new("Error details")
                     .id_salt("tenant-default-error")
-                    .show(ui, |ui| DiagnosticReportView::new(error).show(ui));
+                    .show(ui, |ui| show_diagnostic(ui, error));
                 None
             }
         };

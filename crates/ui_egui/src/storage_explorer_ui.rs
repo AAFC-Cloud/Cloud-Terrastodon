@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::STORAGE_EXPLORER_ICON;
 use crate::inventory_table::show_inventory_result_count;
 use crate::portal_resource_scope::PortalResourceScope;
@@ -24,7 +25,6 @@ use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use std::collections::HashMap;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 use teamy_tracing::gui::escape_display;
 
 const COLUMNS: [ReflectedTableColumn; 4] = [
@@ -168,7 +168,7 @@ fn show_container_properties(ui: &mut Ui, container: &AzureStorageAccountBlobCon
 fn show_failure(ui: &mut Ui, message: &str, error: &DiagnosticReport) -> bool {
     ui.label(message);
     ui.collapsing("Error details", |ui| {
-        DiagnosticReportView::new(error).show(ui);
+        show_diagnostic(ui, error);
     });
     ui.button("Retry").clicked()
 }

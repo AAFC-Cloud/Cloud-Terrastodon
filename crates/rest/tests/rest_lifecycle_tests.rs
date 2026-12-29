@@ -4,6 +4,8 @@ use cloud_terrastodon_auth_types::AuthenticationSelection;
 use cloud_terrastodon_auth_types::Authorization;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_cache::ArtifactFailure;
+use cloud_terrastodon_cache::ArtifactFilePath;
 use cloud_terrastodon_cache::ArtifactObservation;
 use cloud_terrastodon_cache::ArtifactRetention;
 use cloud_terrastodon_cache::CacheKey;
@@ -436,6 +438,20 @@ async fn rejected_domain_conversion_retains_artifacts_without_publishing_a_resul
                     )
                     .await
                     .unwrap_err();
+                let failure = error.downcast_ref::<ArtifactFailure>().unwrap();
+                let payload = ArtifactFilePath::new("payload.bin")?;
+                assert!(failure.preview(&payload, 4096)?.contains(&b'\n'));
+                assert!(
+                    failure
+                        .files()?
+                        .iter()
+                        .any(|file| file.as_str().starts_with("diagnostics/"))
+                );
+                assert!(
+                    !failure
+                        .without_directory(&format!("{error:?}"))
+                        .contains("artifacts-v2")
+                );
                 assert_eq!(
                     error.downcast_ref::<std::io::Error>().unwrap().to_string(),
                     "synthetic conversion rejection"

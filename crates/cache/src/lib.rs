@@ -11,6 +11,7 @@ mod artifact_digest;
 mod artifact_directory;
 mod artifact_entry;
 mod artifact_expiry;
+mod artifact_failure;
 mod artifact_file;
 mod artifact_file_digest;
 mod artifact_file_path;
@@ -71,6 +72,7 @@ mod work_wait_guard;
 
 pub use artifact_attempt::ArtifactAttempt;
 pub use artifact_entry::ArtifactEntry;
+pub use artifact_failure::ArtifactFailure;
 pub use artifact_file_path::ArtifactFilePath;
 pub use artifact_freshness::ArtifactFreshness;
 pub use artifact_metadata::ArtifactMetadata;

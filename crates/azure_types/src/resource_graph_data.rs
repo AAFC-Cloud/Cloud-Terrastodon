@@ -74,7 +74,13 @@ impl ResourceGraphData {
         for (index, row) in self.rows.into_iter().enumerate() {
             let json = Self::row_json(&self.columns, row, index)?;
             let record = facet_json::from_str::<T>(&json).map_err(|error| {
-                ResourceGraphEntryDeserializeError::new(index, type_name::<T>(), json, error.into())
+                ResourceGraphEntryDeserializeError::new(
+                    T::SHAPE,
+                    index,
+                    type_name::<T>(),
+                    json,
+                    error.into(),
+                )
             })?;
             records.push(record);
         }

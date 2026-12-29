@@ -4,6 +4,7 @@ use crate::azure_account_profile::AzureAccountProfile;
 use crate::azure_account_profiles::AzureAccountProfiles;
 use crate::azure_account_registration_form::source_label;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::navigation_icon;
 use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
@@ -53,7 +54,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) const ACCOUNT_CONTROL_HEIGHT: f32 = 36.0;
 
@@ -166,16 +166,12 @@ impl AzureAccountPicker {
                 ui.set_width(382.0);
                 ui.heading("Accounts");
                 if let Some(error) = self.selection_errors.get(&instance) {
-                    ui.collapsing("Account error", |ui| {
-                        DiagnosticReportView::new(error).show(ui)
-                    });
+                    ui.collapsing("Account error", |ui| show_diagnostic(ui, error));
                 }
                 ui.add_enabled_ui(!busy, |ui| match &self.catalogue {
                     Err(error) => {
                         ui.label("Could not load accounts.");
-                        ui.collapsing("Error details", |ui| {
-                            DiagnosticReportView::new(error).show(ui)
-                        });
+                        ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
                     }
                     Ok(catalogue) => {
                         let mut any_azure_accounts = false;

@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::HELIX_WORK_ORDER_ICON;
 use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_helix_work::PortalHelixWork;
@@ -13,7 +14,6 @@ use eframe::egui::Id;
 use eframe::egui::Ui;
 use std::collections::HashMap;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_work_orders(
     app: &mut MyApp,
@@ -76,5 +76,5 @@ pub(crate) fn show_work_orders(
 }
 
 fn show_failure(ui: &mut Ui, title: &str, error: &DiagnosticReport) {
-    CollapsingHeader::new(title).show(ui, |ui| DiagnosticReportView::new(error).show(ui));
+    CollapsingHeader::new(title).show(ui, |ui| show_diagnostic(ui, error));
 }

@@ -2,6 +2,7 @@ use crate::agent_chat::show_agent_chat;
 use crate::app::MyApp;
 use crate::azure_tags_inventory_ui::azure_tags_inventory_ui;
 use crate::cross_window_tab_drag::CrossWindowTabDrag;
+use crate::diagnostic_page::DiagnosticPage;
 use crate::entra_directory_ui::show_entra_directory;
 use crate::file_drag_and_drop::ui_file_drag_and_drop;
 use crate::icons::portal_target_icon_in;
@@ -198,6 +199,7 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
                 .is_some_and(|t| t.meta.generation == page.generation)
         });
         self.finish_activity_frame(ctx, self.activity_now);
+        DiagnosticPage::apply_pending(self, ctx);
     }
 
     fn on_active_context_changed(&mut self) {
@@ -269,6 +271,7 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         // navigation sidebars must always sit flush against the pane boundary.
         // Flat views without Resource navigation receive padding inside `show_portal_tab`.
         self.show_portal_tab(ui, route.clone());
+        DiagnosticPage::apply_pending(self, ui.ctx());
     }
 
     fn show_view(
@@ -280,6 +283,7 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         route: &PortalTabTarget,
     ) {
         self.show_portal_tab(ui, route.clone());
+        DiagnosticPage::apply_pending(self, ui.ctx());
     }
 
     fn show_background_context_menu(&mut self, ui: &mut Ui, window_id: PortalWindowId) {
@@ -591,6 +595,7 @@ impl MyApp {
             PortalTabTarget::ResourceOutput { resource, format } => {
                 resource_output_ui(self, ui, &resource, format)
             }
+            PortalTabTarget::Diagnostic { id, view } => DiagnosticPage::show(self, ui, id, view),
             PortalTabTarget::LocalPath(path) => local_path_ui(self, ui, &path),
             target @ (PortalTabTarget::Page(PortalPage::Excalidraw)
             | PortalTabTarget::CanvasFolders
@@ -822,6 +827,7 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
         | PortalTabTarget::AzureDevOpsProject { .. }
         | PortalTabTarget::AzureDevOpsPipeline { .. }
         | PortalTabTarget::HelixServer { .. }
+        | PortalTabTarget::Diagnostic { .. }
         | PortalTabTarget::Registry(_)
         | PortalTabTarget::Operation { .. }
         | PortalTabTarget::ModAdd
@@ -885,6 +891,7 @@ pub(crate) fn target_body_margin(target: &PortalTabTarget) -> Margin {
         | PortalTabTarget::AzureDevOpsProject { .. }
         | PortalTabTarget::AzureDevOpsPipeline { .. }
         | PortalTabTarget::HelixServer { .. }
+        | PortalTabTarget::Diagnostic { .. }
         | PortalTabTarget::Registry(_)
         | PortalTabTarget::Operation { .. }
         | PortalTabTarget::ModAdd

@@ -1,4 +1,5 @@
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::entra_role_assignment_row::EntraRoleAssignmentRow;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
@@ -9,7 +10,6 @@ use eframe::egui::Id;
 use eframe::egui::Ui;
 use std::collections::HashMap;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// Display rows for an Entra principal's Azure roles and a diagnostic for partial results.
 #[derive(Debug)]
@@ -60,7 +60,7 @@ impl EntraPrincipalAzureRoleAssignments {
                 "Group memberships could not be loaded. Showing direct assignments.",
             )
             .id_salt(id)
-            .show(ui, |ui| DiagnosticReportView::new(error).show(ui));
+            .show(ui, |ui| show_diagnostic(ui, error));
         }
         let columns = [
             ReflectedTableColumn::new("Role", "role")

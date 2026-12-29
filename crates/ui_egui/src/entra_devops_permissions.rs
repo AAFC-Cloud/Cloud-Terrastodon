@@ -5,6 +5,7 @@ mod entra_devops_permission_subject;
 
 use self::entra_devops_permission_subject::EntraDevOpsPermissionSubject;
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -28,7 +29,6 @@ use eframe::egui::Ui;
 pub(crate) use entra_devops_permission_organization::EntraDevOpsPermissionOrganization;
 use eyre::OptionExt;
 use std::collections::HashMap;
-use teamy_tracing::gui::DiagnosticReportView;
 
 impl MyApp {
     pub(crate) fn load_entra_group_devops_permissions(
@@ -186,7 +186,7 @@ fn show_entra_devops_permissions(
             navigate = PortalTabOpen::from_navigation_response(&ui.link("Manage accounts"), || {
                 PortalTabTarget::Page(PortalPage::Accounts)
             });
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         }
         Some(Loadable::Loaded { value, .. }) if value.is_empty() => {
             ui.label("No tracked Azure DevOps organizations are associated with this tenant.");
@@ -229,7 +229,7 @@ fn show_organization_permissions(
         }
         Ok(identities) => identities,
         Err(error) => {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
             return;
         }
     };
@@ -237,7 +237,7 @@ fn show_organization_permissions(
         let identity = match result {
             Ok(identity) => identity,
             Err(error) => {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
                 continue;
             }
         };

@@ -53,6 +53,7 @@ eyre.workspace = true
 facet.workspace = true
 facet-json.workspace = true
 facet-reflect.workspace = true
+facet-value.workspace = true
 figue.workspace = true
 humantime.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
@@ -61,6 +62,9 @@ itertools.workspace = true
 strip-ansi-escapes.workspace = true
 vte = { version = "0.14.1", default-features = false }
 tokio.workspace = true
+opener.workspace = true
+url.workspace = true
+uuid.workspace = true
 teamy-cancellation.workspace = true
 tracing.workspace = true
 

@@ -4,6 +4,7 @@ use crate::azure_devops_work_item_editor::AzureDevOpsWorkItemEditor;
 use crate::azure_devops_work_item_form_ui::show_work_item_form;
 use crate::azure_devops_work_item_view::AzureDevOpsWorkItemView;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::entra_directory_ui::loaded;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_section_tabs::portal_section_tabs;
@@ -31,7 +32,6 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use std::sync::Arc;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_azure_devops_work_item(
     app: &mut MyApp,
@@ -183,7 +183,7 @@ pub(crate) fn show_azure_devops_work_item(
                     "Could not save this work item. Your changes are still here.",
                 );
                 CollapsingHeader::new("Save error details")
-                    .show(ui, |ui| DiagnosticReportView::new(error).show(ui));
+                    .show(ui, |ui| show_diagnostic(ui, error));
             }
             let mut retry_form = false;
             match view {
@@ -216,9 +216,7 @@ pub(crate) fn show_azure_devops_work_item(
                                             retry_form = ui.small_button("Retry").clicked();
                                         });
                                         CollapsingHeader::new("Process form error details")
-                                            .show(ui, |ui| {
-                                                DiagnosticReportView::new(error).show(ui)
-                                            });
+                                            .show(ui, |ui| show_diagnostic(ui, error));
                                     }
                                     Loadable::Loaded { .. } => {}
                                 }

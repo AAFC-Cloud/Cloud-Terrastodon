@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
@@ -17,7 +18,6 @@ use std::fmt::Debug;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 use teamy_tracing::gui::escape_display;
 
 /// Display an audit that supplies CLI text output.
@@ -155,11 +155,7 @@ pub(crate) fn show_audit_result<T, F>(
         Some(Loadable::Failed { error, .. }) => {
             ui.label("Could not complete the audit.");
             if !app.egui_config.demo_mode {
-                ui.collapsing("Error details", |ui| {
-                    ScrollArea::vertical().show(ui, |ui| {
-                        DiagnosticReportView::new(error).show(ui);
-                    });
-                });
+                show_diagnostic(ui, error);
             }
         }
         Some(Loadable::NotLoaded) | None => {}

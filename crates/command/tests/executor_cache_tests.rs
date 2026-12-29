@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use cloud_terrastodon_auth_types::AuthenticationSelection;
+use cloud_terrastodon_cache::ArtifactFailure;
+use cloud_terrastodon_cache::ArtifactFilePath;
 use cloud_terrastodon_cache::ArtifactObservation;
 use cloud_terrastodon_cache::ArtifactRetention;
 use cloud_terrastodon_cache::CacheKey;
@@ -379,6 +381,20 @@ async fn rejected_canonical_output_is_retained_but_cannot_replace_later_executio
                     .run_cached::<u64>(&executor, CacheOperationOwner::of::<SyntheticNumber>())
                     .await
                     .unwrap_err();
+                let failure = error.downcast_ref::<ArtifactFailure>().unwrap();
+                let payload = ArtifactFilePath::new("payload.bin")?;
+                assert!(failure.preview(&payload, 4096)?.contains(&b'\n'));
+                assert!(
+                    failure
+                        .files()?
+                        .iter()
+                        .any(|file| file.as_str().starts_with("diagnostics/"))
+                );
+                assert!(
+                    !failure
+                        .without_directory(&format!("{error:?}"))
+                        .contains("artifacts-v2")
+                );
                 assert!(format!("{error:#}").contains("canonical decoding failed"));
             }
             assert_eq!(

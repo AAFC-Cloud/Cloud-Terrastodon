@@ -5,12 +5,12 @@ use crate::azure_devops_work_item_scope::AzureDevOpsWorkItemScope;
 use crate::azure_devops_work_item_table_ui::show_flat_work_items;
 use crate::azure_devops_work_item_table_ui::show_tree_work_items;
 use crate::azure_devops_work_item_tree::AzureDevOpsWorkItemTree;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectWorkItemListRequest;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::ComboBox;
 use eframe::egui::Ui;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_azure_devops_work_items(app: &mut MyApp, ui: &mut Ui, key: ProjectKey) {
     let (organization, auth, project) = &key;
@@ -241,9 +241,7 @@ fn show_loading_state<T>(ui: &mut Ui, state: &Loadable<T>, subject: &str) {
         }
         Loadable::Failed { error, .. } => {
             ui.label(format!("Could not load {subject}."));
-            ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui)
-            });
+            ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
         }
         Loadable::Loaded { .. } => {}
     }

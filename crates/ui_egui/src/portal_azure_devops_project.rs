@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::azure_devops_project_data_ui::show_azure_devops_project_data;
 use crate::azure_devops_project_data_ui::show_azure_devops_project_overview;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::DEVOPS_PROJECT_ICON;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
@@ -18,7 +19,6 @@ use eframe::egui::Margin;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use std::borrow::Cow;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_azure_devops_project(
     app: &mut MyApp,
@@ -148,9 +148,7 @@ fn show_project_section(
                     }
                     Loadable::Failed { error, .. } => {
                         ui.label("Could not load this project.");
-                        ui.collapsing("Error details", |ui| {
-                            DiagnosticReportView::new(error).show(ui)
-                        });
+                        ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
                     }
                     Loadable::Loaded {
                         value: projects, ..
@@ -192,9 +190,7 @@ fn show_project_section(
                 }
                 Loadable::Failed { error, .. } => {
                     ui.label(format!("Could not load {}.", view.label().to_lowercase()));
-                    ui.collapsing("Error details", |ui| {
-                        DiagnosticReportView::new(error).show(ui)
-                    });
+                    ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
                 }
                 Loadable::Loaded { value, .. } => {
                     if let Some(open) =

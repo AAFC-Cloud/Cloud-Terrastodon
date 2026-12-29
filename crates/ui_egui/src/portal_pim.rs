@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::page_icon;
 use crate::pim_activation::open_pim_activation;
 use crate::pim_activation::show_pim_activation;
@@ -26,7 +27,6 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use jiff::Timestamp;
 use std::collections::HashMap;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) const PIM_PORTAL_URL: &str = "https://aka.ms/pim";
 
@@ -224,9 +224,7 @@ fn show_loaded_assignments<'a, T>(ui: &mut Ui, inventory: &'a Loadable<T>) -> Op
         }
         Loadable::Failed { error, .. } => {
             ui.label("Could not load assignments.");
-            ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui)
-            });
+            ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
             None
         }
     }

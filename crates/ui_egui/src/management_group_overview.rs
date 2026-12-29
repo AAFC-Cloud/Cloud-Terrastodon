@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::management_group_hierarchy::ManagementGroupHierarchy;
 use crate::management_group_tree::show_management_group_tree;
 use crate::portal_tab_open::PortalTabOpen;
@@ -9,7 +10,6 @@ use cloud_terrastodon_azure::ManagementGroupId;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::Grid;
 use eframe::egui::Ui;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// Show the child hierarchy and subscriptions below the shared resource essentials.
 pub(crate) fn management_group_inventory_ui(app: &mut MyApp, ui: &mut Ui, id: &ManagementGroupId) {
@@ -76,7 +76,7 @@ fn loaded_hierarchy(app: &MyApp) -> ManagementGroupHierarchy<'_> {
 fn show_inventory_status(app: &mut MyApp, ui: &mut Ui) {
     if let Loadable::Failed { error, .. } = &app.azure.management_groups {
         ui.collapsing("Could not load the management group inventory", |ui| {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         });
         if ui.small_button("Retry management groups").clicked() {
             load_management_groups(app, false);
@@ -84,7 +84,7 @@ fn show_inventory_status(app: &mut MyApp, ui: &mut Ui) {
     }
     if let Loadable::Failed { error, .. } = &app.azure.subscriptions {
         ui.collapsing("Could not load the subscription inventory", |ui| {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
         });
         if ui.small_button("Retry subscriptions").clicked() {
             load_subscriptions(app);

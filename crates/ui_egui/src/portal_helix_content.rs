@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::portal_helix_server_form::PortalHelixServerForm;
 use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_helix_work::PortalHelixWork;
@@ -29,7 +30,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// Tracked Helix servers and tab-local execution identity and results.
 #[derive(Default)]
@@ -49,7 +49,7 @@ impl PortalHelixContent {
     pub fn show_catalogue_error(&self, ui: &mut Ui) {
         if let Some(error) = &self.catalogue_error {
             ui.collapsing("Helix server operation failed", |ui| {
-                DiagnosticReportView::new(error).show(ui)
+                show_diagnostic(ui, error)
             });
         }
     }

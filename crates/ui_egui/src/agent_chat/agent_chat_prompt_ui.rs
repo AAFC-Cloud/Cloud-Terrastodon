@@ -2,6 +2,7 @@ use super::agent_chat_state::AgentChat;
 use crate::app::MyApp;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::diagnostic_page::show_diagnostic;
 use crate::format_timestamp;
 use crate::load_state::LoadState;
 use crate::portal_tab_id::PortalTabId;
@@ -20,7 +21,6 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use std::sync::Arc;
 use std::time::Duration;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(super) fn show_system_prompt(ui: &mut Ui, app: &mut MyApp) {
     ui.heading("System prompt");
@@ -111,7 +111,7 @@ fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat, store: AgentPromptSto
     let Some(prompt) = chat.prompt.as_ref() else {
         if chat.prompt_job.is_none() {
             if let Some(error) = &chat.prompt_error {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
                 if !ui.button("Retry").clicked() {
                     return;
                 }
@@ -122,7 +122,7 @@ fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat, store: AgentPromptSto
         return;
     };
     if let Some(e) = &chat.prompt_error {
-        DiagnosticReportView::new(e).show(ui);
+        show_diagnostic(ui, e);
     }
     let draft = chat
         .prompt_draft

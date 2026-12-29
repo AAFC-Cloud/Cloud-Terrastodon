@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::azure_account_management::sign_in_again_button;
+use crate::diagnostic_page::show_diagnostic;
 use crate::icons::page_icon;
 use crate::inventory_table::show_inventory_result_count;
 use crate::portal_page::PortalPage;
@@ -11,7 +12,6 @@ use cloud_terrastodon_azure::SubscriptionId;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::Id;
 use eframe::egui::Ui;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub fn resource_groups_ui(app: &mut MyApp, ui: &mut Ui) {
     show_resource_groups(app, ui, None);
@@ -51,9 +51,7 @@ fn show_resource_groups(app: &mut MyApp, ui: &mut Ui, subscription: Option<Subsc
         Loadable::Failed { error, .. } => {
             ui.label("Resource groups could not be loaded.");
             let sign_in = sign_in_again_button(ui);
-            ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui)
-            });
+            ui.collapsing("Error details", |ui| show_diagnostic(ui, error));
             if sign_in {
                 app.open_selected_account_sign_in();
             }

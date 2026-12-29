@@ -1,9 +1,5 @@
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
-use eframe::egui::Label;
-use eframe::egui::RichText;
-use eframe::egui::ScrollArea;
-use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eyre::Result;
 use std::any::Any;
@@ -62,16 +58,7 @@ impl ResourceOutput {
                 if ui.button("Copy output").clicked() {
                     ui.ctx().copy_text(text.clone());
                 }
-                ScrollArea::both()
-                    .id_salt(format_label(format))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add(
-                            Label::new(RichText::new(text).monospace())
-                                .selectable(true)
-                                .wrap_mode(TextWrapMode::Extend),
-                        );
-                    });
+                crate::searchable_text::show(ui, ui.make_persistent_id(format_label(format)), text);
             }
             Some(Ok(None)) => {
                 ui.label("No output");

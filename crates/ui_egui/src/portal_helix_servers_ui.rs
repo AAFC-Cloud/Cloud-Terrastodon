@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::entra_directory_ui::loaded;
 use crate::icons::HELIX_ICON;
 use crate::portal_helix_server_row::PortalHelixServerRow;
@@ -9,7 +10,6 @@ use eframe::egui::Id;
 use eframe::egui::Ui;
 use std::collections::HashMap;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_helix_servers(app: &mut MyApp, ui: &mut Ui) {
     if matches!(app.helix.servers, Loadable::NotLoaded) {
@@ -21,9 +21,7 @@ pub(crate) fn show_helix_servers(app: &mut MyApp, ui: &mut Ui) {
         app.helix.input_error = None;
     }
     if let Some(error) = &app.helix.input_error {
-        ui.collapsing("Invalid server", |ui| {
-            DiagnosticReportView::new(error).show(ui)
-        });
+        ui.collapsing("Invalid server", |ui| show_diagnostic(ui, error));
     }
     if let Some(form) = &mut app.helix.server_form {
         match ui

@@ -1,3 +1,4 @@
+use crate::diagnostic_page::show_diagnostic;
 use crate::notebook_cell::RenderedCellText;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
@@ -15,7 +16,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// Cache expensive Figue previews only for expanded commands. The command
 /// inventory and its help are invalidated together when the mounted mods change.
@@ -35,7 +35,7 @@ impl ShellCommandDetails<'_> {
         let mut catalogue = match ShellCommandCatalogue::for_snapshot(cached, snapshot) {
             Ok(catalogue) => catalogue,
             Err(error) => {
-                DiagnosticReportView::new(&DiagnosticReport::new(error)).show(ui);
+                show_diagnostic(ui, &DiagnosticReport::new(error));
                 return None;
             }
         };
@@ -95,7 +95,7 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for ShellCommandDetails
                     ui.ctx().request_repaint();
                 }
                 Err(e) => {
-                    DiagnosticReportView::new(&DiagnosticReport::new(e)).show(ui);
+                    show_diagnostic(ui, &DiagnosticReport::new(e));
                     return None;
                 }
             }

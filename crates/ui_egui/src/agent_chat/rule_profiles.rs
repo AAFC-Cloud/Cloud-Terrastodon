@@ -1,6 +1,7 @@
 use super::agent_chat_rule_reviews::show_rules;
 use super::agent_chat_state::AgentChat;
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::inventory_table::show_inventory_table;
 use crate::notebook_registry::NotebookRegistry;
 use crate::notebook_view::NotebookView;
@@ -17,7 +18,6 @@ use eframe::egui::ScrollArea;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use egui_extras::Column;
-use teamy_tracing::gui::DiagnosticReportView;
 use teamy_tracing::gui::escape_display;
 
 pub(super) fn show_profiles(ui: &mut Ui, app: &mut MyApp, target: &PortalTabTarget) {
@@ -261,7 +261,7 @@ fn linked_notebooks(
         });
     }
     if let Some(error) = &books.error {
-        DiagnosticReportView::new(error).show(ui);
+        show_diagnostic(ui, error);
     }
     if books.loading_summaries() {
         ui.spinner();

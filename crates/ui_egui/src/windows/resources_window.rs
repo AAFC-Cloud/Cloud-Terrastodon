@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::azure_account_management::sign_in_again_button;
+use crate::diagnostic_page::show_diagnostic;
 use crate::inventory_table::show_inventory_result_count;
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search;
@@ -30,7 +31,6 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 
 /// Browse the current account's inventory using local search and scope filters.
 pub fn resources_ui(app: &mut MyApp, ui: &mut Ui) {
@@ -184,7 +184,7 @@ fn inventory(app: &mut MyApp, ui: &mut Ui) -> Option<Arc<Vec<Arc<Resource>>>> {
                 .horizontal(|ui| (ui.button("Retry").clicked(), sign_in_again_button(ui)))
                 .inner;
             ui.collapsing("Error details", |ui| {
-                DiagnosticReportView::new(error).show(ui);
+                show_diagnostic(ui, error);
             });
             if retry {
                 load_resources(app, true);

@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::diagnostic_page::show_diagnostic;
 use crate::local_path_preview::LocalPathPreview;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -10,7 +11,6 @@ use eframe::egui::Ui;
 use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
-use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn local_path_ui(app: &mut MyApp, ui: &mut Ui, path: &Path) {
     ui.horizontal_wrapped(|ui| {
@@ -69,7 +69,7 @@ pub(crate) fn local_path_ui(app: &mut MyApp, ui: &mut Ui, path: &Path) {
             }
         },
         Some(Loadable::Failed { error, .. }) => {
-            DiagnosticReportView::new(error).show(ui);
+            show_diagnostic(ui, error);
             retry = ui.button("Retry").clicked();
         }
         _ => {
