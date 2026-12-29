@@ -18,11 +18,12 @@ pub(super) fn show_cell_preview<R>(
         .unwrap_or(default_height)
         .clamp(MIN_HEIGHT, max_height);
     let preview = ui.scope(|ui| {
-        let result = show(ui, height);
+        // egui measures minimum height from the current cursor. Reserve it
+        // at the top so the preview occupies that space as it is drawn.
         if manual_height.is_some() {
             ui.set_min_height(height);
         }
-        result
+        show(ui, height)
     });
     // Start a first drag from the measured size of a compact preview.
     let drag_height = if manual_height.is_some() {

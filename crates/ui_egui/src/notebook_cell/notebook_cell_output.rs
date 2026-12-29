@@ -1042,11 +1042,37 @@ mod tests {
             frame(vec![button(dragged, false)], 0, &long);
             let (resized, _) = frame(vec![], 0, &long);
             assert!(
-                resized.y >= grip.y + 45.0,
+                (resized.y - dragged.y).abs() <= 1.0,
                 "grip moved from {grip:?} to {resized:?} after a 50-point drag"
             );
             let (replaced, _) = frame(vec![], 1, &short);
             assert!(replaced.y >= NotebookCellOutput::DEFAULT_PREVIEW_HEIGHT + 50.0);
+
+            #[derive(facet::Facet)]
+            struct Row {
+                name: String,
+            }
+            let rows = (0..100)
+                .map(|n| Row {
+                    name: format!("row {n}"),
+                })
+                .collect::<Vec<_>>();
+            let table = NotebookCellOutput::new(CliOutput::facet(rows), &scope)?;
+            frame(vec![], 2, &table);
+            let (start, _) = frame(vec![], 2, &table);
+            frame(
+                vec![Event::PointerMoved(start), button(start, true)],
+                2,
+                &table,
+            );
+            let end = start - vec2(0.0, 50.0);
+            frame(vec![Event::PointerMoved(end)], 2, &table);
+            frame(vec![button(end, false)], 2, &table);
+            let (after, _) = frame(vec![], 2, &table);
+            assert!(
+                (after.y - end.y).abs() <= 1.0,
+                "{start:?} -> {after:?}, expected {end:?}"
+            );
             Ok(())
         })
     }
