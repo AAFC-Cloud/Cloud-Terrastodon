@@ -724,6 +724,7 @@ pub(crate) fn show_entra_group_overview(
     description: Option<&str>,
 ) {
     Grid::new(("entra-group", id))
+        .num_columns(2)
         .spacing([18.0, 6.0])
         .show(ui, |ui| {
             copyable_id(ui, "Object ID", id);
@@ -780,5 +781,50 @@ fn property(ui: &mut Ui, name: &str, value: Option<&str>) {
         ui.label(name);
         ui.label(value);
         ui.end_row();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::Context;
+    use eframe::egui::Shape;
+
+    #[test]
+    fn sparse_group_uses_the_remaining_width_for_its_object_id() {
+        let context = Context::default();
+        let id = "12345678-1234-4567-8901-123456789abc"
+            .parse::<EntraGroupId>()
+            .unwrap();
+        let frame = || {
+            let mut output = context.run_ui(Default::default(), |ui| {
+                ui.set_width(600.);
+                ScrollArea::vertical().show(ui, |ui| {
+                    show_entra_group_overview(ui, id, None, true, None, None);
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let _ = frame();
+        let output = frame();
+        let bounds = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        assert_eq!(text.galley.rows.len(), 1, "{label}");
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        let value = bounds(&id.to_string());
+        let copy = bounds("Copy ID");
+        assert!(copy.left() > value.right());
+        assert!(copy.top() < value.bottom());
+        assert!(bounds("Security enabled").top() > value.bottom());
     }
 }

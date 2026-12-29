@@ -96,6 +96,9 @@ use eframe::egui::text::CCursorRange;
 pub struct PortalShell;
 
 impl PortalShell {
+    /// Toggle the active split's omnibar and breadcrumbs.
+    pub const TOGGLE_NAVIGATION_BARS_SHORTCUT: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::NONE, Key::F10);
     /// Toggle horizontal collapse (labels vs icons-only) for the active pane's Tabs rail.
     pub const TOGGLE_TABS_HORIZONTAL_SHORTCUT: KeyboardShortcut =
         KeyboardShortcut::new(Modifiers::CTRL, Key::B);
@@ -212,7 +215,11 @@ impl PortalShell {
         ui.push_id(("portal-window", window_id), |ui| {
             window_theme.typography.apply_to_ui_style(ui);
             ui.style_mut().visuals = window_visuals;
-            if !prefs.toolbar_per_pane {
+            if !prefs.toolbar_per_pane
+                && !host
+                    .tabs()
+                    .navigation_bars_hidden(host.tabs().active_pane())
+            {
                 let _ = host.show_omnibar(ui, window_id, focused);
             }
             if !prefs.main_per_pane {
@@ -343,7 +350,7 @@ impl PortalShell {
         );
         pane.shrink_clip_rect(bounds);
         host.handle_pane_history_buttons(&pane, initial_tab);
-        if host.tabs().navigation.toolbar_per_pane {
+        if host.tabs().navigation.toolbar_per_pane && !host.tabs().navigation_bars_hidden(id) {
             Self::pane_omnibar(host, &mut pane, window_id, initial_tab);
         }
         Self::show_tabs_bar(host, &mut pane, id);
@@ -904,6 +911,12 @@ impl PortalShell {
         R: PortalRoute + Send + Sync,
         M: PortalTabMetadata<R>,
     {
+        if ui.input_mut(|input| {
+            consume_exact_shortcut(input, &Self::TOGGLE_NAVIGATION_BARS_SHORTCUT)
+        }) {
+            host.tabs_mut().toggle_navigation_bars();
+            ui.ctx().request_repaint();
+        }
         let (tabs_vertical, tabs_horizontal, resource_vertical, resource_horizontal) = ui
             .input_mut(|input| {
                 (
@@ -2180,6 +2193,9 @@ impl PortalShell {
 
         let mut navigated = false;
         let show_breadcrumbs = |host: &mut H, ui: &mut Ui| -> bool {
+            if host.tabs().navigation_bars_hidden(pane) {
+                return false;
+            }
             let visit_action = show_visit_breadcrumbs(
                 ui,
                 host.tabs(),
@@ -2929,6 +2945,68 @@ mod tests {
             app.resolve_omnibar("nonexistent"),
             ShellOmnibarResolution::Error(_)
         ));
+    }
+
+    #[test]
+    fn f10_toggles_only_the_focused_splits_navigation_bars() {
+        for per_pane in [true, false] {
+            let ctx = Context::default();
+            let mut app = MockApp::default();
+            app.tabs.navigation.toolbar_per_pane = per_pane;
+            app.tabs.open(MockRoute::List);
+            let left = app.tabs.active_pane();
+            let left_tab = app.tabs.active_id();
+            let workspace =
+                app.tabs
+                    .open_in_split(MockRoute::Workspace, left, PortalSplitSide::Right);
+            let right = app.tabs.active_pane();
+            let draw = |app: &mut MockApp, modifiers: Option<Modifiers>| {
+                let events = modifiers
+                    .into_iter()
+                    .flat_map(|modifiers| {
+                        [true, false].map(|pressed| Event::Key {
+                            key: Key::F10,
+                            physical_key: Some(Key::F10),
+                            pressed,
+                            repeat: false,
+                            modifiers,
+                        })
+                    })
+                    .collect();
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        focused: true,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1800., 800.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| PortalShell::draw(app, ui),
+                );
+                output.textures_delta.clear();
+                rendered_texts(&output)
+            };
+            draw(&mut app, None);
+            let shown = draw(&mut app, Some(Modifiers::SHIFT));
+            assert!(shown.iter().any(|s| s == "mock workspace"));
+            let hidden = draw(&mut app, Some(Modifiers::NONE));
+            assert!(app.tabs.navigation_bars_hidden(right));
+            assert!(!app.tabs.navigation_bars_hidden(left));
+            assert!(!hidden.iter().any(|s| s == "mock workspace"));
+            assert!(hidden.iter().any(|s| s.contains("View: Workspace")));
+            assert!(
+                hidden.iter().filter(|s| *s == "Workspace").count()
+                    < shown.iter().filter(|s| *s == "Workspace").count()
+            );
+            app.tabs.select(app.tabs.index_of(left_tab).unwrap());
+            assert!(draw(&mut app, None).iter().any(|s| s == "mock reviews"));
+            app.tabs.select(app.tabs.index_of(workspace).unwrap());
+            assert!(
+                draw(&mut app, Some(Modifiers::NONE))
+                    .iter()
+                    .any(|s| s == "mock workspace")
+            );
+            assert!(!app.tabs.navigation_bars_hidden(right));
+        }
     }
 
     #[test]

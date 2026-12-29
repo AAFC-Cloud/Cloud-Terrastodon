@@ -441,6 +441,20 @@ impl MyApp {
                 .tabs
                 .pane_resource_navigation(pane)
                 .collapsed_vertically;
+        let show_breadcrumbs = |app: &mut Self, ui: &mut Ui| {
+            if app.tabs.navigation_bars_hidden(pane) {
+                return false;
+            }
+            if app.show_portal_visit_breadcrumbs(ui) {
+                return true;
+            }
+            app.load_portal_hierarchy_if_needed(&target);
+            if show_picker && !standard_heading {
+                app.account_page_header(ui, |app, ui| app.show_portal_breadcrumbs(ui, &target))
+            } else {
+                app.show_portal_breadcrumbs(ui, &target)
+            }
+        };
         let navigated = if tabs_collapsed || main.collapsed_vertically || resource_collapsed {
             let mut navigated = false;
             ui.horizontal(|ui| {
@@ -475,32 +489,11 @@ impl MyApp {
                     );
                     self.tabs.set_pane_resource_navigation(pane, sidebar);
                 }
-                ui.vertical(|ui| {
-                    if self.show_portal_visit_breadcrumbs(ui) {
-                        navigated = true;
-                        return;
-                    }
-                    self.load_portal_hierarchy_if_needed(&target);
-                    navigated = if show_picker && !standard_heading {
-                        self.account_page_header(ui, |app, ui| {
-                            app.show_portal_breadcrumbs(ui, &target)
-                        })
-                    } else {
-                        self.show_portal_breadcrumbs(ui, &target)
-                    };
-                });
+                navigated = ui.vertical(|ui| show_breadcrumbs(self, ui)).inner;
             });
             navigated
         } else {
-            if self.show_portal_visit_breadcrumbs(ui) {
-                return;
-            }
-            self.load_portal_hierarchy_if_needed(&target);
-            if show_picker && !standard_heading {
-                self.account_page_header(ui, |app, ui| app.show_portal_breadcrumbs(ui, &target))
-            } else {
-                self.show_portal_breadcrumbs(ui, &target)
-            }
+            show_breadcrumbs(self, ui)
         };
         if navigated || self.tabs.active_id() != tab {
             return;

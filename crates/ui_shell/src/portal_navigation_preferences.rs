@@ -77,6 +77,7 @@ impl PortalNavigationPreferences {
     pub fn new_split(&self, active: PortalTabId) -> PortalPane {
         PortalPane {
             active,
+            navigation_bars_hidden: false,
             tabs_rail: self.browser_tabs.initial_state(),
             main_navigation: self.main_navigation.initial_state(),
             resource_navigation: self.resource_navigation.initial_state(),

@@ -373,6 +373,19 @@ where
         self.panes.get(&pane).map(|pane| pane.active)
     }
 
+    #[must_use]
+    pub fn navigation_bars_hidden(&self, pane: PortalPaneId) -> bool {
+        self.panes
+            .get(&pane)
+            .is_some_and(|pane| pane.navigation_bars_hidden)
+    }
+
+    pub(crate) fn toggle_navigation_bars(&mut self) {
+        if let Some(pane) = self.panes.get_mut(&self.active_pane()) {
+            pane.navigation_bars_hidden = !pane.navigation_bars_hidden;
+        }
+    }
+
     #[cfg(test)]
     #[must_use]
     pub fn pane_expanded(&self, pane: PortalPaneId) -> bool {
