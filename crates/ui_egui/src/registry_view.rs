@@ -27,6 +27,7 @@ use cloud_terrastodon_registry::RegistryTypeMember;
 use cloud_terrastodon_registry::RegistryTypeReference;
 use cloud_terrastodon_shell::CallCommand;
 use cloud_terrastodon_shell::RegistryTypeShowArgs;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
 use eframe::egui::Id;
 use eframe::egui::Ui;
@@ -163,12 +164,10 @@ impl RegistryView {
                     .without_selection()
                     .with_search_hint(hint);
                 let key = ui.make_persistent_id("hide-wrappers");
-                let mut hide_wrappers = ui
-                    .data(|data| data.get_temp::<bool>(key))
-                    .unwrap_or_default();
+                let mut hide_wrappers = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(true);
                 let changed = ui
                     .horizontal_wrapped(|ui| {
-                        let checkbox = ui.checkbox(&mut hide_wrappers, "Hide wrapper types");
+                        let checkbox = ui.add(ShellCheckbox::new(&mut hide_wrappers, "Hide wrapper types"));
                         ui.weak(description);
                         checkbox
                             .tooltip_above("Hide Vec<T>, Arc<T>, Option<T> and similar containers. Maps and Result stay visible.")
@@ -731,8 +730,6 @@ pub(crate) mod tests {
             render_frame(&ctx, vec![Event::Text("filterprobe".into())], show);
             let wrapper = RegisteredShape::from_shape(<Vec<FilterProbe>>::SHAPE);
             let name = wrapper.shape().type_name().to_string();
-            assert_eq!(click(&name), Some(definition(wrapper)));
-            click("Hide wrapper types");
             let (frame, _) = render_frame(&ctx, vec![], show);
             let visible = |label: &str| {
                 frame.shapes.iter().any(|shape| {

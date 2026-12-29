@@ -1,9 +1,16 @@
+use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
+use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::registry_view::RegistryView;
+use cloud_terrastodon_azure::{AzureStorageAccount, EntraGroup};
+use cloud_terrastodon_azure_devops::AzureDevOpsWorkItem;
+use cloud_terrastodon_registry::RegisteredShape;
 use cloud_terrastodon_ui_shell::shell_icon::ShellIcon;
 use cloud_terrastodon_ui_shell::shell_resource_header::ShellResourceHeader;
 use eframe::egui::ImageSource;
 use eframe::egui::Ui;
+use facet::Facet;
 
 /// Link to the inventory from the resource icon and type label using the shared
 /// [`ShellResourceHeader`] banner.
@@ -15,10 +22,24 @@ pub(crate) fn resource_detail_header(
     icon: ImageSource<'static>,
     inventory: &PortalTabTarget,
 ) -> Option<PortalTabOpen> {
-    ShellResourceHeader::new(ShellIcon::from_image(icon), name, resource_type)
-        .with_parent(inventory_title, inventory.clone())
-        .show(ui, |_| {})
-        .map(PortalTabOpen::from_shell)
+    let mut header = ShellResourceHeader::new(ShellIcon::from_image(icon), name, resource_type)
+        .with_parent(inventory_title, inventory.clone());
+    let shape = match inventory {
+        PortalTabTarget::Page(PortalPage::StorageAccounts) => Some(AzureStorageAccount::SHAPE),
+        PortalTabTarget::Page(PortalPage::EntraGroups) => Some(EntraGroup::SHAPE),
+        PortalTabTarget::AzureDevOpsProject {
+            view: PortalAzureDevOpsProjectView::WorkItems,
+            ..
+        } => Some(AzureDevOpsWorkItem::SHAPE),
+        _ => None,
+    };
+    if let Some(shape) = shape {
+        header.type_link = Some((
+            shape.to_string(),
+            RegistryView::Definition(RegisteredShape::from_shape(shape)).target(),
+        ));
+    }
+    header.show(ui, |_| {}).map(PortalTabOpen::from_shell)
 }
 
 #[cfg(test)]
@@ -35,6 +56,22 @@ mod tests {
     use eframe::egui::Rect;
     use eframe::egui::Shape;
     use eframe::egui::Vec2;
+
+    #[test]
+    fn resource_detail_header_types_are_linked() -> eyre::Result<()> {
+        use cloud_terrastodon_registry::RegistryCatalogue;
+        use std::sync::Arc;
+        let catalogue = RegistryCatalogue::linked()?;
+        for shape in [
+            EntraGroup::SHAPE,
+            AzureDevOpsWorkItem::SHAPE,
+            AzureStorageAccount::SHAPE,
+            Vec::<Arc<AzureStorageAccount>>::SHAPE,
+        ] {
+            catalogue.definition(RegisteredShape::from_shape(shape))?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn resource_detail_header_renders_via_shell_resource_header_and_navigates_to_parent() {

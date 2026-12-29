@@ -118,11 +118,12 @@ fn show_control_once<'a>(
     {
         return;
     }
-    let label = control
+    let caption = control
         .label
         .as_deref()
         .filter(|label| !label.is_empty())
-        .unwrap_or(&field.name);
+        .map(form_caption);
+    let label = caption.as_deref().unwrap_or(&field.name);
     let editable = editable && control.read_only != Some(true) && field.read_only != Some(true);
     ui.push_id(id, |ui| match field.reference_name.as_ref() {
         "System.Description" => show_work_item_multiline(
@@ -354,4 +355,29 @@ fn value_label(value: Option<&ArbitraryJson>) -> String {
                 .display_name
         })
         .unwrap_or_else(|| value.as_ref().to_owned())
+}
+
+// Azure DevOps process forms use Windows keyboard accelerators such as Stat&e.
+fn form_caption(label: &str) -> String {
+    let mut chars = label.chars().peekable();
+    let mut caption = String::new();
+    while let Some(c) = chars.next() {
+        if c == '&' {
+            if chars.next_if_eq(&'&').is_some() {
+                caption.push('&');
+                continue;
+            }
+            if chars.peek().is_some_and(|c| c.is_alphanumeric()) {
+                continue;
+            }
+        }
+        caption.push(c);
+    }
+    caption
+}
+
+#[test]
+fn process_caption_preserves_literal_ampersands() {
+    assert_eq!(form_caption("Stat&e"), "State");
+    assert_eq!(form_caption("A && B & C"), "A & B & C");
 }

@@ -3,14 +3,18 @@ use crate::azure_account_management::sign_in_again_button;
 use crate::diagnostic_page::show_diagnostic;
 use crate::inventory_table::show_inventory_result_count;
 use crate::portal_filter_chip::portal_filter_chip;
+use crate::portal_page::PortalPage;
 use crate::portal_search::portal_search;
+use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::registry_view::RegistryView;
 use crate::resource_inventory::ResourceInventory;
 use crate::resource_inventory_grouping::ResourceInventoryGrouping;
 use crate::resource_inventory_row::ResourceInventoryRow;
 use crate::workers::load_subscriptions::load_subscriptions;
 use cloud_terrastodon_azure::AzureResourceListRequest;
+use cloud_terrastodon_azure::AzureStorageAccount;
 use cloud_terrastodon_azure::Resource;
 use cloud_terrastodon_azure::ResourceType;
 use cloud_terrastodon_azure::Scope;
@@ -19,6 +23,8 @@ use cloud_terrastodon_azure::SubscriptionId;
 use cloud_terrastodon_command::app_work::Loadable;
 use cloud_terrastodon_command::app_work::LoadableWorkBuilder;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_registry::RegisteredShape;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Align;
 use eframe::egui::Color32;
 use eframe::egui::ComboBox;
@@ -26,6 +32,7 @@ use eframe::egui::Id;
 use eframe::egui::Layout;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
+use facet::Facet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -34,6 +41,18 @@ use std::time::Instant;
 
 /// Browse the current account's inventory using local search and scope filters.
 pub fn resources_ui(app: &mut MyApp, ui: &mut Ui) {
+    if app.current_page() == PortalPage::StorageAccounts {
+        let shape = RegisteredShape::from_shape(Vec::<Arc<AzureStorageAccount>>::SHAPE);
+        let response = ui
+            .link(shape.shape().to_string())
+            .on_hover_text("Inspect the storage account collection in Registry");
+        if let Some(open) = PortalTabOpen::from_navigation_response(&response, || {
+            RegistryView::Definition(shape).target()
+        }) && open.apply(app)
+        {
+            return;
+        }
+    }
     let kind = app.current_page().resource_type();
     resources_filtered_ui(app, ui, kind.as_ref());
 }
@@ -92,10 +111,10 @@ fn resources_filtered_ui(app: &mut MyApp, ui: &mut Ui, kind: Option<&ResourceTyp
                     ui.separator();
                     ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                         for subscription in subscriptions.iter() {
-                            ui.checkbox(
+                            ui.add(ShellCheckbox::new(
                                 app.checkbox_for(subscription.id),
                                 subscription.name.as_str(),
-                            );
+                            ));
                         }
                     });
                     ui.small("With no subscriptions selected, all subscriptions are shown.");

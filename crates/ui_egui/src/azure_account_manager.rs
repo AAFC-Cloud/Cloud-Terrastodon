@@ -63,6 +63,10 @@ impl AzureAccountManager {
         }
     }
 
+    pub fn showing_details(&self) -> bool {
+        !matches!(self.page, AzureAccountManagerPage::Accounts)
+    }
+
     pub fn open(&mut self) {
         self.navigate(AzureAccountManagerPage::Accounts);
     }

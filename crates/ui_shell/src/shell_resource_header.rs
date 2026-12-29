@@ -27,6 +27,7 @@ pub struct ShellResourceHeader<R> {
     pub parent_label: Option<String>,
     pub parent_route: Option<R>,
     pub metadata: Vec<String>,
+    pub type_link: Option<(String, R)>,
 }
 
 impl<R> ShellResourceHeader<R> {
@@ -39,6 +40,7 @@ impl<R> ShellResourceHeader<R> {
             parent_label: None,
             parent_route: None,
             metadata: Vec::new(),
+            type_link: None,
         }
     }
 
@@ -162,6 +164,25 @@ impl<R> ShellResourceHeader<R> {
                                 }
                             } else {
                                 ui.label(RichText::new(&self.subtitle).size(12.0).weak());
+                            }
+                            if let Some((label, target)) = &self.type_link {
+                                ui.weak("·");
+                                let link = ui
+                                    .add(
+                                        Button::new(RichText::new(label).size(12.0))
+                                            .small()
+                                            .frame(false)
+                                            .sense(Sense::click_and_drag()),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .tooltip_above("Inspect type in Registry");
+                                if open.is_none() {
+                                    open = ShellTabOpen::from_navigation_item(
+                                        &link,
+                                        || target.clone(),
+                                        |drag| drag.title = label.clone(),
+                                    );
+                                }
                             }
                             for item in &self.metadata {
                                 ui.label(RichText::new("·").size(12.0).weak());

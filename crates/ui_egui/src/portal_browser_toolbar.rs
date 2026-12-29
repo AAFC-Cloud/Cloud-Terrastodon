@@ -69,6 +69,16 @@ impl MyApp {
     }
 
     fn step_portal_history(&mut self, back: bool) {
+        if back
+            && matches!(
+                self.tabs.active(),
+                PortalTabTarget::Page(PortalPage::Accounts)
+            )
+            && self.account_manager.showing_details()
+        {
+            self.account_manager.open();
+            return;
+        }
         let (visits, current) = self.tabs.history();
         if back && current > 0 {
             self.navigate_portal_history(PortalTabs::back);
@@ -138,7 +148,13 @@ impl MyApp {
             omnibox.shortcuts(ui);
         }
         let (action, submit) = omnibox.with_toolbar(ui, id, |ui, omnibox| {
-            let (action, address) = browser_toolbar_row(ui, &self.tabs, omnibox, can_refresh);
+            let (action, address) = browser_toolbar_row(
+                ui,
+                &self.tabs,
+                omnibox,
+                can_refresh,
+                self.account_manager.showing_details(),
+            );
             let submit = address.is_some_and(|rect| {
                 let mut editor = ui.new_child(
                     UiBuilder::new()
@@ -254,6 +270,7 @@ fn browser_toolbar_row(
     tabs: &PortalTabs,
     omnibox: &mut PortalOmnibox,
     can_refresh: bool,
+    account_details: bool,
 ) -> (Option<(PortalBrowserControl, Response)>, Option<Rect>) {
     let prefs = tabs.navigation;
     let appearance = UiAppearancePreferences::load(ui.ctx());
@@ -279,7 +296,9 @@ fn browser_toolbar_row(
             (
                 PortalBrowserControl::Back,
                 show(UiActionId::ToolbarBack),
-                current > 0,
+                current > 0
+                    || (account_details
+                        && matches!(target, PortalTabTarget::Page(PortalPage::Accounts))),
             ),
             (
                 PortalBrowserControl::Forward,
@@ -401,8 +420,13 @@ mod tests {
                     pane.shrink_clip_rect(bounds);
                     let (rect, _) =
                         toolbar_panel(&mut pane, PortalWindowId::ROOT, Some(tab), |ui| {
-                            let (_, address) =
-                                browser_toolbar_row(ui, &tabs, &mut PortalOmnibox::default(), true);
+                            let (_, address) = browser_toolbar_row(
+                                ui,
+                                &tabs,
+                                &mut PortalOmnibox::default(),
+                                true,
+                                false,
+                            );
                             let address = address.unwrap();
                             assert!(
                                 bounds.contains_rect(address),
