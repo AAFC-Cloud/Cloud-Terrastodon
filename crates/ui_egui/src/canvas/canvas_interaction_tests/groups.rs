@@ -12,6 +12,8 @@ async fn group_shortcuts_menus_and_member_selection_share_the_same_undo_chain() 
         .with_async_scope(async |scope| {
             let temp = tempfile::tempdir()?;
             let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            // These gestures use the right side of the canvas under the floating Style panel.
+            canvas.editor.style_hidden = true;
             canvas.size = vec2(640., 520.);
             canvas.frame(Vec::new());
             let left = pos2(140., 185.);

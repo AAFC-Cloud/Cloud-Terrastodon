@@ -4,6 +4,7 @@ use super::canvas_gesture::CanvasGesture;
 use super::canvas_painter::CanvasPainter;
 use super::canvas_resize_handle::CanvasResizeHandle;
 use super::canvas_tool::CanvasTool;
+use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasRect;
@@ -471,6 +472,13 @@ impl CanvasEditor {
                             .is_some_and(|hit| !hit.group_ids.is_empty())
                     {
                         self.act(CanvasAction::Select { ids: vec![target] });
+                    } else if let Some(link) = self
+                        .doc
+                        .selected()
+                        .and_then(|item| item.resource_address())
+                        .and_then(super::canvas_resource_link::target)
+                    {
+                        self.link_request = Some(PortalTabOpen::Current(link));
                     } else if !self.start_crop() {
                         self.edit_text(at);
                     }

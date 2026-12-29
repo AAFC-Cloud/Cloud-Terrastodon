@@ -202,7 +202,11 @@ impl CanvasEditor {
             _ => return false,
         };
         let size = (item.map_or(20., |e| e.font_size) * surface.view.zoom).clamp(10., 96.) as f32;
-        let font = surface.element_font(size, value, item.map(|e| e.typeface).unwrap_or_default());
+        let font = surface.element_font(
+            size,
+            value,
+            item.map_or(self.creation_style.family, |e| e.typeface),
+        );
         let width = if center {
             selected.map_or(200., |e| surface.rect(e.bounds).width() - 10.)
         } else {
@@ -236,9 +240,20 @@ impl CanvasEditor {
         child.set_clip_rect(surface.area.intersect(ui.clip_rect()));
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
         let enter=ui.input(|i|i.events.iter().any(|event|matches!(event,Event::Key{key:Key::Enter,pressed:true,repeat:false,modifiers,..} if !modifiers.shift)));
+        // egui invokes the layouter again after inserting the current frame's
+        // text. Free text must not soft-wrap to the previous frame's width.
+        let mut layout = |ui: &Ui, buffer: &dyn eframe::egui::TextBuffer, wrap_width: f32| {
+            ui.painter().layout(
+                buffer.as_str().to_owned(),
+                font.clone(),
+                ui.visuals().text_color(),
+                if center { wrap_width } else { f32::INFINITY },
+            )
+        };
         let response = child.add(
             TextEdit::multiline(value)
-                .font(font)
+                .layouter(&mut layout)
+                .font(font.clone())
                 .desired_width(width)
                 .desired_rows(1)
                 .horizontal_align(if center { Align::Center } else { Align::Min })

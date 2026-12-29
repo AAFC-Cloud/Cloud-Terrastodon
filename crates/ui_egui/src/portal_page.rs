@@ -57,9 +57,7 @@ pub enum PortalPage {
 }
 
 impl PortalPage {
-    /// Every [`PortalPage`] variant, used by layout regression tests to verify all pages
-    /// obey structural margin and resource-navigation invariants.
-    #[cfg(test)]
+    /// Pages available for canvas navigation and layout regression tests.
     pub(crate) const ALL: [Self; 45] = [
         Self::Home,
         Self::Resources,

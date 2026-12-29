@@ -23,6 +23,7 @@ use super::canvas_textures::CanvasTextures;
 use super::canvas_tool::CanvasTool;
 use super::canvas_visible_images::CanvasVisibleImages;
 use super::canvas_worker::CanvasWorker;
+use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasArrowheadSelection;
 use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
@@ -49,13 +50,13 @@ use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::Sense;
 use eframe::egui::Shape;
+use eframe::egui::Slider;
 use eframe::egui::Stroke;
 use eframe::egui::StrokeKind;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
-use eframe::egui::emath::format_with_decimals_in_range;
 use eframe::egui::vec2;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -102,7 +103,7 @@ impl CanvasEditor {
                             !self.busy && self.conflict.is_none() && self.path.is_empty(),
                             Button::new("Link"),
                         )
-                        .on_hover_text("Insert an inert CT address or drop a resource tab here")
+                        .on_hover_text("Insert a CT address or drop a resource tab here")
                         .clicked()
                     {
                         let [x, y] = self.doc.viewport.center;
@@ -507,6 +508,20 @@ impl CanvasEditor {
             } else {
                 self.footer_controls(ui, images, textures);
             }
+            if let Some(target) = self
+                .doc
+                .selected()
+                .and_then(|e| e.resource_address())
+                .and_then(super::canvas_resource_link::target)
+            {
+                let response = ui.link("Open resource").on_hover_text(format!(
+                    "Open {} · Double-click the card to open · Enter to edit",
+                    target.title()
+                ));
+                if let Some(open) = PortalTabOpen::from_navigation_response(&response, || target) {
+                    self.link_request = Some(open);
+                }
+            }
             if ui.available_width() > 135. {
                 ui.add_space(6.);
                 let hint = if !self.pastes.is_empty() {
@@ -834,6 +849,7 @@ impl CanvasEditor {
                         "#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00", "#6741d9",
                     ]
                 };
+                ui.spacing_mut().item_spacing.x = 4.;
                 for color in colors {
                     let bg = ink(color, 1., Color32::TRANSPARENT);
                     let label = if color == "transparent" { "∕" } else { "" };
@@ -856,6 +872,47 @@ impl CanvasEditor {
                             opacity: None,
                         });
                     }
+                }
+                let source = match &self.style_preview {
+                    Some(CanvasAction::Style {
+                        stroke,
+                        fill: background,
+                        ..
+                    }) => {
+                        if fill {
+                            background.as_deref()
+                        } else {
+                            stroke.as_deref()
+                        }
+                    }
+                    _ => None,
+                }
+                .or_else(|| {
+                    self.doc.selected().map(|item| {
+                        if fill {
+                            item.fill.as_str()
+                        } else {
+                            item.stroke.as_str()
+                        }
+                    })
+                });
+                let [r, g, b, _] = ink(source.unwrap_or("#ffffff"), 1., Color32::WHITE).to_array();
+                let mut rgb = [r, g, b];
+                if ui
+                    .color_edit_button_srgb(&mut rgb)
+                    .on_hover_text(format!("Custom {} color", label.to_lowercase()))
+                    .changed()
+                {
+                    let [r, g, b] = rgb;
+                    let color = format!("#{r:02x}{g:02x}{b:02x}");
+                    edit = Some(CanvasAction::Style {
+                        stroke: (!fill).then(|| color.clone()),
+                        fill: fill.then_some(color),
+                        weight: None,
+                        pattern: None,
+                        rounded: None,
+                        opacity: None,
+                    });
                 }
             });
         }
@@ -908,40 +965,33 @@ impl CanvasEditor {
             });
         }
         let current = self.doc.selected_opacity();
-        let title = match current {
-            Some(ratio) => format!(
-                "Opacity  ·  {}%",
-                format_with_decimals_in_range(ratio * 100., 0..=2)
-            ),
-            None if self.doc.selection.len() > 1 => "Opacity  ·  Mixed".to_owned(),
-            None => "Opacity".to_owned(),
+        let mut percent = match self.style_preview.as_ref() {
+            Some(CanvasAction::Style {
+                opacity: Some(opacity),
+                ..
+            }) => opacity.percent(),
+            _ => (current.unwrap_or(1.) * 100.).round() as u8,
         };
-        ui.menu_button(title, |ui| {
-            // Excalidraw's opacity control uses ten-point increments.
-            // A choice is one edit even when many elements are selected.
-            for row in CanvasOpacity::tenths().chunks(4) {
-                ui.horizontal(|ui| {
-                    for &opacity in row {
-                        if ui
-                            .selectable_label(
-                                current == Some(f64::from(opacity.percent()) / 100.),
-                                format!("{}%", opacity.percent()),
-                            )
-                            .clicked()
-                        {
-                            edit = Some(CanvasAction::Style {
-                                stroke: None,
-                                fill: None,
-                                weight: None,
-                                pattern: None,
-                                rounded: None,
-                                opacity: Some(opacity),
-                            });
-                        }
-                    }
-                });
-            }
+        let mixed =
+            current.is_none() && self.doc.selection.len() > 1 && self.style_preview.is_none();
+        ui.label(if mixed {
+            "Opacity  ·  Mixed".to_owned()
+        } else {
+            format!("Opacity  ·  {percent}%")
         });
+        let response = ui.add(Slider::new(&mut percent, 0..=100).show_value(false));
+        #[cfg(test)]
+        ui.data_mut(|d| d.insert_temp(eframe::egui::Id::new("test-opacity"), response.rect));
+        if response.changed() || mixed && response.clicked() {
+            edit = Some(CanvasAction::Style {
+                stroke: None,
+                fill: None,
+                weight: None,
+                pattern: None,
+                rounded: None,
+                opacity: CanvasOpacity::try_from(percent).ok(),
+            });
+        }
         if let Some([start, end]) = arrow {
             ui.separator();
             ui.strong("Arrowheads");
@@ -969,9 +1019,15 @@ impl CanvasEditor {
                 }
             });
         }
+        // Keep a drag transient until release. Each adjustment creates one undo step.
         if let Some(action) = edit {
+            self.style_preview = Some(action);
+            ui.ctx().request_repaint();
+        }
+        if !ui.input(|input| input.pointer.primary_down())
+            && let Some(action) = self.style_preview.take()
+        {
             self.act(action);
-
             self.focus = true;
         }
     }

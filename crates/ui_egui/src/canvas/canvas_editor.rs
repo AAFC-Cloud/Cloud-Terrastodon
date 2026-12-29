@@ -1,4 +1,5 @@
 use super::canvas_change::CanvasChange;
+use super::canvas_creation_style::CanvasCreationStyle;
 use super::canvas_crop_mode::CanvasCropMode;
 use super::canvas_dialog::CanvasDialog;
 use super::canvas_export_form::CanvasExportForm;
@@ -15,6 +16,7 @@ use super::canvas_timeline::CanvasTimeline;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use super::canvas_writer::CanvasWriter;
+use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasDocument;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
@@ -42,6 +44,8 @@ pub(super) struct CanvasEditor {
     pub tool: CanvasTool,
     pub zen: bool,
     pub style_hidden: bool,
+    pub creation_style: CanvasCreationStyle,
+    pub style_preview: Option<CanvasAction>,
     pub locked: bool,
     pub curved: bool,
     pub path: Vec<[f64; 2]>,
@@ -68,6 +72,7 @@ pub(super) struct CanvasEditor {
     pub visible_last_pass: bool,
     pub timeline: CanvasTimeline,
     pub export: CanvasExportForm,
+    pub link_request: Option<PortalTabOpen>,
     pub file_request: Option<CanvasFileCommand>,
     pub pastes: VecDeque<CanvasPaste>,
     pub paste_scale: Arc<CanvasPasteScale>,
@@ -86,6 +91,8 @@ impl CanvasEditor {
             tool: CanvasTool::Select,
             zen: false,
             style_hidden: false,
+            creation_style: CanvasCreationStyle::default(),
+            style_preview: None,
             locked: false,
             curved: false,
             path: Vec::new(),
@@ -108,6 +115,7 @@ impl CanvasEditor {
             visible_last_pass: false,
             timeline: CanvasTimeline::default(),
             export: CanvasExportForm::default(),
+            link_request: None,
             file_request: None,
             pastes: VecDeque::new(),
             paste_scale: Arc::default(),
@@ -180,10 +188,19 @@ impl CanvasEditor {
             self.error = Some("Finish the pending operation before editing. You can pan, zoom or paste another image.".into());
             return;
         }
+        let mut insertion = Vec::new();
+        if let [action] = actions {
+            let extras = self.creation_style.insertion(&self.doc, action);
+            if !extras.is_empty() {
+                insertion.push(action.clone());
+                insertion.extend(extras);
+            }
+        }
         let result = match &self.crop {
             Some(mode) => self
                 .doc
                 .apply_with_image_sizes(actions, |asset| mode.source_size(asset)),
+            None if !insertion.is_empty() => self.doc.apply(&insertion),
             None => self.doc.apply(actions),
         };
         match result {
@@ -223,6 +240,12 @@ impl CanvasEditor {
                         CanvasAction::label(actions),
                     ));
                     self.view_due = None;
+                }
+                if let [action] = actions {
+                    self.creation_style.remember(&next, action);
+                }
+                if selection_changed || !same_content {
+                    self.style_preview = None;
                 }
                 self.doc = next;
             }

@@ -142,7 +142,13 @@ pub(crate) fn show(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
                     let area = library.document(ui, &worker, id, view, owns);
                     if let Some(area) = area {
                         CanvasSurface::remember(ui, pane, id, area);
-                        if let Some(command) = library
+                        if let Some(link) = library
+                            .editors
+                            .get_mut(&id)
+                            .and_then(|e| e.link_request.take())
+                        {
+                            open = Some(link);
+                        } else if let Some(command) = library
                             .editors
                             .get_mut(&id)
                             .and_then(|e| e.file_request.take())
@@ -486,13 +492,21 @@ impl CanvasEditor {
                 _ => None,
             };
         }
+        let style_preview = self
+            .style_preview
+            .as_ref()
+            .and_then(|action| self.doc.apply(std::slice::from_ref(action)).ok());
         let images = if let Some(CanvasGesture::Branch { preview, .. }) = &self.gesture {
             // Other panes can show the same live preview at a different size.
             surface.view = preview.viewport;
             surface.view.size = viewport.size;
             surface.scene(preview, textures, None)
         } else {
-            surface.scene(&self.doc, textures, self.gesture.as_ref())
+            surface.scene(
+                style_preview.as_ref().unwrap_or(&self.doc),
+                textures,
+                self.gesture.as_ref(),
+            )
         };
         if !self.pastes.is_empty() {
             textures.note_pending_pastes(&self.doc, self.pastes.len());

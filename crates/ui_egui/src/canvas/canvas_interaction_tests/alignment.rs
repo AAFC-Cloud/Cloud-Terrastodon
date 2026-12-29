@@ -6,6 +6,8 @@ async fn spacing_shortcuts_and_menu_use_the_same_document_operation() -> Result<
         .with_async_scope(async |scope| {
             let temp = tempfile::tempdir()?;
             let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            // These gestures use the right side of the canvas under the floating Style panel.
+            canvas.editor.style_hidden = true;
             canvas.size = vec2(650., 530.);
             canvas.frame(Vec::new());
             for (from, to) in [

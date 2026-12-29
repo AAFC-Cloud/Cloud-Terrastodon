@@ -108,7 +108,10 @@ impl CanvasTabDrop {
 /// A drag outside a live canvas is left to the shell's normal pane split logic.
 pub(crate) fn tab_drop(app: &mut MyApp, ui: &Ui, pane: PortalPaneId, pointer: Pos2) -> bool {
     let drop = match CanvasTabDrop::claim(ui, pane, pointer, &app.canvases, &app.tabs, |tab| {
-        app.canvas_tab_address(ui, tab)
+        app.tabs
+            .tab(tab)
+            .and_then(|t| super::canvas_resource_link::address(t.target()))
+            .or_else(|| app.canvas_tab_address(ui, tab))
     }) {
         Ok(None) => return false,
         Err(e) => {

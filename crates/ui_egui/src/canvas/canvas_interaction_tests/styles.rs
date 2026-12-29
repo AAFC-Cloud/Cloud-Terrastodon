@@ -737,3 +737,115 @@ async fn inline_text_font_and_style_visibility() -> Result<()> {
         })
         .await
 }
+
+#[tokio::test]
+async fn drawing_style_carries_over_without_restylizing_existing_text() -> Result<()> {
+    use cloud_terrastodon_excalidraw::{CanvasRect, CanvasTypeface};
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let shape = |x| CanvasAction::Shape {
+                kind: CanvasElementKind::Rectangle,
+                bounds: CanvasRect::between([x, 0.], [x + 160., 90.]),
+            };
+            let label = |text: &str| CanvasAction::Label { text: text.into() };
+            canvas.editor.act(shape(0.));
+            canvas.editor.act(label("first"));
+            canvas.editor.act(CanvasAction::SetFont {
+                family: CanvasTypeface::Sketch,
+            });
+            canvas.editor.act(CanvasAction::Style {
+                stroke: Some("#123456".into()),
+                fill: Some("#ebcdef".into()),
+                weight: Some(4.),
+                opacity: Some(67u8.try_into()?),
+                pattern: Some(ExcalidrawStrokeStyle::Dashed),
+                rounded: Some(true),
+            });
+            canvas.editor.act(shape(240.));
+            let item = canvas.editor.doc.selected().unwrap();
+            assert_eq!(item.stroke, "#123456");
+            assert_eq!(item.fill, "#ebcdef");
+            assert_eq!(item.opacity, 0.67);
+            assert!(item.rounded);
+            assert_eq!(item.stroke_style, Some(ExcalidrawStrokeStyle::Dashed));
+            let second = item.id.clone();
+            canvas.editor.act(label("second"));
+            assert_eq!(
+                canvas
+                    .editor
+                    .doc
+                    .drawing()
+                    .label_for(&second)
+                    .unwrap()
+                    .typeface,
+                CanvasTypeface::Sketch
+            );
+            canvas.editor.act(CanvasAction::Text {
+                at: [0., 200.],
+                text: "third".into(),
+            });
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().typeface,
+                CanvasTypeface::Sketch
+            );
+            canvas.editor.act(CanvasAction::SetFont {
+                family: CanvasTypeface::Mono,
+            });
+            canvas.editor.act(CanvasAction::Text {
+                at: [0., 250.],
+                text: "fourth".into(),
+            });
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().typeface,
+                CanvasTypeface::Mono
+            );
+            canvas.editor.act(CanvasAction::Select {
+                ids: vec![second.clone()],
+            });
+            canvas.editor.act(label("edited"));
+            assert_eq!(
+                canvas
+                    .editor
+                    .doc
+                    .drawing()
+                    .label_for(&second)
+                    .unwrap()
+                    .typeface,
+                CanvasTypeface::Sketch
+            );
+            canvas.frame(vec![]);
+            canvas.drain().await?;
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn inline_text_does_not_flash_a_soft_break_on_input() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.key(Key::T, Modifiers::NONE);
+            canvas.click(pos2(215., 270.));
+            let words = "Keep these words together as they arrive";
+            for frame in [
+                canvas.frame(vec![Event::Text(words.into())]),
+                canvas.frame(vec![]),
+            ] {
+                let text = frame
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == words => Some(t),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(text.galley.rows.len(), 1);
+            }
+            Ok(())
+        })
+        .await
+}

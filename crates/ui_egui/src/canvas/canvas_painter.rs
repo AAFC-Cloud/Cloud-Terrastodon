@@ -4,6 +4,7 @@ use super::canvas_image_issue::CanvasImageIssue;
 use super::canvas_stroke::stroke_path;
 use super::canvas_textures::CanvasTextures;
 use super::canvas_visible_images::CanvasVisibleImages;
+use crate::icons::portal_target_icon_in;
 use cloud_terrastodon_excalidraw::CanvasArrowheadShape;
 use cloud_terrastodon_excalidraw::CanvasCard;
 use cloud_terrastodon_excalidraw::CanvasDashPattern;
@@ -26,6 +27,7 @@ use eframe::egui::FontData;
 use eframe::egui::FontFamily;
 use eframe::egui::FontId;
 use eframe::egui::Id;
+use eframe::egui::Image;
 use eframe::egui::Painter;
 use eframe::egui::Pos2;
 use eframe::egui::Rect;
@@ -41,6 +43,7 @@ use eframe::egui::epaint::TextShape;
 use eframe::egui::epaint::text::FontInsert;
 use eframe::egui::epaint::text::FontPriority;
 use eframe::egui::epaint::text::InsertFontFamily;
+use eframe::egui::load::TexturePoll;
 use eframe::egui::vec2;
 use std::cell::Cell;
 use std::cell::OnceCell;
@@ -526,6 +529,41 @@ impl CanvasPainter {
         let mut clip = rect;
         clip.min.y -= card.header() as f32 * zoom;
         let paint = self.paint.with_clip_rect(clip);
+        if let Some(target) = item
+            .resource_address()
+            .and_then(super::canvas_resource_link::target)
+        {
+            let side = (32. * zoom)
+                .min(rect.height() * 0.65)
+                .min(rect.width() * 0.24);
+            let icon_rect = Rect::from_center_size(
+                Pos2::new(rect.left() + side, rect.center().y),
+                Vec2::splat(side),
+            );
+            if let Ok(TexturePoll::Ready { texture }) =
+                Image::new(portal_target_icon_in(None, &target))
+                    .load_for_size(paint.ctx(), icon_rect.size())
+            {
+                paint.image(
+                    texture.id,
+                    icon_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                    color([255; 4]),
+                );
+            }
+            let at = Pos2::new(icon_rect.right() + 12. * zoom, rect.center().y);
+            let width = (rect.right() - at.x - 10. * zoom).max(1.);
+            let size = (17. * zoom).clamp(2., 256.);
+            let title = target.title();
+            let text = paint.layout(
+                title.to_string(),
+                self.document_font(size, &title),
+                color([29, 40, 65, 255]),
+                width,
+            );
+            paint.galley(at - vec2(0., text.size().y * 0.5), text, Color32::WHITE);
+            return;
+        }
         if let Some(badge) = card.badge {
             paint.rect_filled(
                 self.rect(badge.translated([item.bounds.x, item.bounds.y])),

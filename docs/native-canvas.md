@@ -71,7 +71,8 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Grow a flowchart | Select one box, ellipse or diamond. Hold Ctrl and press an arrow key. Press the same arrow again for each sibling or change direction to start over. Holding the arrow down adds just one. Release Ctrl to add them together, or press Esc to cancel. **More → Add branch** adds one child |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
 | Change the text font | Select text or a labelled shape. Choose **Excalifont**, **Sans**, **Sketch** or **Mono** in the floating Style window. The **Style** button hides or restores the window. The CLI action is `{"op":"set_font","family":"Sketch"}` |
-| Choose a stroke pattern | Select shapes, lines or arrows. Open **Style** and choose **Solid**, **Dashed** or **Dotted** |
+| Pick a custom color | Click the last swatch in **Stroke** or **Fill** to open the color picker. New shapes remember the last outline and fill choices in this editor. New text and new shape labels share the last font choice. |
+| Choose a stroke pattern | Select shapes, lines or arrows. In **Style**, choose **Solid**, **Dashed** or **Dotted** |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
 | Smooth an arrow | Press A again while Arrow is active, or choose Curve. Drag a selected path's vertex to edit it |
@@ -82,8 +83,8 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Label a shape or arrow | Select it and press Enter, double-click it or click it with the Text tool. Clear an existing label and press Enter to remove it. Alt+click with Text adds separate text. **More** offers **Unbind label** and **Remove label** |
 | Insert imagery | Drop raster images, paste with Ctrl+V, or use 9 for a path |
 | Insert a CT icon | Alt+Q, type a few letters, use the arrow keys and Enter |
-| Insert a CT reference | Drag a tab onto the drawing or use Link. The original tab stays open |
-| Edit a CT reference | Select a card and press Enter or double-click it. Use Ctrl+A and Ctrl+C in the field to copy the complete address. Escape cancels |
+| Insert a CT reference | Drag a tab onto the drawing or use Link. The original tab stays open. Double-click a recognized card or choose **Open resource** to navigate |
+| Edit a CT reference | Select a card and press Enter. Use Ctrl+A and Ctrl+C in the field to copy the complete address. Escape cancels |
 | Keep drawing with the chosen tool | Q |
 | Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag an edge to change one dimension or a corner to change both. Alt keeps the center fixed. Shift keeps the proportions of shapes and frees the proportions of images |
 | Crop a screenshot | Select it and press Enter, double-click the image, or choose **Crop**. Drag a handle to trim or extend the frame. Hold Shift to keep the proportions, or Alt to keep the center fixed |
@@ -92,7 +93,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Flip an image | Shift+H mirrors horizontally. Shift+V mirrors vertically. In a narrow crop toolbar, open **Flip** for both actions |
 | Copy or paste style | **Ctrl+Alt+C** copies the first selected element’s paint. **Ctrl+Alt+V** applies it to the current selection in any open drawing. Both commands are in **Style** |
 | Copy, cut or paste | Ctrl+C, Ctrl+X or Ctrl+V over the drawing. Pasted elements center on the pointer |
-| Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. The menu shows the shared percentage or **Mixed**. Use 100% to restore full opacity |
+| Fade an element or a selection | **Style → Opacity** changes the selected elements and their attached labels in one step. Drag the slider to preview a change. The label shows the shared percentage or **Mixed**. Use 100% to restore full opacity |
 | Duplicate, select all or delete | Ctrl+D, Ctrl+A or Delete |
 | Move backward or forward one layer | Ctrl+[ or Ctrl+] or **More → Layer**. Add Shift to send to the back or bring to the front. On macOS use Command and add Option for the back or front |
 | Pan or zoom | Space+drag, middle drag, H or scroll to pan. Ctrl+scroll zooms at the pointer. Ctrl with + or − zooms in or out. Ctrl+0 resets zoom. These commands take priority if the same key also acts as a bracket on another keyboard layout |
@@ -180,7 +181,7 @@ To draw a dashed connector, select the arrow and run `ct excalidraw edit $id --a
 
 To switch from sharp bends to curves, select a regular line or arrow and choose **Style → Round**. The same control rounds rectangles and diamonds. The CLI equivalent is `ct excalidraw edit $id --actions '[{"op":"style","rounded":true}]'`. Choose **Sharp** or pass `false` to reverse it. Elbow connectors and JSON Canvas edges have their own routing.
 
-For a faint background, select a screenshot and run `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":30}]'`. The editor changes opacity in steps of 10%. The CLI accepts any whole percentage. At 0% the element remains selectable.
+For a faint background, select a screenshot and run `ct excalidraw edit $id --actions '[{"op":"layer","direction":"back"},{"op":"style","opacity":30}]'`. The editor and CLI accept whole percentages. A slider drag produces a single undo step. At 0% the element remains selectable.
 
 Labels move and duplicate with their owner. Select a label by its ID to select its owner. Changing the width rewraps the original words, preserving deliberate line breaks. Narrow boxes grow to fit. Arrow labels stay at the midpoint along the path. A JSON Canvas export with loss enabled carries the text as group and edge labels, losing exact placement, font and style.
 
@@ -252,7 +253,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `text` | `at`, `text` | Add independent multiline text |
 | `label` | `text` | Create or edit an attached label on the selected shape or arrow. An empty string removes the label |
 | `unbind_label` | — | Detach the label and select it as independent text |
-| `reference` | `at`, `address` | Add a card with one line of inert CT address text |
+| `reference` | `at`, `address` | Add a card with one line of CT address text |
 | `set_reference` | `address` | Change one selected CT reference. File and URL nodes stay read-only |
 | `select` | `ids` | Select specific members, or pass an empty array to clear the selection |
 | `select_groups` | `ids` | Include the other unlocked members of each outermost group |
@@ -282,7 +283,7 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 
 ### Reference cards
 
-CT never runs an address in a drawing. The reference dialog trims surrounding horizontal spaces and preserves spaces inside the address. Pasting multiple lines keeps them visible for correction. The CLI requires the exact single-line address without surrounding whitespace.
+A resource group card shows its icon and name. Drop a supported Azure resource, Entra object or navigation page to create a link. The card opens the overview using the current account. Use the context menu on **Open resource** to open a new tab or split. Unrecognized addresses stay editable as text. CT never runs an address in a drawing. The reference dialog trims surrounding horizontal spaces and preserves spaces inside the address. Pasting multiple lines keeps them visible for correction. The CLI requires the exact single-line address without surrounding whitespace.
 
 CT saves the full text in an ordinary Excalidraw text element with `customData.ctReference`. The editor and static exports shorten long addresses to fit their cards. Narrow, short or rotated elements may display as text. If another editor changes the wording independently of the stored address, CT disables reference editing to preserve both.
 

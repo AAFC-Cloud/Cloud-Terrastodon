@@ -739,11 +739,17 @@ async fn translucent_arrow_leaves_the_open_circle_clear_and_style_is_one_undo() 
             canvas.frame(Vec::new());
             canvas.drain().await?;
             let before = canvas.editor.summary.revision.number;
-            let opacity = canvas.menu_position("Opacity");
-            canvas.click(opacity);
-            canvas.frame(Vec::new());
-            let half = canvas.menu_position("50%");
-            canvas.click(half);
+            canvas.menu_position("Opacity");
+            let slider = canvas
+                .worker
+                .ctx
+                .data(|d| d.get_temp::<Rect>(eframe::egui::Id::new("test-opacity")))
+                .unwrap();
+            canvas.drag(
+                slider.left_center() + vec2(6., 0.),
+                slider.center(),
+                PointerButton::Primary,
+            );
             canvas.drain().await?;
             let saved = canvas.worker.store.open(canvas.editor.summary.id)?;
             assert_eq!(saved.summary.revision.number, before + 1);
@@ -816,11 +822,17 @@ async fn arrow_style_menu_distinguishes_uniform_and_mixed_ends() -> Result<()> {
             canvas.editor.act(CanvasAction::SelectAll);
             canvas.frame(vec![]);
             canvas.drain().await?;
-            let opacity = canvas.menu_position("Opacity  ·  Mixed");
-            canvas.click(opacity);
-            canvas.frame(Vec::new());
-            let half = canvas.menu_position("50%");
-            canvas.click(half);
+            canvas.menu_position("Opacity  ·  Mixed");
+            let slider = canvas
+                .worker
+                .ctx
+                .data(|d| d.get_temp::<Rect>(eframe::egui::Id::new("test-opacity")))
+                .unwrap();
+            canvas.drag(
+                slider.left_center() + vec2(6., 0.),
+                slider.center(),
+                PointerButton::Primary,
+            );
             canvas.drain().await?;
             canvas.menu_position("Opacity  ·  50%");
             assert!(

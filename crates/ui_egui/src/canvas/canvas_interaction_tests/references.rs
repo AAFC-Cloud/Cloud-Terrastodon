@@ -194,3 +194,31 @@ async fn reference_edits_are_drafts_until_confirmed_and_keep_one_undo_step() -> 
             canvas.worker.tracker.finish(&scope).await
         }).await
 }
+
+#[tokio::test]
+async fn resource_card_shows_name_and_double_click_requests_navigation() -> Result<()> {
+    use crate::portal_tab_target::PortalTabTarget;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let id =
+                "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/example-group";
+            canvas.editor.act(CanvasAction::Reference {
+                at: [-192., -43.],
+                address: id.parse()?,
+            });
+            canvas.frame(vec![]);
+            canvas.drain().await?;
+            let name = canvas.menu_position("example-group");
+            canvas.click(name);
+            canvas.click(name);
+            let open = canvas.editor.link_request.take().unwrap();
+            assert!(matches!(open.target(), PortalTabTarget::ResourceGroup(_)));
+            assert!(canvas.editor.dialog.is_none());
+            canvas.key(Key::Enter, Modifiers::NONE);
+            assert!(canvas.editor.dialog.is_some());
+            Ok(())
+        })
+        .await
+}
