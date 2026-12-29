@@ -328,6 +328,25 @@ fn selectable_fonts_reflow_text_and_labels() -> Result<()> {
         },
         label("hello world"),
     ])?;
+    let mut mixed = shape.apply(&[CanvasAction::Text {
+        at: [250., 40.],
+        text: "Standalone".into(),
+    }])?;
+    mixed.selection.extend(shape.selection.clone());
+    let changed = mixed.apply(&[CanvasAction::SetFont {
+        family: CanvasTypeface::Mono,
+    }])?;
+    assert_eq!(changed.selection, mixed.selection);
+    assert_eq!(changed.selected_text().count(), 2);
+    assert!(
+        changed
+            .selected_text()
+            .all(|(_, text)| text.typeface == CanvasTypeface::Mono)
+    );
+    assert_centered(
+        changed.drawing().label_for(&shape.selection[0]).unwrap(),
+        changed.drawing().element(&shape.selection[0]).unwrap(),
+    );
     for family in [
         CanvasTypeface::Mono,
         CanvasTypeface::Sketch,

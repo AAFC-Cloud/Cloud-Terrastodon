@@ -123,6 +123,24 @@ impl CanvasDocument {
         self.drawing.element(id)
     }
 
+    /// Editable text and bound labels, paired with their selected owners.
+    pub fn selected_text(&self) -> impl Iterator<Item = (&CanvasElement, &CanvasElement)> {
+        self.selection.iter().filter_map(|id| {
+            let owner = self.drawing.element(id).filter(|e| !e.locked)?;
+            let text = if owner.can_label() {
+                self.drawing.label_for(id).filter(|e| !e.locked)?
+            } else if owner.kind == CanvasElementKind::Text
+                && owner.can_edit_text()
+                && owner.json_node.is_none()
+            {
+                owner
+            } else {
+                return None;
+            };
+            Some((owner, text))
+        })
+    }
+
     /// The selection accepted by both reflection commands.
     pub fn selected_image(&self) -> Option<&CanvasElement> {
         self.selected()
@@ -532,31 +550,29 @@ impl CanvasDocument {
             CanvasAction::Label { text } => self.change_label(Some(text), base, None)?,
             CanvasAction::UnbindLabel => self.change_label(None, base, None)?,
             CanvasAction::SetFont { family } => {
-                let owner = self
-                    .selected()
-                    .filter(|item| !item.locked)
-                    .ok_or_else(|| eyre!("Select an unlocked label or text"))?;
-                if let Some(label) = self
-                    .drawing
-                    .label_for(&owner.id)
-                    .and_then(|item| item.label.as_ref())
-                {
-                    let original = label.original.clone();
-                    self.change_label(Some(&original), base, Some(*family))?;
-                } else {
-                    ensure!(
-                        owner.kind == CanvasElementKind::Text
-                            && owner.can_edit_text()
-                            && owner.json_node.is_none(),
-                        "Select text or a labelled shape"
-                    );
-                    let text = owner.text.clone().ok_or_else(|| eyre!("No text"))?;
-                    let index = self.record_index(&owner.id)?;
-                    Arc::make_mut(&mut self.scene).elements[index].edit(|fields| {
-                        set(fields, "fontFamily", &(*family as u8))?;
-                        text_geometry(fields, &text)
-                    })?;
+                let mut targets = base.selected_text().peekable();
+                ensure!(
+                    targets.peek().is_some(),
+                    "Select unlocked text or a labelled shape"
+                );
+                for (owner, item) in targets {
+                    if item.typeface == *family {
+                        continue;
+                    }
+                    if let Some(label) = &item.label {
+                        // Label reflow may resize only this owner and its attached arrows.
+                        self.selection = vec![owner.id.clone()];
+                        self.change_label(Some(&label.original), base, Some(*family))?;
+                    } else {
+                        let text = item.text.as_deref().ok_or_else(|| eyre!("No text"))?;
+                        let index = self.record_index(&item.id)?;
+                        Arc::make_mut(&mut self.scene).elements[index].edit(|fields| {
+                            set(fields, "fontFamily", &(*family as u8))?;
+                            text_geometry(fields, text)
+                        })?;
+                    }
                 }
+                self.selection.clone_from(&base.selection);
             }
             CanvasAction::Resize { bounds } => {
                 validate_box(*bounds)?;

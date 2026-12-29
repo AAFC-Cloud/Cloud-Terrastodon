@@ -802,14 +802,13 @@ impl CanvasEditor {
         }
         ui.separator();
         let mut edit = None;
-        if let Some(owner) = self.doc.selected()
-            && let Some(text) = self.doc.drawing().label_for(&owner.id).or_else(|| {
-                (owner.kind == CanvasElementKind::Text
-                    && owner.can_edit_text()
-                    && owner.json_node.is_none())
-                .then_some(owner)
-            })
-        {
+        let selected_fonts = {
+            let mut fonts = self.doc.selected_text().map(|(_, text)| text.typeface);
+            fonts
+                .next()
+                .map(|first| fonts.all(|font| font == first).then_some(first))
+        };
+        if let Some(current) = selected_fonts {
             ui.strong("Font");
             ui.horizontal_wrapped(|ui| {
                 for (family, label) in [
@@ -819,9 +818,9 @@ impl CanvasEditor {
                     (CanvasTypeface::Mono, "Mono"),
                 ] {
                     if ui
-                        .selectable_label(text.typeface == family, label)
+                        .selectable_label(current == Some(family), label)
                         .clicked()
-                        && text.typeface != family
+                        && current != Some(family)
                     {
                         edit = Some(CanvasAction::SetFont { family });
                     }
