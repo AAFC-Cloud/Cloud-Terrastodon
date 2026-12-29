@@ -8,6 +8,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasCard;
+use cloud_terrastodon_excalidraw::CanvasCardPresentation;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_ui_shell::portal_pane_id::PortalPaneId;
 use cloud_terrastodon_ui_shell::portal_tab_drag::PortalTabDrag;
@@ -40,6 +41,7 @@ impl CanvasTabDrop {
         pointer: Pos2,
         library: &CanvasLibrary,
         tabs: &PortalTabs,
+        name: impl Fn(Option<PortalTabId>, &PortalTabTarget) -> Option<String>,
         address: impl Fn(PortalTabId) -> Option<String>,
     ) -> Result<Option<Self>> {
         let Some(CanvasSurface { id, area, .. }) = CanvasSurface::current(ui, pane) else {
@@ -52,10 +54,17 @@ impl CanvasTabDrop {
             DragAndDrop::payload::<PortalTabDrag>(ui.ctx()).filter(|drag| drag.tab_id().is_some());
         // Keep unsupported links available to the normal pane split handler.
         let link = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx())
-            .and_then(|drag| super::canvas_resource_link::address(drag.open.target()))
+            .and_then(|drag| {
+                super::canvas_resource_link::address(drag.open.target())
+                    .map(|a| (drag.source_tab, a))
+            })
             .or_else(|| {
-                DragAndDrop::payload::<ShellNavigationDrag<PortalTabTarget>>(ui.ctx())
-                    .and_then(|drag| super::canvas_resource_link::address(&drag.target))
+                DragAndDrop::payload::<ShellNavigationDrag<PortalTabTarget>>(ui.ctx()).and_then(
+                    |drag| {
+                        super::canvas_resource_link::address(&drag.target)
+                            .map(|a| (drag.source_tab, a))
+                    },
+                )
             });
         if payload.is_none() && link.is_none() {
             return Ok(None);
@@ -104,15 +113,33 @@ impl CanvasTabDrop {
                 .into_iter()
                 .flat_map(|drag| drag.tabs(tabs))
                 .map(|tab| {
-                    address(tab).ok_or_else(|| eyre!("Tab {} has no address to insert.", tab.0))
+                    address(tab)
+                        .map(|a| (Some(tab), a))
+                        .ok_or_else(|| eyre!("Tab {} has no address to insert.", tab.0))
                 });
-            for address in addresses.chain(link.map(Ok)) {
+            for (index, entry) in addresses.chain(link.map(Ok)).enumerate() {
+                let (source, address) = entry?;
                 let spacing = CanvasCard::RESOURCE_SIZE[1] + 16.;
-                let at = [center[0], center[1] + actions.len() as f64 * spacing];
+                let at = [center[0], center[1] + index as f64 * spacing];
+                let target = super::canvas_resource_link::target(&address);
                 actions.push(CanvasAction::Reference {
                     at,
-                    address: address?.try_into()?,
+                    address: address.try_into()?,
                 });
+                // Snapshot the source tab's name so the drawing works offline.
+                if let Some(target @ PortalTabTarget::Subscription(id)) = target {
+                    let subtitle = id.to_string();
+                    let title = name(source, &target)
+                        .filter(|n| !n.trim().is_empty() && n != &subtitle)
+                        .unwrap_or_else(|| "Azure subscription".to_owned());
+                    actions.push(CanvasAction::SetCard {
+                        presentation: CanvasCardPresentation {
+                            title,
+                            subtitle,
+                            icon: None,
+                        },
+                    });
+                }
             }
         }
         Ok(Some(Self { id, actions }))
@@ -121,12 +148,22 @@ impl CanvasTabDrop {
 
 /// A drag outside a live canvas is left to the shell's normal pane split logic.
 pub(crate) fn tab_drop(app: &mut MyApp, ui: &Ui, pane: PortalPaneId, pointer: Pos2) -> bool {
-    let drop = match CanvasTabDrop::claim(ui, pane, pointer, &app.canvases, &app.tabs, |tab| {
-        app.tabs
-            .tab(tab)
-            .and_then(|t| super::canvas_resource_link::address(t.target()))
-            .or_else(|| app.canvas_tab_address(ui, tab))
-    }) {
+    let drop = match CanvasTabDrop::claim(
+        ui,
+        pane,
+        pointer,
+        &app.canvases,
+        &app.tabs,
+        |tab, target| {
+            (!app.egui_config.demo_mode).then(|| app.tab_rail_title_for(tab, target).into_owned())
+        },
+        |tab| {
+            app.tabs
+                .tab(tab)
+                .and_then(|t| super::canvas_resource_link::address(t.target()))
+                .or_else(|| app.canvas_tab_address(ui, tab))
+        },
+    ) {
         Ok(None) => return false,
         Err(e) => {
             app.canvases.error = Some(format!("{e:#}"));
@@ -207,19 +244,28 @@ mod tests {
                 }
                 // A stale rectangle from a previous frame must not claim the drop.
                 assert!(
-                    CanvasTabDrop::claim(ui, pane, pos, &library, &tabs, resolve)
+                    CanvasTabDrop::claim(ui, pane, pos, &library, &tabs, |_, _| None, resolve)
                         .unwrap()
                         .is_none()
                 );
                 CanvasSurface::remember(ui, pane, id, area);
                 assert!(
-                    CanvasTabDrop::claim(ui, pane, Pos2::ZERO, &library, &tabs, resolve)
-                        .unwrap()
-                        .is_none()
-                );
-                let drop = CanvasTabDrop::claim(ui, pane, pos, &library, &tabs, resolve)
+                    CanvasTabDrop::claim(
+                        ui,
+                        pane,
+                        Pos2::ZERO,
+                        &library,
+                        &tabs,
+                        |_, _| None,
+                        resolve
+                    )
                     .unwrap()
-                    .unwrap();
+                    .is_none()
+                );
+                let drop =
+                    CanvasTabDrop::claim(ui, pane, pos, &library, &tabs, |_, _| None, resolve)
+                        .unwrap()
+                        .unwrap();
                 assert_eq!(drop.id, id);
                 assert_eq!(drop.actions.len(), usize::from(!pressed));
                 assert_eq!(
@@ -259,11 +305,16 @@ mod tests {
                     );
                     CanvasSurface::remember(ui, pane, id, area);
                     if let Some(point) = ui.input(|i| i.pointer.interact_pos())
-                        && let Some(drop) =
-                            CanvasTabDrop::claim(ui, pane, point, &library, &tabs, |_| {
-                                panic!("unexpected tab")
-                            })
-                            .unwrap()
+                        && let Some(drop) = CanvasTabDrop::claim(
+                            ui,
+                            pane,
+                            point,
+                            &library,
+                            &tabs,
+                            |_, _| None,
+                            |_| panic!("unexpected tab"),
+                        )
+                        .unwrap()
                         && !drop.actions.is_empty()
                     {
                         library.editors.get_mut(&id).unwrap().actions(&drop.actions);
@@ -293,6 +344,51 @@ mod tests {
             Some(group)
         );
         assert_eq!(tabs.active(), &target);
+        let subscription = "/subscriptions/00000000-0000-0000-0000-000000000001";
+        for pressed in [true, false] {
+            let mut frame = ctx.run_ui(
+                RawInput {
+                    events: vec![Event::PointerMoved(pos), button(pos, pressed)],
+                    ..Default::default()
+                },
+                |ui| {
+                    if pressed {
+                        DragAndDrop::set_payload(&ctx, PortalTabDrag::Tab(tab));
+                    }
+                    CanvasSurface::remember(ui, pane, id, area);
+                    let drop = CanvasTabDrop::claim(
+                        ui,
+                        pane,
+                        pos,
+                        &library,
+                        &tabs,
+                        |source, _| {
+                            assert_eq!(source, Some(tab));
+                            Some("Test subscription".into())
+                        },
+                        |_| Some(subscription.into()),
+                    )
+                    .unwrap()
+                    .unwrap();
+                    if !pressed {
+                        let [
+                            CanvasAction::Reference { address, .. },
+                            CanvasAction::SetCard { presentation },
+                        ] = drop.actions.as_slice()
+                        else {
+                            panic!("expected a named subscription card");
+                        };
+                        assert_eq!(address.as_str(), subscription);
+                        assert_eq!(presentation.title, "Test subscription");
+                        assert_eq!(
+                            presentation.subtitle,
+                            "00000000-0000-0000-0000-000000000001"
+                        );
+                    }
+                },
+            );
+            frame.textures_delta.clear();
+        }
         // A rejected drop is still consumed. The portal must not turn it
         // into a move, and the address resolver must never be invoked.
         library.editors.get_mut(&id).unwrap().conflict = Some("Concurrent edit".into());
@@ -315,9 +411,15 @@ mod tests {
                     DragAndDrop::set_payload(&ctx, PortalTabDrag::Tab(tab));
                 }
                 CanvasSurface::remember(ui, pane, id, area);
-                let claim = CanvasTabDrop::claim(ui, pane, pos, &library, &tabs, |_| {
-                    panic!("blocked drops must not resolve addresses")
-                });
+                let claim = CanvasTabDrop::claim(
+                    ui,
+                    pane,
+                    pos,
+                    &library,
+                    &tabs,
+                    |_, _| None,
+                    |_| panic!("blocked drops must not resolve addresses"),
+                );
                 if pressed {
                     assert!(claim.unwrap().unwrap().actions.is_empty());
                 } else {

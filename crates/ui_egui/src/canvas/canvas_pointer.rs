@@ -39,6 +39,23 @@ impl CanvasEditor {
             }
         }
         let over = response.contains_pointer() && surface.area.contains(pos);
+        if over
+            && self.gesture.is_none()
+            && self.can_start_input()
+            && ui.input(|i| i.pointer.secondary_clicked())
+        {
+            let at = surface.world(pos);
+            if let Some(item) = self.doc.drawing().hit(at, surface.view.zoom)
+                && !item.locked
+                && item.can_edit_reference()
+            {
+                self.act(CanvasAction::Select {
+                    ids: vec![item.id.clone()],
+                });
+                self.edit_text(at);
+                return;
+            }
+        }
         let (primary, middle, space, m, scroll, zoom) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),

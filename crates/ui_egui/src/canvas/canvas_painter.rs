@@ -529,9 +529,10 @@ impl CanvasPainter {
         let mut clip = rect;
         clip.min.y -= card.header() as f32 * zoom;
         let paint = self.paint.with_clip_rect(clip);
-        if let Some(target) = item
-            .resource_address()
-            .and_then(super::canvas_resource_link::target)
+        let style = item.reference.card_presentation.as_ref();
+        if let Some(address) = item.resource_address()
+            && let target = super::canvas_resource_link::target(address)
+            && (target.is_some() || style.is_some())
         {
             let side = (32. * zoom)
                 .min(rect.height() * 0.65)
@@ -540,9 +541,17 @@ impl CanvasPainter {
                 Pos2::new(rect.left() + side, rect.center().y),
                 Vec2::splat(side),
             );
-            if let Ok(TexturePoll::Ready { texture }) =
-                Image::new(portal_target_icon_in(None, &target))
-                    .load_for_size(paint.ctx(), icon_rect.size())
+            let icon = style
+                .and_then(|s| s.icon)
+                .and_then(|key| crate::icons::canvas_icon_image(key).ok())
+                .or_else(|| {
+                    target
+                        .as_ref()
+                        .map(|t| Image::new(portal_target_icon_in(None, t)))
+                });
+            if let Some(icon) = icon
+                && let Ok(TexturePoll::Ready { texture }) =
+                    icon.load_for_size(paint.ctx(), icon_rect.size())
             {
                 paint.image(
                     texture.id,
@@ -554,14 +563,36 @@ impl CanvasPainter {
             let at = Pos2::new(icon_rect.right() + 12. * zoom, rect.center().y);
             let width = (rect.right() - at.x - 10. * zoom).max(1.);
             let size = (17. * zoom).clamp(2., 256.);
-            let title = target.title();
+            let title = style
+                .map(|s| s.title.as_str())
+                .filter(|s| !s.is_empty())
+                .map(std::borrow::Cow::Borrowed)
+                .or_else(|| target.as_ref().map(|t| t.title()))
+                .unwrap_or_else(|| address.into());
             let text = paint.layout(
                 title.to_string(),
                 self.document_font(size, &title),
                 color([29, 40, 65, 255]),
                 width,
             );
-            paint.galley(at - vec2(0., text.size().y * 0.5), text, Color32::WHITE);
+            let subtitle = style.filter(|s| !s.subtitle.is_empty()).map(|s| {
+                paint.layout(
+                    s.subtitle.clone(),
+                    self.document_font((13. * zoom).clamp(2., 256.), &s.subtitle),
+                    color([77, 93, 116, 255]),
+                    width,
+                )
+            });
+            let extra = subtitle.as_ref().map_or(0., |s| s.size().y + 4. * zoom);
+            let top = at - vec2(0., (text.size().y + extra) * 0.5);
+            if let Some(subtitle) = subtitle {
+                paint.galley(
+                    top + vec2(0., text.size().y + 4. * zoom),
+                    subtitle,
+                    Color32::WHITE,
+                );
+            }
+            paint.galley(top, text, Color32::WHITE);
             return;
         }
         if let Some(badge) = card.badge {

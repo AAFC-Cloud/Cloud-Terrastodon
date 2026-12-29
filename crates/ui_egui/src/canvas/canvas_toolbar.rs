@@ -112,6 +112,7 @@ impl CanvasEditor {
                             at: [x - width * 0.5, y - height * 0.5],
                             address: String::new(),
                             original: None,
+                            presentation: Default::default(),
                         });
                         self.focus = true;
                     }
@@ -978,7 +979,18 @@ impl CanvasEditor {
         } else {
             format!("Opacity  ·  {percent}%")
         });
-        let response = ui.add(Slider::new(&mut percent, 0..=100).show_value(false));
+        let response = ui
+            .scope(|ui| {
+                let rail = ui.visuals().text_color().linear_multiply(0.42);
+                ui.visuals_mut().widgets.inactive.bg_fill = rail;
+                ui.visuals_mut().selection.bg_fill = ACCENT;
+                ui.add(
+                    Slider::new(&mut percent, 0..=100)
+                        .show_value(false)
+                        .trailing_fill(true),
+                )
+            })
+            .inner;
         #[cfg(test)]
         ui.data_mut(|d| d.insert_temp(eframe::egui::Id::new("test-opacity"), response.rect));
         if response.changed() || mixed && response.clicked() {

@@ -111,6 +111,7 @@ async fn dialog_shortcuts_respect_focus_multiline_text_and_horizontal_paste_padd
                 at: [0., 200.],
                 address: String::new(),
                 original: None,
+                presentation: Default::default(),
             });
             canvas.editor.focus = true;
             canvas.frame(vec![]);
@@ -193,6 +194,58 @@ async fn reference_edits_are_drafts_until_confirmed_and_keep_one_undo_step() -> 
             assert_eq!(canvas.editor.doc.drawing().element(&id).unwrap().resource_address(), Some(address));
             canvas.worker.tracker.finish(&scope).await
         }).await
+}
+
+#[tokio::test]
+async fn right_click_edits_card_presentation_in_one_undo_step() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            let address = "/subscriptions/00000000-0000-0000-0000-000000000001";
+            canvas.editor.act(CanvasAction::Reference {
+                at: [-192., -43.],
+                address: address.parse()?,
+            });
+            canvas.frame(vec![]);
+            canvas.drain().await?;
+            let center = canvas.area.center();
+            canvas.pointer(center, PointerButton::Secondary, true);
+            canvas.pointer(center, PointerButton::Secondary, false);
+            canvas.frame(vec![]);
+            let Some(CanvasDialog::Reference {
+                presentation,
+                address: location,
+                ..
+            }) = &mut canvas.editor.dialog
+            else {
+                panic!("right-click should open the card editor");
+            };
+            assert_eq!(location, address);
+            presentation.title = "Test subscription".into();
+            presentation.subtitle = "Example subtitle".into();
+            presentation.icon = Some("AzureStorageAccountIcon".parse()?);
+            assert!(canvas.editor.has_draft());
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.frame(vec![]);
+            canvas.drain().await?;
+            canvas.menu_position("Test subscription");
+            canvas.menu_position("Example subtitle");
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().resource_address(),
+                Some(address)
+            );
+            canvas.key(Key::Z, Modifiers::COMMAND);
+            canvas.drain().await?;
+            assert!(
+                canvas.editor.doc.drawing().elements[0]
+                    .reference
+                    .card_presentation
+                    .is_none()
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
 }
 
 #[tokio::test]

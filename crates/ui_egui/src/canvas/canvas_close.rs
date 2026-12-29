@@ -49,9 +49,16 @@ impl CanvasEditor {
                     value != original && (*edit || !value.trim().is_empty())
                 }
                 Some(CanvasDialog::Reference {
-                    address, original, ..
+                    address,
+                    original,
+                    presentation,
+                    ..
                 }) => {
-                    CanvasResourceAddress::input(address) != original.as_deref().unwrap_or_default()
+                    let value = CanvasResourceAddress::input(address);
+                    match original {
+                        Some((old, style)) => value != old || presentation != style,
+                        None => !value.is_empty() || presentation != &Default::default(),
+                    }
                 }
                 _ => false,
             }

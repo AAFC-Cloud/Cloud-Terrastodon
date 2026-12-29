@@ -283,6 +283,12 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 
 ### Reference cards
 
+Right-click an editable reference card or select it and press **Enter** to inspect its **Location**. You can change its **Title**, **Subtitle**, **Icon** and **Location** together. The **Link** tool offers the same fields for new cards. Leave the title empty or choose **Automatic** for the icon to use the destination defaults. Double-click a recognized card to navigate.
+
+Dropping a subscription saves its current display name and puts its ID underneath. If the source tab has no name available or demo mode is active, the title is **Azure subscription**. Opening the drawing does not query Azure or refresh saved names. Review the saved text before sharing a drawing.
+
+The `set_card` action replaces the selected reference's presentation, stored in `customData.ctCard`. For example, `{"op":"set_card","presentation":{"title":"Development","subtitle":"Shared services","icon":null}}` keeps the existing address. Use a key from `ct excalidraw icons` for a custom icon. Use `set_reference` to change the address.
+
 On **My User**, drag **Open user by object ID** to create a card for that specific directory object. Dragging the **My User** tab itself creates a link to whoever is signed in when the card opens.
 
 A resource group card shows its icon and name. Drop a supported Azure resource, Entra object or navigation page to create a link. The card opens the overview using the current account. Use the context menu on **Open resource** to open a new tab or split. Unrecognized addresses stay editable as text. CT never runs an address in a drawing. The reference dialog trims surrounding horizontal spaces and preserves spaces inside the address. Pasting multiple lines keeps them visible for correction. The CLI requires the exact single-line address without surrounding whitespace.

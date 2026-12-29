@@ -31,22 +31,27 @@ use eframe::egui::Vec2;
 use eframe::egui::load::Bytes;
 use std::borrow::Cow;
 
+pub(crate) fn canvas_icon_image(key: CanvasIconKey) -> eyre::Result<Image<'static>> {
+    let (mime, bytes) = key.artwork()?;
+    let extension = if mime == CanvasImageMime::Svg {
+        "svg"
+    } else {
+        "png"
+    };
+    Ok(Image::from_bytes(
+        format!("bytes://ct-icon-{key}.{extension}"),
+        bytes,
+    ))
+}
+
 pub(crate) fn icon_preview(ui: &mut Ui, cell: ReflectedValue<'_>) {
     let Some(key) = cell.get::<CanvasIconKey>() else {
         return;
     };
-    match key.artwork() {
-        Ok((mime, bytes)) => {
-            let extension = if mime == CanvasImageMime::Svg {
-                "svg"
-            } else {
-                "png"
-            };
-            ui.add(
-                Image::from_bytes(format!("bytes://ct-icon-{key}.{extension}"), bytes)
-                    .fit_to_exact_size(Vec2::splat(23.)),
-            )
-            .on_hover_text(key.to_string());
+    match canvas_icon_image(*key) {
+        Ok(image) => {
+            ui.add(image.fit_to_exact_size(Vec2::splat(23.)))
+                .on_hover_text(key.to_string());
         }
         Err(error) => {
             ui.label(RichText::new("Unavailable").color(ui.visuals().error_fg_color))

@@ -6,6 +6,7 @@ use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
 use crate::icons::icon_preview;
 use cloud_terrastodon_excalidraw::CanvasAction;
+use cloud_terrastodon_excalidraw::CanvasCardPresentation;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasIcon;
 use cloud_terrastodon_excalidraw::CanvasImageMime;
@@ -47,7 +48,8 @@ pub(super) enum CanvasDialog {
     Reference {
         at: [f64; 2],
         address: String,
-        original: Option<String>,
+        original: Option<(String, CanvasCardPresentation)>,
+        presentation: CanvasCardPresentation,
     },
     Image {
         at: [f64; 2],
@@ -59,6 +61,65 @@ pub(super) enum CanvasDialog {
         items: Vec<CanvasIcon>,
         selected: usize,
     },
+}
+
+fn card_icon_picker(ui: &mut Ui, presentation: &mut CanvasCardPresentation) {
+    ui.horizontal(|ui| {
+        ui.label("Icon");
+        if let Some(key) = presentation.icon
+            && let Ok(image) = crate::icons::canvas_icon_image(key)
+        {
+            ui.add(image.fit_to_exact_size(eframe::egui::Vec2::splat(24.)));
+        }
+        let label = presentation
+            .icon
+            .map(|key| key.to_string())
+            .unwrap_or_else(|| "Automatic".into());
+        ui.menu_button(label, |ui| {
+            ui.set_width(300.);
+            if ui
+                .selectable_label(presentation.icon.is_none(), "Automatic")
+                .clicked()
+            {
+                presentation.icon = None;
+                ui.close();
+            }
+            let id = ui.make_persistent_id("card-icon-search");
+            let mut query = ui
+                .data_mut(|d| d.remove_temp::<String>(id))
+                .unwrap_or_default();
+            let changed = ui
+                .add(TextEdit::singleline(&mut query).hint_text("Search icons"))
+                .changed();
+            let items = CanvasIcon::search(&query);
+            ui.data_mut(|d| d.insert_temp(id, query));
+            let Ok(items) = items else {
+                ui.label("Icon registry unavailable");
+                return;
+            };
+            let mut scroll = ScrollArea::vertical().max_height(220.);
+            if changed {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.show_rows(ui, 26., items.len(), |ui, rows| {
+                for icon in &items[rows] {
+                    let mut button =
+                        Button::new(&icon.name).selected(presentation.icon == Some(icon.key));
+                    if let Ok(image) = crate::icons::canvas_icon_image(icon.key) {
+                        button = Button::image_and_text(
+                            image.fit_to_exact_size(eframe::egui::Vec2::splat(22.)),
+                            &icon.name,
+                        )
+                        .selected(presentation.icon == Some(icon.key));
+                    }
+                    if ui.add(button).clicked() {
+                        presentation.icon = Some(icon.key);
+                        ui.close();
+                    }
+                }
+            });
+        });
+    });
 }
 
 fn image_path(input: &str) -> &str {
@@ -147,10 +208,16 @@ impl CanvasEditor {
         } else if owner.can_edit_reference()
             && let Some(address) = owner.resource_address()
         {
+            let presentation = owner
+                .reference
+                .card_presentation
+                .clone()
+                .unwrap_or_default();
             self.dialog = Some(CanvasDialog::Reference {
                 at,
                 address: address.to_owned(),
-                original: Some(address.to_owned()),
+                original: Some((address.to_owned(), presentation.clone())),
+                presentation,
             });
             self.focus = true;
         } else if owner.can_edit_text() {
@@ -395,8 +462,14 @@ impl CanvasEditor {
                         ready = !value.trim().is_empty() || text_card || ((existing_label || caption) && value.is_empty());
                         r
                     }
-                    CanvasDialog::Reference { address, original, .. } => {
-                        ui.weak("Paste a CT address. The reference is never executed.");
+                    CanvasDialog::Reference { address, original, presentation, .. } => {
+                        ui.label("Title");
+                        ui.add(TextEdit::singleline(&mut presentation.title).hint_text("Use destination name").desired_width(f32::INFINITY));
+                        ui.label("Subtitle");
+                        ui.add(TextEdit::singleline(&mut presentation.subtitle).hint_text("Optional").desired_width(f32::INFINITY));
+                        card_icon_picker(ui, presentation);
+                        ui.label("Location");
+                        ui.weak("CT addresses are never executed as commands.");
                         // TextEdit::singleline silently replaces pasted line endings
                         // with spaces. Keep the source intact for validation.
                         let font = CanvasPainter::editing_font(ui, address);
@@ -415,7 +488,7 @@ impl CanvasEditor {
                         if !valid && !value.is_empty() {
                             ui.colored_label(ui.visuals().error_fg_color, CanvasResourceAddress::REQUIREMENTS);
                         }
-                        ready = valid && original.as_deref() != Some(value);
+                        ready = valid && original.as_ref().is_none_or(|(old, style)| old != value || style != presentation);
                         r
                     }
                     CanvasDialog::Image { path, .. } => {
@@ -532,11 +605,22 @@ impl CanvasEditor {
                 at,
                 address,
                 original,
-            } => match CanvasResourceAddress::input(&address).parse() {
-                Ok(address) if original.is_some() => {
-                    self.act(CanvasAction::SetReference { address })
+                presentation,
+            } => match CanvasResourceAddress::input(&address).parse::<CanvasResourceAddress>() {
+                Ok(address) => {
+                    let mut changes = Vec::new();
+                    if let Some((old, _)) = &original {
+                        if old != address.as_str() {
+                            changes.push(CanvasAction::SetReference { address });
+                        }
+                    } else {
+                        changes.push(CanvasAction::Reference { at, address });
+                    }
+                    if original.map(|(_, style)| style).unwrap_or_default() != presentation {
+                        changes.push(CanvasAction::SetCard { presentation });
+                    }
+                    self.actions(&changes);
                 }
-                Ok(address) => self.act(CanvasAction::Reference { at, address }),
                 Err(error) => self.error = Some(format!("{error:#}")),
             },
             CanvasDialog::Icons { at, .. } => {
