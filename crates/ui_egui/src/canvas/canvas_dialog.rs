@@ -4,28 +4,24 @@ use super::canvas_painter::CanvasPainter;
 use super::canvas_shortcut::CanvasShortcut;
 use super::canvas_tool::CanvasTool;
 use super::canvas_worker::CanvasWorker;
+use crate::icons::icon_preview;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasIcon;
-use cloud_terrastodon_excalidraw::CanvasIconKey;
 use cloud_terrastodon_excalidraw::CanvasImageMime;
 use cloud_terrastodon_excalidraw::CanvasResourceAddress;
 use cloud_terrastodon_excalidraw::CanvasTitle;
 use cloud_terrastodon_ui_shell::reflected_table::ReflectedTable;
 use cloud_terrastodon_ui_shell::reflected_table_column::ReflectedTableColumn;
-use cloud_terrastodon_ui_shell::reflected_value::ReflectedValue;
 use eframe::egui::Button;
 use eframe::egui::Event;
-use eframe::egui::Image;
 use eframe::egui::Key;
 use eframe::egui::KeyboardShortcut;
 use eframe::egui::Modal;
 use eframe::egui::Modifiers;
-use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
-use eframe::egui::Vec2;
 use eframe::egui::text::CCursor;
 use eframe::egui::text::CCursorRange;
 use std::path::PathBuf;
@@ -62,30 +58,6 @@ pub(super) enum CanvasDialog {
         items: Vec<CanvasIcon>,
         selected: usize,
     },
-}
-
-fn icon_preview(ui: &mut Ui, cell: ReflectedValue<'_>) {
-    let Some(key) = cell.get::<CanvasIconKey>() else {
-        return;
-    };
-    match key.artwork() {
-        Ok((mime, bytes)) => {
-            let extension = if mime == CanvasImageMime::Svg {
-                "svg"
-            } else {
-                "png"
-            };
-            ui.add(
-                Image::from_bytes(format!("bytes://ct-icon-{key}.{extension}"), bytes)
-                    .fit_to_exact_size(Vec2::splat(23.)),
-            )
-            .on_hover_text(key.to_string());
-        }
-        Err(error) => {
-            ui.label(RichText::new("Unavailable").color(ui.visuals().error_fg_color))
-                .on_hover_text(format!("{error:#}"));
-        }
-    }
 }
 
 fn image_path(input: &str) -> &str {

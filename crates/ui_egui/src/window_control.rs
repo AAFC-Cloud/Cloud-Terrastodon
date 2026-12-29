@@ -314,6 +314,7 @@ impl MyApp {
                             "things" => RegistryView::Things,
                             "operations" => RegistryView::Operations,
                             "functions" => RegistryView::Functions,
+                            "icons" => RegistryView::Icons,
                             _ => {
                                 bail!("Unknown registry view {route}");
                             }

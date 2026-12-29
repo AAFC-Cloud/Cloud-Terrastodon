@@ -210,6 +210,7 @@ ct registry type list --hide-wrappers
 ct registry type list --things-only
 ct registry type show OperationAuthorizationDecisionRequest
 ct registry operation list
+ct registry icon list
 ct registry entry list
 ct registry entry list --callable --filter read_only
 ```
@@ -532,6 +533,7 @@ specific account, tenant, organization, project, or Helix server.
 | Models, global tool result limits | `ct ollama approvals settings [--max-result-tokens <n>] [--unknown-context-tokens <n>]` |
 | Registry types, Things and references | `ct registry type list [--things-only] [--hide-wrappers]` and `ct registry type show <name>` |
 | Registry operations and functions | `ct registry operation list` and `ct registry entry list` |
+| Registry icons | `ct registry icon list` |
 | Mods and individual builds | `ct mod list`, `ct mod inspect <key>` and `ct mod add <executable> [--in-place] [--digest <sha256>]` |
 | Commands and expanded help | `ct shell "help list --short"` and `ct shell "help <command> --text"` |
 | Read-only shell notebook code cell | `ct shell '<expression>'`. Supply explicit group IDs on the CLI in place of a GUI session variable. |

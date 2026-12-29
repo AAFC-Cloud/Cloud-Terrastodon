@@ -1,3 +1,4 @@
+use super::RegistryIconArgs;
 use super::RegistryOperationArgs;
 use super::RegistryTypeArgs;
 use super::entry::RegistryEntryArgs;
@@ -7,7 +8,7 @@ use cloud_terrastodon_command::CancellationScope;
 use eyre::Result;
 use facet::Facet;
 
-/// Inspect linked types, Things, operations, and functions.
+/// Inspect linked types, Things, operations, functions and icons.
 #[derive(Debug, Clone, Arbitrary, Facet)]
 pub struct RegistryArgs {
     #[facet(figue::subcommand)]
@@ -24,6 +25,8 @@ pub enum RegistryCommand {
     Type(RegistryTypeArgs),
     /// Inspect operation contracts and command capabilities.
     Operation(RegistryOperationArgs),
+    /// Browse icons available in this build.
+    Icon(RegistryIconArgs),
 }
 
 impl RegistryArgs {
@@ -38,6 +41,7 @@ impl RegistryCommand {
             Self::Entry(args) => Box::pin(args.invoke(cancellation)).await,
             Self::Type(args) => args.invoke(cancellation),
             Self::Operation(args) => args.invoke(cancellation),
+            Self::Icon(args) => args.invoke(cancellation),
         }
     }
 }

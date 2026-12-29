@@ -7,6 +7,8 @@ use crate::portal_resource_scope::network_security_group_id;
 use crate::portal_scope_view::PortalScopeView;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_azure::ResourceType;
+use cloud_terrastodon_excalidraw::CanvasIconKey;
+use cloud_terrastodon_excalidraw::CanvasImageMime;
 use cloud_terrastodon_iconography::NavigationIcon;
 use cloud_terrastodon_iconography::SvgIcon;
 use cloud_terrastodon_iconography_azure::AzureAllResourcesIcon;
@@ -19,9 +21,38 @@ use cloud_terrastodon_iconography_azure::AzureSubscriptionIcon;
 use cloud_terrastodon_iconography_azure::AzureVirtualNetworkIcon;
 use cloud_terrastodon_iconography_azure::icon_for_resource_type;
 use cloud_terrastodon_iconography_azure_devops::AzureDevOpsOrganizationIcon;
+use cloud_terrastodon_ui_shell::reflected_value::ReflectedValue;
+use eframe::egui::Image;
 use eframe::egui::ImageSource;
+use eframe::egui::RichText;
+use eframe::egui::Ui;
+use eframe::egui::Vec2;
 use eframe::egui::load::Bytes;
 use std::borrow::Cow;
+
+pub(crate) fn icon_preview(ui: &mut Ui, cell: ReflectedValue<'_>) {
+    let Some(key) = cell.get::<CanvasIconKey>() else {
+        return;
+    };
+    match key.artwork() {
+        Ok((mime, bytes)) => {
+            let extension = if mime == CanvasImageMime::Svg {
+                "svg"
+            } else {
+                "png"
+            };
+            ui.add(
+                Image::from_bytes(format!("bytes://ct-icon-{key}.{extension}"), bytes)
+                    .fit_to_exact_size(Vec2::splat(23.)),
+            )
+            .on_hover_text(key.to_string());
+        }
+        Err(error) => {
+            ui.label(RichText::new("Unavailable").color(ui.visuals().error_fg_color))
+                .on_hover_text(format!("{error:#}"));
+        }
+    }
+}
 
 pub(crate) fn devops_icon() -> ImageSource<'static> {
     svg_source(&AzureDevOpsOrganizationIcon)

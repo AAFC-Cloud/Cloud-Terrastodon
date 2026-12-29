@@ -1,6 +1,7 @@
 mod registry_definition_tab;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::icons::icon_preview;
 use crate::portal_address::format_shell_command;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
@@ -9,6 +10,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::response_tooltip::ResponseTooltip;
+use cloud_terrastodon_excalidraw::CanvasIcon;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::FunctionTraitContract;
@@ -44,6 +46,7 @@ pub enum RegistryView {
     Things,
     Operations,
     Functions,
+    Icons,
     Definition(RegisteredShape),
 }
 
@@ -54,6 +57,7 @@ impl RegistryView {
             Self::Things => "Things".into(),
             Self::Operations => "Operations".into(),
             Self::Functions => "Functions".into(),
+            Self::Icons => "Icons".into(),
             Self::Definition(shape) => shape.shape().type_name().to_string().into(),
         }
     }
@@ -71,6 +75,7 @@ impl RegistryView {
             Self::Things => Ok("ct registry type list --things-only".into()),
             Self::Operations => Ok("ct registry operation list".into()),
             Self::Functions => Ok("ct registry entry list".into()),
+            Self::Icons => Ok("ct registry icon list".into()),
             Self::Definition(name) => format_shell_command(
                 "ct registry type show".into(),
                 &RegistryTypeShowArgs { name },
@@ -83,7 +88,13 @@ impl RegistryView {
         ui.horizontal_wrapped(|ui| {
             ui.heading("Registry");
             ui.separator();
-            for view in [Self::Types, Self::Things, Self::Operations, Self::Functions] {
+            for view in [
+                Self::Types,
+                Self::Things,
+                Self::Operations,
+                Self::Functions,
+                Self::Icons,
+            ] {
                 let response = ui.selectable_label(self == view, view.title());
                 open = PortalTabOpen::from_navigation_response(&response, || view.target())
                     .or(open.take());
@@ -217,6 +228,7 @@ impl RegistryView {
                 ui.weak("Executable requests, constructors, projections and conversions registered in this build.");
                 functions(ui, &catalogue.functions)
             }
+            Self::Icons => icons(ui),
             Self::Definition(shape) => {
                 let key = ui.make_persistent_id("definition");
                 let value = match ui.data(|d| d.get_temp::<Arc<RegistryTypeDefinition>>(key)) {
@@ -237,6 +249,47 @@ impl RegistryView {
             }
         }
     }
+}
+
+fn icons(ui: &mut Ui) -> Option<PortalTabOpen> {
+    let id = Id::new("linked-registry-icons");
+    let rows = match ui.data(|data| data.get_temp::<Arc<Vec<CanvasIcon>>>(id)) {
+        Some(rows) => rows,
+        None => match CanvasIcon::search("") {
+            Ok(rows) => {
+                let rows = Arc::new(rows);
+                ui.data_mut(|data| data.insert_temp(id, Arc::clone(&rows)));
+                rows
+            }
+            Err(error) => {
+                ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
+                return None;
+            }
+        },
+    };
+    ui.weak("Use the key with ct excalidraw icon to insert an SVG or PNG into a drawing.");
+    let columns = [
+        ReflectedTableColumn::new("Icon", "key")
+            .with_key("preview")
+            .with_width(96.0)
+            .with_cell_renderer(icon_preview),
+        ReflectedTableColumn::new("Name", "name").with_width(260.0),
+        ReflectedTableColumn::new("Area", "category")
+            .with_width(140.0)
+            .groupable(),
+        ReflectedTableColumn::new("Key", "key").with_width(360.0),
+    ];
+    ReflectedTable::new("registry-icons", &columns)
+        .without_selection()
+        .initially_sorted_by("name")
+        .with_search_hint("Search icon names, areas and keys")
+        .show_inline_rows(
+            ui,
+            (ui.available_height() - 74.0).max(80.0),
+            rows.len(),
+            |index| rows.get(index).map(ReflectedValue::new),
+            None,
+        )
 }
 
 fn functions(ui: &mut Ui, rows: &[RegistryFunctionEntry]) -> Option<PortalTabOpen> {
@@ -629,6 +682,40 @@ pub(crate) mod tests {
     #[derive(Facet)]
     struct FilterProbe;
     cloud_terrastodon_registry::register_thing!(FilterProbe);
+
+    #[test]
+    fn icons_filter_by_the_same_key_used_for_insertion() -> Result<()> {
+        let ctx = Context::default();
+        let view = RegistryView::Icons;
+        assert_eq!(view.command()?, "ct registry icon list");
+        let catalogue = RegistryCatalogue::linked()?;
+        let show = |ui: &mut Ui| ui.push_id(view, |ui| view.show_loaded(ui, catalogue)).inner;
+        hit(
+            &ctx,
+            "Search icon names, areas and keys",
+            PointerButton::Primary,
+            show,
+        );
+        render_frame(
+            &ctx,
+            vec![Event::Text("AzureDevOpsOrganizationIcon".into())],
+            show,
+        );
+        let (frame, _) = render_frame(&ctx, vec![], show);
+        for label in [
+            "Azure DevOps organizations",
+            "organizations",
+            "AzureDevOpsOrganizationIcon",
+        ] {
+            assert!(
+                frame.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, Shape::Text(text) if text.galley.text() == label)
+                }),
+                "Missing {label}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn hiding_wrappers_keeps_the_search_and_refreshes_counts_and_links() -> Result<()> {
