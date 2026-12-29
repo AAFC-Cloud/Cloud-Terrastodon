@@ -1,7 +1,7 @@
 use crate::app::MyApp;
 use crate::azure_devops_organization_users_ui::show_azure_devops_organization_users;
-use crate::icons::DEVOPS_ICON;
 use crate::icons::DEVOPS_PROJECT_ICON;
+use crate::icons::devops_icon;
 use crate::icons::page_icon;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
 use crate::portal_azure_devops_project::show_azure_devops_project;
@@ -47,7 +47,7 @@ pub(crate) fn show_azure_devops_organization(
         organization.name(),
         "Azure DevOps organization",
         PortalPage::AzureDevOpsOrganizations.title(),
-        DEVOPS_ICON,
+        devops_icon(),
         &inventory,
     )
     .is_some_and(|open| open.apply(app))
@@ -66,7 +66,7 @@ pub(crate) fn show_azure_devops_organization(
             let overview = navigation_tile(
                 ui,
                 "Overview",
-                DEVOPS_ICON,
+                devops_icon(),
                 view == Overview,
                 expanded,
                 || Overview.target(organization),

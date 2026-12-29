@@ -1,4 +1,5 @@
 use crate::icons::DEVOPS_PROJECT_ICON;
+use crate::icons::navigation_icon;
 use crate::portal_address::format_shell_command;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
@@ -15,8 +16,8 @@ use cloud_terrastodon_azure_devops_cli::service_endpoint::list::AzureDevOpsServi
 use cloud_terrastodon_azure_devops_cli::team::list::AzureDevOpsTeamListArgs;
 use cloud_terrastodon_azure_devops_cli::test::plan::list::AzureDevOpsTestPlanListArgs;
 use cloud_terrastodon_azure_devops_cli::work_item::recent::AzureDevOpsWorkItemRecentArgs;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::ImageSource;
-use eframe::egui::include_image as i;
 use eyre::Result;
 use facet::Facet;
 
@@ -65,14 +66,14 @@ impl PortalAzureDevOpsProjectView {
     pub(crate) fn icon(self) -> ImageSource<'static> {
         match self {
             Self::Overview => DEVOPS_PROJECT_ICON,
-            Self::Repositories => i!("../assets/devops-repos.svg"),
-            Self::WorkItems => i!("../assets/devops-work-items.svg"),
-            Self::Groups => i!("../assets/access-control.svg"),
-            Self::Teams => i!("../assets/entra-group.svg"),
-            Self::ServiceConnections => i!("../assets/devops-service-connections.svg"),
-            Self::AgentPools => i!("../assets/devops-agent-pools.svg"),
-            Self::Pipelines => i!("../assets/devops-pipelines.svg"),
-            Self::TestPlans => i!("../assets/devops-test-plans.svg"),
+            Self::Repositories => navigation_icon(NavigationIcon::DEVOPS_REPOS),
+            Self::WorkItems => navigation_icon(NavigationIcon::DEVOPS_WORK_ITEMS),
+            Self::Groups => navigation_icon(NavigationIcon::ACCESS_CONTROL),
+            Self::Teams => navigation_icon(NavigationIcon::ENTRA_GROUP),
+            Self::ServiceConnections => navigation_icon(NavigationIcon::DEVOPS_SERVICE_CONNECTIONS),
+            Self::AgentPools => navigation_icon(NavigationIcon::DEVOPS_AGENT_POOLS),
+            Self::Pipelines => navigation_icon(NavigationIcon::DEVOPS_PIPELINES),
+            Self::TestPlans => navigation_icon(NavigationIcon::DEVOPS_TEST_PLANS),
         }
     }
 

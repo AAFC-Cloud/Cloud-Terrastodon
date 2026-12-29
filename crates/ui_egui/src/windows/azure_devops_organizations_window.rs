@@ -1,5 +1,5 @@
 use crate::app::MyApp;
-use crate::icons::DEVOPS_ICON;
+use crate::icons::devops_icon;
 use crate::inventory_table::show_inventory_result_count;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
@@ -34,7 +34,7 @@ pub(crate) fn azure_devops_organizations_ui(app: &mut MyApp, ui: &mut Ui) {
     let columns = [
         ReflectedTableColumn::new("Organization", "name")
             .with_width(220.0)
-            .with_icon(|_, _| Some(DEVOPS_ICON))
+            .with_icon(|_, _| Some(devops_icon()))
             .with_link("organization"),
         ReflectedTableColumn::new("URL", "url"),
         ReflectedTableColumn::new("Tenant ID", "tenant_id").with_width(292.0),

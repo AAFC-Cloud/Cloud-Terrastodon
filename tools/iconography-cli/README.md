@@ -33,7 +33,8 @@ gallery use local files and do not contact services or resolve credentials.
 Azure categories include `resources`, `storage`, `containers`, `security`,
 `configuration`, `ai`, `compute`, and `networking`. See the
 [Azure iconography crate](../../crates/iconography_azure/README.md) for details.
-Azure DevOps's `boards` category contains Boards and Plan, and `repos` contains Repos.
+Azure DevOps's `boards` category contains Boards and Plan, `organizations` contains
+the Azure DevOps logo, and `repos` contains Repos.
 Categories are library-owned names, independent of upstream bundle folders.
 Both asset crates default to no categories; `all` enables every category.
 Azure's optional `resource-types` integration is enabled separately.

@@ -1,5 +1,5 @@
 use crate::entra_user_subject::EntraUserSubject;
-use crate::icons::DEVOPS_ICON;
+use crate::icons::devops_icon;
 use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
@@ -53,7 +53,7 @@ impl EntraUserSection {
                 page_icon(PortalPage::EntraAppRegistrations)
             }
             Self::AzureRoleAssignments => page_icon(PortalPage::Subscriptions),
-            Self::AzureDevOpsPermissions => DEVOPS_ICON,
+            Self::AzureDevOpsPermissions => devops_icon(),
         }
     }
 

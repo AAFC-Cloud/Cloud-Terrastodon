@@ -10,7 +10,7 @@ use cloud_terrastodon_excalidraw::CanvasSummary;
 use eyre::Result;
 use facet::Facet;
 
-/// Insert a CT registry icon as a portable vector image.
+/// Insert a CT icon as a portable SVG or PNG image.
 #[derive(Clone, Debug, Facet)]
 pub struct ExcalidrawIconArgs {
     #[facet(figue::positional)]

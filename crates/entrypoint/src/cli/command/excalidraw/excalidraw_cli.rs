@@ -46,7 +46,7 @@ pub enum ExcalidrawCommand {
     Shortcuts(ExcalidrawShortcutsArgs),
     /// Search linked CT icons with fuzzy matching.
     Icons(ExcalidrawIconsArgs),
-    /// Insert a CT registry icon as a portable vector image.
+    /// Insert a CT icon as a portable SVG or PNG image.
     Icon(ExcalidrawIconArgs),
     /// Insert an original PNG, JPEG, GIF, WebP, BMP or ICO into the managed drawing.
     Image(ExcalidrawImageArgs),

@@ -7,9 +7,13 @@ use super::canvas_worker::CanvasWorker;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasIcon;
+use cloud_terrastodon_excalidraw::CanvasIconKey;
 use cloud_terrastodon_excalidraw::CanvasImageMime;
 use cloud_terrastodon_excalidraw::CanvasResourceAddress;
 use cloud_terrastodon_excalidraw::CanvasTitle;
+use cloud_terrastodon_ui_shell::reflected_table::ReflectedTable;
+use cloud_terrastodon_ui_shell::reflected_table_column::ReflectedTableColumn;
+use cloud_terrastodon_ui_shell::reflected_value::ReflectedValue;
 use eframe::egui::Button;
 use eframe::egui::Event;
 use eframe::egui::Image;
@@ -58,6 +62,30 @@ pub(super) enum CanvasDialog {
         items: Vec<CanvasIcon>,
         selected: usize,
     },
+}
+
+fn icon_preview(ui: &mut Ui, cell: ReflectedValue<'_>) {
+    let Some(key) = cell.get::<CanvasIconKey>() else {
+        return;
+    };
+    match key.artwork() {
+        Ok((mime, bytes)) => {
+            let extension = if mime == CanvasImageMime::Svg {
+                "svg"
+            } else {
+                "png"
+            };
+            ui.add(
+                Image::from_bytes(format!("bytes://ct-icon-{key}.{extension}"), bytes)
+                    .fit_to_exact_size(Vec2::splat(23.)),
+            )
+            .on_hover_text(key.to_string());
+        }
+        Err(error) => {
+            ui.label(RichText::new("Unavailable").color(ui.visuals().error_fg_color))
+                .on_hover_text(format!("{error:#}"));
+        }
+    }
 }
 
 fn image_path(input: &str) -> &str {
@@ -179,10 +207,15 @@ impl CanvasEditor {
         // to its search field. Escape and Close return to the drawing.
         let mut apply = false;
         let mut rename = None;
+        let mut chosen_icon = None;
         let mut cancel = false;
         let response =
             Modal::new(ui.id().with(("canvas-dialog", self.summary.id))).show(ui.ctx(), |ui| {
-                let width = if shortcuts { 512. } else { 408. };
+                let width = if shortcuts || matches!(dialog, CanvasDialog::Icons { .. }) {
+                    512.
+                } else {
+                    408.
+                };
                 ui.set_width((ui.ctx().content_rect().width() - 64.).clamp(210., width));
                 let editing = matches!(&dialog, CanvasDialog::Text { edit: true, .. });
                 let caption = editing && self.doc.selected().is_some_and(|item| item.has_json_caption());
@@ -310,7 +343,7 @@ impl CanvasEditor {
                         let r = ui.add(
                             TextEdit::singleline(query)
                                 .desired_width(f32::INFINITY)
-                                .hint_text("Search by name or category"),
+                                .hint_text("Search by name or area"),
                         );
                         if r.changed() {
                             match CanvasIcon::search(query) {
@@ -332,46 +365,23 @@ impl CanvasEditor {
                             ui.weak("No matching icons");
                         }
                         ui.add_space(4.);
-                        let row = 28.;
-                        let step = row + ui.spacing().item_spacing.y;
-                        let height = (ui.ctx().content_rect().height() * 0.46).clamp(row, 330.);
-                        let mut scroll = ScrollArea::vertical().max_height(height);
-                        // Position the list before virtualizing it. A selected
-                        // offscreen row has no Response to scroll into view.
-                        if self.focus || r.changed() || up || down {
-                            let top = (*selected as f32 * step - (height - row) * 0.5).max(0.);
-                            scroll = scroll.vertical_scroll_offset(top);
+                        let columns = [
+                            ReflectedTableColumn::<()>::new("Icon", "key")
+                                .with_width(96.)
+                                .with_cell_renderer(icon_preview),
+                            ReflectedTableColumn::new("Name", "name").with_width(248.),
+                            ReflectedTableColumn::new("Area", "category").with_width(128.),
+                        ];
+                        let height = (ui.ctx().content_rect().height() * 0.46).clamp(60., 330.);
+                        let (choice, clicked) = ReflectedTable::new("canvas-icons", &columns)
+                            .initially_unsorted()
+                            .with_row_height(28.)
+                            .show_picker(ui, height, items, *selected, self.focus || r.changed() || up || down);
+                        chosen_icon = choice.map(|icon| icon.key);
+                        apply |= clicked;
+                        if r.lost_focus() && !enter && !clicked {
+                            r.request_focus();
                         }
-                        scroll.show_rows(ui, row, items.len(), |ui, range| {
-                            for index in range {
-                                let icon = &items[index];
-                                let svg = match icon.key.svg() {
-                                    Ok(svg) => svg,
-                                    Err(error) => {
-                                        let label = format!("{} · Preview unavailable", icon.name);
-                                        ui.add_sized([ui.available_width(), row],
-                                            eframe::egui::Label::new(RichText::new(label).color(ui.visuals().error_fg_color)).truncate())
-                                            .on_hover_text(format!("{error:#}"));
-                                        continue;
-                                    }
-                                };
-                                let response = ui.horizontal(|ui| {
-                                    let image = Image::from_bytes(
-                                        format!("bytes://ct-icon-{}.svg", icon.key),
-                                        svg.as_bytes(),
-                                    ).fit_to_exact_size(Vec2::splat(23.));
-                                    let button = Button::selectable(index == *selected,
-                                        (image, icon.name.as_str())).truncate();
-                                    let response = ui.add_sized([ui.available_width() * 0.72, row], button);
-                                    ui.add(eframe::egui::Label::new(RichText::new(&icon.category).weak().small()).truncate());
-                                    response
-                                }).inner;
-                                if response.clicked() {
-                                    *selected = index;
-                                    apply = true;
-                                }
-                            }
-                        });
                         r
                     }
                 };
@@ -435,14 +445,9 @@ impl CanvasEditor {
                 Ok(address) => self.act(CanvasAction::Reference { at, address }),
                 Err(error) => self.error = Some(format!("{error:#}")),
             },
-            CanvasDialog::Icons {
-                at,
-                items,
-                selected,
-                ..
-            } => {
-                if let Some(icon) = items.get(selected) {
-                    self.special(CanvasChange::Icon(icon.key, at));
+            CanvasDialog::Icons { at, .. } => {
+                if let Some(key) = chosen_icon {
+                    self.special(CanvasChange::Icon(key, at));
                 }
             }
         }

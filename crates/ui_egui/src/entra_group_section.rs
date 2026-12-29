@@ -1,12 +1,13 @@
 use crate::icons::ACCESS_CONTROL_ICON;
 use crate::icons::ACTIVITY_LOG_ICON;
-use crate::icons::DEVOPS_ICON;
+use crate::icons::devops_icon;
+use crate::icons::navigation_icon;
 use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_azure::EntraGroupId;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::ImageSource;
-use eframe::egui::include_image as i;
 use facet::Facet;
 
 /// A section for a specific Entra group.
@@ -51,12 +52,12 @@ impl EntraGroupSection {
     pub(crate) fn icon(self) -> ImageSource<'static> {
         match self {
             Self::Overview => page_icon(PortalPage::EntraGroups),
-            Self::Properties => i!("../assets/logs.svg"),
+            Self::Properties => navigation_icon(NavigationIcon::LOGS),
             Self::Members | Self::Owners => page_icon(PortalPage::EntraUsers),
             Self::RoleAssignments => ACCESS_CONTROL_ICON,
             Self::AuditLog => ACTIVITY_LOG_ICON,
             Self::AzureRoleAssignments => page_icon(PortalPage::Subscriptions),
-            Self::AzureDevOpsPermissions => DEVOPS_ICON,
+            Self::AzureDevOpsPermissions => devops_icon(),
         }
     }
 

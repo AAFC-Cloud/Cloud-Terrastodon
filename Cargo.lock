@@ -2018,6 +2018,7 @@ dependencies = [
  "cloud_terrastodon_hcl",
  "cloud_terrastodon_iconography",
  "cloud_terrastodon_iconography_azure",
+ "cloud_terrastodon_iconography_azure_devops",
  "cloud_terrastodon_mods",
  "cloud_terrastodon_ollama",
  "cloud_terrastodon_ollama_types",

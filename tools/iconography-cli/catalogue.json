@@ -36,6 +36,20 @@
     },
     {
       "family": "azure-devops",
+      "variant": "Organization",
+      "name": "Azure DevOps organizations",
+      "category": "organizations",
+      "file": "organization.svg",
+      "source_url": "https://cdn.vsassets.io/ext/ms.vss-tfs-web/platform-content/ADO.C1K4lP.svg",
+      "logical_name": "ms.vss-tfs-web/platform-content/ADO.svg",
+      "discovery_url": "https://cdn.vsassets.io/ext/ms.vss-tfs-web/platform-content/ADO.C1K4lP.svg",
+      "sha256": "0352b894fb628f8e9e17602e01cce151a8bf51e1d77dc49754997fa0663fe69e",
+      "retrieved_at": "2026-12-29T13:48:40Z",
+      "terms_url": "https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions",
+      "resource_types": []
+    },
+    {
+      "family": "azure-devops",
       "variant": "Boards",
       "name": "Boards",
       "category": "boards",

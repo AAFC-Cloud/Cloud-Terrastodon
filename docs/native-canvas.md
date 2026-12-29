@@ -80,7 +80,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Write or edit text | T or 8, or double-click a blank spot. Enter saves, Shift+Enter inserts a line break and Esc cancels |
 | Label a shape or arrow | Select it and press Enter, double-click it or click it with the Text tool. Clear an existing label and press Enter to remove it. Alt+click with Text adds separate text. **More** offers **Unbind label** and **Remove label** |
 | Insert imagery | Drop raster images, paste with Ctrl+V, or use 9 for a path |
-| Insert a registry icon | Alt+Q, type a few letters, use the arrow keys and Enter |
+| Insert a CT icon | Alt+Q, type a few letters, use the arrow keys and Enter |
 | Insert a CT reference | Drag a tab onto the drawing or use Link. The original tab stays open |
 | Edit a CT reference | Select a card and press Enter or double-click it. Use Ctrl+A and Ctrl+C in the field to copy the complete address. Escape cancels |
 | Keep drawing with the chosen tool | Q |
@@ -330,6 +330,8 @@ Large clipboard images with up to 256 distinct colors can use a lossless PNG pal
 `image` accepts PNG, JPEG (including JFIF), GIF, WebP, BMP and ICO. CT checks the file contents before inserting the image. Animated images display and flatten to a still. The editable Excalidraw export, embedded scene and JSON Canvas asset folder retain the original bytes, including animation. AVIF and arbitrary SVG file insertion are unsupported. You can still use SVG icons and import SVG drawings with embedded scenes.
 
 `images` checks the original sources for a drawing. It returns the element IDs that use each source, its format and size or the reason it could not be read. Add `--current-view` to check the saved viewport, `--revision N` to check an earlier version, or both. This can take longer than loading a thumbnail. The check reads each distinct original once and leaves the preview cache unchanged.
+
+Press **Alt+Q** to search registry and navigation icons by name, area or key. Click **Icon**, **Name** or **Area** to sort, and drag a header divider to resize a column. Click a row or use the arrow keys and **Enter** to insert the original SVG or PNG.
 
 Use `icons` for fuzzy search and pass the exact returned key to `icon`. Image and icon widths must be positive and finite, in world units. The optional `--x` and `--y` coordinates can be negative. Each omitted coordinate defaults to that axis of the saved viewport center. The original image remains available for portable export. CT icons retain their original artwork and separate terms. See [Azure](../crates/iconography_azure/ASSETS.md) and [Azure DevOps](../crates/iconography_azure_devops/ASSETS.md) provenance.
 

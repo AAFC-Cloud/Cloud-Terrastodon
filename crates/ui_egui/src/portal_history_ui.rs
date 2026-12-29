@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::authorization_request_view::AuthorizationRequestView;
+use crate::icons::navigation_icon;
 use crate::icons::page_icon;
 use crate::icons::portal_target_icon;
 use crate::icons::resource_icon;
@@ -14,6 +15,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
 use crate::rule_history_view::RuleHistoryView;
 use crate::scope_navigation::navigation_tile;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::Atom;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
@@ -214,7 +216,7 @@ fn history_links(ui: &mut Ui, expanded: bool, target: &PortalTabTarget) -> Optio
         return navigation_tile(
             ui,
             "All requests",
-            eframe::egui::include_image!("../assets/back.svg"),
+            navigation_icon(NavigationIcon::BACK),
             false,
             expanded,
             || PortalTabTarget::RuleHistory(None),

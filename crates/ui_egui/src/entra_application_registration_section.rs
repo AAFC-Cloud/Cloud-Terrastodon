@@ -1,10 +1,11 @@
-use crate::icons::DEVOPS_ICON;
+use crate::icons::devops_icon;
+use crate::icons::navigation_icon;
 use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_azure::EntraApplicationObjectId;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::ImageSource;
-use eframe::egui::include_image;
 use facet::Facet;
 
 /// A page within a specific Entra app registration.
@@ -46,11 +47,11 @@ impl EntraApplicationRegistrationSection {
     pub(crate) fn icon(self) -> ImageSource<'static> {
         match self {
             Self::Overview => page_icon(PortalPage::EntraAppRegistrations),
-            Self::ApiPermissions => include_image!("../assets/entra-api-permissions.svg"),
+            Self::ApiPermissions => navigation_icon(NavigationIcon::ENTRA_API_PERMISSIONS),
             Self::CertificatesAndSecrets => page_icon(PortalPage::KeyVaults),
             Self::Owners => page_icon(PortalPage::EntraUsers),
             Self::AzureRoleAssignments => page_icon(PortalPage::Subscriptions),
-            Self::AzureDevOpsPermissions => DEVOPS_ICON,
+            Self::AzureDevOpsPermissions => devops_icon(),
             Self::Authentication => page_icon(PortalPage::Entra),
         }
     }

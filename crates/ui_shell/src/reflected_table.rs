@@ -90,6 +90,7 @@ pub struct ReflectedTable<
     status: Option<&'a str>,
     search_hint: &'static str,
     inline_height: Option<f32>,
+    reveal_row: Option<usize>,
     row_height: Option<f32>,
     scope_link: Option<&'a dyn Fn(O) -> O>,
 }
@@ -121,6 +122,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             status: None,
             search_hint: "Search results",
             inline_height: None,
+            reveal_row: None,
             row_height: None,
             scope_link: None,
         }
@@ -401,6 +403,49 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
 
     pub fn reset_selection_anchor(&self, ui: &Ui) {
         ui.data_mut(|data| data.remove::<Id>(ui.id().with(self.id).with("anchor")));
+    }
+
+    /// Pick one row from externally filtered results. The keyboard cursor is
+    /// a position in display order, including after a column header click.
+    /// Returns the highlighted value and whether a click confirmed it.
+    pub fn show_picker<'row, T: Facet<'static>>(
+        mut self,
+        ui: &mut Ui,
+        height: f32,
+        rows: &'row [T],
+        cursor: usize,
+        reveal: bool,
+    ) -> (Option<&'row T>, bool) {
+        self.selection_enabled = false;
+        self.inline_height = Some(height);
+        self.reveal_row = reveal.then_some(cursor);
+        let mut ordered: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (Id::new(index), row))
+            .collect();
+        self.prepare_rows(ui, &mut ordered, self.sort(ui), None, |row| *row);
+        let mut checked = HashMap::new();
+        let highlighted = ordered.get(cursor).map(|&(id, row)| {
+            checked.insert(id, true);
+            row
+        });
+        let mut clicked = None;
+        self.draw_rows(
+            ui,
+            ordered.len(),
+            &|index| {
+                let (id, row) = ordered[index];
+                (id, Some(row))
+            },
+            &[],
+            &mut checked,
+            Some(&mut |row| clicked = Some(row)),
+            None,
+            None,
+            None,
+        );
+        (clicked.or(highlighted), clicked.is_some())
     }
 
     pub fn show<'row, T: Facet<'static> + 'row>(
@@ -1256,10 +1301,16 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 .and_then(|nodes| nodes.get(index))
                 .is_some_and(|node| node.is_context)
         };
+        let pick_row = self.inline_height.is_some() && activate.is_some();
         ScrollArea::horizontal().id_salt(self.id).show(ui, |ui| {
             ui.set_min_width(min_width);
             show_inventory_table(ui, |table| {
                 let mut table = table.id_salt(self.id).max_scroll_height(body_height);
+                if let Some(index) = self.reveal_row {
+                    table = table
+                        .animate_scrolling(false)
+                        .scroll_to_row(index, Some(Align::Center));
+                }
                 if self.inline_height.is_some() {
                     // The enclosing scroll area reports only its viewport height,
                     // even for sections farther down its content. Give the inner
@@ -1731,7 +1782,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                     row.col(show_cell);
                                 }
                             }
-                            if cell_renderer.is_some() && row_rect.is_positive() {
+                            if (pick_row || cell_renderer.is_some()) && row_rect.is_positive() {
                                 visible_row_rects.push((index, row_rect));
                             }
                             if row_hovered {
@@ -1755,13 +1806,22 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             });
         });
 
-        if let Some(renderer) = cell_renderer {
-            for (index, row_rect) in visible_row_rects {
-                if let (_, Some(value)) = row_at(index)
-                    && let Some(open) = renderer.after_row(ui, value.into(), row_rect)
-                {
-                    navigation = Some(open);
-                }
+        for (index, row_rect) in visible_row_rects {
+            let (id, Some(value)) = row_at(index) else {
+                continue;
+            };
+            if pick_row
+                && let Some(activate) = activate.as_deref_mut()
+                && ui
+                    .interact(row_rect, table_id.with(("pick", id)), Sense::click())
+                    .clicked()
+            {
+                activate(value);
+            }
+            if let Some(renderer) = cell_renderer.as_deref_mut()
+                && let Some(open) = renderer.after_row(ui, value.into(), row_rect)
+            {
+                navigation = Some(open);
             }
         }
         if let Some(key) = toggled_tree_key

@@ -1,7 +1,8 @@
 use crate::icons::ACCESS_CONTROL_ICON;
 use crate::icons::AGENT_CHAT_ICON;
+use crate::icons::navigation_icon;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::ImageSource;
-use eframe::egui::include_image;
 use facet::Facet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Facet)]
@@ -28,10 +29,10 @@ impl ChatView {
     pub(crate) fn icon(self) -> ImageSource<'static> {
         match self {
             Self::Conversation | Self::History => AGENT_CHAT_ICON,
-            Self::Drafts => include_image!("../assets/logs.svg"),
+            Self::Drafts => navigation_icon(NavigationIcon::LOGS),
             Self::Permissions => ACCESS_CONTROL_ICON,
-            Self::Settings => include_image!("../assets/settings.svg"),
-            Self::Limits => include_image!("../assets/limits.svg"),
+            Self::Settings => navigation_icon(NavigationIcon::SETTINGS),
+            Self::Limits => navigation_icon(NavigationIcon::LIMITS),
         }
     }
 

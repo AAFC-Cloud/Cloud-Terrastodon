@@ -7,12 +7,16 @@
 //! See the packaged ASSETS.md for artwork sources and terms.
 #[cfg(feature = "boards")]
 mod azure_devops_boards_icon;
+#[cfg(feature = "organizations")]
+mod azure_devops_organization_icon;
 #[cfg(feature = "boards")]
 mod azure_devops_plan_icon;
 #[cfg(feature = "repos")]
 mod azure_devops_repos_icon;
 #[cfg(feature = "boards")]
 pub use azure_devops_boards_icon::AzureDevOpsBoardsIcon;
+#[cfg(feature = "organizations")]
+pub use azure_devops_organization_icon::AzureDevOpsOrganizationIcon;
 #[cfg(feature = "boards")]
 pub use azure_devops_plan_icon::AzureDevOpsPlanIcon;
 #[cfg(feature = "repos")]

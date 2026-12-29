@@ -17,6 +17,17 @@ The SVGs are Microsoft Azure DevOps assets served by the public CDN. Original ac
 - Retrieved at (UTC): `2026-10-26T18:15:30Z`
 - Artwork terms: <https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions>
 
+## Azure DevOps organizations (`AzureDevOpsOrganizationIcon`)
+
+- Category feature: `organizations`
+- Packaged file: `svg/organization.svg`
+- Upstream logical name: `ms.vss-tfs-web/platform-content/ADO.svg`
+- Source URL: <https://cdn.vsassets.io/ext/ms.vss-tfs-web/platform-content/ADO.C1K4lP.svg>
+- Discovery URL: <https://cdn.vsassets.io/ext/ms.vss-tfs-web/platform-content/ADO.C1K4lP.svg>
+- SHA-256: `0352b894fb628f8e9e17602e01cce151a8bf51e1d77dc49754997fa0663fe69e`
+- Retrieved at (UTC): `2026-12-29T13:48:40Z`
+- Artwork terms: <https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions>
+
 ## Plan (`AzureDevOpsPlanIcon`)
 
 - Category feature: `boards`

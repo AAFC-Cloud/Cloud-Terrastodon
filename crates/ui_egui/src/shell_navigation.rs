@@ -2,6 +2,7 @@ use crate::agent_chat::AgentChat;
 use crate::app::MyApp;
 use crate::chat_view::ChatView;
 use crate::icons::AGENT_CHAT_ICON;
+use crate::icons::navigation_icon;
 use crate::icons::page_icon;
 use crate::notebook_view::NotebookView;
 use crate::notebook_workspace::NotebookWorkspace;
@@ -11,6 +12,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_state::SidebarState;
+use cloud_terrastodon_iconography::NavigationIcon;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::CommandProfileId;
@@ -23,7 +25,6 @@ use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
-use eframe::egui::include_image;
 
 /// Draw the Shell rail before the page consumes the remaining pane. A notebook
 /// and a chat each use the same snapshot for navigation and their editor.
@@ -154,7 +155,7 @@ pub(crate) fn show_sidebar(
                                 ui,
                                 expanded,
                                 "Human",
-                                include_image!("../assets/iam-user.svg"),
+                                navigation_icon(NavigationIcon::IAM_USER),
                                 human,
                             )
                             .or(open);
@@ -255,7 +256,7 @@ fn rule_links(
         navigation_tile(
             ui,
             "Profile",
-            include_image!("../assets/back.svg"),
+            navigation_icon(NavigationIcon::BACK),
             false,
             expanded,
             || PortalTabTarget::RuleProfile {
@@ -389,7 +390,7 @@ fn parent_link(
     navigation_tile(
         ui,
         title,
-        include_image!("../assets/back.svg"),
+        navigation_icon(NavigationIcon::BACK),
         false,
         expanded,
         || PortalTabTarget::Page(page),

@@ -20,7 +20,8 @@ The public methods belong to `SvgIcon`. Each method returns
 `Cow<'static, str>`; packaged icons borrow their static embedded SVG and metadata.
 
 No categories are enabled by default. `boards` enables `AzureDevOpsBoardsIcon`
-and `AzureDevOpsPlanIcon`; `repos` enables `AzureDevOpsReposIcon`; `all` enables
+and `AzureDevOpsPlanIcon`. `organizations` enables `AzureDevOpsOrganizationIcon`.
+`repos` enables `AzureDevOpsReposIcon`. The `all` feature enables
 every category. Disabled icon types and their SVGs are absent from the compiled API.
 
 Enable `registry` to expose enabled icon types through the shared registry.

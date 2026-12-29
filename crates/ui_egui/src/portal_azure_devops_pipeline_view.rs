@@ -1,3 +1,4 @@
+use crate::icons::navigation_icon;
 use crate::portal_address::format_shell_command;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
@@ -11,8 +12,8 @@ use cloud_terrastodon_azure_devops_cli::build::definition::security::AzureDevOps
 use cloud_terrastodon_azure_devops_cli::build::definition::show::AzureDevOpsBuildDefinitionShowArgs;
 use cloud_terrastodon_azure_devops_cli::build::definition::yaml::AzureDevOpsBuildDefinitionYamlArgs;
 use cloud_terrastodon_azure_devops_cli::build::list::AzureDevOpsBuildListArgs;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::ImageSource;
-use eframe::egui::include_image;
 use eyre::Result;
 use facet::Facet;
 
@@ -55,11 +56,11 @@ impl PortalAzureDevOpsPipelineView {
 
     pub(crate) fn icon(&self) -> ImageSource<'static> {
         match self {
-            Self::RunHistory => include_image!("../assets/devops-pipelines.svg"),
-            Self::Security => include_image!("../assets/access-control.svg"),
-            Self::Settings => include_image!("../assets/devops-agent-pools.svg"),
-            Self::Yaml(_) => include_image!("../assets/devops-repos.svg"),
-            Self::Variables => include_image!("../assets/devops-service-connections.svg"),
+            Self::RunHistory => navigation_icon(NavigationIcon::DEVOPS_PIPELINES),
+            Self::Security => navigation_icon(NavigationIcon::ACCESS_CONTROL),
+            Self::Settings => navigation_icon(NavigationIcon::DEVOPS_AGENT_POOLS),
+            Self::Yaml(_) => navigation_icon(NavigationIcon::DEVOPS_REPOS),
+            Self::Variables => navigation_icon(NavigationIcon::DEVOPS_SERVICE_CONNECTIONS),
         }
     }
 

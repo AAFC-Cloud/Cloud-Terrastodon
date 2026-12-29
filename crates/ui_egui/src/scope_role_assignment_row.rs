@@ -1,3 +1,4 @@
+use crate::icons::navigation_icon;
 use crate::icons::page_icon;
 use crate::icons::resource_icon;
 use crate::portal_page::PortalPage;
@@ -17,9 +18,9 @@ use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_azure::ScopeImpl;
 use cloud_terrastodon_azure::SubscriptionId;
 use cloud_terrastodon_azure::UserPrincipalName;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::ImageSource;
 use eframe::egui::Ui;
-use eframe::egui::include_image;
 use facet::Facet;
 use std::sync::Arc;
 
@@ -166,7 +167,7 @@ impl ScopeRoleAssignmentRow {
         }
         match row.principal_type.as_str() {
             "Service principal" | "Agent service principal" => {
-                Some(include_image!("../assets/iam-service-principal.svg"))
+                Some(navigation_icon(NavigationIcon::IAM_SERVICE_PRINCIPAL))
             }
             "Managed identity" => Some(resource_icon(
                 &ResourceType::MICROSOFT_DOT_MANAGEDIDENTITY_SLASH_USERASSIGNEDIDENTITIES,

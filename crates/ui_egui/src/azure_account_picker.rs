@@ -4,6 +4,7 @@ use crate::azure_account_profile::AzureAccountProfile;
 use crate::azure_account_profiles::AzureAccountProfiles;
 use crate::azure_account_registration_form::source_label;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::icons::navigation_icon;
 use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
@@ -20,6 +21,7 @@ use cloud_terrastodon_auth_types::CloudTerrastodonAccountSession;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialRegistration;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
 use cloud_terrastodon_azure::AzureTenantId;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -47,7 +49,6 @@ use eframe::egui::Visuals;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetText;
 use eframe::egui::WidgetType;
-use eframe::egui::include_image;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -584,7 +585,7 @@ impl AzureAccountPicker {
             Image::new(photo).corner_radius(16_u8).paint_at(ui, rect);
             return;
         }
-        Image::new(include_image!("../assets/iam-user.svg")).paint_at(ui, rect);
+        Image::new(navigation_icon(NavigationIcon::IAM_USER)).paint_at(ui, rect);
     }
 }
 

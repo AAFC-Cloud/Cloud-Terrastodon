@@ -6,6 +6,11 @@ name, and category methods return `Cow<'static, str>`: embedded assets borrow
 static text without allocating, while dynamic implementations return owned text.
 The returned value can outlive the icon instance.
 
+`NavigationIcon::ALL` lists the portal's local SVG and PNG artwork. Add local
+icons to `navigation/` and declare them in `src/navigation_icon.rs`. Use the
+resulting constant in the UI so the canvas picker and CLI share the same bytes.
+Keep existing keys stable for saved commands.
+
 The default library has no dependencies. Enable `registry` to expose
 `register_svg_icon!` and `registered_svg_functions()` through the existing Cloud
 Terrastodon function registry. Registration includes the type, its offline

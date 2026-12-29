@@ -1,11 +1,12 @@
+use crate::icons::navigation_icon;
 use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::reflected_value::ReflectedValue;
 use crate::scope_role_assignment_principal_link::ScopeRoleAssignmentPrincipalLink;
 use cloud_terrastodon_azure::EntraDirectoryObject;
+use cloud_terrastodon_iconography::NavigationIcon;
 use eframe::egui::ImageSource;
 use eframe::egui::Ui;
-use eframe::egui::include_image;
 use facet::Facet;
 
 /// A table entry for a direct member or owner, including limited-information Graph objects.
@@ -54,7 +55,7 @@ impl EntraGroupDirectoryObjectRow {
         match row.get::<Self>()?.kind.as_str() {
             "User" => Some(page_icon(PortalPage::EntraUsers)),
             "Group" => Some(page_icon(PortalPage::EntraGroups)),
-            "Service principal" => Some(include_image!("../assets/iam-service-principal.svg")),
+            "Service principal" => Some(navigation_icon(NavigationIcon::IAM_SERVICE_PRINCIPAL)),
             _ => None,
         }
     }

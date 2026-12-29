@@ -1,4 +1,6 @@
 use super::CanvasIcon;
+use super::CanvasImageMime;
+use cloud_terrastodon_iconography::NavigationIcon;
 use cloud_terrastodon_iconography::registered_svg_functions;
 use cloud_terrastodon_iconography_azure as _;
 use cloud_terrastodon_iconography_azure_devops as _;
@@ -16,17 +18,36 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-/// Exact type identifier of an insertable CT registry icon. The catalog
+/// Exact identifier of an insertable registry or navigation icon. The catalog
 /// supplies the only valid keys, including during Facet deserialization.
 #[derive(Clone, Copy, Debug, Eq, Facet, Hash, Ord, PartialEq, PartialOrd)]
 #[facet(proxy = String)]
 pub struct CanvasIconKey(&'static str);
 
-type Catalog = BTreeMap<&'static str, (CanvasIcon, Cow<'static, str>)>;
+type Catalog = BTreeMap<&'static str, (CanvasIcon, CanvasImageMime, Cow<'static, [u8]>)>;
 
 impl CanvasIconKey {
     fn linked() -> Result<Catalog> {
         let mut entries = Catalog::new();
+        for artwork in NavigationIcon::ALL {
+            let icon = CanvasIcon {
+                key: Self(artwork.key),
+                name: artwork.name.into(),
+                category: artwork.area.into(),
+            };
+            let mime = if artwork.uri.ends_with(".png") {
+                CanvasImageMime::Png
+            } else {
+                CanvasImageMime::Svg
+            };
+            ensure!(
+                entries
+                    .insert(artwork.key, (icon, mime, Cow::Borrowed(artwork.bytes)))
+                    .is_none(),
+                "Ambiguous icon key {}",
+                artwork.key
+            );
+        }
         let functions: Vec<_> = registered_svg_functions().collect();
         for svg in functions
             .iter()
@@ -62,9 +83,13 @@ impl CanvasIconKey {
                 name: project("SvgIcon::name")?.into_owned(),
                 category: project("SvgIcon::category")?.into_owned(),
             };
+            let bytes = match project("SvgIcon::svg")? {
+                Cow::Borrowed(svg) => Cow::Borrowed(svg.as_bytes()),
+                Cow::Owned(svg) => Cow::Owned(svg.into_bytes()),
+            };
             ensure!(
                 entries
-                    .insert(key, (icon, project("SvgIcon::svg")?))
+                    .insert(key, (icon, CanvasImageMime::Svg, bytes))
                     .is_none(),
                 "Ambiguous icon key {key}"
             );
@@ -81,14 +106,20 @@ impl CanvasIconKey {
     }
 
     pub(super) fn icons() -> Result<impl Iterator<Item = &'static CanvasIcon>> {
-        Ok(Self::catalog()?.values().map(|(icon, _)| icon))
+        Ok(Self::catalog()?.values().map(|(icon, ..)| icon))
+    }
+
+    pub fn artwork(self) -> Result<(CanvasImageMime, &'static [u8])> {
+        Self::catalog()?
+            .get(self.0)
+            .map(|(_, mime, bytes)| (*mime, bytes.as_ref()))
+            .ok_or_else(|| eyre!("Missing registered artwork for {self}"))
     }
 
     pub fn svg(self) -> Result<&'static str> {
-        Self::catalog()?
-            .get(self.0)
-            .map(|(_, svg)| svg.as_ref())
-            .ok_or_else(|| eyre!("Missing registered artwork for {self}"))
+        let (mime, bytes) = self.artwork()?;
+        ensure!(mime == CanvasImageMime::Svg, "{self} is a raster icon");
+        Ok(std::str::from_utf8(bytes)?)
     }
 }
 
@@ -104,7 +135,7 @@ impl FromStr for CanvasIconKey {
     fn from_str(value: &str) -> Result<Self> {
         Self::catalog()?
             .get(value)
-            .map(|(icon, _)| icon.key)
+            .map(|(icon, ..)| icon.key)
             .ok_or_else(|| {
                 eyre!("Unknown canvas icon {value}. Use excalidraw icons to find its key.")
             })

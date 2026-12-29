@@ -7,6 +7,7 @@ use crate::portal_resource_scope::network_security_group_id;
 use crate::portal_scope_view::PortalScopeView;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_azure::ResourceType;
+use cloud_terrastodon_iconography::NavigationIcon;
 use cloud_terrastodon_iconography::SvgIcon;
 use cloud_terrastodon_iconography_azure::AzureAllResourcesIcon;
 use cloud_terrastodon_iconography_azure::AzureContainerRegistryIcon;
@@ -17,26 +18,38 @@ use cloud_terrastodon_iconography_azure::AzureStorageAccountIcon;
 use cloud_terrastodon_iconography_azure::AzureSubscriptionIcon;
 use cloud_terrastodon_iconography_azure::AzureVirtualNetworkIcon;
 use cloud_terrastodon_iconography_azure::icon_for_resource_type;
+use cloud_terrastodon_iconography_azure_devops::AzureDevOpsOrganizationIcon;
 use eframe::egui::ImageSource;
-use eframe::egui::include_image as i;
 use eframe::egui::load::Bytes;
 use std::borrow::Cow;
 
-pub const DEVOPS_ICON: ImageSource = i!("../assets/10261-icon-service-Azure-DevOps-4x.png");
-pub const DEVOPS_PROJECT_ICON: ImageSource = i!("../assets/devops-projects.svg");
-pub(crate) const HELIX_ICON: ImageSource = i!("../assets/bmc-helix.svg");
-pub(crate) const HELIX_WORK_ORDER_ICON: ImageSource = i!("../assets/selected-items.svg");
-pub(crate) const HELIX_TICKETS_ICON: ImageSource = i!("../assets/devops-work-items.svg");
-pub const SUBSCRIPTION_ICON: ImageSource = i!("../assets/10002-icon-service-Subscriptions-4x.png");
-pub const RESOURCE_GROUP_ICON: ImageSource =
-    i!("../assets/10007-icon-service-Resource-Groups-4x.png");
-pub const ABOUT_ICON: ImageSource = i!("../assets/about.svg");
-pub const TAG_ICON: ImageSource = i!("../assets/tag.svg");
-pub const TAGS_ICON: ImageSource = i!("../assets/tags.svg");
-pub(crate) const ACCESS_CONTROL_ICON: ImageSource = i!("../assets/access-control.svg");
-pub(crate) const ACTIVITY_LOG_ICON: ImageSource = i!("../assets/activity-log.svg");
-pub(crate) const AGENT_CHAT_ICON: ImageSource = i!("../assets/agent-chat.svg");
-pub(crate) const STORAGE_EXPLORER_ICON: ImageSource = i!("../assets/work-directories.svg");
+pub(crate) fn devops_icon() -> ImageSource<'static> {
+    svg_source(&AzureDevOpsOrganizationIcon)
+}
+
+pub(crate) const fn navigation_icon(icon: NavigationIcon) -> ImageSource<'static> {
+    ImageSource::Bytes {
+        uri: Cow::Borrowed(icon.uri),
+        bytes: Bytes::Static(icon.bytes),
+    }
+}
+
+pub const DEVOPS_PROJECT_ICON: ImageSource = navigation_icon(NavigationIcon::DEVOPS_PROJECTS);
+pub(crate) const HELIX_ICON: ImageSource = navigation_icon(NavigationIcon::BMC_HELIX);
+pub(crate) const HELIX_WORK_ORDER_ICON: ImageSource =
+    navigation_icon(NavigationIcon::SELECTED_ITEMS);
+pub(crate) const HELIX_TICKETS_ICON: ImageSource =
+    navigation_icon(NavigationIcon::DEVOPS_WORK_ITEMS);
+pub const SUBSCRIPTION_ICON: ImageSource = navigation_icon(NavigationIcon::SUBSCRIPTIONS_PNG);
+pub const RESOURCE_GROUP_ICON: ImageSource = navigation_icon(NavigationIcon::RESOURCE_GROUPS_PNG);
+pub const ABOUT_ICON: ImageSource = navigation_icon(NavigationIcon::ABOUT);
+pub const TAG_ICON: ImageSource = navigation_icon(NavigationIcon::TAG);
+pub const TAGS_ICON: ImageSource = navigation_icon(NavigationIcon::TAGS);
+pub(crate) const ACCESS_CONTROL_ICON: ImageSource = navigation_icon(NavigationIcon::ACCESS_CONTROL);
+pub(crate) const ACTIVITY_LOG_ICON: ImageSource = navigation_icon(NavigationIcon::ACTIVITY_LOG);
+pub(crate) const AGENT_CHAT_ICON: ImageSource = navigation_icon(NavigationIcon::AGENT_CHAT);
+pub(crate) const STORAGE_EXPLORER_ICON: ImageSource =
+    navigation_icon(NavigationIcon::WORK_DIRECTORIES);
 
 /// Adapt the shared embedded SVG catalogue to egui's image cache. Packaged SVG
 /// bytes stay borrowed; egui rasterizes each URI at the requested display size.
@@ -118,7 +131,9 @@ pub(crate) fn portal_target_icon_in(
         PortalTabTarget::EntraGroupSection { section, .. } => section.icon(),
         PortalTabTarget::EntraUserSection { section, .. } => section.icon(),
         PortalTabTarget::EntraAppRegistrationSection { section, .. } => section.icon(),
-        PortalTabTarget::EntraServicePrincipal(_) => i!("../assets/iam-service-principal.svg"),
+        PortalTabTarget::EntraServicePrincipal(_) => {
+            navigation_icon(NavigationIcon::IAM_SERVICE_PRINCIPAL)
+        }
         PortalTabTarget::Chat { view, .. } => view.icon(),
         PortalTabTarget::Notebook { view, .. } => view.icon(),
         target => page_icon(target.page()),
@@ -131,7 +146,7 @@ pub(crate) fn networking_icon() -> ImageSource<'static> {
 
 pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
     match page {
-        PortalPage::Home => i!("../assets/home.svg"),
+        PortalPage::Home => navigation_icon(NavigationIcon::HOME),
         PortalPage::Resources | PortalPage::PimAzureResources => svg_source(&AzureAllResourcesIcon),
         PortalPage::Subscriptions => svg_source(&AzureSubscriptionIcon),
         PortalPage::ResourceGroups => svg_source(&AzureResourceGroupIcon),
@@ -139,39 +154,69 @@ pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
         PortalPage::StorageAccounts => svg_source(&AzureStorageAccountIcon),
         PortalPage::ContainerRegistries => svg_source(&AzureContainerRegistryIcon),
         PortalPage::KeyVaults => svg_source(&AzureKeyVaultIcon),
-        PortalPage::Entra | PortalPage::PimEntraRoles => i!("../assets/entra-directory.svg"),
-        PortalPage::EntraUsers | PortalPage::EntraMyUser => i!("../assets/entra-user.svg"),
-        PortalPage::EntraGroups => i!("../assets/entra-group.svg"),
-        PortalPage::EntraAppRegistrations => i!("../assets/entra-app-registrations.svg"),
-        PortalPage::AzureDevOpsOrganizations => DEVOPS_ICON,
+        PortalPage::Entra | PortalPage::PimEntraRoles => {
+            navigation_icon(NavigationIcon::ENTRA_DIRECTORY)
+        }
+        PortalPage::EntraUsers | PortalPage::EntraMyUser => {
+            navigation_icon(NavigationIcon::ENTRA_USER)
+        }
+        PortalPage::EntraGroups => navigation_icon(NavigationIcon::ENTRA_GROUP),
+        PortalPage::EntraAppRegistrations => {
+            navigation_icon(NavigationIcon::ENTRA_APP_REGISTRATIONS)
+        }
+        PortalPage::AzureDevOpsOrganizations => devops_icon(),
         PortalPage::HelixServers => HELIX_ICON,
-        PortalPage::Accounts => i!("../assets/starting-points.svg"),
+        PortalPage::Accounts => navigation_icon(NavigationIcon::STARTING_POINTS),
         PortalPage::DemoMode => ACCESS_CONTROL_ICON,
         PortalPage::AzureTenants => svg_source(&AzureManagementGroupIcon),
-        PortalPage::StartingPoints => i!("../assets/starting-points.svg"),
-        PortalPage::SelectedItems => i!("../assets/selected-items.svg"),
-        PortalPage::WorkDirs => i!("../assets/work-directories.svg"),
-        PortalPage::Mods => i!("../assets/mods.svg"),
-        PortalPage::Registry => i!("../assets/registry.svg"),
-        PortalPage::FileDrop => i!("../assets/import-files.svg"),
-        PortalPage::Logs => i!("../assets/logs.svg"),
-        PortalPage::BackgroundWork => i!("../assets/selected-items.svg"),
+        PortalPage::StartingPoints => navigation_icon(NavigationIcon::STARTING_POINTS),
+        PortalPage::SelectedItems => navigation_icon(NavigationIcon::SELECTED_ITEMS),
+        PortalPage::WorkDirs => navigation_icon(NavigationIcon::WORK_DIRECTORIES),
+        PortalPage::Mods => navigation_icon(NavigationIcon::MODS),
+        PortalPage::Registry => navigation_icon(NavigationIcon::REGISTRY),
+        PortalPage::FileDrop => navigation_icon(NavigationIcon::IMPORT_FILES),
+        PortalPage::Logs => navigation_icon(NavigationIcon::LOGS),
+        PortalPage::BackgroundWork => navigation_icon(NavigationIcon::SELECTED_ITEMS),
         PortalPage::About => ABOUT_ICON,
         PortalPage::Theme => ABOUT_ICON,
         PortalPage::ChatTheme => AGENT_CHAT_ICON,
-        PortalPage::History => i!("../assets/history.svg"),
+        PortalPage::History => navigation_icon(NavigationIcon::HISTORY),
         PortalPage::Tags => TAGS_ICON,
-        PortalPage::Auditing => i!("../assets/auditing.svg"),
-        PortalPage::Excalidraw => i!("../assets/excalidraw.svg"),
-        PortalPage::Notebooks => i!("../assets/notebook.svg"),
-        PortalPage::NotebookExamples => i!("../assets/starting-points.svg"),
+        PortalPage::Auditing => navigation_icon(NavigationIcon::AUDITING),
+        PortalPage::Excalidraw => navigation_icon(NavigationIcon::EXCALIDRAW),
+        PortalPage::Notebooks => navigation_icon(NavigationIcon::NOTEBOOK),
+        PortalPage::NotebookExamples => navigation_icon(NavigationIcon::STARTING_POINTS),
         PortalPage::AgentChat => AGENT_CHAT_ICON,
-        PortalPage::AgentChatModels => i!("../assets/model.svg"),
-        PortalPage::AgentChatTools => i!("../assets/rules.svg"),
-        PortalPage::AgentChatPrompt => i!("../assets/logs.svg"),
-        PortalPage::ShellCommands => i!("../assets/shell.svg"),
-        PortalPage::AzureDevOpsAudit => DEVOPS_ICON,
+        PortalPage::AgentChatModels => navigation_icon(NavigationIcon::MODEL),
+        PortalPage::AgentChatTools => navigation_icon(NavigationIcon::RULES),
+        PortalPage::AgentChatPrompt => navigation_icon(NavigationIcon::LOGS),
+        PortalPage::ShellCommands => navigation_icon(NavigationIcon::SHELL),
+        PortalPage::AzureDevOpsAudit => devops_icon(),
         PortalPage::StorageAccountAudit => svg_source(&AzureStorageAccountIcon),
-        PortalPage::Pim => i!("../assets/pim.svg"),
+        PortalPage::Pim => navigation_icon(NavigationIcon::PIM),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloud_terrastodon_excalidraw::CanvasIcon;
+    use eyre::Result;
+
+    #[test]
+    fn every_page_icon_is_available_in_the_canvas_picker() -> Result<()> {
+        let icons = CanvasIcon::search("")?;
+        for page in PortalPage::ALL {
+            let ImageSource::Bytes { bytes, .. } = page_icon(page) else {
+                panic!("Expected embedded artwork for {page:?}");
+            };
+            assert!(
+                icons
+                    .iter()
+                    .any(|icon| icon.key.artwork().unwrap().1 == bytes.as_ref()),
+                "Missing picker artwork for {page:?}"
+            );
+        }
+        Ok(())
     }
 }

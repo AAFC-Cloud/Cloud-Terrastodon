@@ -928,6 +928,48 @@ async fn marker_picker_updates_one_endpoint_and_undo_restores_the_original() -> 
 }
 
 #[tokio::test]
+async fn icon_picker_sorts_by_area_and_inserts_clicked_organization() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasIconKey;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.size = vec2(780., 620.);
+            canvas.frame(vec![]);
+            canvas.key(Key::Q, Modifiers::ALT);
+            canvas.frame(vec![]);
+            canvas.frame(vec![Event::Text("DevOps".into())]);
+            canvas.menu_position("Icon ↕");
+            canvas.menu_position("Name ↕");
+            let area = canvas.menu_position("Area ↕");
+            canvas.click(area);
+            canvas.menu_position("Area ↑");
+            canvas.click(area);
+            canvas.menu_position("Area ↓");
+            let organization = canvas.menu_position("Azure DevOps org");
+            canvas.click(organization);
+            canvas.drain().await?;
+            let item = canvas.editor.doc.selected().unwrap();
+            let asset = canvas
+                .editor
+                .doc
+                .scene()
+                .asset(item.file_id.as_ref().unwrap())
+                .unwrap();
+            let bytes = canvas.worker.store.assets().read(asset.digest().unwrap())?;
+            assert_eq!(
+                bytes,
+                "AzureDevOpsOrganizationIcon"
+                    .parse::<CanvasIconKey>()?
+                    .artwork()?
+                    .1
+            );
+            canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+
+#[tokio::test]
 async fn icon_shortcut_scrolls_the_virtual_list_and_inserts_the_fuzzy_result() -> Result<()> {
     use super::canvas_dialog::CanvasDialog;
     use cloud_terrastodon_excalidraw::CanvasIcon;
