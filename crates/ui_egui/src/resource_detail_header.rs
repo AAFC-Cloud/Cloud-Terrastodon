@@ -3,7 +3,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::registry_view::RegistryView;
-use cloud_terrastodon_azure::{AzureStorageAccount, EntraGroup};
+use cloud_terrastodon_azure::{AzureStorageAccount, EntraGroup, EntraUser};
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItem;
 use cloud_terrastodon_registry::RegisteredShape;
 use cloud_terrastodon_ui_shell::shell_icon::ShellIcon;
@@ -27,6 +27,7 @@ pub(crate) fn resource_detail_header(
     let shape = match inventory {
         PortalTabTarget::Page(PortalPage::StorageAccounts) => Some(AzureStorageAccount::SHAPE),
         PortalTabTarget::Page(PortalPage::EntraGroups) => Some(EntraGroup::SHAPE),
+        PortalTabTarget::Page(PortalPage::EntraUsers) => Some(EntraUser::SHAPE),
         PortalTabTarget::AzureDevOpsProject {
             view: PortalAzureDevOpsProjectView::WorkItems,
             ..
@@ -64,6 +65,7 @@ mod tests {
         let catalogue = RegistryCatalogue::linked()?;
         for shape in [
             EntraGroup::SHAPE,
+            EntraUser::SHAPE,
             AzureDevOpsWorkItem::SHAPE,
             AzureStorageAccount::SHAPE,
             Vec::<Arc<AzureStorageAccount>>::SHAPE,

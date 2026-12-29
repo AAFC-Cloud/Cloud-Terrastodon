@@ -73,6 +73,18 @@ pub(super) fn address(target: &PortalTabTarget) -> Option<String> {
 mod tests {
     use super::*;
     #[test]
+    fn user_card_retains_the_object_id_instead_of_resolving_me() {
+        let user =
+            PortalTabTarget::EntraUser("12345678-1234-4567-8901-123456789abc".parse().unwrap());
+        let link = address(&user).unwrap();
+        assert_ne!(
+            Some(&link),
+            address(&PortalTabTarget::Page(PortalPage::EntraMyUser)).as_ref()
+        );
+        assert_eq!(target(&link), Some(user));
+    }
+
+    #[test]
     fn resource_group_links_are_typed_and_commands_stay_inert() {
         let id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/synthetic-rg";
         let group = target(id).unwrap();

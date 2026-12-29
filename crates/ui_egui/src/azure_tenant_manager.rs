@@ -142,6 +142,42 @@ impl AzureTenantManager {
         }
     }
 
+    /// Reuse the tenant page's account-scoped request without loading the tracked tenant list.
+    pub(crate) fn show_directory_details(
+        &mut self,
+        ui: &mut Ui,
+        authentication: AzureBearerAuthenticationSelection,
+        tracker: &AppWorkTracker,
+        executor: &CloudTerrastodonExecutor,
+        work_cache: &GuiWorkCache,
+    ) -> Option<Arc<MicrosoftGraphOrganization>> {
+        let tenant = authentication.tenant_id;
+        let key = (tenant, Some(authentication));
+        self.show_status(ui, Some(key));
+        if let Some(details) = self.details.get(&key) {
+            return Some(Arc::clone(details));
+        }
+        if ui
+            .add_enabled(
+                self.pending.is_none(),
+                Button::new("Load directory details"),
+            )
+            .clicked()
+        {
+            self.start(
+                AzureTenantManagementAction::Details {
+                    tenant,
+                    selected: Some(authentication),
+                },
+                tracker,
+                executor,
+                work_cache,
+                ui.ctx(),
+            );
+        }
+        None
+    }
+
     pub(crate) fn show_list(
         &mut self,
         ui: &mut Ui,

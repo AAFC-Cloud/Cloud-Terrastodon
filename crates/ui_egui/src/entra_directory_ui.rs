@@ -24,6 +24,7 @@ use crate::entra_user_permissions::show_entra_user_devops_permissions;
 use crate::entra_user_section::EntraUserSection;
 use crate::entra_user_subject::EntraUserSubject;
 use crate::icons::page_icon;
+use crate::notebook_cell::NotebookCellOutput;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -257,7 +258,18 @@ fn show_entra_user(
                 if let Some(user) =
                     response.and_then(|response| loaded(ui, response, "Could not load this user."))
                 {
-                    show_user_details(app, ui, user);
+                    let user = Arc::clone(user);
+                    if subject == EntraUserSubject::SignedIn
+                        && let Some(open) = PortalTabOpen::from_navigation_response(
+                            &ui.link("Open user by object ID")
+                                .tooltip_above("Open or drag a link to this specific user"),
+                            || PortalTabTarget::EntraUser(user.id),
+                        )
+                        && open.apply(app)
+                    {
+                        return;
+                    }
+                    show_user_details(app, ui, &user);
                 }
                 return;
             }
@@ -423,7 +435,7 @@ fn show_directory_page(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
 
 fn show_directory_overview(app: &mut MyApp, ui: &mut Ui) {
     if let Some(authentication) = app.ready_azure_authentication() {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Tenant ID");
             let id = authentication.tenant_id.to_string();
             ui.monospace(&id);
@@ -431,20 +443,20 @@ fn show_directory_overview(app: &mut MyApp, ui: &mut Ui) {
                 ui.ctx().copy_text(id);
             }
         });
-    }
-    ui.add_space(12.0);
-    for (label, page) in [
-        ("Browse users", PortalPage::EntraUsers),
-        ("Browse groups", PortalPage::EntraGroups),
-        (
-            "Browse app registrations",
-            PortalPage::EntraAppRegistrations,
-        ),
-    ] {
-        if let Some(action) =
-            PortalTabOpen::from_response(&ui.link(label), || PortalTabTarget::Page(page))
+        if !app.egui_config.demo_mode
+            && let Some(details) = app.tenant_manager.show_directory_details(
+                ui,
+                authentication,
+                &app.work_tracker,
+                &app.executor,
+                &app.work_cache,
+            )
         {
-            action.apply(app);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Directory name");
+                ui.label(&details.display_name);
+            });
+            show_graph_response(app, ui, CliOutput::facet(details));
         }
     }
 }
@@ -639,7 +651,21 @@ fn group_icon(_: &Ui, _: ReflectedValue<'_>) -> Option<ImageSource<'static>> {
     Some(page_icon(PortalPage::EntraGroups))
 }
 
-fn show_user_details(app: &MyApp, ui: &mut Ui, user: &EntraUser) {
+fn show_graph_response(app: &MyApp, ui: &mut Ui, output: CliOutput) {
+    ui.collapsing("Graph response", |ui| {
+        let _ = NotebookCellOutput::preview(output, false).show_embedded(
+            ui,
+            ui.make_persistent_id("graph-response"),
+            ui.available_height()
+                .clamp(160.0, ui.ctx().content_rect().height().max(160.0)),
+            false,
+            app.executor.cancellation(),
+            |_, _| {},
+        );
+    });
+}
+
+fn show_user_details(app: &MyApp, ui: &mut Ui, user: &Arc<EntraUser>) {
     let id = user.id;
     with_iam_thumbnails(
         &app.azure.scope_iam.thumbnails,
@@ -658,25 +684,30 @@ fn show_user_details(app: &MyApp, ui: &mut Ui, user: &EntraUser) {
     load_queued_iam_thumbnails(app, ui);
 
     ScrollArea::vertical().show(ui, |ui| {
-        Grid::new(("entra-user", id))
-            .spacing([18.0, 6.0])
-            .show(ui, |ui| {
-                copyable_id(ui, "Object ID", id);
-                if !app.egui_config.demo_mode {
-                    property(
-                        ui,
-                        "User principal name",
-                        Some(user.user_principal_name.as_str()),
-                    );
-                    property(ui, "Email", user.mail.as_deref());
-                    property(ui, "Job title", user.job_title.as_deref());
-                    property(ui, "Office", user.office_location.as_deref());
-                }
-            });
+        show_user_properties(ui, user, app.egui_config.demo_mode);
         if !app.egui_config.demo_mode {
-            ui.collapsing("Graph response", |ui| ReflectedValue::new(user).show(ui));
+            show_graph_response(app, ui, CliOutput::facet(Arc::clone(user)));
         }
     });
+}
+
+fn show_user_properties(ui: &mut Ui, user: &EntraUser, demo_mode: bool) {
+    Grid::new(("entra-user", user.id))
+        .num_columns(2)
+        .spacing([18.0, 6.0])
+        .show(ui, |ui| {
+            copyable_id(ui, "Object ID", user.id);
+            if !demo_mode {
+                property(
+                    ui,
+                    "User principal name",
+                    Some(user.user_principal_name.as_str()),
+                );
+                property(ui, "Email", user.mail.as_deref());
+                property(ui, "Job title", user.job_title.as_deref());
+                property(ui, "Office", user.office_location.as_deref());
+            }
+        });
 }
 
 fn show_group(app: &MyApp, ui: &mut Ui, id: EntraGroupId, section: EntraGroupSection) {
@@ -791,17 +822,36 @@ mod tests {
     use eframe::egui::Shape;
 
     #[test]
+    fn user_id_and_copy_button_fit_above_the_principal_name() {
+        let user: EntraUser = facet_json::from_str(
+            r#"{
+            "id":"12345678-1234-4567-8901-123456789abc",
+            "displayName":"Example", "businessPhones":[],
+            "userPrincipalName":"example@example.invalid"
+        }"#,
+        )
+        .unwrap();
+        assert_id_layout(user.id, "User principal name", |ui| {
+            show_user_properties(ui, &user, false)
+        });
+    }
+
+    #[test]
     fn sparse_group_uses_the_remaining_width_for_its_object_id() {
-        let context = Context::default();
         let id = "12345678-1234-4567-8901-123456789abc"
             .parse::<EntraGroupId>()
             .unwrap();
+        assert_id_layout(id, "Security enabled", |ui| {
+            show_entra_group_overview(ui, id, None, true, None, None)
+        });
+    }
+
+    fn assert_id_layout(id: impl ToString, next_row: &str, properties: impl Fn(&mut Ui)) {
+        let context = Context::default();
         let frame = || {
             let mut output = context.run_ui(Default::default(), |ui| {
                 ui.set_width(600.);
-                ScrollArea::vertical().show(ui, |ui| {
-                    show_entra_group_overview(ui, id, None, true, None, None);
-                });
+                ScrollArea::vertical().show(ui, &properties);
             });
             output.textures_delta.clear();
             output
@@ -825,6 +875,6 @@ mod tests {
         let copy = bounds("Copy ID");
         assert!(copy.left() > value.right());
         assert!(copy.top() < value.bottom());
-        assert!(bounds("Security enabled").top() > value.bottom());
+        assert!(bounds(next_row).top() > value.bottom().max(copy.bottom()));
     }
 }

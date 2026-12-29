@@ -70,7 +70,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Alt to draw from the center, Shift for equal sides, or both |
 | Grow a flowchart | Select one box, ellipse or diamond. Hold Ctrl and press an arrow key. Press the same arrow again for each sibling or change direction to start over. Holding the arrow down adds just one. Release Ctrl to add them together, or press Esc to cancel. **More → Add branch** adds one child |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
-| Change the text font | Select text or a labelled shape. Choose **Excalifont**, **Sans**, **Sketch** or **Mono** in the floating Style window. The **Style** button hides or restores the window. The CLI action is `{"op":"set_font","family":"Sketch"}` |
+| Change the text font | Select any combination of text and labelled shapes. One choice updates all editable text in the selection. Choose **Excalifont**, **Sans**, **Sketch** or **Mono** in the floating Style window. The **Style** button hides or restores the window. The CLI action is `{"op":"set_font","family":"Sketch"}` |
 | Pick a custom color | Click the last swatch in **Stroke** or **Fill** to open the color picker. New shapes remember the last outline and fill choices in this editor. New text and new shape labels share the last font choice. |
 | Choose a stroke pattern | Select shapes, lines or arrows. In **Style**, choose **Solid**, **Dashed** or **Dotted** |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
@@ -83,7 +83,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Label a shape or arrow | Select it and press Enter, double-click it or click it with the Text tool. Clear an existing label and press Enter to remove it. Alt+click with Text adds separate text. **More** offers **Unbind label** and **Remove label** |
 | Insert imagery | Drop raster images, paste with Ctrl+V, or use 9 for a path |
 | Insert a CT icon | Alt+Q, type a few letters, use the arrow keys and Enter |
-| Insert a CT reference | Drag a tab onto the drawing or use Link. The original tab stays open. Double-click a recognized card or choose **Open resource** to navigate |
+| Insert a CT reference | Drag a tab or a supported navigation link onto the drawing, or use Link. The original tab stays open. Double-click a recognized card or choose **Open resource** to navigate |
 | Edit a CT reference | Select a card and press Enter. Use Ctrl+A and Ctrl+C in the field to copy the complete address. Escape cancels |
 | Keep drawing with the chosen tool | Q |
 | Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag an edge to change one dimension or a corner to change both. Alt keeps the center fixed. Shift keeps the proportions of shapes and frees the proportions of images |
@@ -282,6 +282,8 @@ Each action is a JSON object. World coordinates are independent of zoom. New sha
 | `fit` | Optional `selection`, `zoom_in` | Frame all or selected elements |
 
 ### Reference cards
+
+On **My User**, drag **Open user by object ID** to create a card for that specific directory object. Dragging the **My User** tab itself creates a link to whoever is signed in when the card opens.
 
 A resource group card shows its icon and name. Drop a supported Azure resource, Entra object or navigation page to create a link. The card opens the overview using the current account. Use the context menu on **Open resource** to open a new tab or split. Unrecognized addresses stay editable as text. CT never runs an address in a drawing. The reference dialog trims surrounding horizontal spaces and preserves spaces inside the address. Pasting multiple lines keeps them visible for correction. The CLI requires the exact single-line address without surrounding whitespace.
 
