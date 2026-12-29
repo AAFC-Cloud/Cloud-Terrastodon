@@ -3,6 +3,8 @@ use super::canvas_painter::ACCENT;
 use super::canvas_surface::CanvasSurface;
 use super::canvas_worker::CanvasWorker;
 use crate::app::MyApp;
+use crate::portal_navigation_drag::PortalNavigationDrag;
+use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_excalidraw::CanvasAction;
 use cloud_terrastodon_excalidraw::CanvasCard;
@@ -10,6 +12,7 @@ use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_ui_shell::portal_pane_id::PortalPaneId;
 use cloud_terrastodon_ui_shell::portal_tab_drag::PortalTabDrag;
 use cloud_terrastodon_ui_shell::portal_tab_id::PortalTabId;
+use cloud_terrastodon_ui_shell::shell_navigation_drag::ShellNavigationDrag;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
 use eframe::egui::DragAndDrop;
@@ -39,13 +42,22 @@ impl CanvasTabDrop {
         tabs: &PortalTabs,
         address: impl Fn(PortalTabId) -> Option<String>,
     ) -> Result<Option<Self>> {
-        let Some(payload) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) else {
-            return Ok(None);
-        };
         let Some(CanvasSurface { id, area, .. }) = CanvasSurface::current(ui, pane) else {
             return Ok(None);
         };
-        if !area.contains(pointer) || payload.tab_id().is_none() {
+        if !area.contains(pointer) {
+            return Ok(None);
+        }
+        let payload =
+            DragAndDrop::payload::<PortalTabDrag>(ui.ctx()).filter(|drag| drag.tab_id().is_some());
+        // Keep unsupported links available to the normal pane split handler.
+        let link = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx())
+            .and_then(|drag| super::canvas_resource_link::address(drag.open.target()))
+            .or_else(|| {
+                DragAndDrop::payload::<ShellNavigationDrag<PortalTabTarget>>(ui.ctx())
+                    .and_then(|drag| super::canvas_resource_link::address(&drag.target))
+            });
+        if payload.is_none() && link.is_none() {
             return Ok(None);
         }
         let Some(editor) = library.editors.get(&id) else {
@@ -59,7 +71,7 @@ impl CanvasTabDrop {
         let blocked = editor.drop_blocker().or_else(|| {
             editor
                 .busy
-                .then_some("Wait for the pending edit before dropping a tab.")
+                .then_some("Wait for the pending edit before dropping a reference.")
         });
         let color = if blocked.is_some() {
             Color32::from_rgb(152, 73, 20)
@@ -69,9 +81,7 @@ impl CanvasTabDrop {
         let paint = ui.painter().with_clip_rect(area);
         paint.rect_stroke(area, 4, Stroke::new(2., color), StrokeKind::Inside);
         let message = paint.layout(
-            blocked
-                .unwrap_or("Drop a reference · keep tab open")
-                .to_owned(),
+            blocked.unwrap_or("Drop a reference").to_owned(),
             FontId::proportional(13.),
             Color32::WHITE,
             (area.width() - 44.).max(1.),
@@ -86,18 +96,22 @@ impl CanvasTabDrop {
         let mut actions = Vec::new();
         if released {
             // Claim a blocked drop too, so the shell cannot move or split the source.
-            DragAndDrop::take_payload::<PortalTabDrag>(ui.ctx());
+            DragAndDrop::clear_payload(ui.ctx());
             if let Some(reason) = blocked {
                 return Err(eyre!(reason));
             }
-            for tab in payload.tabs(tabs) {
-                let address =
-                    address(tab).ok_or_else(|| eyre!("Tab {} has no address to insert.", tab.0))?;
+            let addresses = payload
+                .into_iter()
+                .flat_map(|drag| drag.tabs(tabs))
+                .map(|tab| {
+                    address(tab).ok_or_else(|| eyre!("Tab {} has no address to insert.", tab.0))
+                });
+            for address in addresses.chain(link.map(Ok)) {
                 let spacing = CanvasCard::RESOURCE_SIZE[1] + 16.;
                 let at = [center[0], center[1] + actions.len() as f64 * spacing];
                 actions.push(CanvasAction::Reference {
                     at,
-                    address: address.try_into()?,
+                    address: address?.try_into()?,
                 });
             }
         }
@@ -138,7 +152,7 @@ mod tests {
     use super::super::canvas_view::CanvasView;
     use super::*;
     use crate::portal_page::PortalPage;
-    use crate::portal_tab_target::PortalTabTarget;
+    use crate::portal_tab_open::PortalTabOpen;
     use cloud_terrastodon_excalidraw::CanvasScene;
     use cloud_terrastodon_excalidraw::CanvasStore;
     use eframe::egui::Context;
@@ -226,6 +240,59 @@ mod tests {
         assert_eq!(tabs.tab(tab).unwrap().target(), &source);
         assert_eq!(tabs.active(), &target);
         assert_eq!(tabs.active_pane(), pane);
+        let group =
+            "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/synthetic-rg";
+        let resource = super::super::canvas_resource_link::target(group).unwrap();
+        let mut frame = |events| {
+            let mut start = Pos2::ZERO;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let link = ui.link("synthetic-rg");
+                    start = link.rect.center();
+                    assert!(
+                        PortalTabOpen::from_navigation_response(&link, || resource.clone())
+                            .is_none()
+                    );
+                    CanvasSurface::remember(ui, pane, id, area);
+                    if let Some(point) = ui.input(|i| i.pointer.interact_pos())
+                        && let Some(drop) =
+                            CanvasTabDrop::claim(ui, pane, point, &library, &tabs, |_| {
+                                panic!("unexpected tab")
+                            })
+                            .unwrap()
+                        && !drop.actions.is_empty()
+                    {
+                        library.editors.get_mut(&id).unwrap().actions(&drop.actions);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            start
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let start = frame(vec![]);
+        frame(vec![Event::PointerMoved(start), button(start, true)]);
+        frame(vec![Event::PointerMoved(pos)]);
+        frame(vec![button(pos, false)]);
+        assert!(!DragAndDrop::has_any_payload(&ctx));
+        assert_eq!(
+            library.editors[&id]
+                .doc
+                .selected()
+                .unwrap()
+                .resource_address(),
+            Some(group)
+        );
+        assert_eq!(tabs.active(), &target);
         // A rejected drop is still consumed. The portal must not turn it
         // into a move, and the address resolver must never be invoked.
         library.editors.get_mut(&id).unwrap().conflict = Some("Concurrent edit".into());
@@ -263,7 +330,7 @@ mod tests {
             });
             output.textures_delta.clear();
         }
-        assert_eq!(library.editors[&id].doc.drawing().elements.len(), 1);
+        assert_eq!(library.editors[&id].doc.drawing().elements.len(), 2);
         assert_eq!(tabs.tab(tab).unwrap().target(), &source);
         Ok(())
     }
