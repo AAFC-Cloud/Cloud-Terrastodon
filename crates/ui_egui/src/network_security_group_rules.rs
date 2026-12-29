@@ -7,6 +7,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_group::ReflectedTableGroup;
 use cloud_terrastodon_azure::AzureNetworkSecurityGroup;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Id;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -157,7 +158,7 @@ fn rule_filter(
                         .collect();
                     for value in choices {
                         let mut checked = selected.contains(value);
-                        if ui.checkbox(&mut checked, value).changed() {
+                        if ui.add(ShellCheckbox::new(&mut checked, value)).changed() {
                             if checked {
                                 selected.insert(value.to_owned());
                             } else {

@@ -35,6 +35,7 @@ use cloud_terrastodon_ollama_types::OllamaModelName;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::agent_chat::*;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eframe::egui::{self};
@@ -1077,7 +1078,10 @@ pub(super) fn render(
                     .or(usage.resolved_limits.share_tokens)
                     .unwrap_or_default();
                 let toggled = ui
-                    .checkbox(&mut inherit, "Inherit output sharing limit")
+                    .add(ShellCheckbox::new(
+                        &mut inherit,
+                        "Inherit output sharing limit",
+                    ))
                     .changed();
                 let edited = ui.add_enabled(
                     !inherit,

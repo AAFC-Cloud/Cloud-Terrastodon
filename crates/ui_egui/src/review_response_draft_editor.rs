@@ -8,6 +8,7 @@ use cloud_terrastodon_execution::OutputDisclosureChoice as Output;
 use cloud_terrastodon_execution::PermitResponseDraft;
 use cloud_terrastodon_execution::ReviewResponseDraft as Draft;
 use cloud_terrastodon_shell::ShellRuleExpression;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
 use eframe::egui::ComboBox;
 use eframe::egui::DragValue;
@@ -163,7 +164,10 @@ impl ReviewResponseDraftEditor {
         for (name, value) in fields {
             let mut checked = selected.contains(&name);
             if ui
-                .checkbox(&mut checked, format!("{name} = {value}"))
+                .add(ShellCheckbox::new(
+                    &mut checked,
+                    format!("{name} = {value}"),
+                ))
                 .changed()
             {
                 if checked {
@@ -517,7 +521,10 @@ impl ReviewResponseDraftEditor {
         } else {
             ui.horizontal_wrapped(|ui| {
                 let mut limited = self.bounded_uses.is_some();
-                if ui.checkbox(&mut limited, "Limit uses").changed() {
+                if ui
+                    .add(ShellCheckbox::new(&mut limited, "Limit uses"))
+                    .changed()
+                {
                     self.bounded_uses = limited.then_some(1);
                 }
                 if let Some(uses) = &mut self.bounded_uses {
@@ -714,10 +721,10 @@ impl ReviewResponseDraftEditor {
             && request.scope_context.thread_id.is_some()
             && self.permit.output_disclosure == Output::ReviewOutputFirst
         {
-            ui.checkbox(
+            ui.add(ShellCheckbox::new(
                 &mut self.defer_promotion,
                 "Decide future permissions after results",
-            );
+            ));
         } else {
             self.defer_promotion = false;
         }

@@ -30,6 +30,7 @@ use cloud_terrastodon_shell::TablePresentation;
 use cloud_terrastodon_shell::UiNode;
 use cloud_terrastodon_shell::mod_store;
 use cloud_terrastodon_shell::resolve_area_constraints;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Align;
 use eframe::egui::Context;
 use eframe::egui::Grid;
@@ -592,7 +593,7 @@ impl MyApp {
                 ui.label(name);
                 ui.add(eframe::egui::TextEdit::singleline(value).desired_width(115.));
             }
-            ui.checkbox(&mut table.descending, "Descending");
+            ui.add(ShellCheckbox::new(&mut table.descending, "Descending"));
         });
         if let Some(open) =
             PortalTabOpen::from_navigation_response(&ui.button("Apply address"), || {

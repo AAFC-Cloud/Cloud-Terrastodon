@@ -20,6 +20,7 @@ use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentModelDefaults;
 use cloud_terrastodon_shell::agent_chat::ChatModelEntry;
 use cloud_terrastodon_shell::agent_chat::ChatModelSource;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
 use eframe::egui::DragValue;
@@ -508,7 +509,7 @@ fn edit_model_context_default(
     } else {
         "Provider default"
     };
-    if ui.checkbox(&mut custom, label).changed() {
+    if ui.add(ShellCheckbox::new(&mut custom, label)).changed() {
         let context_tokens = if custom {
             Some(maximum.unwrap_or(32_768))
         } else {
@@ -576,7 +577,7 @@ fn edit_model_result_default(
     } else {
         format!("Inherit ({} tok)", format_token_count(inherited as u64))
     };
-    if ui.checkbox(&mut custom, label).changed() {
+    if ui.add(ShellCheckbox::new(&mut custom, label)).changed() {
         let max_result_tokens = if custom { Some(inherited) } else { None };
         ui.data_mut(|data| data.remove::<usize>(edit_id));
         save = Some(AgentModelDefaults {

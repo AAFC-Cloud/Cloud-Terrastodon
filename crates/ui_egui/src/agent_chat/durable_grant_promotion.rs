@@ -9,6 +9,7 @@ use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::ReviewSubmission;
 use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
 use cloud_terrastodon_shell::agent_chat::ChatToolCall;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Ui;
 use eyre::Result;
 use jiff::Timestamp;
@@ -49,7 +50,10 @@ impl DurableGrantPromotion {
             return Ok(true);
         }
         let mut selected = matches!(self, Self::Editing { .. });
-        if ui.checkbox(&mut selected, "Permit future calls").changed() {
+        if ui
+            .add(ShellCheckbox::new(&mut selected, "Permit future calls"))
+            .changed()
+        {
             *self = if selected {
                 let request = stage
                     .restored()

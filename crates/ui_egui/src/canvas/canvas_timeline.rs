@@ -9,6 +9,7 @@ use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasId;
 use cloud_terrastodon_excalidraw::CanvasRevision;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::ComboBox;
@@ -268,7 +269,7 @@ impl CanvasTimeline {
                 ));
                 ui.add_space(6.);
             }
-            ui.checkbox(&mut self.current_view, "Saved viewport");
+            ui.add(ShellCheckbox::new(&mut self.current_view, "Saved viewport"));
             if self.selected.is_some()
                 && ui
                     .add_enabled(

@@ -6,8 +6,9 @@ use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_command::app_work::Loadable;
 use cloud_terrastodon_command::app_work::LoadableWorkBuilder;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
-use eframe::egui::Checkbox;
+
 use eframe::egui::Id;
 use eframe::egui::Label;
 use eframe::egui::RichText;
@@ -90,7 +91,10 @@ pub(crate) fn show_audit_result<T, F>(
         .horizontal_wrapped(|ui| {
             let submit = ui.add_enabled(!loading, Button::new("Run audit")).clicked();
             if ui
-                .add_enabled(!loading, Checkbox::new(&mut clean, "Refresh cached data"))
+                .add_enabled(
+                    !loading,
+                    ShellCheckbox::new(&mut clean, "Refresh cached data"),
+                )
                 .tooltip_above("Refresh audit inventories before fetching results (--clean)")
                 .changed()
             {

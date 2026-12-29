@@ -5,6 +5,7 @@ use cloud_terrastodon_excalidraw::CanvasExportRegion;
 use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasSnapshot;
 use cloud_terrastodon_excalidraw::CanvasTitle;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::DragValue;
@@ -208,10 +209,10 @@ impl CanvasExportForm {
             }
             CanvasFormat::JsonCanvas => {
                 ui.label("Keep the drawing and its .assets folder together. Import with images restores CT originals. Other file references keep their paths.");
-                ui.checkbox(
+                ui.add(ShellCheckbox::new(
                     &mut self.allow_lossy,
                     "Allow approximate shapes, rounded coordinates and rerouted edges",
-                );
+                ));
             }
             CanvasFormat::Png | CanvasFormat::Svg => {
                 ui.horizontal_wrapped(|ui| {
@@ -236,7 +237,10 @@ impl CanvasExportForm {
                 if self.region == CanvasExportRegion::Selection {
                     ui.weak("Selected items and their labels only");
                 } else {
-                    ui.checkbox(&mut self.embed, "Embed editable Excalidraw scene");
+                    ui.add(ShellCheckbox::new(
+                        &mut self.embed,
+                        "Embed editable Excalidraw scene",
+                    ));
                 }
                 if self.embed {
                     ui.colored_label(ui.visuals().warn_fg_color,"The complete drawing, deleted records, offscreen content and original assets will be included.");

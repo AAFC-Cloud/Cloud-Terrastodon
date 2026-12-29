@@ -8,6 +8,7 @@ use self::azure_devops_pipeline_log_view_state::AzureDevOpsPipelineLogViewState;
 use crate::response_tooltip::ResponseTooltip;
 use crate::terminal_text_style::TerminalTextStyle;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildLog;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -136,7 +137,9 @@ impl AzureDevOpsPipelineLogView {
         ui: &mut Ui,
         state: &mut AzureDevOpsPipelineLogViewState,
     ) -> Option<usize> {
-        let raw_changed = ui.checkbox(&mut state.show_raw, "Raw log").changed();
+        let raw_changed = ui
+            .add(ShellCheckbox::new(&mut state.show_raw, "Raw log"))
+            .changed();
         if raw_changed {
             state.update_visible_rows(&self.lines);
         }

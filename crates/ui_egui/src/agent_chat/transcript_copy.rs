@@ -5,6 +5,7 @@ use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::agent_chat::ChatMessageId;
 use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
 use cloud_terrastodon_shell::agent_chat::ChatTranscriptMode as Mode;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Ui;
 use eframe::egui::{self};
 use eyre::Result;
@@ -161,7 +162,10 @@ impl TranscriptCopy {
             return;
         }
         let mut checked = self.selected.contains(&id);
-        if ui.checkbox(&mut checked, format!("{id}")).changed() {
+        if ui
+            .add(ShellCheckbox::new(&mut checked, format!("{id}")))
+            .changed()
+        {
             if checked {
                 self.selected.insert(id);
             } else {
