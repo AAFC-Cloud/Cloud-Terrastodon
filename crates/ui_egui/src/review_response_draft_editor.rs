@@ -474,8 +474,8 @@ impl ReviewResponseDraftEditor {
         })
     }
 
-    fn show_duration_preset(&mut self, ui: &mut Ui) {
-        let selected = Self::duration_preset(&self.timespan);
+    pub(crate) fn show_duration_preset(ui: &mut Ui, timespan: &mut String) {
+        let selected = Self::duration_preset(timespan);
         ui.horizontal_wrapped(|ui| {
             ui.label("Grant duration preset");
             ComboBox::from_id_salt("grant-duration-preset")
@@ -486,14 +486,14 @@ impl ReviewResponseDraftEditor {
                             .selectable_label(selected == Some(index), *label)
                             .clicked()
                         {
-                            self.timespan = (*iso).to_owned();
+                            *timespan = (*iso).to_owned();
                         }
                     }
                 });
         });
     }
 
-    fn span_input(
+    pub(crate) fn span_input(
         ui: &mut Ui,
         label: &str,
         hint: &'static str,
@@ -532,7 +532,7 @@ impl ReviewResponseDraftEditor {
                 }
             });
             self.permit.max_uses = self.bounded_uses;
-            self.show_duration_preset(ui);
+            Self::show_duration_preset(ui, &mut self.timespan);
             match Self::span_input(
                 ui,
                 "Grant timespan",

@@ -2,12 +2,14 @@ use crate::ShellRuleExpression;
 use crate::rule_operand::RuleOperand;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
+use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
 use cloud_terrastodon_execution::OperationExecutionResultDisclosureAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::ResultDisclosureOutcomeKind;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
+use jiff::Timestamp;
 
 /// Scope for saving a result-disclosure rule directly from a disclosure review.
 ///
@@ -151,6 +153,24 @@ impl DisclosureRuleScope {
         share: bool,
         reason: Option<&str>,
     ) -> Result<ShellRuleExpression> {
+        self.expression_with_terms(requests, share, reason, None, None)
+    }
+
+    /// Optional argument constraints apply to one reviewed operation. An empty
+    /// field slice means exact canonical arguments, including the set of keys.
+    pub fn expression_with_terms(
+        self,
+        requests: &[AuthorizationDecisionRequest],
+        share: bool,
+        reason: Option<&str>,
+        until: Option<Timestamp>,
+        fields: Option<&[String]>,
+    ) -> Result<ShellRuleExpression> {
+        ensure!(share || until.is_none(), "Only sharing can have an expiry");
+        ensure!(
+            fields.is_none() || (self == Self::OperationResults && requests.len() == 1),
+            "Argument matching requires a single operation result"
+        );
         ensure!(
             !requests.is_empty(),
             "No disclosure requests to build a rule from"
@@ -173,7 +193,10 @@ impl DisclosureRuleScope {
         );
 
         let action = if share {
-            "permit".to_owned()
+            until.map_or_else(
+                || "permit".to_owned(),
+                |end| format!("permit --until {end}"),
+            )
         } else {
             let normalized = reason
                 .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -199,7 +222,7 @@ impl DisclosureRuleScope {
                     all_prepare_error,
                     "Prepare-error rule scope requires a prepare or parse rejection"
                 );
-                if share {
+                if share && until.is_none() {
                     return Self::share_prepare_errors_expression();
                 }
                 format!(
@@ -240,7 +263,7 @@ impl DisclosureRuleScope {
                     all_read_only,
                     "Read-only rule scope requires read-only commands"
                 );
-                if share {
+                if share && until.is_none() {
                     return Self::share_read_only_results_expression();
                 }
                 format!(
@@ -249,6 +272,33 @@ impl DisclosureRuleScope {
                 .parse()
             }
             Self::OperationResults => {
+                let mut action = action;
+                if let Some(fields) = fields {
+                    let request = disclosures[0].to_operation_request();
+                    if fields.is_empty() {
+                        let args = request
+                            .canonical_arguments
+                            .as_ref()
+                            .ok_or_else(|| eyre!("Missing canonical arguments"))?;
+                        let expected =
+                            ShellTokenStream::quote_argument(&facet_json::to_string(args)?);
+                        action = format!(
+                            "if {{ $request.canonical_arguments | is {expected} }} {{ {action} }}"
+                        );
+                    } else {
+                        OperationAuthorizationArgumentMatch::selected_fields(&request, fields)?;
+                        let values = ShellRuleExpression::denial_arguments(&request)?;
+                        for name in fields.iter().rev() {
+                            let value = values
+                                .get(name)
+                                .ok_or_else(|| eyre!("Unavailable argument {name}"))?;
+                            let arg = ShellTokenStream::quote_argument(value);
+                            action = format!(
+                                "if {{ $request.canonical_arguments.value.{name} | is {arg} }} {{ {action} }}"
+                            );
+                        }
+                    }
+                }
                 let operation = Self::single_resolved_operation(requests).ok_or_else(|| {
                     eyre!("Operation rule scope requires a single resolved command")
                 })?;
@@ -448,6 +498,59 @@ mod tests {
                 .expression(&[exec], true, None)
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn timed_disclosure_checks_arguments_and_abstains_at_expiry() -> Result<()> {
+        use cloud_terrastodon_execution::CanonicalOperationArguments;
+        let mut request = output_request("example::List", vec![Effect::Read], false);
+        let AuthorizationDecisionRequest::ResultDisclosure(result) = &mut request else {
+            unreachable!()
+        };
+        result.canonical_arguments = Some(CanonicalOperationArguments::from_json_str(
+            r#"{"tenant":"a","limit":1}"#,
+        )?);
+        let end = Timestamp::from_second(60)?;
+        for fields in [vec![], vec!["tenant".to_string()]] {
+            let rule = DisclosureRuleScope::OperationResults.expression_with_terms(
+                std::slice::from_ref(&request),
+                true,
+                None,
+                Some(end),
+                Some(&fields),
+            )?;
+            let engine = AgentApprovalPolicy::default()
+                .with_proposed_rule(rule)?
+                .shell_rule_engine()?;
+            CancellationToken::new()
+                .with_async_scope(async |scope| {
+                    for (now, tenant, limit, expected) in [
+                        (Timestamp::UNIX_EPOCH, "a", 1, true),
+                        (Timestamp::UNIX_EPOCH, "b", 1, false),
+                        (Timestamp::UNIX_EPOCH, "a", 2, !fields.is_empty()),
+                        (end, "a", 1, false),
+                    ] {
+                        let mut current = request.clone();
+                        let AuthorizationDecisionRequest::ResultDisclosure(result) = &mut current
+                        else {
+                            unreachable!()
+                        };
+                        result.canonical_arguments =
+                            Some(CanonicalOperationArguments::from_json_str(&format!(
+                                r#"{{"tenant":"{tenant}","limit":{limit}}}"#
+                            ))?);
+                        let decision = engine.evaluate_rules(&current, now, &scope).await?;
+                        assert_eq!(
+                            matches!(decision, OperationAuthorizationDecision::Permit(_)),
+                            expected,
+                            "{decision:?}"
+                        );
+                    }
+                    eyre::Ok(())
+                })
+                .await?;
+        }
+        Ok(())
     }
 
     #[tokio::test]

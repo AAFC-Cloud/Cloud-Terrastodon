@@ -1,7 +1,9 @@
 use super::agent_chat_message_body::show_copyable_layout;
 use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
+use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
+use super::disclosure_rule_draft::DisclosureRuleDraft;
 use super::durable_chat::background;
 use super::durable_chat::typed_result;
 use super::durable_grant_promotion::DurableGrantPromotion;
@@ -11,6 +13,7 @@ use super::rule_highlight::rule_highlight;
 use crate::authorization_draft::AuthorizationDraft;
 use crate::authorization_review::AuthorizationReview;
 use crate::operation_review_card::show_operation_review_card;
+use crate::preview_resize_grip::show_preview_resize_grip;
 use crate::response_tooltip::ResponseTooltip;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
@@ -53,7 +56,9 @@ pub(super) enum DurableReview {
         share: bool,
         reason: String,
         stop: bool,
-        rule_scope: Option<DisclosureRuleScope>,
+        rule: Box<DisclosureRuleDraft>,
+        result: Option<Box<AgentChatToolResult>>,
+        requests: Vec<AuthorizationDecisionRequest>,
         deferred: Vec<(usize, DurableGrantPromotion)>,
     },
 }
@@ -80,11 +85,21 @@ impl DurableReview {
                     }
                 }
             }
+            let requests: Vec<_> = if app.demo_mode {
+                vec![]
+            } else {
+                chat.disclosure_requests(call)
+                    .into_iter()
+                    .map(|(request, _)| request)
+                    .collect()
+            };
             return Ok(Self::Disclosure {
                 share: output != Rule::Deny,
                 reason: String::new(),
                 stop: false,
-                rule_scope: None,
+                rule: Box::new(DisclosureRuleDraft::new(&requests)?),
+                result: typed_result(app, chat, call)?.map(Box::new),
+                requests,
                 deferred: promotions,
             });
         }
@@ -437,7 +452,9 @@ impl DurableReview {
                 share,
                 reason,
                 stop,
-                rule_scope,
+                rule,
+                result,
+                requests: disclosure_requests,
                 deferred,
             } => {
                 let rejection = matches!(call.outcome, ChatOutcome::Rejected(_));
@@ -449,16 +466,27 @@ impl DurableReview {
                 if rejection {
                     ui.weak("This decision only shares the diagnostic. It does not authorize execution.");
                 }
-                let available = if let Some(result) = typed_result(app, chat, call)? {
-                    result.show_preview(ui, None, app.scope, false, &mut app.navigation);
+                let available = if let Some(result) = result {
+                    result.show_preview(ui, None, app.scope, true, &mut app.navigation);
                     result.status == AgentChatToolResultStatus::AwaitingApproval
                 } else if let Some(output) = call.local_text() {
+                    let id = ui.make_persistent_id(("persisted-output", call.id));
+                    let height = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(280.);
                     ScrollArea::vertical()
-                        .id_salt("persisted-output")
-                        .max_height(220.)
+                        .id_salt(id)
+                        .max_height(height)
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
                             show_terminal_text(ui, output);
                         });
+                    show_preview_resize_grip(
+                        ui,
+                        id,
+                        "grip",
+                        height,
+                        80.0..=1600.0,
+                        "Drag to resize tool output",
+                    );
                     true
                 } else {
                     ui.weak("The result is unavailable for review.");
@@ -479,14 +507,7 @@ impl DurableReview {
                     });
                 }
                 let draft = AuthorizationDraft::disclosure(*share, reason, *stop);
-                let disclosure_requests: Vec<_> = if app.demo_mode {
-                    Vec::new()
-                } else {
-                    chat.disclosure_requests(call)
-                        .into_iter()
-                        .map(|(request, _)| request)
-                        .collect()
-                };
+                let rule_scope = &mut rule.scope;
                 let mut selected_rule = None;
                 let mut rule_valid = true;
                 if !app.demo_mode {
@@ -507,9 +528,9 @@ impl DurableReview {
                             .or(app.navigation.take());
                         });
                     }
-                    let applicable = DisclosureRuleScope::applicable(&disclosure_requests);
+                    let applicable = DisclosureRuleScope::applicable(disclosure_requests);
                     let resolved_op =
-                        DisclosureRuleScope::single_resolved_operation(&disclosure_requests);
+                        DisclosureRuleScope::single_resolved_operation(disclosure_requests);
                     if rule_scope.is_some_and(|scope| !applicable.contains(&scope)) {
                         *rule_scope = None;
                     }
@@ -529,11 +550,7 @@ impl DurableReview {
                             }
                         });
                         if let Some(scope) = *rule_scope {
-                            match scope.expression(
-                                &disclosure_requests,
-                                *share,
-                                (!*share).then_some(reason.as_str()),
-                            ) {
+                            match rule.show(ui, disclosure_requests, scope, *share, reason) {
                                 Ok(expression) => {
                                     let preview = expression.diagnostic_definition();
                                     Frame::new()

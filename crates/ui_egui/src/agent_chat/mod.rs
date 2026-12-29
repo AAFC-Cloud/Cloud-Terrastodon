@@ -22,6 +22,7 @@ mod chat_write_guard;
 mod durable_chat;
 pub(crate) use durable_chat::load_inventory;
 mod agent_chat_prompt_ui;
+mod disclosure_rule_draft;
 mod durable_grant_promotion;
 mod durable_page;
 #[cfg(test)]

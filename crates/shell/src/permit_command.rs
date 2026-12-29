@@ -28,6 +28,7 @@ use eyre::eyre;
 use facet::Facet;
 use facet::Shape;
 use jiff::Span;
+use jiff::Timestamp;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -49,6 +50,9 @@ pub struct PermitCommand {
     /// Explicitly grant access to the matched chat or inventory. Ordinary command permits do not cross chat boundaries.
     #[facet(figue::named, default)]
     pub chat_access: bool,
+    /// Only disclose results before this absolute UTC instant. Expired rules abstain.
+    #[facet(figue::named, default)]
+    pub until: Option<Timestamp>,
     /// Validity timespan for the granted permit (for example, `PT8H`, `P7D`, `8h`, or `30m`).
     #[facet(figue::named)]
     pub timespan: Option<String>,
@@ -183,6 +187,11 @@ impl PermitCommand {
         context: &RuleEvaluationContext,
     ) -> Result<CliOutput> {
         self.validate_flags()?;
+        if let Some(until) = self.until {
+            if !context.request.is_result_disclosure() || context.now >= until {
+                return Ok(CliOutput::none());
+            }
+        }
         let resource_grants = if let Some(dir) = &self.read_under {
             // The request identity has already been canonicalized during preparation.
             // Rule evaluation itself must never perform filesystem I/O.
@@ -540,6 +549,7 @@ mod tests {
             create_new_under: None,
             name_prefix: None,
             chat_access: false,
+            until: None,
             timespan: None,
             timeout: Some("30s".to_owned()),
             max_uses: None,
