@@ -4,6 +4,7 @@ use super::CanvasElementKind;
 use super::CanvasRect;
 use super::CanvasScene;
 use super::CanvasTextAlign;
+use super::CanvasTypeface;
 use super::canvas_path::path_position;
 use super::canvas_text_layout::CanvasTextLayout;
 use crate::ExcalidrawElementId;
@@ -109,6 +110,7 @@ impl CanvasTextLayout {
         source: &str,
         font: f64,
         line: f64,
+        family: CanvasTypeface,
     ) -> Result<(Self, CanvasRect)> {
         let ratio = inset_ratio(kind);
         let width = if kind == CanvasElementKind::Arrow {
@@ -116,7 +118,7 @@ impl CanvasTextLayout {
         } else {
             (ratio * bounds.width - 10.).max(font)
         };
-        let layout = Self::measure(source, font, line, width)?;
+        let layout = Self::measure_in(source, font, line, width, family)?;
         if kind.is_shape() {
             bounds.width = bounds.width.max((layout.width + 10.) / ratio);
             bounds.height = bounds.height.max((layout.height + 10.) / ratio);
@@ -180,6 +182,7 @@ impl CanvasElement {
                 &label.original,
                 self.font_size,
                 self.line_height,
+                self.typeface,
             )?;
             next.bounds.width = layout.width;
             next.bounds.height = layout.height;
@@ -219,6 +222,7 @@ impl CanvasDrawing {
                 &label.original,
                 item.font_size,
                 item.line_height,
+                item.typeface,
             )?;
             return Ok(bounds);
         }

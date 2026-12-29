@@ -264,3 +264,26 @@ async fn label_minimum_size_respects_the_anchor_in_both_directions() -> Result<(
         })
         .await
 }
+
+#[tokio::test]
+async fn dragging_a_side_keeps_the_other_axis_and_opposite_side_fixed() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.key(Key::R, Modifiers::NONE);
+            canvas.drag(pos2(120., 220.), pos2(310., 330.), PointerButton::Primary);
+            let before = canvas.editor.doc.selected().unwrap().bounds;
+            let edge = screen(&canvas, [before.end()[0], before.y + before.height * 0.3]);
+            canvas.drag(edge, edge + vec2(42., 18.), PointerButton::Primary);
+            let after = canvas.editor.doc.selected().unwrap().bounds;
+            assert_eq!(
+                (after.x, after.y, after.height),
+                (before.x, before.y, before.height)
+            );
+            assert!(after.width > before.width);
+            canvas.drain().await?;
+            Ok(())
+        })
+        .await
+}

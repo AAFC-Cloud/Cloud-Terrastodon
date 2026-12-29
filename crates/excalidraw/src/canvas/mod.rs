@@ -39,6 +39,8 @@ mod canvas_export_region;
 mod canvas_fallback_font;
 mod canvas_file;
 mod canvas_font;
+mod canvas_typeface;
+pub use canvas_typeface::CanvasTypeface;
 mod canvas_format;
 mod canvas_glyphs;
 mod canvas_group_id;

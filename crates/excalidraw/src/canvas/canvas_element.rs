@@ -8,6 +8,7 @@ use super::CanvasLabel;
 use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasReference;
+use super::CanvasTypeface;
 use super::JsonCanvasEdge;
 use super::JsonCanvasNode;
 use super::JsonCanvasNodeKind;
@@ -54,6 +55,7 @@ pub struct CanvasElement {
     pub source_text: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub card: Option<Box<CanvasCard>>,
+    pub typeface: CanvasTypeface,
     pub font_size: f64,
     pub line_height: f64,
     pub label: Option<CanvasLabel>,
@@ -213,6 +215,7 @@ impl CanvasElement {
             opacity,
             text,
             source_text,
+            typeface: CanvasTypeface::from_id(number(fields, "fontFamily")),
             font_size: number(fields, "fontSize")
                 .filter(|n| *n > 0. && n.is_finite())
                 .unwrap_or(20.),

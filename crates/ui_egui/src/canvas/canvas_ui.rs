@@ -1,3 +1,4 @@
+use super::canvas_dialog::CanvasDialog;
 use super::canvas_editor::CanvasEditor;
 use super::canvas_gesture::CanvasGesture;
 use super::canvas_library::CanvasLibrary;
@@ -470,6 +471,21 @@ impl CanvasEditor {
             self.paste_scale
                 .observe(surface.view, ui.ctx().pixels_per_point());
         }
+        if interactive && let Some(owner) = self.doc.selected() {
+            surface.editing_text = match &self.dialog {
+                Some(CanvasDialog::Text { edit: true, .. })
+                    if owner.json_node.is_none() && !owner.has_json_caption() =>
+                {
+                    Some(owner.id.clone())
+                }
+                Some(CanvasDialog::Label { .. }) => self
+                    .doc
+                    .drawing()
+                    .label_for(&owner.id)
+                    .map(|label| label.id.clone()),
+                _ => None,
+            };
+        }
         let images = if let Some(CanvasGesture::Branch { preview, .. }) = &self.gesture {
             // Other panes can show the same live preview at a different size.
             surface.view = preview.viewport;
@@ -503,7 +519,10 @@ impl CanvasEditor {
         );
         self.footer(ui, &images, textures);
         if interactive {
-            self.dialog_ui(ui, worker);
+            self.style_window(ui, area);
+            if !self.inline_text(ui, &surface) {
+                self.dialog_ui(ui, worker);
+            }
         }
         if interactive || dropped {
             self.finish(worker);

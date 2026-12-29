@@ -10,6 +10,7 @@ use super::CanvasPathEnd;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
 use super::CanvasStyle;
+use super::CanvasTypeface;
 use super::CanvasViewport;
 use crate::ExcalidrawArrowhead;
 use crate::ExcalidrawElementId;
@@ -51,6 +52,10 @@ pub enum CanvasAction {
     },
     /// Keep the current label as independent text.
     UnbindLabel,
+    /// Change the selected text or its container's bound label.
+    SetFont {
+        family: CanvasTypeface,
+    },
     Reference {
         at: [f64; 2],
         address: CanvasResourceAddress,
@@ -196,6 +201,7 @@ impl CanvasAction {
             [CanvasAction::InsertPoint { .. }] => "Add bend",
             [CanvasAction::RemovePoint { .. }] => "Remove bend",
             [CanvasAction::Arrowhead { .. }] => "Change arrowhead",
+            [CanvasAction::SetFont { .. }] => "Change font",
             [CanvasAction::SetText { .. }] => "Edit text",
             [CanvasAction::Duplicate { .. }] => "Duplicate",
             _ => "Edit canvas",

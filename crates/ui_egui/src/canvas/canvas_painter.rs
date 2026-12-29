@@ -12,6 +12,7 @@ use cloud_terrastodon_excalidraw::CanvasElement;
 use cloud_terrastodon_excalidraw::CanvasElementKind;
 use cloud_terrastodon_excalidraw::CanvasFallbackFont;
 use cloud_terrastodon_excalidraw::CanvasRect;
+use cloud_terrastodon_excalidraw::CanvasTypeface;
 use cloud_terrastodon_excalidraw::CanvasViewport;
 use cloud_terrastodon_excalidraw::ExcalidrawElementId;
 use cloud_terrastodon_excalidraw::ExcalidrawStrokeStyle;
@@ -52,6 +53,7 @@ pub(super) struct CanvasPainter {
     pub paint: Painter,
     pub area: Rect,
     pub view: CanvasViewport,
+    pub editing_text: Option<ExcalidrawElementId>,
     document_family: OnceCell<FontFamily>,
     fallback_checked: Cell<bool>,
 }
@@ -61,6 +63,7 @@ impl CanvasPainter {
         Self {
             id,
             paint: painter.with_clip_rect(area),
+            editing_text: None,
             document_family: OnceCell::new(),
             fallback_checked: Cell::new(false),
             area,
@@ -99,6 +102,46 @@ impl CanvasPainter {
             Self::include_fallback(ctx, family);
         }
         FontId::new(size.clamp(2., 256.), family.clone())
+    }
+
+    pub(super) fn element_font(&self, size: f32, text: &str, face: CanvasTypeface) -> FontId {
+        let mut font = self.document_font(size, text);
+        match face {
+            CanvasTypeface::Sans => {}
+            CanvasTypeface::Mono => font.family = FontFamily::Monospace,
+            CanvasTypeface::Sketch | CanvasTypeface::Excalifont => {
+                let (name, bytes) = if face == CanvasTypeface::Excalifont {
+                    ("Excalifont", CanvasTypeface::EXCALIFONT_BYTES)
+                } else {
+                    ("Terrastodon Sketch", CanvasTypeface::SKETCH_BYTES)
+                };
+                let ctx = self.paint.ctx();
+                let family = FontFamily::Name(name.into());
+                let installed = ctx.fonts(|f| f.definitions().families.contains_key(&family));
+                if installed {
+                    font.family = family;
+                } else {
+                    let id = Id::new(("install-canvas-font", name));
+                    let pass = ctx.cumulative_pass_nr();
+                    if ctx.data_mut(|d| {
+                        let new = d.get_temp::<u64>(id) != Some(pass);
+                        d.insert_temp(id, pass);
+                        new
+                    }) {
+                        ctx.add_font(FontInsert::new(
+                            name,
+                            FontData::from_static(bytes),
+                            vec![InsertFontFamily {
+                                family,
+                                priority: FontPriority::Highest,
+                            }],
+                        ));
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+        font
     }
 
     pub(super) fn editing_font(ui: &Ui, text: &str) -> FontId {
@@ -392,7 +435,8 @@ impl CanvasPainter {
                     stroke,
                 );
             }
-            if let Some(text) = item.display_text()
+            if self.editing_text.as_ref() != Some(&item.id)
+                && let Some(text) = item.display_text()
                 && !text.is_empty()
             {
                 let size = (item.font_size * self.view.zoom) as f32;
@@ -417,7 +461,7 @@ impl CanvasPainter {
                     continue;
                 }
                 let angle = item.angle as f32;
-                let font = self.document_font(size, text);
+                let font = self.element_font(size, text, item.typeface);
                 if let Some(align) = item.text_align() {
                     let row = size * item.line_height as f32;
                     let rotate = Rot2::from_angle(angle);

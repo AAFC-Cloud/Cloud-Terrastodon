@@ -739,12 +739,9 @@ async fn translucent_arrow_leaves_the_open_circle_clear_and_style_is_one_undo() 
             canvas.frame(Vec::new());
             canvas.drain().await?;
             let before = canvas.editor.summary.revision.number;
-            let style = canvas.menu_position("Style");
-            canvas.click(style);
             let opacity = canvas.menu_position("Opacity");
-            for _ in 0..6 {
-                canvas.frame(vec![Event::PointerMoved(opacity)]);
-            }
+            canvas.click(opacity);
+            canvas.frame(Vec::new());
             let half = canvas.menu_position("50%");
             canvas.click(half);
             canvas.drain().await?;
@@ -799,8 +796,6 @@ async fn arrow_style_menu_distinguishes_uniform_and_mixed_ends() -> Result<()> {
             canvas.key(Key::A, Modifiers::COMMAND);
             canvas.drain().await?;
             assert_eq!(canvas.editor.doc.selection.len(), 2);
-            let style = canvas.menu_position("Style");
-            canvas.click(style);
             canvas.menu_position("Start  ·  None");
             canvas.menu_position("End  ·  Mixed");
             canvas.menu_position("Opacity  ·  100%");
@@ -808,7 +803,6 @@ async fn arrow_style_menu_distinguishes_uniform_and_mixed_ends() -> Result<()> {
             assert!(!frame.shapes.iter().any(|part| matches!(
                 &part.shape, eframe::egui::Shape::Text(text) if text.galley.text() == "Fill"
             )));
-            canvas.click(style);
             let id = canvas.editor.doc.selection[0].clone();
             canvas.editor.act(CanvasAction::Select { ids: vec![id] });
             canvas.editor.act(CanvasAction::Style {
@@ -822,17 +816,12 @@ async fn arrow_style_menu_distinguishes_uniform_and_mixed_ends() -> Result<()> {
             canvas.editor.act(CanvasAction::SelectAll);
             canvas.frame(vec![]);
             canvas.drain().await?;
-            let style = canvas.menu_position("Style");
-            canvas.click(style);
             let opacity = canvas.menu_position("Opacity  ·  Mixed");
-            for _ in 0..6 {
-                canvas.frame(vec![Event::PointerMoved(opacity)]);
-            }
+            canvas.click(opacity);
+            canvas.frame(Vec::new());
             let half = canvas.menu_position("50%");
             canvas.click(half);
             canvas.drain().await?;
-            let style = canvas.menu_position("Style");
-            canvas.click(style);
             canvas.menu_position("Opacity  ·  50%");
             assert!(
                 canvas
@@ -862,12 +851,9 @@ async fn marker_picker_updates_one_endpoint_and_undo_restores_the_original() -> 
             canvas.key(Key::A, Modifiers::NONE);
             canvas.drag(pos2(100., 195.), pos2(364., 195.), PointerButton::Primary);
             canvas.drain().await?;
-            let style = canvas.menu_position("Style");
-            canvas.click(style);
             let start = canvas.menu_position("Start");
-            for _ in 0..6 {
-                canvas.frame(vec![Event::PointerMoved(start)]);
-            }
+            canvas.click(start);
+            canvas.frame(Vec::new());
             let output = canvas.frame(Vec::new());
             // Relationship markers also contain circles. Use the visible
             // caption to choose the standalone open circle.

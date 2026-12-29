@@ -1,5 +1,7 @@
+use super::CanvasTypeface;
 use super::canvas_fallback_font::CanvasFallbackFont;
 use epaint_default_fonts::EMOJI_ICON;
+use epaint_default_fonts::HACK_REGULAR;
 use epaint_default_fonts::NOTO_EMOJI_REGULAR;
 use epaint_default_fonts::UBUNTU_LIGHT;
 use eyre::Context;
@@ -84,8 +86,31 @@ impl CanvasFont {
     // Scene geometry must not change as a local font loads, or between
     // machines. Reserve one em for each glyph outside the bundled faces.
     // PNG uses the same advance even when it draws a substitute.
+    pub fn faces(family: CanvasTypeface) -> Result<[&'static CanvasFont; 4]> {
+        static EXCALIFONT: OnceLock<Result<CanvasFont>> = OnceLock::new();
+        static SKETCH: OnceLock<Result<CanvasFont>> = OnceLock::new();
+        static MONO: OnceLock<Result<CanvasFont>> = OnceLock::new();
+        let [sans, emoji, icon] = Self::bundled()?;
+        let face = match family {
+            CanvasTypeface::Sans => return Ok([sans, emoji, icon, sans]),
+            CanvasTypeface::Excalifont => EXCALIFONT
+                .get_or_init(|| Self::read("Excalifont", CanvasTypeface::EXCALIFONT_BYTES)),
+            CanvasTypeface::Sketch => SKETCH
+                .get_or_init(|| Self::read("Terrastodon Sketch", CanvasTypeface::SKETCH_BYTES)),
+            CanvasTypeface::Mono => MONO.get_or_init(|| Self::read("Hack", HACK_REGULAR)),
+        }
+        .as_ref()
+        .map_err(|e| eyre!("{e:#}"))?;
+        Ok([face, sans, emoji, icon])
+    }
     pub fn measure(font_size: f64) -> Result<impl Fn(&str) -> f64 + use<>> {
-        let faces = Self::bundled()?.each_ref().map(|font| {
+        Self::measure_family(font_size, CanvasTypeface::Sans)
+    }
+    pub fn measure_family(
+        font_size: f64,
+        family: CanvasTypeface,
+    ) -> Result<impl Fn(&str) -> f64 + use<>> {
+        let faces = Self::faces(family)?.map(|font| {
             (
                 &font.characters,
                 font.face

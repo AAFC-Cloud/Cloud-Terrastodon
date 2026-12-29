@@ -21,8 +21,6 @@ async fn style_changes_paint_real_dashes_and_dots_and_undo_one_choice() -> Resul
                 ("Dashed", ExcalidrawStrokeStyle::Dashed),
                 ("Dotted", ExcalidrawStrokeStyle::Dotted),
             ] {
-                let menu = canvas.menu_position("Style");
-                canvas.click(menu);
                 let choice = canvas.menu_position(name);
                 canvas.click(choice);
                 canvas.drain().await?;
@@ -527,8 +525,6 @@ async fn style_menu_reuses_paint_without_changing_the_target_geometry() -> Resul
             canvas.frame(Vec::new());
             canvas.drain().await?;
             for name in ["Copy style", "Paste style"] {
-                let menu = canvas.menu_position("Style");
-                canvas.click(menu);
                 let command = canvas.menu_position(name);
                 canvas.click(command);
                 canvas.drain().await?;
@@ -692,6 +688,52 @@ async fn resolved_style_shortcuts_cross_documents_and_do_not_eat_the_next_screen
                 CanvasElementKind::Image
             );
             canvas.worker.tracker.finish(&scope).await
+        })
+        .await
+}
+#[tokio::test]
+async fn inline_text_font_and_style_visibility() -> Result<()> {
+    use cloud_terrastodon_excalidraw::CanvasTypeface;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let temp = tempfile::tempdir()?;
+            let mut canvas = Drawing::new(&scope, CanvasStore::new(temp.path().to_owned()))?;
+            canvas.key(Key::T, Modifiers::NONE);
+            canvas.click(pos2(240., 250.));
+            canvas.frame(vec![Event::Text("Inline".into())]);
+            canvas.key(Key::Enter, Modifiers::NONE);
+            canvas.drain().await?;
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().text.as_deref(),
+                Some("Inline")
+            );
+            let face = canvas.menu_position("Excalifont");
+            canvas.click(face);
+            canvas.drain().await?;
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().typeface,
+                CanvasTypeface::Excalifont
+            );
+            let sketch = canvas.menu_position("Sketch");
+            canvas.click(sketch);
+            canvas.drain().await?;
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().typeface,
+                CanvasTypeface::Sketch
+            );
+            let mono = canvas.menu_position("Mono");
+            canvas.click(mono);
+            assert_eq!(
+                canvas.editor.doc.selected().unwrap().typeface,
+                CanvasTypeface::Mono
+            );
+            let style = canvas.menu_position("Style");
+            canvas.click(style);
+            assert!(canvas.editor.style_hidden);
+            canvas.click(style);
+            assert!(!canvas.editor.style_hidden);
+            canvas.drain().await?;
+            Ok(())
         })
         .await
 }

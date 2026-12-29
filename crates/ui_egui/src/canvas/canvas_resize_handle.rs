@@ -9,7 +9,7 @@ use eframe::egui::Pos2;
 use eframe::egui::Vec2;
 use eyre::Result;
 
-/// The corner grabbed on press stays fixed for the life of the gesture.
+/// The handle grabbed on press stays fixed for the life of the gesture.
 /// Recompute the rectangle from the original and the pointer displacement
 /// so changing a modifier never compounds the previous frame's resize.
 #[derive(Clone, Copy)]
@@ -18,19 +18,31 @@ pub(super) enum CanvasResizeHandle {
     TopRight,
     BottomLeft,
     BottomRight,
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 impl CanvasResizeHandle {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 8] = [
         Self::TopLeft,
         Self::TopRight,
         Self::BottomLeft,
         Self::BottomRight,
+        Self::Left,
+        Self::Right,
+        Self::Top,
+        Self::Bottom,
     ];
 
     pub fn point(self, bounds: CanvasRect) -> [f64; 2] {
         let [right, bottom] = bounds.end();
         match self {
+            Self::Left => [bounds.x, bounds.center()[1]],
+            Self::Right => [right, bounds.center()[1]],
+            Self::Top => [bounds.center()[0], bounds.y],
+            Self::Bottom => [bounds.center()[0], bottom],
             Self::TopLeft => [bounds.x, bounds.y],
             Self::TopRight => [right, bounds.y],
             Self::BottomLeft => [bounds.x, bottom],
@@ -40,6 +52,10 @@ impl CanvasResizeHandle {
 
     fn opposite(self) -> Self {
         match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
             Self::TopLeft => Self::BottomRight,
             Self::TopRight => Self::BottomLeft,
             Self::BottomLeft => Self::TopRight,
@@ -49,6 +65,8 @@ impl CanvasResizeHandle {
 
     pub fn cursor(self) -> CursorIcon {
         match self {
+            Self::Left | Self::Right => CursorIcon::ResizeHorizontal,
+            Self::Top | Self::Bottom => CursorIcon::ResizeVertical,
             Self::TopLeft | Self::BottomRight => CursorIcon::ResizeNwSe,
             Self::TopRight | Self::BottomLeft => CursorIcon::ResizeNeSw,
         }
@@ -65,6 +83,21 @@ impl CanvasResizeHandle {
             .filter(|(_, distance)| *distance <= 7.)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(handle, _)| handle)
+            .or_else(|| {
+                let rect = surface.rect(item.bounds);
+                if !rect.expand(4.).contains(pos) {
+                    return None;
+                }
+                [
+                    (Self::Left, pos.x - rect.left()),
+                    (Self::Right, pos.x - rect.right()),
+                    (Self::Top, pos.y - rect.top()),
+                    (Self::Bottom, pos.y - rect.bottom()),
+                ]
+                .into_iter()
+                .find(|(_, d)| d.abs() <= 4.)
+                .map(|(h, _)| h)
+            })
     }
 
     /// Images are proportional until Shift is pressed. See upstream
@@ -80,6 +113,12 @@ impl CanvasResizeHandle {
             return Ok(item.bounds);
         }
         let [x, y] = self.point(item.bounds);
+        let vertical = matches!(self, Self::Top | Self::Bottom);
+        let horizontal = matches!(self, Self::Left | Self::Right);
+        let drag = Vec2::new(
+            if vertical { 0. } else { drag.x },
+            if horizontal { 0. } else { drag.y },
+        );
         let at = [
             x + f64::from(drag.x) / doc.viewport.zoom,
             y + f64::from(drag.y) / doc.viewport.zoom,
@@ -122,7 +161,24 @@ impl CanvasResizeHandle {
         } else {
             anchor
         };
-        let raw = CanvasRect::between(fixed, corner);
+        let mut raw = CanvasRect::between(fixed, corner);
+        let proportional = m.shift != (item.kind == CanvasElementKind::Image);
+        if horizontal {
+            raw.height = if proportional && item.bounds.width > 0. {
+                raw.width * item.bounds.height / item.bounds.width
+            } else {
+                item.bounds.height
+            };
+            raw.y = anchor[1] - raw.height / 2.;
+        }
+        if vertical {
+            raw.width = if proportional && item.bounds.height > 0. {
+                raw.height * item.bounds.width / item.bounds.height
+            } else {
+                item.bounds.width
+            };
+            raw.x = anchor[0] - raw.width / 2.;
+        }
         let mut fitted = doc.drawing().fit_label(item, raw)?;
         // A label can require more room. Grow away from the anchor, including
         // when dragging a top or left handle.
@@ -136,6 +192,12 @@ impl CanvasResizeHandle {
             if before(1) {
                 fitted.y = anchor[1] - fitted.height;
             }
+        }
+        if horizontal {
+            fitted.y = anchor[1] - fitted.height / 2.;
+        }
+        if vertical {
+            fitted.x = anchor[0] - fitted.width / 2.;
         }
         Ok(fitted)
     }

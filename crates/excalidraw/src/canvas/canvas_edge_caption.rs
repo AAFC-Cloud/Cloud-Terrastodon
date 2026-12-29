@@ -30,6 +30,7 @@ impl CanvasElement {
             text,
             self.font_size,
             self.line_height,
+            self.typeface,
         )?;
         let [x, y] = arrow_anchor(self, Some(0.5));
         let bounds = CanvasRect {

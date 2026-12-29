@@ -1,0 +1,3 @@
+[Excalifont](https://plus.excalidraw.com/excalifont) was decompressed with FontTools from [the official WOFF2](https://excalidraw.nyc3.cdn.digitaloceanspaces.com/fonts/Excalifont-Regular.woff2). Its [license and copyright notice](Excalifont-OFL.txt) were extracted from the font metadata.
+
+Terrastodon Sketch is a TrueType conversion of Excalidraw's [Virgil](https://github.com/excalidraw/virgil) from packages/excalidraw/fonts/Virgil/Virgil-Regular.woff2. FontTools decompressed the font and changed its family, full, unique and PostScript names to respect the reserved name. Glyphs are unchanged. See [the SIL Open Font License 1.1](OFL.md) for attribution and terms.

@@ -24,6 +24,7 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use eframe::egui::text::CCursor;
 use eframe::egui::text::CCursorRange;
+use eframe::egui::{Align, Rect, UiBuilder, vec2};
 use std::path::PathBuf;
 
 pub(super) enum CanvasDialog {
@@ -168,6 +169,112 @@ impl CanvasEditor {
             });
             self.focus = true;
         }
+    }
+
+    /// Keep the existing draft and undo boundaries while editing at world coordinates.
+    pub(super) fn inline_text(&mut self, ui: &mut Ui, surface: &CanvasPainter) -> bool {
+        let selected = self.doc.selected();
+        let (value, at, center, allow_empty, item) = match self.dialog.as_mut() {
+            Some(CanvasDialog::Text { at, edit, value }) => {
+                let item = if *edit { selected } else { None };
+                if item.is_some_and(|e| e.json_node.is_some() || e.has_json_caption()) {
+                    return false;
+                }
+                (
+                    value,
+                    item.map_or(surface.pos(*at), |e| surface.rect(e.bounds).min),
+                    false,
+                    false,
+                    item,
+                )
+            }
+            Some(CanvasDialog::Label { value, original }) => {
+                let Some(owner) = selected else { return false };
+                let label = self.doc.drawing().label_for(&owner.id);
+                (
+                    value,
+                    surface.rect(label.unwrap_or(owner).bounds).center(),
+                    true,
+                    !original.is_empty(),
+                    label,
+                )
+            }
+            _ => return false,
+        };
+        let size = (item.map_or(20., |e| e.font_size) * surface.view.zoom).clamp(10., 96.) as f32;
+        let font = surface.element_font(size, value, item.map(|e| e.typeface).unwrap_or_default());
+        let width = if center {
+            selected.map_or(200., |e| surface.rect(e.bounds).width() - 10.)
+        } else {
+            value
+                .lines()
+                .map(|line| {
+                    ui.painter()
+                        .layout_no_wrap(line.into(), font.clone(), ui.visuals().text_color())
+                        .size()
+                        .x
+                })
+                .fold(128., f32::max)
+                + 24.
+        }
+        .clamp(64., surface.area.width().max(64.));
+        let height =
+            (size * 1.4 * value.split('\n').count() as f32 + 8.).min(surface.area.height());
+        let dim = vec2(width, height);
+        let rect = if center {
+            Rect::from_center_size(at, dim)
+        } else {
+            Rect::from_min_size(at, dim)
+        };
+        let rect = rect.translate((rect.max.min(surface.area.max) - rect.max).min(vec2(0., 0.)));
+        let rect = rect.translate((surface.area.min - rect.min).max(vec2(0., 0.)));
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt(surface.id.with("inline"))
+                .max_rect(rect),
+        );
+        child.set_clip_rect(surface.area.intersect(ui.clip_rect()));
+        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        let enter=ui.input(|i|i.events.iter().any(|event|matches!(event,Event::Key{key:Key::Enter,pressed:true,repeat:false,modifiers,..} if !modifiers.shift)));
+        let response = child.add(
+            TextEdit::multiline(value)
+                .font(font)
+                .desired_width(width)
+                .desired_rows(1)
+                .horizontal_align(if center { Align::Center } else { Align::Min })
+                .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
+        );
+        if self.focus {
+            response.request_focus();
+            self.focus = false;
+            return true;
+        }
+        let outside = response.clicked_elsewhere();
+        let valid = !value.trim().is_empty() || (allow_empty && value.is_empty());
+        if escape || outside && !valid {
+            self.dialog = None;
+        } else if (enter || outside) && valid && !self.busy {
+            match self.dialog.take() {
+                Some(CanvasDialog::Label { value, .. }) => {
+                    self.act(CanvasAction::Label { text: value })
+                }
+                Some(CanvasDialog::Text { at, edit, value }) => self.act(if edit {
+                    CanvasAction::SetText { text: value }
+                } else {
+                    CanvasAction::Text { at, text: value }
+                }),
+                _ => unreachable!(),
+            }
+            if !self.locked {
+                self.tool = CanvasTool::Select;
+            }
+        } else {
+            response.request_focus();
+            return true;
+        }
+        response.surrender_focus();
+        self.focus = true;
+        true
     }
 
     pub fn dialog_ui(&mut self, ui: &mut Ui, worker: &CanvasWorker) {

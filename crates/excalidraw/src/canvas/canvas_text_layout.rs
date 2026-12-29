@@ -1,3 +1,4 @@
+use super::CanvasTypeface;
 use super::canvas_font::CanvasFont;
 use eyre::Result;
 use eyre::ensure;
@@ -29,11 +30,20 @@ impl CanvasTextLayout {
     }
 
     pub fn measure(source: &str, font_size: f64, line_height: f64, limit: f64) -> Result<Self> {
+        Self::measure_in(source, font_size, line_height, limit, CanvasTypeface::Sans)
+    }
+    pub fn measure_in(
+        source: &str,
+        font_size: f64,
+        line_height: f64,
+        limit: f64,
+        family: CanvasTypeface,
+    ) -> Result<Self> {
         ensure!(
             font_size > 0. && font_size.is_finite() && line_height > 0. && line_height.is_finite(),
             "Invalid text metrics"
         );
-        let width = CanvasFont::measure(font_size)?;
+        let width = CanvasFont::measure_family(font_size, family)?;
         let limit = limit.max(1.);
         let mut longest = 0_f64;
         let mut text = String::with_capacity(source.len());

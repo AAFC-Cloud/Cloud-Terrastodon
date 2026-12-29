@@ -11,6 +11,7 @@ use super::CanvasImageMime;
 use super::CanvasRaster;
 use super::CanvasRect;
 use super::CanvasTextAlign;
+use super::CanvasTypeface;
 use super::EmbeddedScene;
 use super::canvas_glyphs::CanvasGlyphs;
 use super::canvas_png_layer::CanvasPngLayer;
@@ -523,12 +524,14 @@ fn text_line(
     line: &str,
     [tx, baseline]: [f64; 2],
     size: f64,
+    family: CanvasTypeface,
     alignment: CanvasTextAlign,
     stroke: &str,
     outline: Option<&OnceCell<char>>,
 ) -> Result<()> {
-    if let Some(missing) = outline {
-        let (path, advance) = CanvasGlyphs::line(line, size as f32, missing)?;
+    let local = OnceCell::new();
+    if let Some(missing) = outline.or_else(|| (family != CanvasTypeface::Sans).then_some(&local)) {
+        let (path, advance) = CanvasGlyphs::line_in(line, size as f32, family, missing)?;
         let tx = tx - advance * alignment.fraction();
         xml.push_str(&format!(r#"<path fill="{stroke}" stroke="none" transform="translate({tx} {baseline})" d="{path}"/>"#));
     } else {
@@ -581,6 +584,7 @@ impl CanvasCard {
                 &line.text,
                 [x, y + line.size],
                 line.size,
+                CanvasTypeface::Sans,
                 anchor,
                 &rgba(line.color),
                 outline,
@@ -727,6 +731,7 @@ fn vector(
                 line,
                 [tx, baseline],
                 size,
+                item.typeface,
                 alignment,
                 &stroke,
                 outline,

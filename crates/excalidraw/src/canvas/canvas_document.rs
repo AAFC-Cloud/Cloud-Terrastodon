@@ -15,6 +15,7 @@ use super::CanvasRaster;
 use super::CanvasRect;
 use super::CanvasResourceAddress;
 use super::CanvasScene;
+use super::CanvasTypeface;
 use super::CanvasViewport;
 use super::canvas_binding::BINDING_KEYS;
 use super::canvas_connections::reconcile;
@@ -528,8 +529,35 @@ impl CanvasDocument {
                 set_reference(&mut record, address)?;
                 self.push(record)?;
             }
-            CanvasAction::Label { text } => self.change_label(Some(text), base)?,
-            CanvasAction::UnbindLabel => self.change_label(None, base)?,
+            CanvasAction::Label { text } => self.change_label(Some(text), base, None)?,
+            CanvasAction::UnbindLabel => self.change_label(None, base, None)?,
+            CanvasAction::SetFont { family } => {
+                let owner = self
+                    .selected()
+                    .filter(|item| !item.locked)
+                    .ok_or_else(|| eyre!("Select an unlocked label or text"))?;
+                if let Some(label) = self
+                    .drawing
+                    .label_for(&owner.id)
+                    .and_then(|item| item.label.as_ref())
+                {
+                    let original = label.original.clone();
+                    self.change_label(Some(&original), base, Some(*family))?;
+                } else {
+                    ensure!(
+                        owner.kind == CanvasElementKind::Text
+                            && owner.can_edit_text()
+                            && owner.json_node.is_none(),
+                        "Select text or a labelled shape"
+                    );
+                    let text = owner.text.clone().ok_or_else(|| eyre!("No text"))?;
+                    let index = self.record_index(&owner.id)?;
+                    Arc::make_mut(&mut self.scene).elements[index].edit(|fields| {
+                        set(fields, "fontFamily", &(*family as u8))?;
+                        text_geometry(fields, &text)
+                    })?;
+                }
+            }
             CanvasAction::Resize { bounds } => {
                 validate_box(*bounds)?;
                 let owner = self
@@ -680,7 +708,12 @@ impl CanvasDocument {
             .ok_or_else(|| eyre!("Missing visible element {}", id.0))
     }
 
-    fn change_label(&mut self, value: Option<&str>, base: &Self) -> Result<()> {
+    fn change_label(
+        &mut self,
+        value: Option<&str>,
+        base: &Self,
+        family: Option<CanvasTypeface>,
+    ) -> Result<()> {
         let mut owner = self
             .selected()
             .filter(|e| e.can_label() && !e.locked)
@@ -708,19 +741,29 @@ impl CanvasDocument {
             return Ok(());
         };
         let value = text;
-        if existing.as_ref().is_some_and(|item| {
-            item.label
-                .as_ref()
-                .is_some_and(|label| label.original == value)
-                && !item.label_overflows(&owner)
-        }) {
+        if family.is_none()
+            && existing.as_ref().is_some_and(|item| {
+                item.label
+                    .as_ref()
+                    .is_some_and(|label| label.original == value)
+                    && !item.label_overflows(&owner)
+            })
+        {
             return Ok(());
         }
         let (font, line) = existing
             .as_ref()
             .map_or((20., 1.25), |item| (item.font_size, item.line_height));
-        let (layout, bounds) =
-            CanvasTextLayout::for_container(owner.kind, owner.bounds, value, font, line)?;
+        let (layout, bounds) = CanvasTextLayout::for_container(
+            owner.kind,
+            owner.bounds,
+            value,
+            font,
+            line,
+            family
+                .or_else(|| existing.as_ref().map(|e| e.typeface))
+                .unwrap_or_default(),
+        )?;
         if bounds != owner.bounds {
             // Expanding the box also moves its connected arrow endpoints.
             self.edit_selection(&CanvasAction::Resize { bounds }, None)?;
@@ -728,6 +771,9 @@ impl CanvasDocument {
             owner.bounds = bounds;
         }
         let write = |fields: &mut SceneFields| -> Result<()> {
+            if let Some(family) = family {
+                set(fields, "fontFamily", &(family as u8))?;
+            }
             set(fields, "text", &layout.text)?;
             set(fields, "originalText", &value)?;
             set(fields, "width", &layout.width)?;
@@ -1107,7 +1153,13 @@ fn text_geometry(fields: &mut SceneFields, text: &str) -> Result<()> {
     let size = number(fields, "fontSize").unwrap_or(20.);
     let line_height = number(fields, "lineHeight").unwrap_or(1.25);
     if token(fields, "autoResize") != Some("false") {
-        let layout = CanvasTextLayout::measure(text, size, line_height, f64::INFINITY)?;
+        let layout = CanvasTextLayout::measure_in(
+            text,
+            size,
+            line_height,
+            f64::INFINITY,
+            CanvasTypeface::from_id(number(fields, "fontFamily")),
+        )?;
         set(fields, "width", &layout.width)?;
         set(fields, "height", &layout.height)?;
     }

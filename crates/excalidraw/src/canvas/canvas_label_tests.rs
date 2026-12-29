@@ -306,3 +306,42 @@ fn static_and_json_exports_keep_labels_with_their_meaning() -> Result<()> {
     assert_eq!(converted.edges[0].from_node, converted.nodes[0].id);
     Ok(())
 }
+
+#[test]
+fn selectable_fonts_reflow_text_and_labels() -> Result<()> {
+    use super::CanvasTypeface;
+    assert_eq!(
+        facet_json::from_str::<CanvasAction>(r#"{"op":"set_font","family":"Sketch"}"#)?,
+        CanvasAction::SetFont {
+            family: CanvasTypeface::Sketch
+        }
+    );
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?;
+    let text = doc.apply(&[CanvasAction::Text {
+        at: [0., 0.],
+        text: "iiiWWW".into(),
+    }])?;
+    let shape = doc.apply(&[
+        CanvasAction::Shape {
+            kind: CanvasElementKind::Rectangle,
+            bounds: CanvasRect::between([0., 0.], [150., 70.]),
+        },
+        label("hello world"),
+    ])?;
+    for family in [
+        CanvasTypeface::Mono,
+        CanvasTypeface::Sketch,
+        CanvasTypeface::Excalifont,
+    ] {
+        let changed = text.apply(&[CanvasAction::SetFont { family }])?;
+        assert_eq!(changed.selected().unwrap().typeface, family);
+        assert_ne!(
+            changed.selected().unwrap().bounds.width,
+            text.selected().unwrap().bounds.width
+        );
+        let changed = shape.apply(&[CanvasAction::SetFont { family }])?;
+        assert_eq!(caption(&changed).typeface, family);
+        assert_centered(caption(&changed), changed.selected().unwrap());
+    }
+    Ok(())
+}

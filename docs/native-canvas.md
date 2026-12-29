@@ -70,6 +70,7 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Draw a box, diamond or ellipse | R or 2, D or 3, O or 4. Hold Alt to draw from the center, Shift for equal sides, or both |
 | Grow a flowchart | Select one box, ellipse or diamond. Hold Ctrl and press an arrow key. Press the same arrow again for each sibling or change direction to start over. Holding the arrow down adds just one. Release Ctrl to add them together, or press Esc to cancel. **More → Add branch** adds one child |
 | Draw an arrow or line | A or 5, L or 6. Drag once or click a series of points. Press Enter, click the last point again or double-click to finish |
+| Change the text font | Select text or a labelled shape. Choose **Excalifont**, **Sans**, **Sketch** or **Mono** in the floating Style window. The **Style** button hides or restores the window. The CLI action is `{"op":"set_font","family":"Sketch"}` |
 | Choose a stroke pattern | Select shapes, lines or arrows. Open **Style** and choose **Solid**, **Dashed** or **Dotted** |
 | Change an arrowhead | Select one or more arrows, then **Style → Start** or **Style → End**. Hover a sample for its name. Use **More → Style** if the footer is narrow |
 | Connect shapes or images | Finish near a highlighted edge. Filled endpoint handles stay attached as the target moves. Hold Ctrl when finishing or dragging an endpoint to leave it free |
@@ -77,14 +78,14 @@ Click inside the editor before using its shortcuts. Press **?** to search the li
 | Add a bend | Select a line or arrow and drag a pale midpoint handle. Return to the starting point or press Esc during the drag to cancel. Zoom in for handles on short segments. A handle behind a label appears when you hover |
 | Move or remove a bend | Click an interior vertex. Nudge it with arrow keys, hold Shift for larger steps, press Delete or Backspace to remove the bend, or Esc to select the whole path again |
 | Draw freehand or erase | P, X or 7 for freehand and E or 0 to erase |
-| Write or edit text | T or 8, or double-click a blank spot. Enter saves, Shift+Enter inserts a line break and Esc cancels |
+| Write or edit text | Press T or 8 and click, or double-click a blank spot. Type directly on the canvas. Enter or clicking away saves, Shift+Enter inserts a line break and Esc cancels |
 | Label a shape or arrow | Select it and press Enter, double-click it or click it with the Text tool. Clear an existing label and press Enter to remove it. Alt+click with Text adds separate text. **More** offers **Unbind label** and **Remove label** |
 | Insert imagery | Drop raster images, paste with Ctrl+V, or use 9 for a path |
 | Insert a CT icon | Alt+Q, type a few letters, use the arrow keys and Enter |
 | Insert a CT reference | Drag a tab onto the drawing or use Link. The original tab stays open |
 | Edit a CT reference | Select a card and press Enter or double-click it. Use Ctrl+A and Ctrl+C in the field to copy the complete address. Escape cancels |
 | Keep drawing with the chosen tool | Q |
-| Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag a corner to resize. Alt keeps the center fixed. Shift keeps the proportions of shapes and frees the proportions of images |
+| Move or resize | Arrow keys nudge a selection. Shift increases the step to 10. Drag an edge to change one dimension or a corner to change both. Alt keeps the center fixed. Shift keeps the proportions of shapes and frees the proportions of images |
 | Crop a screenshot | Select it and press Enter, double-click the image, or choose **Crop**. Drag a handle to trim or extend the frame. Hold Shift to keep the proportions, or Alt to keep the center fixed |
 | Reposition or restore | Drag inside the crop to slide the image. Hold Shift to move on one axis. Double-click a handle to restore that edge or corner. Hold Alt during the double-click to restore the opposite side too |
 | Finish cropping | Release the pointer to save one edit. Press Esc during a drag to cancel just that drag. Enter, Esc, **Done**, or a click outside the image leaves crop mode |

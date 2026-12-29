@@ -1,3 +1,4 @@
+use super::CanvasTypeface;
 use super::canvas_font::CanvasFont;
 use eyre::Result;
 use eyre::eyre;
@@ -17,7 +18,16 @@ pub(super) struct CanvasGlyphs {
 }
 
 impl CanvasGlyphs {
+    #[cfg(test)]
     pub fn line(line: &str, size: f32, missing: &OnceCell<char>) -> Result<(String, f64)> {
+        Self::line_in(line, size, CanvasTypeface::Sans, missing)
+    }
+    pub fn line_in(
+        line: &str,
+        size: f32,
+        family: CanvasTypeface,
+        missing: &OnceCell<char>,
+    ) -> Result<(String, f64)> {
         let mut pen = Self::default();
         let em = size;
         let size = Size::new(em);
@@ -28,7 +38,7 @@ impl CanvasGlyphs {
                 font.face.glyph_metrics(size, LocationRef::default()),
             )
         };
-        let faces = CanvasFont::bundled()?.each_ref().map(at_size);
+        let faces = CanvasFont::faces(family)?.map(at_size);
         let extra = CanvasFont::for_raster(line)?.map(at_size);
         for ch in CanvasFont::characters(line) {
             let bundled = faces

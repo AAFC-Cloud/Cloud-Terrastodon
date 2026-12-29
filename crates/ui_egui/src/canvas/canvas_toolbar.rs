@@ -33,6 +33,7 @@ use cloud_terrastodon_excalidraw::CanvasFormat;
 use cloud_terrastodon_excalidraw::CanvasHistoryAction;
 use cloud_terrastodon_excalidraw::CanvasOpacity;
 use cloud_terrastodon_excalidraw::CanvasPathEnd;
+use cloud_terrastodon_excalidraw::CanvasTypeface;
 use cloud_terrastodon_excalidraw::ExcalidrawArrowhead;
 use cloud_terrastodon_excalidraw::ExcalidrawStrokeStyle;
 use eframe::egui::Align2;
@@ -263,7 +264,9 @@ impl CanvasEditor {
                         }
                         if !self.doc.selection.is_empty() {
                             if !self.busy {
-                                ui.menu_button("Style", |ui| self.style_menu(ui));
+                                if ui.selectable_label(!self.style_hidden, "Style").clicked() {
+                                    self.style_hidden = !self.style_hidden;
+                                }
                                 if self.path.is_empty() && !self.editing_gesture() {
                                     if self.doc.selected_image().is_some() {
                                         self.flip_buttons(ui, true);
@@ -659,7 +662,9 @@ impl CanvasEditor {
             self.focus = true;
         }
         if !self.busy && !self.doc.selection.is_empty() && ui.available_width() > 70. {
-            ui.menu_button("Style", |ui| self.style_menu(ui));
+            if ui.selectable_label(!self.style_hidden, "Style").clicked() {
+                self.style_hidden = !self.style_hidden;
+            }
         }
     }
 
@@ -742,6 +747,29 @@ impl CanvasEditor {
         }
     }
 
+    pub(super) fn style_window(&mut self, ui: &mut Ui, area: eframe::egui::Rect) {
+        if self.zen
+            || self.style_hidden
+            || self.dialog.is_some()
+            || self.crop.is_some()
+            || self.doc.selection.is_empty()
+        {
+            return;
+        }
+        let mut visible = true;
+        eframe::egui::Window::new("Style")
+            .id(ui.id().with(("style", self.summary.id)))
+            .open(&mut visible)
+            .constrain_to(area)
+            .default_pos(area.right_top() + Vec2::new(-238., 10.))
+            .default_width(212.)
+            .resizable(false)
+            .vscroll(true)
+            .max_height((area.height() - 45.).max(60.))
+            .show(ui.ctx(), |ui| self.style_menu(ui));
+        self.style_hidden = !visible;
+    }
+
     fn style_menu(&mut self, ui: &mut Ui) {
         for command in CanvasStyleCommand::ALL {
             let hint = CanvasShortcut::binding(command.shortcut());
@@ -754,12 +782,37 @@ impl CanvasEditor {
             {
                 command.perform(self, ui);
                 self.focus = true;
-                ui.close();
                 return;
             }
         }
         ui.separator();
         let mut edit = None;
+        if let Some(owner) = self.doc.selected()
+            && let Some(text) = self.doc.drawing().label_for(&owner.id).or_else(|| {
+                (owner.kind == CanvasElementKind::Text
+                    && owner.can_edit_text()
+                    && owner.json_node.is_none())
+                .then_some(owner)
+            })
+        {
+            ui.strong("Font");
+            ui.horizontal_wrapped(|ui| {
+                for (family, label) in [
+                    (CanvasTypeface::Excalifont, "Excalifont"),
+                    (CanvasTypeface::Sans, "Sans"),
+                    (CanvasTypeface::Sketch, "Sketch"),
+                    (CanvasTypeface::Mono, "Mono"),
+                ] {
+                    if ui
+                        .selectable_label(text.typeface == family, label)
+                        .clicked()
+                        && text.typeface != family
+                    {
+                        edit = Some(CanvasAction::SetFont { family });
+                    }
+                }
+            });
+        }
         let arrow = self.doc.selected_arrowheads();
         for (fill, label) in [(false, "Stroke"), (true, "Fill")] {
             if fill && arrow.is_some() {
@@ -918,7 +971,7 @@ impl CanvasEditor {
         }
         if let Some(action) = edit {
             self.act(action);
-            ui.close();
+
             self.focus = true;
         }
     }
