@@ -57,7 +57,7 @@ impl PortalBackgroundWorkLogs {
 
     pub(crate) fn show_view(&mut self, ui: &mut Ui) {
         ui.push_id(("background-work-logs", self.work_id), |ui| {
-            self.view.show(ui);
+            self.view.show_full_height(ui);
         });
     }
 }

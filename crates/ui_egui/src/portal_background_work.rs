@@ -9,8 +9,10 @@ use cloud_terrastodon_command::app_work::AppWorkId;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CursorIcon;
+use eframe::egui::Frame;
 use eframe::egui::Label;
 use eframe::egui::Layout;
+use eframe::egui::Panel;
 use eframe::egui::RichText;
 use eframe::egui::Sense;
 use eframe::egui::Ui;
@@ -71,13 +73,20 @@ impl MyApp {
             .background_work_logs
             .as_ref()
             .map(PortalBackgroundWorkLogs::work_id);
-        let (clicked_job, cancel_job) = show_active_work_table(
-            ui,
-            work.clone(),
-            demo_mode,
-            selected_work_id,
-            Instant::now(),
-        );
+        let table = |ui: &mut Ui| {
+            show_active_work_table(
+                ui,
+                work.clone(),
+                demo_mode,
+                selected_work_id,
+                Instant::now(),
+            )
+        };
+        let (clicked_job, cancel_job) = if selected_work_id.is_some() {
+            show_work_panel(ui, work.len(), table)
+        } else {
+            table(ui)
+        };
 
         if let Some((work_id, description)) = cancel_job {
             match self
@@ -97,7 +106,9 @@ impl MyApp {
             ui.ctx().request_repaint();
         }
 
-        self.show_selected_background_work_logs(ui, &work);
+        if selected_work_id.is_some() {
+            self.show_selected_background_work_logs(ui, &work);
+        }
     }
 
     fn show_selected_background_work_logs(&mut self, ui: &mut Ui, active_work: &[ActiveAppWork]) {
@@ -114,8 +125,9 @@ impl MyApp {
         let mut close_logs = false;
         let mut cancel_selected = false;
 
-        ui.add_space(8.0);
-        ui.separator();
+        if active_work.is_empty() {
+            ui.separator();
+        }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             let title = if demo_mode {
@@ -179,6 +191,26 @@ impl MyApp {
     }
 }
 
+const HEADER_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 26.0;
+
+fn show_work_panel<R>(ui: &mut Ui, rows: usize, table: impl FnOnce(&mut Ui) -> R) -> R {
+    let height = ui.available_height().max(0.0);
+    let row = ROW_HEIGHT + ui.spacing().item_spacing.y;
+    // Leave room for the title, filters, count, header and at least one log row.
+    let min = (HEADER_HEIGHT + row).min(height);
+    let max = (height - 6.0 * row).max(min);
+    let initial = (HEADER_HEIGHT + rows as f32 * row).min(height * 0.42);
+    Panel::top(ui.make_persistent_id("background-work-table"))
+        .frame(Frame::NONE)
+        .resizable(true)
+        .show_separator_line(true)
+        .default_size(initial.clamp(min, max))
+        .size_range(min..=max)
+        .show(ui, table)
+        .inner
+}
+
 type SelectedWorkJob = (AppWorkId, String);
 
 fn show_active_work_table(
@@ -213,19 +245,13 @@ fn show_active_work_table(
         work.reverse();
     }
 
-    const HEADER_HEIGHT: f32 = 24.0;
-    let available = (ui.available_height() - HEADER_HEIGHT - ui.spacing().item_spacing.y).max(0.0);
-    let height = if selected_work_id.is_some() {
-        (available * 0.42).clamp(96.0, 260.0).min(available)
-    } else {
-        available
-    };
-
+    let height = (ui.available_height() - HEADER_HEIGHT - ui.spacing().item_spacing.y).max(0.0);
     let mut clicked_job = None;
     let mut cancel_job = None;
     show_inventory_table(ui, |table| {
         table
             .id_salt("active-work")
+            .min_scrolled_height(height)
             .max_scroll_height(height)
             .sense(Sense::click())
             .column(Column::remainder().clip(true))
@@ -239,7 +265,7 @@ fn show_active_work_table(
                 });
             })
             .body(|body| {
-                body.rows(26.0, work.len(), |mut row| {
+                body.rows(ROW_HEIGHT, work.len(), |mut row| {
                     let job = &work[row.index()];
                     row.set_selected(selected_work_id == Some(job.work_id));
                     row.col(|ui| {
@@ -315,6 +341,45 @@ mod tests {
             format_elapsed_duration(Duration::from_secs(3_665)),
             "1h 1m 5s"
         );
+    }
+
+    #[test]
+    fn dragging_work_divider_reallocates_height_to_logs() {
+        let context = Context::default();
+        let draw = |events| {
+            let mut split = (0.0, 0.0);
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show_work_panel(ui, 20, |ui| {
+                        ui.set_min_height(ui.available_height());
+                    });
+                    split = (ui.cursor().top(), ui.available_height());
+                },
+            );
+            output.textures_delta.clear();
+            split
+        };
+        draw(vec![]);
+        let (y, logs) = draw(vec![]);
+        let start = Pos2::new(300., y);
+        let end = Pos2::new(300., y - 120.);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![Event::PointerMoved(start), button(start, true)]);
+        draw(vec![Event::PointerMoved(end)]);
+        draw(vec![button(end, false)]);
+        let (after, expanded) = draw(vec![]);
+        assert!(expanded > logs + 100., "{logs} -> {expanded}");
+        assert!((after + expanded - y - logs).abs() < 1.);
     }
 
     #[tokio::test]

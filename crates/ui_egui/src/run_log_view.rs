@@ -6,8 +6,11 @@ use crate::portal_log_ui::log_time_text;
 use crate::portal_log_ui::show_record;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::response_tooltip::ResponseTooltip;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
 use eframe::egui::ComboBox;
+use eframe::egui::Frame;
+use eframe::egui::Panel;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -143,6 +146,28 @@ impl RunLogView {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui) {
+        self.show_rows(ui, Some(164.0));
+        if let Some(id) = self.selected {
+            ui.separator();
+            self.show_detail(ui, id, 180.0);
+        }
+    }
+
+    pub(crate) fn show_full_height(&mut self, ui: &mut Ui) {
+        self.show_rows(ui, None);
+    }
+
+    fn show_detail(&self, ui: &mut Ui, id: usize, height: f32) {
+        ScrollArea::vertical()
+            .id_salt(("log-detail", id))
+            .max_height(height)
+            .min_scrolled_height(height.min(60.0))
+            .show(ui, |ui| {
+                show_record(ui, &self.records[id - self.first]);
+            });
+    }
+
+    fn show_rows(&mut self, ui: &mut Ui, fixed_height: Option<f32>) {
         let mut changed = false;
         let following = self.filters.follow_tail;
         ui.horizontal_wrapped(|ui| {
@@ -167,7 +192,10 @@ impl RunLogView {
                             .changed();
                     }
                 });
-            ui.checkbox(&mut self.filters.follow_tail, "Follow latest");
+            ui.add(ShellCheckbox::new(
+                &mut self.filters.follow_tail,
+                "Follow latest",
+            ));
         });
         if changed {
             self.reindex();
@@ -199,8 +227,18 @@ impl RunLogView {
         let sort_id = ui.make_persistent_id("run-log-sort");
         let previous = self.sort;
         const ROW_HEIGHT: f32 = 22.0;
-        const BODY_HEIGHT: f32 = 164.0;
+        const HEADER_HEIGHT: f32 = 24.0;
         let spacing = ui.spacing().item_spacing.y;
+        let body_height = fixed_height.unwrap_or_else(|| {
+            if let Some(id) = self.selected {
+                let height = (ui.available_height() * 0.38).clamp(0.0, 220.0);
+                Panel::bottom(ui.make_persistent_id("run-log-details"))
+                    .exact_size(height)
+                    .frame(Frame::NONE)
+                    .show(ui, |ui| self.show_detail(ui, id, height));
+            }
+            (ui.available_height() - HEADER_HEIGHT - spacing).max(0.0)
+        });
         let tail = self
             .visible
             .back()
@@ -208,9 +246,9 @@ impl RunLogView {
             .filter(|_| self.filters.follow_tail);
         let jump = ui.data_mut(|data| {
             let key = sort_id.with("tail");
-            let previous = data.remove_temp::<(usize, usize)>(key);
+            let previous = data.remove_temp::<(usize, usize, f32)>(key);
             let Some(id) = tail else { return false };
-            let current = (id, self.visible.len());
+            let current = (id, self.visible.len(), body_height);
             data.insert_temp(key, current);
             previous != Some(current)
         });
@@ -222,8 +260,8 @@ impl RunLogView {
             let mut table = table
                 .id_salt("log-rows")
                 .stick_to_bottom(self.filters.follow_tail)
-                .min_scrolled_height(BODY_HEIGHT)
-                .max_scroll_height(BODY_HEIGHT)
+                .min_scrolled_height(body_height)
+                .max_scroll_height(body_height)
                 .column(Column::initial(56.0).at_least(44.0).clip(true))
                 .column(Column::initial(98.0).at_least(65.0).clip(true))
                 .column(Column::initial(60.0).at_least(48.0).clip(true))
@@ -233,10 +271,10 @@ impl RunLogView {
                 // Set the viewport before virtualized rows are selected. A scroll-to-row
                 // animation would keep chasing the tail during high-volume logging.
                 let content = (ROW_HEIGHT + spacing) * self.visible.len() as f32 - spacing;
-                table = table.vertical_scroll_offset((content - BODY_HEIGHT).max(0.0));
+                table = table.vertical_scroll_offset((content - body_height).max(0.0));
             }
             table
-                .header(24.0, |mut header| {
+                .header(HEADER_HEIGHT, |mut header| {
                     header.col(|_| {});
                     for (column, label) in ["Time", "Level", "Scopes", "Message"]
                         .into_iter()
@@ -302,16 +340,6 @@ impl RunLogView {
             self.dirty = true;
             self.filters.follow_tail = self.sort == ReflectedTableSort::INITIAL;
         }
-        if let Some(id) = self.selected {
-            ui.separator();
-            ScrollArea::vertical()
-                .id_salt(("log-detail", id))
-                .max_height(180.0)
-                .min_scrolled_height(60.0)
-                .show(ui, |ui| {
-                    show_record(ui, &self.records[id - self.first]);
-                });
-        }
     }
 }
 
@@ -320,6 +348,45 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::time::SystemTime;
+
+    #[test]
+    fn full_height_logs_grow_with_the_pane_and_reserve_selected_details() {
+        use eframe::egui::{Context, Pos2, RawInput, Rect, Vec2};
+        let context = Context::default();
+        let mut view = RunLogView::default();
+        for _ in 0..100 {
+            view.push(LogRecord {
+                timestamp: SystemTime::UNIX_EPOCH,
+                level: LogLevel::Info,
+                target: Arc::from("test"),
+                message: Arc::from("synthetic row"),
+                fields: vec![],
+                spans: vec![],
+                file: None,
+                line: None,
+            });
+        }
+        let draw = |view: &mut RunLogView, height| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., height))),
+                    ..Default::default()
+                },
+                |ui| view.show_full_height(ui),
+            );
+            output.textures_delta.clear();
+            view.drawn
+        };
+        let small = draw(&mut view, 320.);
+        let large = draw(&mut view, 800.);
+        assert!(large > small + 12, "{small} -> {large}");
+        view.selected = Some(99);
+        let details = draw(&mut view, 800.);
+        assert!(
+            small < details && details < large,
+            "{small} < {details} < {large}"
+        );
+    }
 
     #[test]
     fn run_log_sort_keys_and_copy_follow_the_display_order() {
