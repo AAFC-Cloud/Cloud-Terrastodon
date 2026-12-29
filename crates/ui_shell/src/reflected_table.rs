@@ -4,37 +4,45 @@ use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search_with_id;
 use crate::reflected_object_format::ReflectedObjectFormat;
 use crate::reflected_object_inspector::ReflectedObjectInspector;
+use crate::reflected_table_cell_renderer::ReflectedTableCellRenderer;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_columns_state::ReflectedTableColumnsState;
 use crate::reflected_table_group::ReflectedTableGroup;
 use crate::reflected_table_group_heading::ReflectedTableGroupHeading;
+use crate::reflected_table_hierarchy::ReflectedTableHierarchy;
 use crate::reflected_table_link::ReflectedTableLink;
 use crate::reflected_table_object_details::ReflectedTableObjectDetails;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_table_rows::ReflectedTableRows;
 use crate::reflected_table_semantics::ReflectedTableSemantics;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::reflected_table_tree::ReflectedTableTree;
+use crate::reflected_table_tree_entry::ReflectedTableTreeEntry;
+use crate::reflected_table_tree_node::ReflectedTableTreeNode;
+use crate::reflected_table_tree_state::ReflectedTableTreeState;
 use crate::reflected_value::ReflectedValue;
 use crate::reflected_value_kind::ReflectedValueKind;
 use crate::reflected_value_presentation::ReflectedValuePresentation;
 use crate::reflected_value_presentation_descriptor::ReflectedValuePresentationDescriptor;
 use crate::response_tooltip::ResponseTooltip;
+use crate::shell_checkbox::ShellCheckbox;
 use crate::shell_icon::ShellIcon;
 use crate::table_filter::TableFilter;
 use crate::table_row_background::TableRowBackground;
 use eframe::egui::Align;
 use eframe::egui::AsId;
 use eframe::egui::Button;
-use eframe::egui::Checkbox;
 use eframe::egui::CornerRadius;
 use eframe::egui::Id;
 use eframe::egui::Image;
 use eframe::egui::ImageSource;
 use eframe::egui::Label;
 use eframe::egui::Layout;
+use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
+use eframe::egui::Stroke;
 use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
@@ -52,6 +60,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 const DETAIL_FORMAT_BAR_HEIGHT: f32 = 26.0;
+const TREE_INDENT_STEP: f32 = 16.0;
+const TREE_CHEVRON_WIDTH: f32 = 18.0;
 
 type InlineTableOrder = (
     usize,
@@ -80,6 +90,7 @@ pub struct ReflectedTable<
     status: Option<&'a str>,
     search_hint: &'static str,
     inline_height: Option<f32>,
+    row_height: Option<f32>,
     scope_link: Option<&'a dyn Fn(O) -> O>,
 }
 
@@ -110,6 +121,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             status: None,
             search_hint: "Search results",
             inline_height: None,
+            row_height: None,
             scope_link: None,
         }
     }
@@ -133,6 +145,20 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
     #[must_use]
     pub fn initially_descending(mut self) -> Self {
         self.initial_sort.descending = true;
+        self
+    }
+
+    /// Preserve the caller's source order until the user clicks a column header to sort.
+    #[must_use]
+    pub fn initially_unsorted(mut self) -> Self {
+        self.initial_sort = ReflectedTableSort::UNSORTED;
+        self
+    }
+
+    /// Override the default body row height (for example, to fit rich thumbnail previews).
+    #[must_use]
+    pub fn with_row_height(mut self, height: f32) -> Self {
+        self.row_height = Some(height.max(20.0));
         self
     }
 
@@ -300,6 +326,8 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             &mut HashMap::new(),
             None,
             details,
+            None,
+            None,
         );
         if group_toggled {
             self.reset_inline_order(ui);
@@ -353,6 +381,13 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         ui.data(|data| data.get_temp::<String>(search_id).unwrap_or_default())
     }
 
+    /// Programmatically update the table's text filter (for example, syncing with an
+    /// application-owned filter string).
+    pub fn set_search_text(&self, ui: &Ui, text: String) {
+        let search_id = ui.id().with(self.id).with("search");
+        ui.data_mut(|data| data.insert_temp(search_id, text));
+    }
+
     fn hovered_row_storage_id(&self, ui: &Ui) -> Id {
         ui.id().with(self.id).with("hovered-row")
     }
@@ -376,7 +411,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         checked_rows: &mut HashMap<Id, bool>,
     ) -> Option<O> {
         let rows = rows.into_iter().map(|row| (row_id(row), row)).collect();
-        self.show_rows(ui, rows, checked_rows, None, None, None)
+        self.show_rows(ui, rows, checked_rows, None, None, None, None)
     }
 
     /// Render an expandable heading and its matching rows for each group.
@@ -389,7 +424,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         group: impl Fn(&T) -> ReflectedTableGroup,
     ) -> Option<O> {
         let rows = rows.into_iter().map(|row| (row_id(row), row)).collect();
-        self.show_rows(ui, rows, checked_rows, Some(&group), None, None)
+        self.show_rows(ui, rows, checked_rows, Some(&group), None, None, None)
     }
 
     /// Reuse the row order while the source values and grouping remain stable.
@@ -436,6 +471,8 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             checked_rows,
             None,
             None,
+            None,
+            None,
         );
         if group_toggled {
             *order = None;
@@ -451,7 +488,38 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         row_id: impl Fn(&T) -> Id,
         checked_rows: &mut HashMap<Id, bool>,
     ) -> Option<O> {
-        self.show_explorable_rows(ui, rows, row_id, checked_rows, |_, _| false, None, None)
+        self.show_explorable_rows(
+            ui,
+            rows,
+            row_id,
+            checked_rows,
+            |_, _| false,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Explore rows with a stateful [`ReflectedTableCellRenderer`] for custom cell painting,
+    /// hover previews, and whole-row click/drag navigation.
+    pub fn show_explorable_with_cells<'row, T: Facet<'static> + 'row>(
+        &self,
+        ui: &mut Ui,
+        rows: impl IntoIterator<Item = &'row T>,
+        row_id: impl Fn(&T) -> Id,
+        checked_rows: &mut HashMap<Id, bool>,
+        cell_renderer: &mut dyn ReflectedTableCellRenderer<'row, O>,
+    ) -> Option<O> {
+        self.show_explorable_rows(
+            ui,
+            rows,
+            row_id,
+            checked_rows,
+            |_, _| false,
+            None,
+            None,
+            Some(cell_renderer),
+        )
     }
 
     pub fn show_explorable_with_activation<'row, T: Facet<'static> + 'row>(
@@ -469,6 +537,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             checked_rows,
             |_, _| false,
             Some(&mut activate),
+            None,
             None,
         )
     }
@@ -492,6 +561,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             |_, _| false,
             Some(&mut activate),
             Some(details),
+            None,
         )
     }
 
@@ -503,12 +573,193 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         checked_rows: &mut HashMap<Id, bool>,
         extra_match: impl Fn(&T, &str) -> bool,
     ) -> Option<O> {
-        self.show_explorable_rows(ui, rows, row_id, checked_rows, extra_match, None, None)
+        self.show_explorable_rows(
+            ui,
+            rows,
+            row_id,
+            checked_rows,
+            extra_match,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Explore rows arranged in a virtualized parent-child hierarchy with persisted expansion,
+    /// `+`/`−` layer controls, tree guide lines, per-parent sibling sorting, and muted
+    /// search/filter ancestor context rows.
+    pub fn show_explorable_tree<'row, T: Facet<'static> + 'row>(
+        &self,
+        ui: &mut Ui,
+        rows: impl IntoIterator<Item = &'row T>,
+        hierarchy: &ReflectedTableHierarchy<'row, T>,
+        row_id: impl Fn(&T) -> Id,
+        checked_rows: &mut HashMap<Id, bool>,
+    ) -> Option<O> {
+        self.show_explorable_tree_rows(ui, rows, hierarchy, row_id, checked_rows, None, None, None)
+    }
+
+    /// Explore hierarchical rows with optional row activation, custom details, or
+    /// [`ReflectedTableCellRenderer`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Independent hierarchy, activation, details, and cell rendering hooks"
+    )]
+    pub fn show_explorable_tree_with_details<'row, T: Facet<'static> + 'row>(
+        &self,
+        ui: &mut Ui,
+        rows: impl IntoIterator<Item = &'row T>,
+        hierarchy: &ReflectedTableHierarchy<'row, T>,
+        row_id: impl Fn(&T) -> Id,
+        checked_rows: &mut HashMap<Id, bool>,
+        mut activate: impl FnMut(&'row T),
+        details: Option<&mut dyn ReflectedTableRowDetails<'row, O>>,
+        cell_renderer: Option<&mut dyn ReflectedTableCellRenderer<'row, O>>,
+    ) -> Option<O> {
+        self.show_explorable_tree_rows(
+            ui,
+            rows,
+            hierarchy,
+            row_id,
+            checked_rows,
+            Some(&mut activate),
+            details,
+            cell_renderer,
+        )
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Independent matching, activation and detail callbacks"
+        reason = "Independent hierarchy, activation, details, and cell rendering hooks"
+    )]
+    fn show_explorable_tree_rows<'row, T: Facet<'static> + 'row>(
+        &self,
+        ui: &mut Ui,
+        rows: impl IntoIterator<Item = &'row T>,
+        hierarchy: &ReflectedTableHierarchy<'row, T>,
+        row_id: impl Fn(&T) -> Id,
+        checked_rows: &mut HashMap<Id, bool>,
+        activate: Option<&mut dyn FnMut(&'row T)>,
+        details: Option<&mut dyn ReflectedTableRowDetails<'row, O>>,
+        cell_renderer: Option<&mut dyn ReflectedTableCellRenderer<'row, O>>,
+    ) -> Option<O> {
+        if self.columns.is_empty() {
+            return None;
+        }
+        let primary_rows: Vec<&'row T> = rows.into_iter().collect();
+        let total = primary_rows.len();
+        let all_rows: Vec<&'row T> = primary_rows
+            .iter()
+            .copied()
+            .chain(hierarchy.ancestors().iter())
+            .collect();
+        let (sample_kinds, custom_presentations) =
+            self.sample_column_metadata(Some(T::SHAPE), total.min(16), |index| {
+                primary_rows.get(index).map(|row| (*row).into())
+            });
+        let sort = self.sort(ui);
+        let sort_field = self.columns.get(sort.column).map(|column| column.field);
+
+        let mut tree_state = ReflectedTableTreeState::load(ui.ctx(), self.id);
+        let mut tree_result: Option<(ReflectedTableTree, Vec<ReflectedTableTreeNode>, bool)> = None;
+        let (search, _, filters) = self.show_exploration_controls_with(
+            ui,
+            &sample_kinds,
+            &custom_presentations,
+            false,
+            |ui, search, filters| {
+                let reveal_matches = !search.is_empty() || !filters.is_empty();
+                let entries = all_rows
+                    .iter()
+                    .enumerate()
+                    .map(|(row_index, row)| {
+                        let reflected: ReflectedValue<'row> = (*row).into();
+                        let matched = row_index < total
+                            && self.matches_reflected_search(reflected, search)
+                            && filters
+                                .iter()
+                                .all(|filter| filter.matches_with(reflected, &self.semantics));
+                        let sort_key = sort_field
+                            .and_then(|field| self.compute_sort_key(reflected, field, sort, false));
+                        ReflectedTableTreeEntry {
+                            row_index,
+                            id: row_id(row),
+                            key: hierarchy.key_of(row),
+                            parent_key: hierarchy.parent_key_of(row),
+                            is_group: hierarchy.is_group(row),
+                            matched,
+                            sort_key,
+                            arrival_ordinal: reflected.arrival_ordinal(),
+                        }
+                    })
+                    .collect();
+                let tree = ReflectedTableTree::build(entries, sort, hierarchy.folders_first);
+                if tree_state.seed_initial_layers(&tree, hierarchy.initially_expanded_layers) {
+                    ReflectedTableTreeState::save(ui.ctx(), self.id, &tree_state);
+                }
+                let mut visible = tree.visible(&tree_state.expanded, reveal_matches);
+                let can_expand = !reveal_matches && tree_state.can_expand_one_layer(&visible);
+                let can_collapse = !reveal_matches && tree_state.can_collapse_one_layer(&visible);
+                let expand_clicked = ui
+                    .add_enabled(can_expand, Button::new("+"))
+                    .tooltip_above("Expand one level")
+                    .clicked();
+                let collapse_clicked = ui
+                    .add_enabled(can_collapse, Button::new("−"))
+                    .tooltip_above("Collapse one level")
+                    .clicked();
+                if (expand_clicked && tree_state.expand_one_layer(&tree))
+                    || (collapse_clicked && tree_state.collapse_one_layer(&tree))
+                {
+                    ReflectedTableTreeState::save(ui.ctx(), self.id, &tree_state);
+                    visible = tree.visible(&tree_state.expanded, reveal_matches);
+                }
+                tree_result = Some((tree, visible, reveal_matches));
+            },
+        );
+        let (tree, visible, reveal_matches) = tree_result?;
+        let matching_count = tree.matching_count();
+        if self.result_count {
+            show_inventory_footer(ui, self.id, matching_count, total, self.status);
+        }
+        let no_match =
+            !self.result_count && (!search.is_empty() || !filters.is_empty()) && visible.is_empty();
+        if details.is_some() && !checked_rows.is_empty() {
+            let visible_selectable: HashSet<_> = visible
+                .iter()
+                .filter(|node| !node.is_context)
+                .map(|node| node.id)
+                .collect();
+            checked_rows.retain(|id, _| visible_selectable.contains(id));
+        }
+        let (navigation, _) = self.draw_rows(
+            ui,
+            visible.len(),
+            &|index| {
+                let node = &visible[index];
+                (node.id, Some(all_rows[node.row_index]))
+            },
+            &[],
+            checked_rows,
+            activate,
+            details,
+            cell_renderer,
+            Some((
+                visible.as_slice(),
+                hierarchy.tree_column_field,
+                &mut tree_state,
+                reveal_matches,
+            )),
+        );
+        if no_match {
+            ui.label("No rows match the search.");
+        }
+        navigation
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Independent matching, activation, detail, and cell rendering callbacks"
     )]
     fn show_explorable_rows<'row, T: Facet<'static> + 'row>(
         &self,
@@ -519,6 +770,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         extra_match: impl Fn(&T, &str) -> bool,
         activate: Option<&mut dyn FnMut(&'row T)>,
         details: Option<&mut dyn ReflectedTableRowDetails<'row, O>>,
+        cell_renderer: Option<&mut dyn ReflectedTableCellRenderer<'row, O>>,
     ) -> Option<O> {
         let all_rows: Vec<&'row T> = rows.into_iter().collect();
         let total = all_rows.len();
@@ -552,9 +804,18 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 Some(&|row| group_by_column(column, row, &self.semantics)),
                 activate,
                 details,
+                cell_renderer,
             )
         } else {
-            self.show_rows(ui, rows, checked_rows, None, activate, details)
+            self.show_rows(
+                ui,
+                rows,
+                checked_rows,
+                None,
+                activate,
+                details,
+                cell_renderer,
+            )
         };
         if no_match {
             ui.label("No rows match the search.");
@@ -624,13 +885,33 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         sample_kinds: &[ReflectedValueKind],
         custom_presentations: &[Vec<ReflectedValuePresentationDescriptor>],
     ) -> (String, Option<&'static str>, Vec<TableFilter>) {
+        self.show_exploration_controls_with(
+            ui,
+            sample_kinds,
+            custom_presentations,
+            true,
+            |_, _, _| {},
+        )
+    }
+
+    fn show_exploration_controls_with(
+        &self,
+        ui: &mut Ui,
+        sample_kinds: &[ReflectedValueKind],
+        custom_presentations: &[Vec<ReflectedValuePresentationDescriptor>],
+        allow_grouping: bool,
+        extra: impl FnOnce(&mut Ui, &str, &[TableFilter]),
+    ) -> (String, Option<&'static str>, Vec<TableFilter>) {
         let table_id = ui.id().with(self.id);
         let search_id = table_id.with("search");
         let grouping_id = table_id.with("grouping");
         let mut search = self.search_text(ui);
-        let previous_grouping = ui
-            .data(|data| data.get_temp::<Option<&'static str>>(grouping_id))
-            .unwrap_or(self.initial_grouping);
+        let previous_grouping = if allow_grouping {
+            ui.data(|data| data.get_temp::<Option<&'static str>>(grouping_id))
+                .unwrap_or(self.initial_grouping)
+        } else {
+            None
+        };
         let mut grouping = previous_grouping
             .filter(|field| self.columns.iter().any(|column| column.field == *field));
         let (search_changed, filters, filters_changed) = ui
@@ -644,33 +925,36 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 )
                 .changed();
                 if !self.columns.is_empty() {
-                    let label = grouping
-                        .and_then(|field| self.columns.iter().find(|column| column.field == field))
-                        .map_or("None", |column| column.label.as_ref());
-                    ui.push_id(grouping_id, |ui| {
-                        portal_filter_chip(ui, format!("Group by · {label}"), |ui| {
-                            if ui.selectable_value(&mut grouping, None, "None").clicked() {
-                                ui.close();
-                            }
-                            for column in self
-                                .columns
-                                .iter()
-                                .filter(|column| column.can_group)
-                                .chain(self.columns.iter().filter(|column| !column.can_group))
-                            {
-                                if ui
-                                    .selectable_value(
-                                        &mut grouping,
-                                        Some(column.field),
-                                        column.label.as_ref(),
-                                    )
-                                    .clicked()
-                                {
+                    if allow_grouping {
+                        let label = grouping
+                            .and_then(|field| {
+                                self.columns.iter().find(|column| column.field == field)
+                            })
+                            .map_or("None", |column| column.label.as_ref());
+                        ui.push_id(grouping_id, |ui| {
+                            portal_filter_chip(ui, format!("Group by · {label}"), |ui| {
+                                if ui.selectable_value(&mut grouping, None, "None").clicked() {
                                     ui.close();
                                 }
-                            }
+                                for column in
+                                    self.columns.iter().filter(|column| column.can_group).chain(
+                                        self.columns.iter().filter(|column| !column.can_group),
+                                    )
+                                {
+                                    if ui
+                                        .selectable_value(
+                                            &mut grouping,
+                                            Some(column.field),
+                                            column.label.as_ref(),
+                                        )
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                    }
+                                }
+                            });
                         });
-                    });
+                    }
                     let _ = ReflectedTableColumnsState::show_controls_with_custom(
                         ui,
                         self.id,
@@ -681,6 +965,8 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 }
                 let (filters, filters_changed) =
                     TableFilter::controls(ui, table_id.with("filters"), self.columns);
+                let normalized_search = search.trim().to_lowercase();
+                extra(ui, &normalized_search, &filters);
                 (changed, filters, filters_changed)
             })
             .inner;
@@ -690,10 +976,38 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 if search_changed {
                     data.insert_temp(search_id, search.clone());
                 }
-                data.insert_temp(grouping_id, grouping);
+                if allow_grouping {
+                    data.insert_temp(grouping_id, grouping);
+                }
             });
         }
         (search.trim().to_lowercase(), grouping, filters)
+    }
+
+    fn compute_sort_key(
+        &self,
+        reflected: ReflectedValue<'_>,
+        field: &str,
+        sort: ReflectedTableSort,
+        use_shape_renderers: bool,
+    ) -> Option<(Option<i128>, String)> {
+        reflected.column(field).map(|cell| {
+            let label = use_shape_renderers
+                .then(|| self.semantics.shape_label(cell))
+                .flatten();
+            if let Some(label) = label {
+                (None, sort.text_key(&label))
+            } else if sort.from_right {
+                (
+                    None,
+                    self.semantics
+                        .table_text(cell)
+                        .map_or_else(String::new, |text| sort.text_key(&text)),
+                )
+            } else {
+                self.semantics.table_sort_key(cell)
+            }
+        })
     }
 
     /// Match a lowercase substring in a row's visible values and linked identifiers.
@@ -729,6 +1043,10 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Independent grouping, activation, detail, and cell rendering hooks"
+    )]
     fn show_rows<'row, R: Copy + Into<ReflectedValue<'row>>>(
         &self,
         ui: &mut Ui,
@@ -737,6 +1055,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         group: Option<&dyn Fn(R) -> ReflectedTableGroup>,
         activate: Option<&mut dyn FnMut(R)>,
         details: Option<&mut dyn ReflectedTableRowDetails<'row, O>>,
+        cell_renderer: Option<&mut dyn ReflectedTableCellRenderer<'row, O>>,
     ) -> Option<O> {
         if self.columns.is_empty() {
             return None;
@@ -758,6 +1077,8 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             checked_rows,
             activate,
             details,
+            cell_renderer,
+            None,
         )
         .0
     }
@@ -765,7 +1086,9 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
     fn sort(&self, ui: &Ui) -> ReflectedTableSort {
         let sort_id = ui.id().with(self.id).with("sort");
         ui.data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
-            .filter(|sort| sort.column < self.columns.len())
+            .filter(|sort| {
+                *sort == ReflectedTableSort::UNSORTED || sort.column < self.columns.len()
+            })
             .unwrap_or(self.initial_sort)
     }
 
@@ -778,10 +1101,15 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         value: impl Fn(&K) -> R,
     ) -> Vec<ReflectedTableGroupHeading> {
         let table_id = ui.id().with(self.id);
-        let field = self.columns[sort.column].field;
+        let field = self.columns.get(sort.column).map(|column| column.field);
         let headings = group.map_or_else(Vec::new, |group| {
-            group_rows(ui, table_id, rows, field, sort, &|row| group(value(row)))
+            group_rows(ui, table_id, rows, field.unwrap_or(""), sort, &|row| {
+                group(value(row))
+            })
         });
+        let Some(field) = field else {
+            return headings;
+        };
         if headings.is_empty() {
             sort_rows(
                 rows,
@@ -809,7 +1137,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
     #[expect(
         clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "Draw shared inventory rows with distinct selection, activation, column presentation, and expansion behaviors"
+        reason = "Draw shared inventory rows with distinct selection, activation, column presentation, tree hierarchy, cell rendering, and expansion behaviors"
     )]
     fn draw_rows<'row, R: Copy + Into<ReflectedValue<'row>>>(
         &self,
@@ -820,6 +1148,13 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         checked_rows: &mut HashMap<Id, bool>,
         mut activate: Option<&mut dyn FnMut(R)>,
         details: Option<&mut dyn ReflectedTableRowDetails<'row, O>>,
+        mut cell_renderer: Option<&mut dyn ReflectedTableCellRenderer<'row, O>>,
+        mut tree: Option<(
+            &[ReflectedTableTreeNode],
+            &'static str,
+            &mut ReflectedTableTreeState,
+            bool,
+        )>,
     ) -> (Option<O>, bool) {
         let mut built_in_inspector = ReflectedTableObjectDetails;
         let mut details: Option<&mut dyn ReflectedTableRowDetails<'row, O>> =
@@ -836,6 +1171,12 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             ReflectedTableColumnsState::load(ui.ctx(), self.id).reconcile(self.columns);
         let visible_columns =
             ReflectedTableColumnsState::visible_entries(&column_prefs, self.columns);
+        let tree_visible_index = tree.as_ref().map(|(_, tree_field, _, _)| {
+            visible_columns
+                .iter()
+                .position(|(source_index, _)| self.columns[*source_index].field == *tree_field)
+                .unwrap_or(0)
+        });
         let now = Timestamp::now();
         let expandable = details.is_some();
         let expansion_id = self.row_expansion_id(ui);
@@ -891,20 +1232,30 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 .sum::<f32>();
         let height = self.inline_height.unwrap_or_else(|| ui.available_height());
         let body_height = (height - 16.0).max(0.0);
-        let row_height = if visible_columns
-            .iter()
-            .any(|(source_index, _)| self.columns[*source_index].secondary_text.is_some())
-        {
-            40.0
-        } else {
-            29.0
-        };
+        let row_height = self.row_height.unwrap_or_else(|| {
+            if visible_columns
+                .iter()
+                .any(|(source_index, _)| self.columns[*source_index].secondary_text.is_some())
+            {
+                40.0
+            } else {
+                29.0
+            }
+        });
         let modifiers = ui.input(|input| input.modifiers);
         let mut navigation = None;
         let mut selection = None;
         let mut hovered_row = None;
         let mut group_toggled = false;
         let mut expansion_changed = false;
+        let mut toggled_tree_key: Option<String> = None;
+        let mut visible_row_rects: Vec<(usize, Rect)> = Vec::new();
+        let tree_nodes = tree.as_ref().map(|(nodes, _, _, _)| *nodes);
+        let is_context_at = |index: usize| {
+            tree_nodes
+                .and_then(|nodes| nodes.get(index))
+                .is_some_and(|node| node.is_context)
+        };
         ScrollArea::horizontal().id_salt(self.id).show(ui, |ui| {
             ui.set_min_width(min_width);
             show_inventory_table(ui, |table| {
@@ -928,27 +1279,34 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                     .header(28.0, |mut header| {
                         if self.selection_enabled {
                             header.col(|ui| {
+                                let selectable = (0..row_count)
+                                    .filter(|&index| !is_context_at(index))
+                                    .count();
                                 let selected = if checked_rows.is_empty() {
                                     0
                                 } else {
                                     (0..row_count)
                                         .filter(|&index| {
-                                            checked_rows.get(&row_at(index).0) == Some(&true)
+                                            !is_context_at(index)
+                                                && checked_rows.get(&row_at(index).0) == Some(&true)
                                         })
                                         .count()
                                 };
-                                let mut all = row_count != 0 && selected == row_count;
+                                let mut all = selectable != 0 && selected == selectable;
                                 let indeterminate = selected > 0 && !all;
                                 if ui
-                                    .add(
-                                        Checkbox::without_text(&mut all)
+                                    .add_enabled(
+                                        selectable > 0,
+                                        ShellCheckbox::without_text(&mut all)
                                             .indeterminate(indeterminate),
                                     )
                                     .tooltip_above("Select visible rows")
                                     .changed()
                                 {
                                     for index in 0..row_count {
-                                        checked_rows.insert(row_at(index).0, all);
+                                        if !is_context_at(index) {
+                                            checked_rows.insert(row_at(index).0, all);
+                                        }
                                     }
                                     ui.data_mut(|data| data.remove::<Id>(anchor_id));
                                 }
@@ -1065,7 +1423,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                         if ui
                                             .add_enabled(
                                                 heading.expanded,
-                                                Checkbox::without_text(&mut all)
+                                                ShellCheckbox::without_text(&mut all)
                                                     .indeterminate(partial),
                                             )
                                             .tooltip_above("Check all rows in this group")
@@ -1086,14 +1444,19 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                 return;
                             };
                             let reflected = value.into();
-                            let mut checked = checked_rows.get(&id) == Some(&true);
+                            let tree_node =
+                                tree.as_ref().and_then(|(nodes, _, _, _)| nodes.get(index));
+                            let is_context = tree_node.is_some_and(|node| node.is_context);
+                            let mut checked = !is_context && checked_rows.get(&id) == Some(&true);
                             let mut row_hovered = false;
+                            let mut row_rect = Rect::NOTHING;
                             if self.selection_enabled {
                                 row_hovered |= background.first_cell(&mut row, |ui| {
-                                    if ui
-                                        .add(Checkbox::without_text(&mut checked))
-                                        .tooltip_above("Select row")
-                                        .changed()
+                                    if !is_context
+                                        && ui
+                                            .add(ShellCheckbox::without_text(&mut checked))
+                                            .tooltip_above("Select row")
+                                            .changed()
                                     {
                                         selection = Some((index, checked));
                                     }
@@ -1142,6 +1505,32 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                 let resolved_presentation =
                                     presentation.resolve(&column.default_presentation);
                                 let mut show_cell = |ui: &mut Ui| {
+                                    let cell_rect = ui.max_rect().intersect(ui.clip_rect());
+                                    if cell_rect.is_positive() {
+                                        row_rect = row_rect.union(cell_rect);
+                                    }
+                                    if tree_visible_index == Some(visible_index)
+                                        && let Some(node) = tree_node
+                                        && let Some((_, _, ref state, reveal_matches)) = tree
+                                        && draw_tree_prefix(
+                                            ui,
+                                            node,
+                                            row_height,
+                                            reveal_matches,
+                                            state.expanded.contains(&node.key),
+                                        )
+                                    {
+                                        toggled_tree_key = Some(node.key.clone());
+                                    }
+                                    if let Some(renderer) = cell_renderer.as_deref_mut()
+                                        && let Some(cell_open) =
+                                            renderer.show_cell(ui, column, reflected)
+                                    {
+                                        if let Some(open) = cell_open {
+                                            navigation = Some(open);
+                                        }
+                                        return;
+                                    }
                                     let cell = reflected.column(column.field);
                                     if let (Some(render), Some(cell)) = (column.render_cell, cell)
                                         && *resolved_presentation
@@ -1187,7 +1576,11 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                                 );
                                             }
                                             other => {
-                                                let tint = ui.visuals().text_color();
+                                                let tint = if is_context {
+                                                    ui.visuals().weak_text_color()
+                                                } else {
+                                                    ui.visuals().text_color()
+                                                };
                                                 other.add_inline(ui, Vec2::splat(size), tint);
                                             }
                                         }
@@ -1217,11 +1610,18 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                             || (column.activates_row && activate.is_some())
                                         {
                                             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-                                            let response = ui.link(&text);
+                                            let link_text = if is_context {
+                                                RichText::new(&text)
+                                                    .color(ui.visuals().weak_text_color())
+                                            } else {
+                                                RichText::new(&text)
+                                            };
+                                            let response = ui.link(link_text);
                                             // Local row actions reserve Ctrl/Command-click for
                                             // selection. A typed link otherwise opens in the background.
-                                            let select =
-                                                self.selection_enabled && response.clicked();
+                                            let select = self.selection_enabled
+                                                && !is_context
+                                                && response.clicked();
                                             if select && modifiers.shift {
                                                 selection = Some((index, true));
                                             } else if select
@@ -1247,7 +1647,13 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                             }
                                             response
                                         } else {
-                                            let label = Label::new(&text).truncate();
+                                            let label_text = if is_context {
+                                                RichText::new(&text)
+                                                    .color(ui.visuals().weak_text_color())
+                                            } else {
+                                                RichText::new(&text)
+                                            };
+                                            let label = Label::new(label_text).truncate();
                                             ui.add(if inspect.is_some() {
                                                 label.sense(Sense::click())
                                             } else {
@@ -1283,7 +1689,12 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                         .and_then(|field| reflected.column(field))
                                         .and_then(|value| self.semantics.table_text(value))
                                     {
-                                        response.tooltip_above(&identity).context_menu(|ui| {
+                                        let tooltip = if is_context {
+                                            format!("{identity} · Ancestor shown for context")
+                                        } else {
+                                            identity.clone()
+                                        };
+                                        response.tooltip_above(tooltip).context_menu(|ui| {
                                             if ui.button("Copy identifier").clicked() {
                                                 ui.ctx().copy_text(identity);
                                                 ui.close();
@@ -1305,6 +1716,8 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                                             .show_compound_inspector(ui, cell);
                                                     });
                                             });
+                                    } else if is_context {
+                                        response.tooltip_above("Ancestor shown for context");
                                     } else {
                                         response.tooltip_above(text);
                                     }
@@ -1317,6 +1730,9 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                 } else {
                                     row.col(show_cell);
                                 }
+                            }
+                            if cell_renderer.is_some() && row_rect.is_positive() {
+                                visible_row_rects.push((index, row_rect));
                             }
                             if row_hovered {
                                 hovered_row = Some(id);
@@ -1339,6 +1755,22 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             });
         });
 
+        if let Some(renderer) = cell_renderer {
+            for (index, row_rect) in visible_row_rects {
+                if let (_, Some(value)) = row_at(index)
+                    && let Some(open) = renderer.after_row(ui, value.into(), row_rect)
+                {
+                    navigation = Some(open);
+                }
+            }
+        }
+        if let Some(key) = toggled_tree_key
+            && let Some((_, _, tree_state, _)) = tree.as_mut()
+        {
+            tree_state.toggle(&key);
+            ReflectedTableTreeState::save(ui.ctx(), self.id, tree_state);
+        }
+
         let hovered_storage_id = self.hovered_row_storage_id(ui);
         ui.data_mut(|data| {
             if let Some(id) = hovered_row {
@@ -1358,7 +1790,9 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 .and_then(|id| (0..row_count).find(|&index| row_at(index).0 == id));
             let start = anchor.unwrap_or(index);
             for index in start.min(index)..=start.max(index) {
-                checked_rows.insert(row_at(index).0, checked);
+                if !is_context_at(index) {
+                    checked_rows.insert(row_at(index).0, checked);
+                }
             }
             if anchor.is_none() {
                 ui.data_mut(|data| data.insert_temp(anchor_id, row_at(index).0));
@@ -1366,6 +1800,67 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             ui.ctx().request_repaint();
         }
         (navigation, group_toggled)
+    }
+}
+
+/// Draw clamped tree indentation, vertical guide lines, and expand/collapse chevron for a
+/// hierarchical row, returning `true` when the user clicked the toggle button.
+fn draw_tree_prefix(
+    ui: &mut Ui,
+    node: &ReflectedTableTreeNode,
+    row_height: f32,
+    reveal_matches: bool,
+    is_expanded: bool,
+) -> bool {
+    let max_indent = (ui.available_width() * 0.55).max(0.0);
+    let max_slots = (max_indent / TREE_INDENT_STEP).floor() as usize;
+    let shown_depth = node.depth.min(max_slots);
+    if shown_depth > 0 {
+        let (guide_rect, _) = ui.allocate_exact_size(
+            Vec2::new(shown_depth as f32 * TREE_INDENT_STEP, row_height),
+            Sense::hover(),
+        );
+        let stroke = Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.45));
+        let top = guide_rect.top();
+        let bottom = guide_rect.bottom();
+        let mid_y = guide_rect.center().y;
+        for slot in 0..shown_depth.saturating_sub(1) {
+            if node
+                .ancestor_continuations
+                .get(slot)
+                .copied()
+                .unwrap_or(false)
+            {
+                let x = guide_rect.left() + slot as f32 * TREE_INDENT_STEP + TREE_INDENT_STEP * 0.5;
+                ui.painter().vline(x, top..=bottom, stroke);
+            }
+        }
+        let branch_slot = shown_depth - 1;
+        let x = guide_rect.left() + branch_slot as f32 * TREE_INDENT_STEP + TREE_INDENT_STEP * 0.5;
+        let right = guide_rect.left() + shown_depth as f32 * TREE_INDENT_STEP - 2.0;
+        let v_end = if node.is_last_sibling { mid_y } else { bottom };
+        ui.painter().vline(x, top..=v_end, stroke);
+        ui.painter().hline(x..=right, mid_y, stroke);
+    }
+    if node.has_children {
+        let expanded = reveal_matches || is_expanded;
+        ui.add_enabled(
+            !reveal_matches,
+            Button::new(if expanded { "▾" } else { "▸" })
+                .frame(false)
+                .min_size(Vec2::new(TREE_CHEVRON_WIDTH, 20.0)),
+        )
+        .tooltip_above(if reveal_matches {
+            "Expanded to show matching descendants"
+        } else if expanded {
+            "Collapse children"
+        } else {
+            "Expand children"
+        })
+        .clicked()
+    } else {
+        ui.add_space(TREE_CHEVRON_WIDTH);
+        false
     }
 }
 
@@ -2449,6 +2944,333 @@ mod tests {
         assert!(
             !json_texts.iter().any(|t| t.contains("secret-abc")),
             "{json_texts:?}"
+        );
+    }
+
+    #[test]
+    fn hierarchical_tree_expands_layers_draws_guides_and_excludes_context_from_selection() {
+        #[derive(Facet)]
+        struct TreeItem {
+            id: String,
+            parent: Option<String>,
+            name: String,
+            is_folder: bool,
+        }
+
+        let rows = [
+            TreeItem {
+                id: "root".into(),
+                parent: None,
+                name: "Workspace".into(),
+                is_folder: true,
+            },
+            TreeItem {
+                id: "dir-b".into(),
+                parent: Some("root".into()),
+                name: "crates".into(),
+                is_folder: true,
+            },
+            TreeItem {
+                id: "leaf-needle".into(),
+                parent: Some("dir-b".into()),
+                name: "needle.rs".into(),
+                is_folder: false,
+            },
+            TreeItem {
+                id: "file-a".into(),
+                parent: Some("root".into()),
+                name: "Cargo.toml".into(),
+                is_folder: false,
+            },
+        ];
+        let columns = [
+            ReflectedTableColumn::<()>::new("Name", "name"),
+            ReflectedTableColumn::new("ID", "id"),
+        ];
+        let key_of = |row: &TreeItem| row.id.clone();
+        let parent_of = |row: &TreeItem| row.parent.clone();
+        let is_folder = |row: &TreeItem| row.is_folder;
+        let hierarchy = ReflectedTableHierarchy::new("name", &key_of, &parent_of)
+            .with_group_predicate(&is_folder)
+            .folders_first()
+            .initially_expanded_layers(1);
+
+        let context = Context::default();
+        let table_key = "tree-ui-test";
+        let table_id = Id::new(table_key);
+        let mut checked = HashMap::new();
+
+        let draw = |checked: &mut HashMap<Id, bool>, search: Option<&str>, events| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 420.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let table = ReflectedTable::new(table_key, &columns)
+                        .with_object_inspector()
+                        .with_result_count();
+                    if let Some(query) = search {
+                        table.set_search_text(ui, query.to_owned());
+                    }
+                    table.show_explorable_tree(ui, &rows, &hierarchy, |r| Id::new(&r.id), checked);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let texts_of = |frame: &FullOutput| -> Vec<String> {
+            frame
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let click_text = |checked: &mut HashMap<Id, bool>, label: &str| {
+            let frame = draw(checked, None, vec![]);
+            let pos = frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label:?} in {:?}", texts_of(&frame)));
+            for pressed in [true, false] {
+                draw(
+                    checked,
+                    None,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            draw(checked, None, vec![])
+        };
+
+        // Layer 1 is auto-expanded: Workspace, crates (folder first), and Cargo.toml are visible; needle.rs is collapsed.
+        let initial = draw(&mut checked, None, vec![]);
+        let initial_texts = texts_of(&initial);
+        assert!(initial_texts.iter().any(|t| t == "Workspace"));
+        assert!(initial_texts.iter().any(|t| t == "crates"));
+        assert!(initial_texts.iter().any(|t| t == "Cargo.toml"));
+        assert!(!initial_texts.iter().any(|t| t == "needle.rs"));
+
+        // Folders-first places "crates" above "Cargo.toml" even though "Cargo.toml" sorts earlier alphabetically.
+        let y_of = |frame: &FullOutput, label: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center().y)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(y_of(&initial, "crates") < y_of(&initial, "Cargo.toml"));
+
+        // Clicking "+" expands one more layer -> reveals needle.rs and draws vertical guide segments.
+        let after_expand = click_text(&mut checked, "+");
+        assert!(texts_of(&after_expand).iter().any(|t| t == "needle.rs"));
+        assert!(after_expand.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            Shape::LineSegment { points: [a, b], .. } if (a.x - b.x).abs() < 0.01 && (b.y - a.y).abs() > 4.0
+        )));
+
+        // Clicking "−" collapses the deepest layer (dir-b), keeping root expanded.
+        let after_collapse = click_text(&mut checked, "−");
+        assert!(!texts_of(&after_collapse).iter().any(|t| t == "needle.rs"));
+        assert!(texts_of(&after_collapse).iter().any(|t| t == "crates"));
+        let saved_before_search = ReflectedTableTreeState::load(&context, table_id);
+        assert_eq!(
+            saved_before_search.expanded,
+            HashSet::from(["root".to_owned()])
+        );
+
+        // Searching for "needle" auto-reveals Workspace -> crates -> needle.rs without mutating persisted state.
+        let filtered = draw(&mut checked, Some("needle"), vec![]);
+        let filtered_texts = texts_of(&filtered);
+        assert!(filtered_texts.iter().any(|t| t == "Workspace"));
+        assert!(filtered_texts.iter().any(|t| t == "crates"));
+        assert!(filtered_texts.iter().any(|t| t == "needle.rs"));
+        assert!(!filtered_texts.iter().any(|t| t == "Cargo.toml"));
+        assert_eq!(
+            ReflectedTableTreeState::load(&context, table_id).expanded,
+            saved_before_search.expanded
+        );
+
+        // Clicking the header select-all checkbox selects ONLY needle.rs (excluding muted context ancestors).
+        let header_checkbox_pos = filtered
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect)
+                    if rect.rect.width() <= 18.0
+                        && rect.rect.height() <= 18.0
+                        && rect.rect.left() < 36.0 =>
+                {
+                    Some(rect.rect.center())
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("header select-all checkbox");
+        for pressed in [true, false] {
+            draw(
+                &mut checked,
+                Some("needle"),
+                vec![
+                    Event::PointerMoved(header_checkbox_pos),
+                    Event::PointerButton {
+                        pos: header_checkbox_pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(checked.get(&Id::new("leaf-needle")), Some(&true));
+        assert_ne!(checked.get(&Id::new("root")), Some(&true));
+        assert_ne!(checked.get(&Id::new("dir-b")), Some(&true));
+
+        // Clearing search restores the saved collapsed state (needle.rs hidden again).
+        let restored = draw(&mut checked, Some(""), vec![]);
+        assert!(!texts_of(&restored).iter().any(|t| t == "needle.rs"));
+    }
+
+    #[test]
+    fn custom_row_height_unsorted_order_and_cell_renderer_hooks_work_together() {
+        struct CustomRenderer;
+
+        impl<'row> ReflectedTableCellRenderer<'row, ShellTabOpen<TestRoute>> for CustomRenderer {
+            fn show_cell(
+                &mut self,
+                ui: &mut Ui,
+                column: &ReflectedTableColumn<ShellTabOpen<TestRoute>>,
+                row: ReflectedValue<'row>,
+            ) -> Option<Option<ShellTabOpen<TestRoute>>> {
+                if column.key() == "badge" {
+                    let record = row.get::<Record>()?;
+                    ui.label(format!("Badge: {}", record.label));
+                    return Some(None);
+                }
+                None
+            }
+
+            fn after_row(
+                &mut self,
+                ui: &mut Ui,
+                row: ReflectedValue<'row>,
+                row_rect: Rect,
+            ) -> Option<ShellTabOpen<TestRoute>> {
+                let record = row.get::<Record>()?;
+                let response = ui.interact(row_rect, ui.id().with(&record.id), Sense::click());
+                response
+                    .clicked()
+                    .then(|| ShellTabOpen::Current(TestRoute::Detail(record.id.clone())))
+            }
+        }
+
+        let rows = [
+            Record {
+                label: "Zulu first".into(),
+                id: "z-1".into(),
+                credential: String::new(),
+            },
+            Record {
+                label: "Alpha second".into(),
+                id: "a-2".into(),
+                credential: String::new(),
+            },
+        ];
+        let columns = [
+            ReflectedTableColumn::new("Preview", "label")
+                .with_key("badge")
+                .with_width(140.0),
+            ReflectedTableColumn::new("Name", "label"),
+        ];
+        let context = Context::default();
+        let draw = |events| {
+            let mut opened = None;
+            let mut renderer = CustomRenderer;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(520.0, 320.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    opened = ReflectedTable::new("custom-cells", &columns)
+                        .without_selection()
+                        .initially_unsorted()
+                        .with_row_height(84.0)
+                        .show_explorable_with_cells(
+                            ui,
+                            &rows,
+                            |row| Id::new(&row.id),
+                            &mut HashMap::new(),
+                            &mut renderer,
+                        );
+                },
+            );
+            output.textures_delta.clear();
+            (output, opened)
+        };
+
+        let (frame, _) = draw(vec![]);
+        let pos_of = |label: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let first_pos = pos_of("Badge: Zulu first");
+        let second_pos = pos_of("Badge: Alpha second");
+        // Unsorted preserves source order (Zulu before Alpha) and custom row height spaces rows >= 84px apart.
+        assert!(second_pos.y - first_pos.y >= 80.0);
+
+        draw(vec![
+            Event::PointerMoved(first_pos),
+            Event::PointerButton {
+                pos: first_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        let (_, opened) = draw(vec![
+            Event::PointerMoved(first_pos),
+            Event::PointerButton {
+                pos: first_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(
+            opened,
+            Some(ShellTabOpen::Current(TestRoute::Detail("z-1".into())))
         );
     }
 }

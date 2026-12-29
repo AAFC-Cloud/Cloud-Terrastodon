@@ -57,6 +57,57 @@ pub enum PortalPage {
 }
 
 impl PortalPage {
+    /// Every [`PortalPage`] variant, used by layout regression tests to verify all pages
+    /// obey structural margin and resource-navigation invariants.
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 45] = [
+        Self::Home,
+        Self::Resources,
+        Self::Subscriptions,
+        Self::ResourceGroups,
+        Self::ManagementGroups,
+        Self::StorageAccounts,
+        Self::ContainerRegistries,
+        Self::KeyVaults,
+        Self::Entra,
+        Self::EntraUsers,
+        Self::EntraGroups,
+        Self::AzureDevOpsOrganizations,
+        Self::Accounts,
+        Self::AzureTenants,
+        Self::StartingPoints,
+        Self::SelectedItems,
+        Self::WorkDirs,
+        Self::Mods,
+        Self::FileDrop,
+        Self::Logs,
+        Self::About,
+        Self::Theme,
+        Self::ChatTheme,
+        Self::History,
+        Self::Tags,
+        Self::EntraAppRegistrations,
+        Self::BackgroundWork,
+        Self::Auditing,
+        Self::AzureDevOpsAudit,
+        Self::StorageAccountAudit,
+        Self::Pim,
+        Self::PimEntraRoles,
+        Self::PimAzureResources,
+        Self::HelixServers,
+        Self::EntraMyUser,
+        Self::Notebooks,
+        Self::AgentChatModels,
+        Self::AgentChatTools,
+        Self::DemoMode,
+        Self::ShellCommands,
+        Self::Registry,
+        Self::AgentChatPrompt,
+        Self::NotebookExamples,
+        Self::AgentChat,
+        Self::Excalidraw,
+    ];
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Home => "Home",

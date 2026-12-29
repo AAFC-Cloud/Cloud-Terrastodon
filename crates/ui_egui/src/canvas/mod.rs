@@ -28,6 +28,7 @@ mod canvas_library;
 mod canvas_motion;
 mod canvas_overlay;
 mod canvas_overview;
+mod canvas_overview_renderer;
 mod canvas_painter;
 mod canvas_paste;
 mod canvas_paste_preview;

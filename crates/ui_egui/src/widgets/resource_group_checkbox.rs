@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::icons::RESOURCE_GROUP_ICON;
 use cloud_terrastodon_azure::AzureResourceGroup;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Ui;
 use tracing::debug;
 
@@ -16,6 +17,6 @@ pub fn draw_resource_group_checkbox(
             *checked ^= true;
         }
 
-        ui.checkbox(checked, resource_group.name.as_str());
+        ui.add(ShellCheckbox::new(checked, resource_group.name.as_str()));
     });
 }

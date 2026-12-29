@@ -57,7 +57,7 @@ pub(crate) struct CanvasLibrary {
     origin: Option<(PortalTabId, u64)>,
     pub(super) inventory: CanvasRefresh<CanvasInventory>,
     pub(super) roots: CanvasRefresh<Vec<PathBuf>>,
-    loading: HashMap<CanvasId, Task<CanvasSnapshot>>,
+    pub(super) loading: HashMap<CanvasId, Task<CanvasSnapshot>>,
     pub(super) load_error: HashMap<CanvasId, String>,
     pub(super) error: Option<String>,
     pub(super) unseen_failure: bool,
@@ -275,21 +275,13 @@ impl CanvasLibrary {
     }
 
     pub(super) fn ensure(&mut self, ctx: &Context, id: CanvasId) {
-        if let Some(editor) = self.editors.get_mut(&id) {
-            editor.last_visible = Instant::now();
-            editor.visible_last_pass = true;
-            return;
-        }
-        if self.load_error.contains_key(&id)
-            || self.loading.contains_key(&id)
-            || self.loading.len() >= CONCURRENT_OPENS
-        {
-            return;
-        }
-        let store = self.store.clone();
-        self.loading.insert(
+        ensure_canvas(
+            ctx,
             id,
-            Some(background_load::launch_context(ctx, move || store.open(id))),
+            &self.store,
+            &mut self.editors,
+            &mut self.loading,
+            &self.load_error,
         );
     }
 
@@ -494,6 +486,32 @@ impl CanvasLibrary {
         }
         None
     }
+}
+
+pub(super) fn ensure_canvas(
+    ctx: &Context,
+    id: CanvasId,
+    store: &CanvasStore,
+    editors: &mut HashMap<CanvasId, CanvasEditor>,
+    loading: &mut HashMap<CanvasId, Task<CanvasSnapshot>>,
+    load_error: &HashMap<CanvasId, String>,
+) {
+    if let Some(editor) = editors.get_mut(&id) {
+        editor.last_visible = Instant::now();
+        editor.visible_last_pass = true;
+        return;
+    }
+    if load_error.contains_key(&id)
+        || loading.contains_key(&id)
+        || loading.len() >= CONCURRENT_OPENS
+    {
+        return;
+    }
+    let store = store.clone();
+    loading.insert(
+        id,
+        Some(background_load::launch_context(ctx, move || store.open(id))),
+    );
 }
 
 pub(crate) fn poll(app: &mut MyApp, ctx: &Context) {

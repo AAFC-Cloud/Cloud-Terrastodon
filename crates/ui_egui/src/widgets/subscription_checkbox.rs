@@ -4,6 +4,7 @@ use crate::icons::SUBSCRIPTION_ICON;
 use crate::workers::load_resource_groups::load_resource_groups;
 use cloud_terrastodon_azure::Subscription;
 use cloud_terrastodon_command::app_work::Loadable;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Ui;
 use eframe::egui::collapsing_header::CollapsingState;
 use tracing::debug;
@@ -51,7 +52,7 @@ fn draw_header(app: &mut MyApp, subscription: &Subscription, ui: &mut Ui) {
             *checked ^= true;
         }
 
-        ui.checkbox(checked, label);
+        ui.add(ShellCheckbox::new(checked, label));
     });
 }
 

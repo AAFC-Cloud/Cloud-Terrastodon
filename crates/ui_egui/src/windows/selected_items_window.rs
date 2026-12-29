@@ -6,6 +6,7 @@ use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountSession;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
 use cloud_terrastodon_command::app_work::Loadable;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui;
 use eframe::egui::Context;
 use eframe::egui::Id;
@@ -67,7 +68,7 @@ pub fn selected_items_ui(app: &mut MyApp, ui: &mut egui::Ui) {
                             debug!("Clicked on subscription icon");
                             *checked ^= true;
                         }
-                        ui.checkbox(checked, subscription.to_string());
+                        ui.add(ShellCheckbox::new(checked, subscription.to_string()));
                     });
                 }
             }
@@ -88,7 +89,7 @@ pub fn selected_items_ui(app: &mut MyApp, ui: &mut egui::Ui) {
                         if ui.image(RESOURCE_GROUP_ICON).clicked() {
                             *checked ^= true;
                         }
-                        ui.checkbox(checked, resource_group.name.as_str());
+                        ui.add(ShellCheckbox::new(checked, resource_group.name.as_str()));
                     });
                 }
             }
@@ -118,7 +119,7 @@ pub fn selected_items_ui(app: &mut MyApp, ui: &mut egui::Ui) {
                             debug!("Clicked on Azure DevOps Project icon");
                             *checked ^= true;
                         }
-                        ui.checkbox(checked, project.name.to_string());
+                        ui.add(ShellCheckbox::new(checked, project.name.to_string()));
                     });
                 }
             }

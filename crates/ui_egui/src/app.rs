@@ -63,8 +63,10 @@ use eframe::CreationContext;
 use eframe::Storage;
 use eframe::egui::Context;
 use eframe::egui::Id;
+use eframe::egui::Pos2;
 use eframe::egui::RawInput;
 use eframe::egui::Ui;
+use eframe::egui::Vec2;
 use eyre::WrapErr;
 use eyre::ensure;
 use std::collections::HashMap;
@@ -663,6 +665,38 @@ impl MyApp {
             )
         });
         let tab = self.tabs.open_in_pane(target.clone(), destination);
+        self.sync_azure_content();
+        self.seed_tab_content(tab, source);
+        if from_devops_list
+            && let PortalTabTarget::AzureDevOpsOrganization { organization, .. } = &target
+        {
+            self.seed_azure_devops_organization_account(tab, organization);
+        }
+        configure(self, tab);
+        self.record_portal_visit_to(target, tab);
+        self.retain_open_tab_data();
+        tab
+    }
+
+    pub(crate) fn open_new_window_tab_with(
+        &mut self,
+        target: PortalTabTarget,
+        initial_position: Option<Pos2>,
+        initial_size: Vec2,
+        source: Option<PortalTabId>,
+        configure: impl FnOnce(&mut Self, PortalTabId),
+    ) -> PortalTabId {
+        let source = source.unwrap_or_else(|| self.tabs.active_id());
+        let from_devops_list = self.tabs.tab(source).is_some_and(|tab| {
+            matches!(
+                tab.target(),
+                PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
+            )
+        });
+        let _window = self
+            .tabs
+            .open_in_new_window(target.clone(), initial_position, initial_size);
+        let tab = self.tabs.active_id();
         self.sync_azure_content();
         self.seed_tab_content(tab, source);
         if from_devops_list

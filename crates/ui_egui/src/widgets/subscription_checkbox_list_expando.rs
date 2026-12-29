@@ -3,7 +3,7 @@ use crate::app::MyApp;
 use crate::icons::SUBSCRIPTION_ICON;
 use crate::workers::load_subscriptions::load_subscriptions;
 use cloud_terrastodon_command::app_work::Loadable;
-use eframe::egui::Checkbox;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Id;
 use eframe::egui::Ui;
 use eframe::egui::Widget;
@@ -39,7 +39,7 @@ fn draw_header(app: &mut MyApp, ui: &mut Ui, toggle_key: Id) {
             let mut all = subs.iter().all(|sub| *app.checkbox_for(sub.id));
             let any = subs.iter().any(|sub| *app.checkbox_for(sub.id));
             let indeterminate = any && !all;
-            let elem = Checkbox::new(&mut all, "Subscriptions")
+            let elem = ShellCheckbox::new(&mut all, "Subscriptions")
                 .indeterminate(indeterminate)
                 .ui(ui);
             if elem.changed() {

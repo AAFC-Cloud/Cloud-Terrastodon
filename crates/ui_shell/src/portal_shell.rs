@@ -28,6 +28,7 @@ use crate::response_tooltip::ResponseTooltip;
 use crate::shell_appearance_preferences::ShellAppearancePreferences;
 use crate::shell_breadcrumbs::show_hierarchy_breadcrumbs;
 use crate::shell_breadcrumbs::show_visit_breadcrumbs;
+use crate::shell_custom_navigation_drag::ShellCustomNavigationDrag;
 use crate::shell_icon::ShellIcon;
 use crate::shell_nav_item::ShellNavItem;
 use crate::shell_navigation_drag::ShellNavigationDrag;
@@ -68,6 +69,7 @@ use eframe::egui::Order;
 use eframe::egui::Painter;
 use eframe::egui::Panel;
 use eframe::egui::PointerButton;
+use eframe::egui::Pos2;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
@@ -464,6 +466,13 @@ impl PortalShell {
         }
         // Resource content can accept a tab as data without moving the tab.
         if host.handle_custom_workspace_drop(ui, destination, bounds, content, pointer) {
+            host.cross_window_drag_mut().take();
+            host.clear_custom_navigation_drag(ui.ctx());
+            ui.ctx().data_mut(|data| {
+                data.remove::<ShellCustomNavigationDrag>(Id::new(
+                    "portal_cross_window_custom_nav_drag",
+                ));
+            });
             return;
         }
         if let Some(drag) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) {
@@ -482,6 +491,7 @@ impl PortalShell {
             paint_workspace_drop_preview(ui, bounds, side, join);
             if ui.input(|input| input.pointer.button_released(PointerButton::Primary)) {
                 DragAndDrop::take_payload::<PortalTabDrag>(ui.ctx());
+                host.cross_window_drag_mut().take();
                 if join {
                     host.tabs_mut().move_tabs_to_pane(&tabs, destination);
                 } else {
@@ -496,6 +506,10 @@ impl PortalShell {
         if let Some((drag, split)) =
             navigation_drop::<R>(ui, bounds, content, pointer, host.tabs().is_split())
         {
+            host.cross_window_drag_mut().take();
+            ui.ctx().data_mut(|data| {
+                data.remove::<ShellNavigationDrag<R>>(Id::new("portal_cross_window_nav_drag"));
+            });
             if let Some(side) = split {
                 host.tabs_mut()
                     .open_in_split(drag.target.clone(), destination, side);
@@ -515,16 +529,47 @@ impl PortalShell {
         R: PortalRoute + Send + Sync,
         M: PortalTabMetadata<R>,
     {
-        let nav_drag_storage = Id::new("portal_cross_window_nav_drag");
-        let active_tab_payload = DragAndDrop::payload::<PortalTabDrag>(ctx).map(|drag| *drag);
-        let active_nav_payload =
-            DragAndDrop::payload::<ShellNavigationDrag<R>>(ctx).map(|drag| (*drag).clone());
         let primary_down = CrossWindowTabDrag::query_os_primary_button_down()
             .unwrap_or_else(|| ctx.input(|input| input.pointer.primary_down()));
         let cursor_px = CrossWindowTabDrag::query_os_cursor_px();
+        Self::update_cross_window_tab_drag_with_input(host, ctx, primary_down, cursor_px);
+    }
+
+    /// Drive cross-window drag tracking and tear-off/drop completion from explicit pointer
+    /// button and physical cursor inputs (used by [`Self::update_cross_window_tab_drag`] and
+    /// headless multi-window tests).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Coordinates tab, built-in navigation, and host-specific navigation cross-window drags in one state machine"
+    )]
+    pub fn update_cross_window_tab_drag_with_input<H, R, M>(
+        host: &mut H,
+        ctx: &Context,
+        primary_down: bool,
+        cursor_px: Option<Pos2>,
+    ) where
+        H: PortalShellHost<R, M>,
+        R: PortalRoute + Send + Sync,
+        M: PortalTabMetadata<R>,
+    {
+        let nav_drag_storage = Id::new("portal_cross_window_nav_drag");
+        let custom_nav_storage = Id::new("portal_cross_window_custom_nav_drag");
+        let active_tab_payload = DragAndDrop::payload::<PortalTabDrag>(ctx).map(|drag| *drag);
+        let active_nav_payload =
+            DragAndDrop::payload::<ShellNavigationDrag<R>>(ctx).map(|drag| (*drag).clone());
+        let active_custom_payload = if active_tab_payload.is_none() && active_nav_payload.is_none()
+        {
+            host.active_custom_navigation_drag(ctx)
+        } else {
+            None
+        };
 
         if let Some(payload) = active_tab_payload {
-            ctx.data_mut(|data| data.remove::<ShellNavigationDrag<R>>(nav_drag_storage));
+            ctx.data_mut(|data| {
+                data.remove::<ShellNavigationDrag<R>>(nav_drag_storage);
+                data.remove::<ShellCustomNavigationDrag>(custom_nav_storage);
+            });
+            host.clear_custom_navigation_drag(ctx);
             let source_window = payload
                 .tabs(host.tabs())
                 .first()
@@ -551,7 +596,11 @@ impl PortalShell {
                 .and_then(|id| host.tabs().tab_window(id))
                 .unwrap_or_else(|| host.tabs().active_window());
             let windows = host.tabs().windows().to_vec();
-            ctx.data_mut(|data| data.insert_temp(nav_drag_storage, nav_drag.clone()));
+            ctx.data_mut(|data| {
+                data.insert_temp(nav_drag_storage, nav_drag.clone());
+                data.remove::<ShellCustomNavigationDrag>(custom_nav_storage);
+            });
+            host.clear_custom_navigation_drag(ctx);
             let state = host
                 .cross_window_drag_mut()
                 .get_or_insert_with(|| CrossWindowTabDrag::begin_navigation(source_window));
@@ -560,7 +609,35 @@ impl PortalShell {
                 state.update_cursor(&windows, cursor_px);
             }
             if primary_down {
-                Self::show_floating_drag_preview(host, ctx, Some(&nav_drag));
+                Self::show_floating_drag_preview(
+                    host,
+                    ctx,
+                    Some((&nav_drag.icon, nav_drag.title.as_str())),
+                );
+                for window in host.tabs().windows() {
+                    ctx.request_repaint_of(window.id.viewport_id());
+                }
+                return;
+            }
+        } else if let Some(custom_drag) = active_custom_payload {
+            let windows = host.tabs().windows().to_vec();
+            ctx.data_mut(|data| {
+                data.remove::<ShellNavigationDrag<R>>(nav_drag_storage);
+                data.insert_temp(custom_nav_storage, custom_drag.clone());
+            });
+            let state = host.cross_window_drag_mut().get_or_insert_with(|| {
+                CrossWindowTabDrag::begin_navigation(custom_drag.source_window)
+            });
+            state.drag = None;
+            if let Some(cursor_px) = cursor_px {
+                state.update_cursor(&windows, cursor_px);
+            }
+            if primary_down {
+                Self::show_floating_drag_preview(
+                    host,
+                    ctx,
+                    Some((&custom_drag.icon, custom_drag.title.as_str())),
+                );
                 for window in host.tabs().windows() {
                     ctx.request_repaint_of(window.id.viewport_id());
                 }
@@ -574,17 +651,23 @@ impl PortalShell {
                 state.update_cursor(&windows, cursor_px);
             }
         } else {
-            ctx.data_mut(|data| data.remove::<ShellNavigationDrag<R>>(nav_drag_storage));
+            ctx.data_mut(|data| {
+                data.remove::<ShellNavigationDrag<R>>(nav_drag_storage);
+                data.remove::<ShellCustomNavigationDrag>(custom_nav_storage);
+            });
+            host.clear_custom_navigation_drag(ctx);
             return;
         }
 
         let Some(state) = host.cross_window_drag_mut().take() else {
             return;
         };
-        let saved_nav = ctx.data_mut(|data| {
+        let (saved_nav, saved_custom) = ctx.data_mut(|data| {
             let nav = data.get_temp::<ShellNavigationDrag<R>>(nav_drag_storage);
             data.remove::<ShellNavigationDrag<R>>(nav_drag_storage);
-            nav
+            let custom = data.get_temp::<ShellCustomNavigationDrag>(custom_nav_storage);
+            data.remove::<ShellCustomNavigationDrag>(custom_nav_storage);
+            (nav, custom)
         });
 
         if let Some(drag) = state.drag {
@@ -651,13 +734,36 @@ impl PortalShell {
                 host.on_active_context_changed();
                 ctx.request_repaint();
             }
+        } else if saved_custom.is_some() {
+            if let Some(target) = state.hovered_target {
+                if host.complete_custom_navigation_drag(ctx, Some(target), None, Vec2::ZERO) {
+                    host.on_tabs_changed();
+                    host.on_active_context_changed();
+                    ctx.send_viewport_cmd_to(target.window.viewport_id(), ViewportCommand::Focus);
+                    ctx.request_repaint();
+                }
+            } else if state.outside_all_windows && state.left_source_window {
+                let position = state.tear_off_position_points(host.tabs().windows());
+                let size = host
+                    .tabs()
+                    .window(state.source_window)
+                    .and_then(|window| window.inner_rect.map(|rect| rect.size()))
+                    .unwrap_or(PortalWindow::DEFAULT_SECONDARY_SIZE);
+                if host.complete_custom_navigation_drag(ctx, None, position, size) {
+                    host.on_tabs_changed();
+                    host.on_active_context_changed();
+                    ctx.request_repaint();
+                }
+            } else {
+                host.clear_custom_navigation_drag(ctx);
+            }
         }
     }
 
     fn show_floating_drag_preview<H, R, M>(
         host: &H,
         ctx: &Context,
-        nav_drag: Option<&ShellNavigationDrag<R>>,
+        nav_preview: Option<(&ShellIcon, &str)>,
     ) where
         H: PortalShellHost<R, M>,
         R: PortalRoute + Send + Sync,
@@ -678,48 +784,48 @@ impl PortalShell {
             return;
         };
 
-        let (icon, title, badge): (ShellIcon, String, Option<String>) = if let Some(nav) = nav_drag
-        {
-            let badge = if let Some(target) = cross.hovered_target {
-                Some(if target.join {
-                    format!("→ {}", target.window.label())
+        let (icon, title, badge): (ShellIcon, String, Option<String>) =
+            if let Some((icon, title)) = nav_preview {
+                let badge = if let Some(target) = cross.hovered_target {
+                    Some(if target.join {
+                        format!("→ {}", target.window.label())
+                    } else {
+                        format!("→ {} (split)", target.window.label())
+                    })
                 } else {
-                    format!("→ {} (split)", target.window.label())
-                })
+                    Some("→ New window".to_owned())
+                };
+                (icon.clone(), title.to_owned(), badge)
+            } else if let Some(drag) = cross.drag {
+                let tabs = host.tabs();
+                let dragging = drag.tabs(tabs);
+                let Some(tab) = drag
+                    .tab_id()
+                    .or_else(|| dragging.first().copied())
+                    .and_then(|id| tabs.tab(id))
+                else {
+                    return;
+                };
+                let icon = host.route_icon(Some(tab.id), tab.target());
+                let mut title = host.route_title(Some(tab.id), tab.target()).into_owned();
+                if dragging.len() > 1 {
+                    title.push_str(&format!(" (+{})", dragging.len() - 1));
+                }
+                let badge = if let Some(target) = cross.hovered_target {
+                    Some(if target.join {
+                        format!("→ {}", target.window.label())
+                    } else {
+                        format!("→ {} (split)", target.window.label())
+                    })
+                } else if cross.outside_all_windows && tabs.can_tear_off(&dragging) {
+                    Some("→ New window".to_owned())
+                } else {
+                    None
+                };
+                (icon, title, badge)
             } else {
-                Some("→ New window".to_owned())
-            };
-            (nav.icon.clone(), nav.title.clone(), badge)
-        } else if let Some(drag) = cross.drag {
-            let tabs = host.tabs();
-            let dragging = drag.tabs(tabs);
-            let Some(tab) = drag
-                .tab_id()
-                .or_else(|| dragging.first().copied())
-                .and_then(|id| tabs.tab(id))
-            else {
                 return;
             };
-            let icon = host.route_icon(Some(tab.id), tab.target());
-            let mut title = host.route_title(Some(tab.id), tab.target()).into_owned();
-            if dragging.len() > 1 {
-                title.push_str(&format!(" (+{})", dragging.len() - 1));
-            }
-            let badge = if let Some(target) = cross.hovered_target {
-                Some(if target.join {
-                    format!("→ {}", target.window.label())
-                } else {
-                    format!("→ {} (split)", target.window.label())
-                })
-            } else if cross.outside_all_windows && tabs.can_tear_off(&dragging) {
-                Some("→ New window".to_owned())
-            } else {
-                None
-            };
-            (icon, title, badge)
-        } else {
-            return;
-        };
 
         let Some(badge) = badge else {
             return;
@@ -2377,10 +2483,19 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Debug)]
+    struct MockCustomNavDrag {
+        route: MockRoute,
+        title: String,
+        source_window: PortalWindowId,
+    }
+
     struct MockApp {
         tabs: PortalTabs<MockRoute>,
         cross_window_drag: Option<CrossWindowTabDrag>,
         status_note: String,
+        retained_custom_drag: Option<MockCustomNavDrag>,
+        custom_drag_clears: usize,
     }
 
     impl Default for MockApp {
@@ -2389,6 +2504,8 @@ mod tests {
                 tabs: PortalTabs::default(),
                 cross_window_drag: None,
                 status_note: "Mock status ready".to_owned(),
+                retained_custom_drag: None,
+                custom_drag_clears: 0,
             }
         }
     }
@@ -2608,6 +2725,52 @@ mod tests {
             route: &MockRoute,
         ) {
             ui.heading(format!("View: {}", self.route_title(None, route)));
+        }
+
+        fn active_custom_navigation_drag(
+            &mut self,
+            ctx: &Context,
+        ) -> Option<ShellCustomNavigationDrag> {
+            let drag = DragAndDrop::payload::<MockCustomNavDrag>(ctx)?;
+            self.retained_custom_drag = Some((*drag).clone());
+            Some(ShellCustomNavigationDrag {
+                source_window: drag.source_window,
+                title: drag.title.clone(),
+                icon: self.route_icon(None, &drag.route),
+            })
+        }
+
+        fn complete_custom_navigation_drag(
+            &mut self,
+            ctx: &Context,
+            target: Option<crate::cross_window_drop_target::CrossWindowDropTarget>,
+            position: Option<Pos2>,
+            size: Vec2,
+        ) -> bool {
+            let drag = DragAndDrop::take_payload::<MockCustomNavDrag>(ctx)
+                .map(|payload| (*payload).clone())
+                .or_else(|| self.retained_custom_drag.take());
+            self.retained_custom_drag = None;
+            let Some(drag) = drag else {
+                return false;
+            };
+            if let Some(drop_target) = target {
+                if drop_target.join {
+                    self.tabs.open_in_pane(drag.route, drop_target.pane);
+                } else {
+                    self.tabs
+                        .open_in_split(drag.route, drop_target.pane, drop_target.side);
+                }
+            } else {
+                self.tabs.open_in_new_window(drag.route, position, size);
+            }
+            true
+        }
+
+        fn clear_custom_navigation_drag(&mut self, _ctx: &Context) {
+            if self.retained_custom_drag.take().is_some() {
+                self.custom_drag_clears += 1;
+            }
         }
     }
 
@@ -2954,5 +3117,180 @@ mod tests {
             view_left < 24.0,
             "Collapsed resource nav must not reserve a 28px side strip; view started at x={view_left}"
         );
+    }
+
+    #[test]
+    fn custom_navigation_drag_tears_off_and_drops_across_windows() {
+        let ctx = Context::default();
+        let mut init = ctx.run_ui(RawInput::default(), |_| {});
+        init.textures_delta.clear();
+        let mut app = MockApp::default();
+
+        // Configure synthetic OS window bounds for the root window.
+        let root_rect = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(800.0, 600.0));
+        {
+            let root = app.tabs.window_mut(PortalWindowId::ROOT).unwrap();
+            root.inner_rect = Some(root_rect);
+            root.outer_rect = Some(root_rect.expand(8.0));
+            root.pixels_per_point = 1.0;
+            let local = Rect::from_min_size(Pos2::ZERO, root_rect.size());
+            root.pane_geometries.push(PortalWindowPaneGeometry {
+                pane: root.layout.first_pane(),
+                bounds: local,
+                content: local,
+            });
+        }
+
+        // 1. Drag a custom navigation item outside the root window -> tears off into a new window.
+        DragAndDrop::set_payload(
+            &ctx,
+            MockCustomNavDrag {
+                route: MockRoute::List,
+                title: "Reviews".to_owned(),
+                source_window: PortalWindowId::ROOT,
+            },
+        );
+        PortalShell::update_cross_window_tab_drag_with_input(
+            &mut app,
+            &ctx,
+            true,
+            Some(Pos2::new(1400.0, 320.0)),
+        );
+        let drag_state = app
+            .cross_window_drag
+            .as_ref()
+            .expect("custom nav drag should populate cross_window_drag");
+        assert!(drag_state.outside_all_windows);
+        assert!(drag_state.left_source_window);
+
+        // Simulate egui clearing DragAndDrop before the release pass completes: retained payload still completes tear-off.
+        let _ = DragAndDrop::take_payload::<MockCustomNavDrag>(&ctx);
+        PortalShell::update_cross_window_tab_drag_with_input(
+            &mut app,
+            &ctx,
+            false,
+            Some(Pos2::new(1400.0, 320.0)),
+        );
+        assert!(app.cross_window_drag.is_none());
+        let secondary_ids = app.tabs.secondary_window_ids();
+        assert_eq!(secondary_ids.len(), 1);
+        let secondary_id = secondary_ids[0];
+        let secondary_tab = app.tabs.window(secondary_id).unwrap().active;
+        assert_eq!(
+            app.tabs.tab(secondary_tab).unwrap().target(),
+            &MockRoute::List
+        );
+
+        // Give the new secondary window concrete screen bounds for cross-window drop tests.
+        let sec_rect = Rect::from_min_size(Pos2::new(1200.0, 100.0), vec2(800.0, 600.0));
+        let sec_pane = app.tabs.window(secondary_id).unwrap().layout.first_pane();
+        {
+            let sec = app.tabs.window_mut(secondary_id).unwrap();
+            sec.inner_rect = Some(sec_rect);
+            sec.outer_rect = Some(sec_rect.expand(8.0));
+            sec.pixels_per_point = 1.0;
+            let local = Rect::from_min_size(Pos2::ZERO, sec_rect.size());
+            sec.pane_geometries.push(PortalWindowPaneGeometry {
+                pane: sec_pane,
+                bounds: local,
+                content: local,
+            });
+        }
+
+        // 2. Drag another custom navigation item from root over the secondary window's center -> joins that pane.
+        DragAndDrop::set_payload(
+            &ctx,
+            MockCustomNavDrag {
+                route: MockRoute::Workspace,
+                title: "Workspace".to_owned(),
+                source_window: PortalWindowId::ROOT,
+            },
+        );
+        let sec_center = sec_rect.center();
+        PortalShell::update_cross_window_tab_drag_with_input(
+            &mut app,
+            &ctx,
+            true,
+            Some(sec_center),
+        );
+        let hover = app
+            .cross_window_drag
+            .as_ref()
+            .and_then(|drag| drag.hovered_target)
+            .expect("hovering secondary center should resolve drop target");
+        assert_eq!(hover.window, secondary_id);
+        assert!(hover.join);
+
+        PortalShell::update_cross_window_tab_drag_with_input(
+            &mut app,
+            &ctx,
+            false,
+            Some(sec_center),
+        );
+        assert_eq!(app.tabs.secondary_window_ids().len(), 1);
+        let sec_tabs = app.tabs.tabs_in_window(secondary_id);
+        assert_eq!(sec_tabs.len(), 2);
+        assert!(
+            sec_tabs
+                .iter()
+                .any(|id| app.tabs.tab(*id).unwrap().target() == &MockRoute::Workspace)
+        );
+
+        // 3. Drag over the secondary window's right edge -> splits that secondary window.
+        DragAndDrop::set_payload(
+            &ctx,
+            MockCustomNavDrag {
+                route: MockRoute::Create,
+                title: "Create Review".to_owned(),
+                source_window: PortalWindowId::ROOT,
+            },
+        );
+        let sec_right = Pos2::new(sec_rect.right() - 20.0, sec_rect.center().y);
+        PortalShell::update_cross_window_tab_drag_with_input(&mut app, &ctx, true, Some(sec_right));
+        let split_hover = app
+            .cross_window_drag
+            .as_ref()
+            .and_then(|drag| drag.hovered_target)
+            .expect("hovering secondary right edge should resolve split target");
+        assert_eq!(split_hover.window, secondary_id);
+        assert!(!split_hover.join);
+        assert_eq!(split_hover.side, PortalSplitSide::Right);
+
+        PortalShell::update_cross_window_tab_drag_with_input(
+            &mut app,
+            &ctx,
+            false,
+            Some(sec_right),
+        );
+        assert!(matches!(
+            app.tabs.window_layout(secondary_id),
+            PortalPaneLayout::Split { .. }
+        ));
+
+        // 4. Drag outside then return inside root window and release -> cancels cleanly without opening a window.
+        let before_windows = app.tabs.windows().len();
+        DragAndDrop::set_payload(
+            &ctx,
+            MockCustomNavDrag {
+                route: MockRoute::Home,
+                title: "Home".to_owned(),
+                source_window: PortalWindowId::ROOT,
+            },
+        );
+        PortalShell::update_cross_window_tab_drag_with_input(
+            &mut app,
+            &ctx,
+            true,
+            Some(Pos2::new(2500.0, 200.0)),
+        );
+        PortalShell::update_cross_window_tab_drag_with_input(
+            &mut app,
+            &ctx,
+            false,
+            Some(root_rect.center()),
+        );
+        assert_eq!(app.tabs.windows().len(), before_windows);
+        assert!(app.retained_custom_drag.is_none());
+        assert!(app.custom_drag_clears >= 1);
     }
 }

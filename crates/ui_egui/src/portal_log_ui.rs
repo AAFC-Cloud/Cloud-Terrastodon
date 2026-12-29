@@ -6,8 +6,8 @@ use crate::portal_search::portal_search;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::response_tooltip::ResponseTooltip;
 use crate::table_row_background::TableRowBackground;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
-use eframe::egui::Checkbox;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::Color32;
 use eframe::egui::ComboBox;
@@ -98,7 +98,11 @@ impl MyApp {
                         );
                     }
                 });
-            if ui.checkbox(&mut follow_latest, "Follow latest").changed() && follow_latest {
+            if ui
+                .add(ShellCheckbox::new(&mut follow_latest, "Follow latest"))
+                .changed()
+                && follow_latest
+            {
                 ui.data_mut(|data| data.remove::<ReflectedTableSort>(sort_id));
             }
             if ui
@@ -281,7 +285,7 @@ fn show_log_records(
                         if ui
                             .add_enabled(
                                 !visible.is_empty(),
-                                Checkbox::without_text(&mut all).indeterminate(indeterminate),
+                                ShellCheckbox::without_text(&mut all).indeterminate(indeterminate),
                             )
                             .tooltip_above("Select all matching logs")
                             .changed()
@@ -312,7 +316,7 @@ fn show_log_records(
                         background.first_cell(&mut row, |ui| {
                             let mut is_checked = checked.contains(&identity);
                             if ui
-                                .add(Checkbox::without_text(&mut is_checked))
+                                .add(ShellCheckbox::without_text(&mut is_checked))
                                 .tooltip_above("Select log entry")
                                 .changed()
                             {

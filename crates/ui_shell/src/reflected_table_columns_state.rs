@@ -5,6 +5,7 @@ use crate::reflected_value_kind::ReflectedValueKind;
 use crate::reflected_value_presentation::ReflectedValuePresentation;
 use crate::reflected_value_presentation_descriptor::ReflectedValuePresentationDescriptor;
 use crate::response_tooltip::ResponseTooltip;
+use crate::shell_checkbox::ShellCheckbox;
 use eframe::egui::Align;
 use eframe::egui::Color32;
 use eframe::egui::Context;
@@ -365,10 +366,7 @@ fn show_column_rows<O>(
                             let check = ui
                                 .add_enabled(
                                     !is_last_visible,
-                                    eframe::egui::Checkbox::new(
-                                        &mut visible,
-                                        column.label.as_ref(),
-                                    ),
+                                    ShellCheckbox::new(&mut visible, column.label.as_ref()),
                                 )
                                 .tooltip_above(if is_last_visible {
                                     "At least one column must stay visible"

@@ -8,6 +8,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::shell_appearance_preferences::ShellAppearancePreferences;
+use crate::shell_checkbox::ShellCheckbox;
 use crate::shell_icon::ShellIcon;
 use crate::shell_navigation_tile::navigation_tile;
 use crate::shell_resource_header::ShellResourceHeader;
@@ -941,10 +942,10 @@ fn show_theme_typography_editor(
 
                 ui.label("Omnibar rounded pill");
                 if ui
-                    .checkbox(
+                    .add(ShellCheckbox::new(
                         &mut theme.geometry.omnibar_pill,
                         "Use pill-shaped address bar",
-                    )
+                    ))
                     .changed()
                 {
                     *dirty = true;

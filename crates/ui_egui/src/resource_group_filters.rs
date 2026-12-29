@@ -5,6 +5,7 @@ use cloud_terrastodon_azure::AzureLocationName;
 use cloud_terrastodon_azure::AzureResourceGroup;
 use cloud_terrastodon_azure::SubscriptionId;
 use cloud_terrastodon_azure::SubscriptionName;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use std::collections::BTreeMap;
@@ -43,7 +44,7 @@ impl ResourceGroupFilters {
                                 ui.push_id(id, |ui| {
                                     let mut selected = self.subscriptions.contains_key(&id);
                                     if ui
-                                        .checkbox(&mut selected, name.as_str())
+                                        .add(ShellCheckbox::new(&mut selected, name.as_str()))
                                         .tooltip_above(id.to_string())
                                         .changed()
                                     {
@@ -67,7 +68,10 @@ impl ResourceGroupFilters {
                     ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                         for location in locations {
                             let mut selected = self.locations.contains(location);
-                            if ui.checkbox(&mut selected, location.to_string()).changed() {
+                            if ui
+                                .add(ShellCheckbox::new(&mut selected, location.to_string()))
+                                .changed()
+                            {
                                 changed = true;
                                 if selected {
                                     self.locations.insert(location.clone());

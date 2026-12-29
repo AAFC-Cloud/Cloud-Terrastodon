@@ -50,8 +50,10 @@ use crate::windows::starting_points_window::starting_points_ui;
 use crate::windows::work_dirs_window::DNDResponse;
 use crate::windows::work_dirs_window::work_dirs_ui;
 use cloud_terrastodon_shell::PortalTabUiState;
+use cloud_terrastodon_ui_shell::cross_window_drop_target::CrossWindowDropTarget;
 use cloud_terrastodon_ui_shell::portal_shell::PortalShell;
 use cloud_terrastodon_ui_shell::portal_shell_host::PortalShellHost;
+use cloud_terrastodon_ui_shell::shell_custom_navigation_drag::ShellCustomNavigationDrag;
 use cloud_terrastodon_ui_shell::shell_icon::ShellIcon;
 use eframe::egui::Area;
 use eframe::egui::CentralPanel;
@@ -68,7 +70,46 @@ use eframe::egui::RichText;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::Instant;
+
+const CT_CROSS_WINDOW_NAV_DRAG_KEY: &str = "ct_cross_window_portal_nav_drag";
+
+fn remember_portal_navigation_drag(
+    ctx: &Context,
+    tabs: &PortalTabs,
+) -> Option<ShellCustomNavigationDrag> {
+    let drag = DragAndDrop::payload::<PortalNavigationDrag>(ctx)?;
+    let source_window = drag
+        .source_tab
+        .and_then(|id| tabs.tab_window(id))
+        .unwrap_or_else(|| tabs.active_window());
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::new(CT_CROSS_WINDOW_NAV_DRAG_KEY), Arc::clone(&drag));
+    });
+    Some(ShellCustomNavigationDrag {
+        source_window,
+        title: drag.title.clone(),
+        icon: ShellIcon::from_image(drag.icon.clone()),
+    })
+}
+
+fn take_portal_navigation_drag(ctx: &Context) -> Option<Arc<PortalNavigationDrag>> {
+    let storage_id = Id::new(CT_CROSS_WINDOW_NAV_DRAG_KEY);
+    let active = DragAndDrop::take_payload::<PortalNavigationDrag>(ctx);
+    let retained = ctx.data_mut(|data| {
+        let saved = data.get_temp::<Arc<PortalNavigationDrag>>(storage_id);
+        data.remove::<Arc<PortalNavigationDrag>>(storage_id);
+        saved
+    });
+    active.or(retained)
+}
+
+fn clear_portal_navigation_drag(ctx: &Context) {
+    ctx.data_mut(|data| {
+        data.remove::<Arc<PortalNavigationDrag>>(Id::new(CT_CROSS_WINDOW_NAV_DRAG_KEY));
+    });
+}
 
 impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
     fn tabs(&self) -> &PortalTabs {
@@ -212,6 +253,10 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         self.show_floating_toasts(ui, self.activity_now);
     }
 
+    fn view_margin(&self, route: &PortalTabTarget) -> Margin {
+        target_body_margin(route)
+    }
+
     fn show_pane_content(
         &mut self,
         ui: &mut Ui,
@@ -220,25 +265,10 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         _tab: PortalTabId,
         route: &PortalTabTarget,
     ) {
-        let margin = match route {
-            PortalTabTarget::Page(page)
-                if !matches!(page, PortalPage::Home | PortalPage::History)
-                    && !page.is_entra()
-                    && !page.is_about_section()
-                    && !page.is_audit_section()
-                    && !page.is_pim_section()
-                    && !page.is_shell_section() =>
-            {
-                Margin::symmetric(16, 12)
-            }
-            PortalTabTarget::ResourcesOfType(_) | PortalTabTarget::LocalPath(_) => {
-                Margin::symmetric(16, 12)
-            }
-            _ => Margin::ZERO,
-        };
-        Frame::NONE.inner_margin(margin).show(ui, |ui| {
-            self.show_portal_tab(ui, route.clone());
-        });
+        // Never wrap the whole pane in an outer margin: breadcrumbs and Resource
+        // navigation sidebars must always sit flush against the pane boundary.
+        // Flat views without Resource navigation receive padding inside `show_portal_tab`.
+        self.show_portal_tab(ui, route.clone());
     }
 
     fn show_view(
@@ -277,6 +307,13 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
                                 Image::new(drag.icon.clone()).fit_to_exact_size(Vec2::splat(16.0)),
                             );
                             ui.label(&drag.title);
+                            if let Some(cross) = &self.cross_window_drag {
+                                if let Some(target) = cross.hovered_target {
+                                    ui.weak(format!("→ {}", target.window.label()));
+                                } else if cross.outside_all_windows {
+                                    ui.weak("→ New window");
+                                }
+                            }
                         });
                     });
                 });
@@ -308,6 +345,47 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         }
         ui.ctx().request_repaint();
         true
+    }
+
+    fn active_custom_navigation_drag(
+        &mut self,
+        ctx: &Context,
+    ) -> Option<ShellCustomNavigationDrag> {
+        remember_portal_navigation_drag(ctx, &self.tabs)
+    }
+
+    fn complete_custom_navigation_drag(
+        &mut self,
+        ctx: &Context,
+        target: Option<CrossWindowDropTarget>,
+        position: Option<Pos2>,
+        size: Vec2,
+    ) -> bool {
+        let Some(drag) = take_portal_navigation_drag(ctx) else {
+            return false;
+        };
+        let route = drag.open.target().clone();
+        let configure = |app: &mut MyApp, tab| drag.seed_tab(app, tab);
+        if let Some(drop_target) = target {
+            if drop_target.join {
+                self.open_pane_tab_with(route, drop_target.pane, drag.source_tab, configure);
+            } else {
+                self.open_split_tab_with(
+                    route,
+                    drop_target.pane,
+                    drop_target.side,
+                    drag.source_tab,
+                    configure,
+                );
+            }
+        } else {
+            self.open_new_window_tab_with(route, position, size, drag.source_tab, configure);
+        }
+        true
+    }
+
+    fn clear_custom_navigation_drag(&mut self, ctx: &Context) {
+        clear_portal_navigation_drag(ctx);
     }
 }
 
@@ -349,31 +427,7 @@ impl MyApp {
     pub(crate) fn show_portal_tab(&mut self, ui: &mut Ui, target: PortalTabTarget) {
         let tab = self.tabs.active_id();
         let pane = self.tabs.active_pane();
-        let standard_heading = target.page() != PortalPage::Excalidraw
-            && !target.page().is_entra()
-            && !target.page().is_about_section()
-            && !target.page().is_audit_section()
-            && !target.page().is_pim_section()
-            && !target.page().is_shell_section()
-            && target.page() != PortalPage::History
-            && !matches!(
-                target,
-                PortalTabTarget::Page(PortalPage::Home)
-                    | PortalTabTarget::ResourceGroup(_)
-                    | PortalTabTarget::Subscription(_)
-                    | PortalTabTarget::ScopeView { .. }
-                    | PortalTabTarget::ManagementGroup(_)
-                    | PortalTabTarget::StorageAccount(_)
-                    | PortalTabTarget::StorageContainer(_)
-                    | PortalTabTarget::Resource(_)
-                    | PortalTabTarget::AzureDevOpsOrganization { .. }
-                    | PortalTabTarget::AzureDevOpsProject { .. }
-                    | PortalTabTarget::AzureDevOpsPipeline { .. }
-                    | PortalTabTarget::AzureDevOpsPipelineRun(_)
-                    | PortalTabTarget::AzureDevOpsWorkItem { .. }
-                    | PortalTabTarget::HelixServer { .. }
-                    | PortalTabTarget::ThemeResource { .. }
-            );
+        let standard_heading = target_has_standard_heading(&target);
         // Home places its account control beside the services heading.
         let show_picker = !matches!(
             target,
@@ -451,6 +505,24 @@ impl MyApp {
         if navigated || self.tabs.active_id() != tab {
             return;
         }
+        let body_margin = target_body_margin(&target);
+        if body_margin == Margin::ZERO {
+            self.show_portal_tab_body(ui, tab, target, standard_heading, show_picker);
+        } else {
+            Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
+                self.show_portal_tab_body(ui, tab, target, standard_heading, show_picker);
+            });
+        }
+    }
+
+    fn show_portal_tab_body(
+        &mut self,
+        ui: &mut Ui,
+        tab: PortalTabId,
+        target: PortalTabTarget,
+        standard_heading: bool,
+        show_picker: bool,
+    ) {
         if standard_heading {
             let title = |app: &mut MyApp, ui: &mut Ui| {
                 let title = app.portal_tab_title(&target);
@@ -678,17 +750,61 @@ impl MyApp {
     }
 }
 
+/// Single authoritative declaration of whether `target` renders a context-specific
+/// Resource navigation sidebar.
+///
+/// Exhaustive over every [`PortalTabTarget`] and [`PortalPage`] variant so adding a new
+/// route requires declaring its chrome structure explicitly rather than inheriting an
+/// unintended outer margin.
 pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
     match target {
-        PortalTabTarget::Page(page) => {
-            page.is_entra()
-                || page.is_about_section()
-                || page.is_audit_section()
-                || page.is_pim_section()
-                || page.is_shell_section()
-                || *page == PortalPage::Excalidraw
-                || *page == PortalPage::History
-        }
+        PortalTabTarget::Page(page) => match page {
+            PortalPage::Entra
+            | PortalPage::EntraUsers
+            | PortalPage::EntraGroups
+            | PortalPage::EntraAppRegistrations
+            | PortalPage::EntraMyUser
+            | PortalPage::About
+            | PortalPage::Theme
+            | PortalPage::ChatTheme
+            | PortalPage::Logs
+            | PortalPage::BackgroundWork
+            | PortalPage::Accounts
+            | PortalPage::AzureTenants
+            | PortalPage::DemoMode
+            | PortalPage::Auditing
+            | PortalPage::AzureDevOpsAudit
+            | PortalPage::StorageAccountAudit
+            | PortalPage::Pim
+            | PortalPage::PimEntraRoles
+            | PortalPage::PimAzureResources
+            | PortalPage::AgentChat
+            | PortalPage::Notebooks
+            | PortalPage::NotebookExamples
+            | PortalPage::AgentChatModels
+            | PortalPage::AgentChatTools
+            | PortalPage::AgentChatPrompt
+            | PortalPage::ShellCommands
+            | PortalPage::Registry
+            | PortalPage::Mods
+            | PortalPage::Excalidraw
+            | PortalPage::History => true,
+            PortalPage::Home
+            | PortalPage::Resources
+            | PortalPage::Subscriptions
+            | PortalPage::ResourceGroups
+            | PortalPage::ManagementGroups
+            | PortalPage::StorageAccounts
+            | PortalPage::ContainerRegistries
+            | PortalPage::KeyVaults
+            | PortalPage::AzureDevOpsOrganizations
+            | PortalPage::StartingPoints
+            | PortalPage::SelectedItems
+            | PortalPage::WorkDirs
+            | PortalPage::FileDrop
+            | PortalPage::Tags
+            | PortalPage::HelixServers => false,
+        },
         PortalTabTarget::Chat { .. }
         | PortalTabTarget::TabHistory
         | PortalTabTarget::AuthorizationRequest { .. }
@@ -721,8 +837,82 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
         | PortalTabTarget::CanvasFolders
         | PortalTabTarget::Canvas { .. }
         | PortalTabTarget::ThemeResource { .. } => true,
-        _ => false,
+        PortalTabTarget::ResourcesOfType(_)
+        | PortalTabTarget::ResourceOutput { .. }
+        | PortalTabTarget::LocalPath(_)
+        | PortalTabTarget::StorageContainer(_)
+        | PortalTabTarget::EntraServicePrincipal(_)
+        | PortalTabTarget::AzureDevOpsWorkItem { .. }
+        | PortalTabTarget::AzureDevOpsPipelineRun(_) => false,
     }
+}
+
+/// Inner margin applied around flat view bodies inside `show_portal_tab` after
+/// rendering breadcrumbs.
+///
+/// Every route with [`target_has_resource_navigation`] (as well as `Home` and
+/// self-framed detail pages) unconditionally returns [`Margin::ZERO`] so Resource
+/// navigation sidebars and full-bleed headers can never acquire an outer inset.
+pub(crate) fn target_body_margin(target: &PortalTabTarget) -> Margin {
+    if target_has_resource_navigation(target) {
+        return Margin::ZERO;
+    }
+    match target {
+        PortalTabTarget::Page(PortalPage::Home)
+        | PortalTabTarget::ResourceOutput { .. }
+        | PortalTabTarget::StorageContainer(_)
+        | PortalTabTarget::EntraServicePrincipal(_)
+        | PortalTabTarget::AzureDevOpsWorkItem { .. }
+        | PortalTabTarget::AzureDevOpsPipelineRun(_) => Margin::ZERO,
+        PortalTabTarget::Page(_)
+        | PortalTabTarget::ResourcesOfType(_)
+        | PortalTabTarget::LocalPath(_) => Margin::symmetric(16, 12),
+        // All remaining variants are resource-navigation routes handled above.
+        PortalTabTarget::Chat { .. }
+        | PortalTabTarget::TabHistory
+        | PortalTabTarget::AuthorizationRequest { .. }
+        | PortalTabTarget::RuleActivity { .. }
+        | PortalTabTarget::RuleHistory(_)
+        | PortalTabTarget::RuleProfile { .. }
+        | PortalTabTarget::ChatCreate
+        | PortalTabTarget::ResourceGroup(_)
+        | PortalTabTarget::Subscription(_)
+        | PortalTabTarget::ScopeView { .. }
+        | PortalTabTarget::ManagementGroup(_)
+        | PortalTabTarget::StorageAccount(_)
+        | PortalTabTarget::Resource(_)
+        | PortalTabTarget::EntraUser(_)
+        | PortalTabTarget::EntraUserSection { .. }
+        | PortalTabTarget::EntraGroup(_)
+        | PortalTabTarget::EntraGroupSection { .. }
+        | PortalTabTarget::EntraAppRegistration(_)
+        | PortalTabTarget::EntraAppRegistrationSection { .. }
+        | PortalTabTarget::AzureTenant(_)
+        | PortalTabTarget::AzureDevOpsOrganization { .. }
+        | PortalTabTarget::AzureDevOpsProject { .. }
+        | PortalTabTarget::AzureDevOpsPipeline { .. }
+        | PortalTabTarget::HelixServer { .. }
+        | PortalTabTarget::Registry(_)
+        | PortalTabTarget::Operation { .. }
+        | PortalTabTarget::ModAdd
+        | PortalTabTarget::ModVersion(_)
+        | PortalTabTarget::Notebook { .. }
+        | PortalTabTarget::CanvasFolders
+        | PortalTabTarget::Canvas { .. }
+        | PortalTabTarget::ThemeResource { .. } => Margin::ZERO,
+    }
+}
+
+pub(crate) fn target_has_standard_heading(target: &PortalTabTarget) -> bool {
+    !target_has_resource_navigation(target)
+        && !matches!(
+            target,
+            PortalTabTarget::Page(PortalPage::Home)
+                | PortalTabTarget::StorageContainer(_)
+                | PortalTabTarget::EntraServicePrincipal(_)
+                | PortalTabTarget::AzureDevOpsPipelineRun(_)
+                | PortalTabTarget::AzureDevOpsWorkItem { .. }
+        )
 }
 
 pub(crate) fn show_account_in_tab_header(target: &PortalTabTarget) -> bool {
@@ -756,5 +946,317 @@ pub(crate) fn show_account_in_tab_header(target: &PortalTabTarget) -> bool {
                         | PortalPage::History
                 )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authorization_request_view::AuthorizationRequestView;
+    use crate::canvas::CanvasView;
+    use crate::chat_view::ChatView;
+    use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
+    use crate::entra_group_section::EntraGroupSection;
+    use crate::entra_user_section::EntraUserSection;
+    use crate::entra_user_subject::EntraUserSubject;
+    use crate::notebook_view::NotebookView;
+    use crate::portal_azure_devops_pipeline_run_target::PortalAzureDevOpsPipelineRunTarget;
+    use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
+    use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
+    use crate::portal_helix_server_view::PortalHelixServerView;
+    use crate::portal_resource_output_target::PortalResourceOutputTarget;
+    use crate::portal_scope_view::PortalScopeView;
+    use cloud_terrastodon_app::OutputFormat;
+    use cloud_terrastodon_azure::AzureResourceGroupId;
+    use cloud_terrastodon_azure::AzureStorageAccountBlobContainerId;
+    use cloud_terrastodon_azure::AzureStorageAccountId;
+    use cloud_terrastodon_azure::AzureTenantId;
+    use cloud_terrastodon_azure::EntraApplicationObjectId;
+    use cloud_terrastodon_azure::EntraGroupId;
+    use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
+    use cloud_terrastodon_azure::EntraUserId;
+    use cloud_terrastodon_azure::ManagementGroupId;
+    use cloud_terrastodon_azure::ResourceType;
+    use cloud_terrastodon_azure::ScopeImpl;
+    use cloud_terrastodon_azure::SubscriptionId;
+    use cloud_terrastodon_azure::uuid::Uuid;
+    use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinitionId;
+    use cloud_terrastodon_azure_devops::AzureDevOpsBuildId;
+    use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
+    use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
+    use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
+    use cloud_terrastodon_excalidraw::CanvasId;
+    use cloud_terrastodon_shell::AgentChatThreadId;
+    use cloud_terrastodon_shell::AgentRuleId;
+    use cloud_terrastodon_shell::CommandProfileId;
+    use cloud_terrastodon_shell::NotebookId;
+    use cloud_terrastodon_shell::OperationAddress;
+    use cloud_terrastodon_shell::RuleCheckId;
+    use cloud_terrastodon_shell::TablePresentation;
+    use cloud_terrastodon_ui_shell::shell_theme_id::ShellThemeId;
+    use cloud_terrastodon_ui_shell::shell_theme_section::ShellThemeSection;
+    use eframe::egui::Event;
+    use eframe::egui::Modifiers;
+    use eframe::egui::PointerButton;
+    use eframe::egui::RawInput;
+    use std::path::PathBuf;
+
+    #[test]
+    fn every_resource_navigation_and_full_bleed_route_has_zero_body_margin() -> eyre::Result<()> {
+        // Exhaustively verify every PortalPage variant is represented in PortalPage::ALL.
+        for page in PortalPage::ALL {
+            let target = PortalTabTarget::Page(page);
+            let has_nav = target_has_resource_navigation(&target);
+            let margin = target_body_margin(&target);
+            if has_nav {
+                assert_eq!(
+                    margin,
+                    Margin::ZERO,
+                    "Resource-navigation page {page:?} must never receive an outer body margin"
+                );
+                assert!(
+                    !target_has_standard_heading(&target),
+                    "Resource-navigation page {page:?} must not render a flat standard heading"
+                );
+            }
+            if matches!(
+                page,
+                PortalPage::Home | PortalPage::History | PortalPage::Excalidraw
+            ) {
+                assert_eq!(margin, Margin::ZERO, "Page {page:?} must have Margin::ZERO");
+            }
+            if page.is_entra()
+                || page.is_about_section()
+                || page.is_audit_section()
+                || page.is_pim_section()
+                || page.is_shell_section()
+            {
+                assert!(has_nav, "Section page {page:?} must report resource nav");
+                assert_eq!(margin, Margin::ZERO);
+            }
+        }
+        assert_eq!(
+            target_body_margin(&PortalTabTarget::Page(PortalPage::Subscriptions)),
+            Margin::symmetric(16, 12)
+        );
+        assert_eq!(
+            target_body_margin(&PortalTabTarget::Page(PortalPage::ResourceGroups)),
+            Margin::symmetric(16, 12)
+        );
+
+        let sub = SubscriptionId::new(Uuid::nil());
+        let rg = AzureResourceGroupId::try_new("00000000-0000-0000-0000-000000000001", "rg")?;
+        let mg = ManagementGroupId::from_name("mg");
+        let sa = AzureStorageAccountId::try_new(rg.clone(), "sa123456")?;
+        let container = AzureStorageAccountBlobContainerId {
+            storage_account_id: sa.clone(),
+            container_name: "blobs".parse()?,
+        };
+        let org: AzureDevOpsOrganizationUrl = "example".parse()?;
+        let project: AzureDevOpsProjectId = "00000000-0000-0000-0000-000000000002".parse()?;
+        let profile: CommandProfileId = "default".parse()?;
+        let rule: AgentRuleId = "rule-1".parse()?;
+        let check = RuleCheckId::new();
+        let canvas_id = CanvasId::new();
+        let samples = [
+            PortalTabTarget::ChatCreate,
+            PortalTabTarget::TabHistory,
+            PortalTabTarget::AuthorizationRequest {
+                check,
+                view: AuthorizationRequestView::Overview,
+            },
+            PortalTabTarget::RuleHistory(None),
+            PortalTabTarget::RuleActivity {
+                profile: profile.clone(),
+                rule: rule.clone(),
+            },
+            PortalTabTarget::RuleProfile {
+                profile,
+                rule: Some(rule),
+            },
+            PortalTabTarget::Chat {
+                id: AgentChatThreadId::new(),
+                view: ChatView::Conversation,
+            },
+            PortalTabTarget::Registry(RegistryView::Types),
+            PortalTabTarget::ModAdd,
+            PortalTabTarget::ModVersion("mod@12345678".to_owned()),
+            PortalTabTarget::Operation {
+                owner: "mod".to_owned(),
+                address: Box::new(OperationAddress {
+                    pipeline: None,
+                    source: vec!["demo".to_owned()],
+                    table: TablePresentation::default(),
+                }),
+            },
+            PortalTabTarget::Page(PortalPage::Excalidraw),
+            PortalTabTarget::ResourceGroup(rg.clone()),
+            PortalTabTarget::Subscription(sub),
+            PortalTabTarget::ScopeView {
+                scope: PortalResourceScope::Subscription(sub),
+                view: PortalScopeView::ActivityLog,
+            },
+            PortalTabTarget::ResourcesOfType(
+                ResourceType::MICROSOFT_DOT_RESOURCES_SLASH_SUBSCRIPTIONS,
+            ),
+            PortalTabTarget::ManagementGroup(mg),
+            PortalTabTarget::StorageAccount(sa),
+            PortalTabTarget::Resource(Box::new(ScopeImpl::ResourceGroup(rg))),
+            PortalTabTarget::EntraUser(EntraUserId::new(Uuid::nil())),
+            PortalTabTarget::EntraGroup(EntraGroupId::new(Uuid::nil())),
+            PortalTabTarget::ResourceOutput {
+                resource: PortalResourceOutputTarget::Scope(PortalResourceScope::Subscription(sub)),
+                format: OutputFormat::Json,
+            },
+            PortalTabTarget::LocalPath(PathBuf::from("example")),
+            PortalTabTarget::EntraAppRegistration(EntraApplicationObjectId::new(Uuid::nil())),
+            PortalTabTarget::StorageContainer(container),
+            PortalTabTarget::AzureDevOpsOrganization {
+                organization: Box::new(org.clone()),
+                view: PortalAzureDevOpsOrganizationView::Overview,
+            },
+            PortalTabTarget::AzureTenant(AzureTenantId::new(Uuid::nil())),
+            PortalTabTarget::AzureDevOpsProject {
+                organization: Box::new(org.clone()),
+                project,
+                view: PortalAzureDevOpsProjectView::Overview,
+            },
+            PortalTabTarget::HelixServer {
+                server: "helix.example.com".parse()?,
+                view: PortalHelixServerView::Overview,
+            },
+            PortalTabTarget::EntraGroupSection {
+                group_id: EntraGroupId::new(Uuid::nil()),
+                section: EntraGroupSection::Overview,
+            },
+            PortalTabTarget::EntraUserSection {
+                user: EntraUserSubject::SignedIn,
+                section: EntraUserSection::Overview,
+            },
+            PortalTabTarget::EntraAppRegistrationSection {
+                id: EntraApplicationObjectId::new(Uuid::nil()),
+                section: EntraApplicationRegistrationSection::Overview,
+            },
+            PortalTabTarget::EntraServicePrincipal(EntraServicePrincipalObjectId::new(Uuid::nil())),
+            PortalTabTarget::AzureDevOpsPipeline {
+                organization: Box::new(org.clone()),
+                project,
+                definition_id: AzureDevOpsBuildDefinitionId::new(1)?,
+                view: PortalAzureDevOpsPipelineView::RunHistory,
+            },
+            PortalTabTarget::AzureDevOpsWorkItem {
+                organization: Box::new(org.clone()),
+                project,
+                id: AzureDevOpsWorkItemId::new(1)?,
+            },
+            PortalTabTarget::AzureDevOpsPipelineRun(Box::new(PortalAzureDevOpsPipelineRunTarget {
+                organization: org,
+                project,
+                definition_id: AzureDevOpsBuildDefinitionId::new(1)?,
+                build_id: AzureDevOpsBuildId::new(1)?,
+            })),
+            PortalTabTarget::Notebook {
+                id: NotebookId::new(),
+                view: NotebookView::Editor,
+            },
+            PortalTabTarget::ThemeResource {
+                theme_id: ShellThemeId::azure_dark(),
+                section: ShellThemeSection::Overview,
+            },
+            PortalTabTarget::CanvasFolders,
+            PortalTabTarget::Canvas {
+                id: canvas_id,
+                view: CanvasView::Editor,
+            },
+        ];
+        for sample in &samples {
+            if target_has_resource_navigation(sample) {
+                assert_eq!(
+                    target_body_margin(sample),
+                    Margin::ZERO,
+                    "Resource-navigation target {sample:?} must have Margin::ZERO"
+                );
+            }
+        }
+        assert_eq!(
+            target_body_margin(&PortalTabTarget::LocalPath(PathBuf::from("example"))),
+            Margin::symmetric(16, 12)
+        );
+        assert_eq!(
+            target_body_margin(&PortalTabTarget::ResourcesOfType(
+                ResourceType::MICROSOFT_DOT_RESOURCES_SLASH_SUBSCRIPTIONS
+            )),
+            Margin::symmetric(16, 12)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_portal_nav_drag_retains_window_origin_and_payload_across_dnd_clear() {
+        let ctx = Context::default();
+        let mut tabs = PortalTabs::default();
+        let secondary_window = tabs.open_in_new_window(
+            PortalTabTarget::Page(PortalPage::Excalidraw),
+            None,
+            Vec2::new(800.0, 600.0),
+        );
+        let secondary_tab = tabs.window(secondary_window).unwrap().active;
+
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+        let run = |events| {
+            let mut pos = Pos2::ZERO;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(bounds),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.button("Subscriptions");
+                    pos = response.rect.center();
+                    PortalNavigationDrag::page(&response, PortalPage::Subscriptions, |drag| {
+                        drag.title = "Subscriptions".to_owned();
+                        drag.source_tab = Some(secondary_tab);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            pos
+        };
+        let button_pos = run(vec![]);
+        run(vec![
+            Event::PointerMoved(button_pos),
+            Event::PointerButton {
+                pos: button_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        run(vec![Event::PointerMoved(button_pos + Vec2::new(30.0, 0.0))]);
+
+        let metadata = remember_portal_navigation_drag(&ctx, &tabs)
+            .expect("active PortalNavigationDrag should expose custom drag metadata");
+        assert_eq!(metadata.source_window, secondary_window);
+        assert_eq!(metadata.title, "Subscriptions");
+
+        // Even if egui clears DragAndDrop before the cross-window release completes,
+        // `take_portal_navigation_drag` still recovers the retained payload once.
+        let _ = DragAndDrop::take_payload::<PortalNavigationDrag>(&ctx);
+        let recovered = take_portal_navigation_drag(&ctx)
+            .expect("retained PortalNavigationDrag should survive DnD clear");
+        assert_eq!(
+            recovered.open.target(),
+            &PortalTabTarget::Page(PortalPage::Subscriptions)
+        );
+        assert_eq!(recovered.source_tab, Some(secondary_tab));
+        assert!(take_portal_navigation_drag(&ctx).is_none());
+
+        // Clearing removes any retained payload cleanly.
+        ctx.data_mut(|data| {
+            data.insert_temp(Id::new(CT_CROSS_WINDOW_NAV_DRAG_KEY), recovered);
+        });
+        clear_portal_navigation_drag(&ctx);
+        assert!(take_portal_navigation_drag(&ctx).is_none());
     }
 }

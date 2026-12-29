@@ -54,7 +54,6 @@ mod azure_devops_work_item_row;
 mod azure_devops_work_item_scope;
 mod azure_devops_work_item_table_ui;
 mod azure_devops_work_item_tree;
-mod azure_devops_work_item_tree_node;
 mod azure_devops_work_item_view;
 mod azure_tag_inventory;
 mod azure_tag_inventory_entry;

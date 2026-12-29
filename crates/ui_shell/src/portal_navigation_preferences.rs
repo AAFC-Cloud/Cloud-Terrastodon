@@ -4,12 +4,12 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_window_id::PortalWindowId;
 use crate::shell_action_item::ShellActionItem;
 use crate::shell_appearance_preferences::ShellAppearancePreferences;
+use crate::shell_checkbox::ShellCheckbox;
 use crate::shell_strings::ShellStrings;
 use crate::sidebar_presentation::SidebarPresentation;
 use crate::status_bar_presentation::StatusBarPresentation;
 use crate::ui_appearance_scope::UiAppearanceScope;
 use crate::ui_element_visibility::UiElementVisibility;
-use eframe::egui::Checkbox;
 use eframe::egui::Context;
 use eframe::egui::Grid;
 use eframe::egui::Id;
@@ -227,14 +227,17 @@ impl PortalNavigationPreferences {
     fn placement(&mut self, ui: &mut Ui) {
         let strings =
             ShellAppearancePreferences::load(ui.ctx()).strings(PortalWindowId::ROOT, None);
-        ui.checkbox(
+        ui.add(ShellCheckbox::new(
             &mut self.toolbar_per_pane,
             strings.browser_toolbar_per_split,
-        );
-        ui.checkbox(&mut self.main_per_pane, strings.main_navigation_per_split);
+        ));
+        ui.add(ShellCheckbox::new(
+            &mut self.main_per_pane,
+            strings.main_navigation_per_split,
+        ));
         ui.add_enabled(
             self.status_bar == StatusBarPresentation::Docked,
-            Checkbox::new(&mut self.status_bar_per_pane, strings.status_bar_per_split),
+            ShellCheckbox::new(&mut self.status_bar_per_pane, strings.status_bar_per_split),
         );
     }
 
@@ -298,7 +301,10 @@ impl PortalNavigationPreferences {
                             Some(prefs),
                         );
                         let mut visible = current.is_always_inline();
-                        if ui.checkbox(&mut visible, action.label).changed() {
+                        if ui
+                            .add(ShellCheckbox::new(&mut visible, action.label))
+                            .changed()
+                        {
                             prefs.set_legacy_visibility_by_key(action.key, visible);
                             appearance.set_visibility_by_key(
                                 action.key,
@@ -351,7 +357,10 @@ impl PortalNavigationPreferences {
                             Some(prefs),
                         );
                         let mut visible = current.is_always_inline();
-                        if ui.checkbox(&mut visible, action.label).changed() {
+                        if ui
+                            .add(ShellCheckbox::new(&mut visible, action.label))
+                            .changed()
+                        {
                             prefs.set_legacy_visibility_by_key(action.key, visible);
                             appearance.set_visibility_by_key(
                                 action.key,

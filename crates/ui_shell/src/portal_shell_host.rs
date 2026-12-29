@@ -1,3 +1,4 @@
+use crate::cross_window_drop_target::CrossWindowDropTarget;
 use crate::cross_window_tab_drag::CrossWindowTabDrag;
 use crate::portal_pane_id::PortalPaneId;
 use crate::portal_route::PortalRoute;
@@ -8,6 +9,7 @@ use crate::portal_tab_metadata::PortalTabMetadata;
 use crate::portal_tabs::PortalTabs;
 use crate::portal_window_id::PortalWindowId;
 use crate::shell_appearance_preferences::ShellAppearancePreferences;
+use crate::shell_custom_navigation_drag::ShellCustomNavigationDrag;
 use crate::shell_icon::ShellIcon;
 use crate::shell_nav_item::ShellNavItem;
 use crate::shell_omnibar_resolution::ShellOmnibarResolution;
@@ -21,6 +23,7 @@ use eframe::egui::Margin;
 use eframe::egui::Pos2;
 use eframe::egui::Rect;
 use eframe::egui::Ui;
+use eframe::egui::Vec2;
 use eframe::egui::Visuals;
 use std::borrow::Cow;
 
@@ -326,4 +329,33 @@ where
     ) -> bool {
         false
     }
+
+    /// Inspect an active host-specific navigation drag payload so [`PortalShell`] can
+    /// track cross-window drop targets, render the floating OS drag preview, and tear
+    /// the dragged item off into a new OS window on release.
+    fn active_custom_navigation_drag(
+        &mut self,
+        _ctx: &Context,
+    ) -> Option<ShellCustomNavigationDrag> {
+        None
+    }
+
+    /// Complete a host-specific navigation drag dropped onto another OS window
+    /// (`target = Some(...)`) or torn off outside all OS windows (`target = None`, with
+    /// the new window's `position` and `size`).
+    ///
+    /// Return `true` when the host opened the dragged destination.
+    fn complete_custom_navigation_drag(
+        &mut self,
+        _ctx: &Context,
+        _target: Option<CrossWindowDropTarget>,
+        _position: Option<Pos2>,
+        _size: Vec2,
+    ) -> bool {
+        false
+    }
+
+    /// Discard any retained host-specific navigation drag payload when a drag ends
+    /// without a cross-window drop or tear-off.
+    fn clear_custom_navigation_drag(&mut self, _ctx: &Context) {}
 }

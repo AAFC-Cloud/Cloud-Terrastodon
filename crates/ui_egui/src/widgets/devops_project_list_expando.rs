@@ -2,7 +2,7 @@ use crate::app::MyApp;
 use crate::icons::DEVOPS_PROJECT_ICON;
 use cloud_terrastodon_azure_devops::AzureDevOpsProject;
 use cloud_terrastodon_command::app_work::Loadable;
-use eframe::egui::Checkbox;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Id;
 use eframe::egui::Ui;
 use eframe::egui::Widget;
@@ -45,7 +45,7 @@ fn draw_expando_header(app: &mut MyApp, ui: &mut Ui, toggle_key: Id) {
             .all(|id| app.azure.checkboxes.get(&id) == Some(&true));
         let any = ids.any(|id| app.azure.checkboxes.get(&id) == Some(&true));
         let indeterminate = any && !all;
-        let elem = Checkbox::new(&mut all, "Azure DevOps Projects")
+        let elem = ShellCheckbox::new(&mut all, "Azure DevOps Projects")
             .indeterminate(indeterminate)
             .ui(ui);
         if elem.changed() {
@@ -121,6 +121,6 @@ fn draw_entry(ui: &mut Ui, project: &AzureDevOpsProject, checked: &mut bool) {
             *checked ^= true;
         }
 
-        ui.checkbox(checked, label);
+        ui.add(ShellCheckbox::new(checked, label));
     });
 }
