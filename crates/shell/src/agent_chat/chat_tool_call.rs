@@ -25,6 +25,48 @@ pub struct ChatToolCall {
     pub model_reply: Option<ChatMessage>,
 }
 impl ChatToolCall {
+    /// Distinguish a blocked prepared command from a failed parse.
+    pub fn execution_denied(&self) -> bool {
+        self.execution == ChatGate::Denied
+            && !self.stages.is_empty()
+            && matches!(self.outcome, ChatOutcome::Rejected(_))
+    }
+
+    pub fn denial_rule(&self) -> Option<&crate::RuleRevisionRef> {
+        if !self.execution_denied() {
+            return None;
+        }
+        let text = self.local_text()?;
+        self.stages
+            .iter()
+            .filter_map(|s| {
+                let evaluation = &s.review.evaluation;
+                let reason = evaluation.decision_reason.as_deref()?;
+                if !text.ends_with(reason) {
+                    return None;
+                }
+                evaluation.denial_rule.as_ref()
+            })
+            .next()
+    }
+
+    /// Retrieve source only if the active policy still contains the exact denying revision.
+    pub fn denial_with_rule(&self, policy: &crate::AgentApprovalPolicy) -> Option<String> {
+        let expected = self.denial_rule()?;
+        let entry = policy
+            .shell_rules()
+            .iter()
+            .find(|entry| entry.id == expected.id)?;
+        if &crate::RuleRevisionRef::from(entry) != expected {
+            return None;
+        }
+        Some(format!(
+            "{}\nRule definition:\n{}",
+            self.local_text()?,
+            entry.expression.diagnostic_definition()
+        ))
+    }
+
     pub const SHELL_TOOL_NAME: &'static str = "shell_execute";
     pub(super) fn finish_interval(&mut self, end: jiff::Timestamp) {
         if let Some(start) = self.dispatched_at.take() {

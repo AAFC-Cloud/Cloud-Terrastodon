@@ -66,6 +66,18 @@ pub struct ReviewRespondArgs {
     /// Match this canonical argument in future agent calls. Repeat to require multiple matches.
     #[facet(figue::named, default)]
     pub match_argument: Vec<String>,
+    /// Additional alternative group of comma-separated arguments for a saved denial. Repeat for more groups.
+    #[facet(figue::named, default)]
+    pub or_match_argument: Vec<String>,
+    /// Absolute expiry of the saved rule. The current response is unaffected.
+    #[facet(figue::named)]
+    pub rule_until: Option<Timestamp>,
+    /// Include the full denial rule in this single human-approved model reply.
+    #[facet(figue::named, default)]
+    pub include_denial_rule: bool,
+    /// For an operation disclosure rule, require exact arguments or select comma-separated field paths.
+    #[facet(figue::named)]
+    pub disclosure_arguments: Option<String>,
     /// Apply the saved denial across commands with the same selected argument values.
     #[facet(figue::named, default)]
     pub all_commands: bool,
@@ -93,10 +105,31 @@ impl ReviewRespondArgs {
             .ok_or_else(|| eyre!("Unknown call"))?;
         let context = chat.review_scope(call.id);
         let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
+        ensure!(
+            !self.include_denial_rule
+                || (self.decision == "permit"
+                    && matches!(chat.status.state, ChatState::AwaitingDisclosure { .. })
+                    && call.denial_with_rule(&chat.policy(rules)?).is_some()),
+            "Only a pending denial with source can share the rule"
+        );
         let now = Timestamp::now();
         let mut submission =
             crate::ReviewSubmission::chat(self.chat_id, call.id, self.revision, reviewer.clone())
                 .in_profile(chat.policy(rules)?.active_profile_id().clone());
+        ensure!(
+            self.rule_until.is_none()
+                || self.save_deny_stage.is_some()
+                || self.save_disclosure_rule.is_some(),
+            "--rule-until requires a saved rule"
+        );
+        ensure!(
+            self.disclosure_arguments.is_none() || self.save_disclosure_rule.is_some(),
+            "--disclosure-arguments requires a disclosure rule"
+        );
+        ensure!(
+            self.or_match_argument.is_empty() || self.save_deny_stage.is_some(),
+            "--or-match-argument requires a saved denial"
+        );
         let saved_denial = if let Some(stage) = self.save_deny_stage {
             ensure!(
                 reviewer == &CallerPrincipal::Human,
@@ -122,12 +155,20 @@ impl ReviewRespondArgs {
                     && item.evaluation.effective_rule == Rule::Ask,
                 "Choose a stage awaiting approval"
             );
-            Some(ShellRuleExpression::for_agent_denial(
+            let mut groups = vec![self.match_argument.clone()];
+            groups.extend(
+                self.or_match_argument
+                    .iter()
+                    .map(|group| group.split(',').map(str::to_owned).collect()),
+            );
+            Some(ShellRuleExpression::for_agent_denial_groups(
                 &item
                     .stage
                     .to_decision_request(ExecutionOrigin::Agent, context.clone()),
-                &self.match_argument,
+                &groups,
                 self.all_commands,
+                self.rule_until,
+                self.reason.as_deref(),
             )?)
         } else {
             ensure!(
@@ -160,7 +201,20 @@ impl ReviewRespondArgs {
                 .into_iter()
                 .map(|(request, _)| request)
                 .collect();
-            let expression = scope.expression(&requests, share, self.reason.as_deref())?;
+            let fields = self.disclosure_arguments.map(|text| {
+                if text == "exact" {
+                    vec![]
+                } else {
+                    text.split(',').map(str::to_owned).collect()
+                }
+            });
+            let expression = scope.expression_with_terms(
+                &requests,
+                share,
+                self.reason.as_deref(),
+                self.rule_until,
+                fields.as_deref(),
+            )?;
             submission.save_rule(expression)?;
         }
         let choice = match self.decision.as_str() {
@@ -241,7 +295,11 @@ impl ReviewRespondArgs {
                 let output = chat.disclosure_rule(&policy, call)?;
                 if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }) {
                     ensure!(output != Rule::Deny, "Output sharing denied");
-                    ChatReviewChoice::Share
+                    if self.include_denial_rule {
+                        ChatReviewChoice::ShareDenialRule
+                    } else {
+                        ChatReviewChoice::Share
+                    }
                 } else {
                     for (index, stage) in call
                         .stages

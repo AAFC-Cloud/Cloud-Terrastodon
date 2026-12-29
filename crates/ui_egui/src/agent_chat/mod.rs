@@ -28,6 +28,8 @@ mod durable_page;
 #[cfg(test)]
 mod durable_page_tests;
 mod durable_review;
+mod pending_chat_review;
+pub(crate) use pending_chat_review::PendingChatReview;
 #[cfg(test)]
 mod durable_review_tests;
 mod durable_tool_call_card;

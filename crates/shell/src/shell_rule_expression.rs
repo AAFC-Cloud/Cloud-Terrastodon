@@ -33,6 +33,7 @@ use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use facet_value::Value;
+use jiff::Timestamp;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -460,6 +461,63 @@ impl ShellRuleExpression {
         all_commands: bool,
     ) -> Result<Self> {
         Self::for_agent_fields(request, fields, AgentApprovalRule::Deny, all_commands)
+    }
+
+    /// Match every field within a group and stop at the first matching group.
+    pub fn for_agent_denial_groups(
+        request: &OperationAuthorizationDecisionRequest,
+        groups: &[Vec<String>],
+        all_commands: bool,
+        until: Option<Timestamp>,
+        message: Option<&str>,
+    ) -> Result<Self> {
+        ensure!(!groups.is_empty(), "Choose an argument group");
+        if let [fields] = groups
+            && until.is_none()
+            && message.is_none()
+        {
+            return Self::for_agent_denial(request, fields, all_commands);
+        }
+        let values = Self::denial_arguments(request)?;
+        let message = message
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("Command execution was explicitly denied by a rule.");
+        let mut action = ShellTokenStream::quote_argument(&format!("--reason={message}"));
+        action.insert_str(0, "deny ");
+        if let Some(end) = until {
+            action.push_str(&format!(" --until {end}"));
+        }
+        let mut body = String::new();
+        for fields in groups.iter().rev() {
+            cloud_terrastodon_execution::OperationAuthorizationArgumentMatch::selected_fields(
+                request, fields,
+            )?;
+            let mut predicate = String::new();
+            for name in fields.iter().rev() {
+                let expected = values
+                    .get(name)
+                    .ok_or_else(|| eyre::eyre!("Unavailable argument {name}"))?;
+                let arg = ShellTokenStream::quote_argument(expected);
+                let test = format!("$request.canonical_arguments.value.{name} | is {arg}");
+                predicate = if predicate.is_empty() {
+                    test
+                } else {
+                    format!("if {{ {test} }} {{ {predicate} }}")
+                };
+            }
+            let branch = format!("if {{ {predicate} }} {{ {action} }}");
+            body = if body.is_empty() {
+                branch
+            } else {
+                format!("{branch} else {{ {body} }}")
+            };
+        }
+        if !all_commands {
+            let operation = RuleOperand::operation_argument(&request.operation)?;
+            body = format!("if {{ $request.operation | is {operation} }} {{ {body} }}");
+        }
+        format!("if {{ $request | is Execution }} {{ if {{ $request.origin | is ExecutionOrigin::Agent }} {{ {body} }} }}").parse()
     }
 
     pub fn for_agent_fields(

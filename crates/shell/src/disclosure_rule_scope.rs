@@ -29,6 +29,8 @@ pub enum DisclosureRuleScope {
     ReadOnlyResults,
     /// Apply to all outputs and diagnostics of the single resolved operation in this review.
     OperationResults,
+    /// The decision and message for a blocked command. Rule source is excluded.
+    PolicyDenials,
 }
 
 impl DisclosureRuleScope {
@@ -81,6 +83,12 @@ impl DisclosureRuleScope {
         let has_single_operation = Self::single_resolved_operation(requests).is_some();
 
         let mut scopes = Vec::with_capacity(5);
+        if disclosures
+            .iter()
+            .all(|req| req.outcome_kind == ResultDisclosureOutcomeKind::PolicyDenied)
+        {
+            scopes.push(Self::PolicyDenials);
+        }
         if all_prepare_error {
             scopes.push(Self::PrepareErrors);
             if all_read_only {
@@ -108,6 +116,7 @@ impl DisclosureRuleScope {
     pub fn chip_label(self, operation: Option<&str>) -> String {
         match self {
             Self::PrepareErrors => "All prepare errors".to_owned(),
+            Self::PolicyDenials => "All execution denials".to_owned(),
             Self::ReadOnlyPrepareErrors => "Read-only prepare errors".to_owned(),
             Self::OperationPrepareErrors => format!(
                 "Prepare errors · {}",
@@ -126,6 +135,9 @@ impl DisclosureRuleScope {
         let verb = if share { "share" } else { "withhold" };
         let preposition = if share { "with" } else { "from" };
         match self {
+            Self::PolicyDenials => format!(
+                "{verb} denial messages {preposition} the model. Rule source requires separate approval."
+            ),
             Self::PrepareErrors => {
                 format!("Always {verb} parse and prepare diagnostics {preposition} the model")
             }
@@ -166,7 +178,6 @@ impl DisclosureRuleScope {
         until: Option<Timestamp>,
         fields: Option<&[String]>,
     ) -> Result<ShellRuleExpression> {
-        ensure!(share || until.is_none(), "Only sharing can have an expiry");
         ensure!(
             fields.is_none() || (self == Self::OperationResults && requests.len() == 1),
             "Argument matching requires a single operation result"
@@ -202,12 +213,16 @@ impl DisclosureRuleScope {
                 .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| Self::DEFAULT_DENY_REASON.to_owned());
-            if normalized.starts_with('-') {
+            let denial = if normalized.starts_with('-') {
                 let flag = ShellTokenStream::quote_argument(&format!("--reason={normalized}"));
                 format!("deny {flag}")
             } else {
                 let quoted = ShellTokenStream::quote_argument(&normalized);
                 format!("deny --reason {quoted}")
+            };
+            match until {
+                Some(end) => format!("{denial} --until {end}"),
+                None => denial,
             }
         };
 
@@ -217,6 +232,15 @@ impl DisclosureRuleScope {
         let all_read_only = disclosures.iter().all(|req| req.read_only());
 
         match self {
+            Self::PolicyDenials => {
+                ensure!(
+                    disclosures
+                        .iter()
+                        .all(|req| req.outcome_kind == ResultDisclosureOutcomeKind::PolicyDenied),
+                    "Only blocked commands support this scope"
+                );
+                format!("$request | match ResultDisclosure {{ if {{ $variant.outcome_kind | is ResultDisclosureOutcomeKind::PolicyDenied }} {{ {action} }} }}").parse()
+            }
             Self::PrepareErrors => {
                 ensure!(
                     all_prepare_error,

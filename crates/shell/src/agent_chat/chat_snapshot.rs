@@ -62,6 +62,7 @@ impl ChatSnapshot {
         use cloud_terrastodon_execution::ResultDisclosureOutcomeKind;
 
         let outcome_kind = match &call.outcome {
+            _ if call.execution_denied() => ResultDisclosureOutcomeKind::PolicyDenied,
             super::ChatOutcome::Rejected(_) => ResultDisclosureOutcomeKind::PrepareError,
             super::ChatOutcome::Failed(_) => ResultDisclosureOutcomeKind::ExecutionError,
             super::ChatOutcome::Succeeded(_)
@@ -161,6 +162,9 @@ impl ChatSnapshot {
         if origin == cloud_terrastodon_execution::ExecutionOrigin::Agent {
             self.edits.drafts.clear();
             for call in &mut self.calls {
+                for stage in &mut call.stages {
+                    stage.hide_denial();
+                }
                 if call.disclosure != super::ChatGate::Allowed
                     && let Some(super::ChatReviewChoice::Deny { reason, .. }) = &mut call.review
                 {

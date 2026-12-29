@@ -104,7 +104,7 @@ impl ChatChange {
                     ..
                 } => "Review requested again",
                 P::Review {
-                    choice: Review::Share,
+                    choice: Review::Share | Review::ShareDenialRule,
                     ..
                 } => "Sharing approved",
                 P::Review {

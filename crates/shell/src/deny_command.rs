@@ -19,6 +19,7 @@ use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use facet::Shape;
+use jiff::Timestamp;
 
 /// Emit an authorization denial for the evaluated request inside rule evaluation.
 #[derive(Debug, Clone, Facet)]
@@ -26,6 +27,9 @@ pub struct DenyCommand {
     /// Human-readable reason explaining why the operation was denied.
     #[facet(figue::named)]
     pub reason: String,
+    /// Abstain at and after this fixed instant.
+    #[facet(figue::named, default)]
+    pub until: Option<Timestamp>,
     /// Scope boundary for this denial (`global`, `thread`, `turn`, or `tool-call`). Defaults to `global`.
     #[facet(figue::named)]
     pub scope: Option<RuleDecisionScopeArg>,
@@ -52,6 +56,9 @@ impl DenyCommand {
         context: &RuleEvaluationContext,
     ) -> Result<CliOutput> {
         self.validate_flags()?;
+        if self.until.is_some_and(|end| context.now >= end) {
+            return Ok(CliOutput::none());
+        }
         let scope = match self.scope {
             Some(scope) => scope
                 .resolve_for_origin(context.request.origin(), context.request.scope_context())?,
@@ -134,6 +141,7 @@ mod tests {
         assert!(
             DenyCommand {
                 reason: "   ".to_owned(),
+                until: None,
                 scope: None,
             }
             .validate_flags()
@@ -158,6 +166,7 @@ mod tests {
         let context = RuleEvaluationContext::new(request, Some("deny-rule".to_owned()), now);
         let output = DenyCommand {
             reason: "explicit tenant required".to_owned(),
+            until: None,
             scope: Some(RuleDecisionScopeArg::Turn),
         }
         .invoke_in_rule_context(&context)?;

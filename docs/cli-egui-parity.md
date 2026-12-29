@@ -300,10 +300,12 @@ inactive revision. A proposed human-read permit, for example, can match
 `help` while the default decision remains **Ask**. Open the rule from the
 warning, review it and enable it, then retry the command to evaluate it again.
 
-**Open request** opens a read-only resource. Middle-click the link to open
-another tab or drag it into a split. Changes in the original editor update
-the draft preview. Only the original form can submit a response. A draft
-preview does not establish that a decision was submitted.
+Middle-click **Open request** to open another tab or drag it into a split.
+For a live Agent Chat request, **Review and submit** edits the same draft
+as the conversation. Submit applies to the entire pending call, including
+all stages. Historical checks and notebook request snapshots are read-only.
+**Response draft** shows the proposed decision. Its operation and argument
+preview leaves the scope, use limits and lifetime in the typed grant.
 
 An approval creates a scoped permit in the decision log. **One call** covers
 one invocation. **This cell** and **This notebook** restrict future reuse to
@@ -410,16 +412,38 @@ run-as agent { az rg list --tenant sample --account restricted | safety test } |
 
 In Agent Chat, **Permit** and **Deny** default to **One call**. **Submit**
 applies the displayed choice. To block an agent from using a specific tenant,
-choose **Deny**, **Always deny**, select only `tenant`, choose **All commands**,
+choose **Deny**, **Save denial rule**, select only `tenant`, choose **All commands**,
 and submit. Leave **This command** selected to limit the rule to that operation.
-The rule applies to chats using that profile. Every selected argument
+The rule applies to chats using that profile. Every argument in a group
 must match its reviewed canonical value. Missing fields do not match.
+Choose **+ OR group** and check `account` to block either the tenant or
+the account. Set **Saved rule message** for future matches.
 Hidden inputs disable rule creation. The reason and continuation apply to the
 current call. Manage saved rules in **Rules & Profiles**.
 
 Human reviewers can save the same rule for the first pipeline stage with
 `ct review respond <CHAT_ID> <CALL_ID> --revision <REV> --decision deny --save-deny-stage 1 --match-argument tenant --all-commands`.
-Repeat `--match-argument` to require additional matches.
+Repeat `--match-argument` to require additional matches in the first group.
+Add `--or-match-argument account` for an alternative. Each alternative
+accepts a comma-separated list of required fields. The CLI uses `--reason`
+for both the current denial and the saved message.
+
+For results, choose **Only this result** or save a disclosure rule.
+Use `--save-disclosure-rule operation-results --disclosure-arguments exact`
+to match the complete argument record, or replace `exact` with field names
+such as `account,tenant`. Argument matching requires one resolved request.
+Both saved denials and disclosure rules accept `--rule-until` with a UTC
+timestamp. The editor converts a selected duration to a fixed expiry when
+you select it. An expired rule abstains, leaving other rules and grants
+in effect.
+
+Execution denials have a separate `PolicyDenied` outcome. A generic notice
+withholds the reason. Sharing the message includes the denial reason.
+Use `--save-disclosure-rule policy-denials` to remember that choice.
+**Include full rule source for this reply only** (`--include-denial-rule`)
+requires explicit human approval and the same enabled rule revision.
+It can disclose literal arguments from the policy. A changed or unavailable
+revision cannot supply source.
 
 Execution runs through an async, monotonically stackable
 `OperationAuthorizationPolicy` chain combining `CommandProfilePolicy`,

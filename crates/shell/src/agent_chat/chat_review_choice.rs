@@ -13,6 +13,8 @@ pub enum ChatReviewChoice {
         deferred: Vec<usize>,
     },
     Share,
+    /// One human-approved disclosure of the full local denial diagnostic.
+    ShareDenialRule,
     Deny {
         reason: Option<String>,
         stop: bool,

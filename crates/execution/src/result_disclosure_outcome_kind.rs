@@ -12,6 +12,8 @@ pub enum ResultDisclosureOutcomeKind {
     ExecutionError,
     /// The pipeline could not be parsed, validated, or admitted before execution.
     PrepareError,
+    /// A prepared command was blocked by policy or a reviewer.
+    PolicyDenied,
 }
 
 impl ResultDisclosureOutcomeKind {
@@ -21,6 +23,7 @@ impl ResultDisclosureOutcomeKind {
             Self::Output => "Output",
             Self::ExecutionError => "Execution error",
             Self::PrepareError => "Prepare error",
+            Self::PolicyDenied => "Execution denied",
         }
     }
 }

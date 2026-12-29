@@ -8,11 +8,14 @@ use super::durable_chat::background;
 use super::durable_chat::typed_result;
 use super::durable_grant_promotion::DurableGrantPromotion;
 use super::durable_page::DurablePage;
+use super::pending_chat_review::PendingChatReview;
 use super::review_stage_details::show_stage_details;
 use super::rule_highlight::rule_highlight;
 use crate::authorization_draft::AuthorizationDraft;
 use crate::authorization_review::AuthorizationReview;
 use crate::operation_review_card::show_operation_review_card;
+use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
 use crate::preview_resize_grip::show_preview_resize_grip;
 use crate::response_tooltip::ResponseTooltip;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
@@ -54,6 +57,8 @@ pub(super) enum DurableReview {
     },
     Disclosure {
         share: bool,
+        include_source: bool,
+        detailed: Option<String>,
         reason: String,
         stop: bool,
         rule: Box<DisclosureRuleDraft>,
@@ -95,6 +100,12 @@ impl DurableReview {
             };
             return Ok(Self::Disclosure {
                 share: output != Rule::Deny,
+                include_source: false,
+                detailed: if app.demo_mode {
+                    None
+                } else {
+                    call.denial_with_rule(&policy)
+                },
                 reason: String::new(),
                 stop: false,
                 rule: Box::new(DisclosureRuleDraft::new(&requests)?),
@@ -310,17 +321,27 @@ impl DurableReview {
         }
         Self::preview_rules(ui, app, chat, call);
         let key = (app.tab, id);
-        let generation = ui
-            .id()
-            .with((app.agent_chat.rules_generation, &chat.status.profile))
-            .value();
+        let generation = Id::new((
+            call.id,
+            app.demo_mode,
+            app.agent_chat.rules_generation,
+            &chat.status.profile,
+        ))
+        .value();
         let mut review = match app.agent_chat.pending_reviews.remove(&key) {
             Some((rev, rules, editor)) if rev == revision && rules == generation => editor,
             _ => Self::new(app, chat, call)?,
         };
         let mut submission = ReviewSubmission::chat(id, call.id, revision, CallerPrincipal::Human)
             .in_profile(chat.status.profile.clone());
-        let choice = review.response(app, ui, chat, call, &mut submission);
+        let pending = PendingChatReview {
+            tab: app.tab,
+            chat: id,
+            call: call.id,
+            revision,
+            disclosure: matches!(review, Self::Disclosure { .. }),
+        };
+        let choice = review.response(app, ui, chat, call, &mut submission, pending);
         // Preserve the draft through validation and publication failures. The next
         // journal revision retires it after a successful write.
         app.agent_chat
@@ -360,6 +381,7 @@ impl DurableReview {
         chat: &ChatSnapshot,
         call: &ChatToolCall,
         submission: &mut ReviewSubmission,
+        pending: PendingChatReview,
     ) -> Result<Option<ChatReviewChoice>> {
         match self {
             Self::Execution { editors, output } => {
@@ -390,13 +412,15 @@ impl DurableReview {
                                 show_stage_details(ui, stage);
                                 valid &= editor.show(ui, request, once);
                                 if !app.demo_mode {
-                                    app.navigation = AuthorizationReview::inline(
+                                    app.navigation = AuthorizationReview::inline_at(
                                         ui,
                                         app.rules,
                                         &chat.status.profile,
                                         &AuthorizationDecisionRequest::execution(request.clone()),
-                                        AuthorizationDraft::Execution(Box::new(editor.draft())),
+                                        AuthorizationDraft::Execution(Box::new(editor.draft()))
+                                            .with_rule(editor.preview_denial()),
                                         app.scope,
+                                        Some((pending, *index)),
                                     )
                                     .or(app.navigation.take());
                                 }
@@ -450,6 +474,8 @@ impl DurableReview {
             }
             Self::Disclosure {
                 share,
+                include_source,
+                detailed,
                 reason,
                 stop,
                 rule,
@@ -458,7 +484,12 @@ impl DurableReview {
                 deferred,
             } => {
                 let rejection = matches!(call.outcome, ChatOutcome::Rejected(_));
-                ui.strong(if rejection {
+                if call.execution_denied() {
+                    Self::denial_links(app, ui, chat, call);
+                }
+                ui.strong(if call.execution_denied() {
+                    "Share the denial message with the model?"
+                } else if rejection {
                     "Share the rejection with the model?"
                 } else {
                     "Share tool result with the model?"
@@ -466,10 +497,23 @@ impl DurableReview {
                 if rejection {
                     ui.weak("This decision only shares the diagnostic. It does not authorize execution.");
                 }
+                if detailed.is_some() {
+                    ui.add_enabled_ui(*share, |ui| {
+                        ui.checkbox(
+                            include_source,
+                            "Include full rule source for this reply only",
+                        );
+                    });
+                    ui.weak("Saved sharing rules cover the message only. Rule source can contain private arguments.");
+                }
                 let available = if let Some(result) = result {
                     result.show_preview(ui, None, app.scope, true, &mut app.navigation);
                     result.status == AgentChatToolResultStatus::AwaitingApproval
-                } else if let Some(output) = call.local_text() {
+                } else if let Some(output) = detailed
+                    .as_deref()
+                    .filter(|_| *include_source && *share)
+                    .or_else(|| call.local_text())
+                {
                     let id = ui.make_persistent_id(("persisted-output", call.id));
                     let height = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(280.);
                     ScrollArea::vertical()
@@ -494,9 +538,25 @@ impl DurableReview {
                 };
                 ui.horizontal_wrapped(|ui| {
                     ui.add_enabled_ui(available, |ui| {
-                        ui.selectable_value(share, true, "Share output");
+                        ui.selectable_value(
+                            share,
+                            true,
+                            if call.execution_denied() {
+                                "Share message"
+                            } else {
+                                "Share output"
+                            },
+                        );
                     });
-                    ui.selectable_value(share, false, "Withhold");
+                    ui.selectable_value(
+                        share,
+                        false,
+                        if call.execution_denied() {
+                            "Generic denial only"
+                        } else {
+                            "Withhold"
+                        },
+                    );
                 });
                 if !*share {
                     ui.label("Reason");
@@ -506,28 +566,15 @@ impl DurableReview {
                         ui.selectable_value(stop, true, "Stop");
                     });
                 }
-                let draft = AuthorizationDraft::disclosure(*share, reason, *stop);
+                let draft = if *share && *include_source && detailed.is_some() {
+                    AuthorizationDraft::ShareDenialRule
+                } else {
+                    AuthorizationDraft::disclosure(*share, reason, *stop)
+                };
                 let rule_scope = &mut rule.scope;
                 let mut selected_rule = None;
                 let mut rule_valid = true;
                 if !app.demo_mode {
-                    let multiple = disclosure_requests.len() > 1;
-                    for (index, request) in disclosure_requests.iter().enumerate() {
-                        ui.push_id(("disclosure-review", call.id, index), |ui| {
-                            if multiple {
-                                ui.strong(request.operation());
-                            }
-                            app.navigation = AuthorizationReview::inline(
-                                ui,
-                                app.rules,
-                                &chat.status.profile,
-                                request,
-                                draft.clone(),
-                                app.scope,
-                            )
-                            .or(app.navigation.take());
-                        });
-                    }
                     let applicable = DisclosureRuleScope::applicable(disclosure_requests);
                     let resolved_op =
                         DisclosureRuleScope::single_resolved_operation(disclosure_requests);
@@ -552,14 +599,27 @@ impl DurableReview {
                         if let Some(scope) = *rule_scope {
                             match rule.show(ui, disclosure_requests, scope, *share, reason) {
                                 Ok(expression) => {
-                                    let preview = expression.diagnostic_definition();
+                                    let preview_id = ui.make_persistent_id((
+                                        "disclosure-highlight",
+                                        &expression,
+                                        ui.visuals().dark_mode,
+                                        eframe::egui::TextStyle::Monospace.resolve(ui.style()),
+                                    ));
+                                    let highlighted =
+                                        ui.data(|d| d.get_temp(preview_id)).unwrap_or_else(|| {
+                                            let job = rule_highlight(
+                                                ui,
+                                                &expression.diagnostic_definition(),
+                                            );
+                                            ui.data_mut(|d| d.insert_temp(preview_id, job.clone()));
+                                            job
+                                        });
                                     Frame::new()
                                         .fill(ui.visuals().faint_bg_color)
                                         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                                         .corner_radius(4)
                                         .inner_margin(6.0)
                                         .show(ui, |ui| {
-                                            let highlighted = rule_highlight(ui, &preview);
                                             show_copyable_layout(ui, highlighted);
                                         });
                                     ui.weak(format!(
@@ -578,6 +638,24 @@ impl DurableReview {
                                 }
                             }
                         }
+                    }
+                    let multiple = disclosure_requests.len() > 1;
+                    for (index, request) in disclosure_requests.iter().enumerate() {
+                        ui.push_id(("disclosure-review", call.id, index), |ui| {
+                            if multiple {
+                                ui.strong(request.operation());
+                            }
+                            app.navigation = AuthorizationReview::inline_at(
+                                ui,
+                                app.rules,
+                                &chat.status.profile,
+                                request,
+                                draft.clone().with_rule(selected_rule.clone()),
+                                app.scope,
+                                Some((pending, index)),
+                            )
+                            .or(app.navigation.take());
+                        });
                     }
                     if deferred.is_empty()
                         && let Ok(expression) = call.expression()
@@ -620,7 +698,37 @@ impl DurableReview {
                         promotion.append(submission, *index)?;
                     }
                 }
+
                 Ok(draft.disclosure_choice())
+            }
+        }
+    }
+
+    fn denial_links(
+        app: &mut DurablePage<'_>,
+        ui: &mut Ui,
+        chat: &ChatSnapshot,
+        call: &ChatToolCall,
+    ) {
+        if app.demo_mode {
+            return;
+        }
+        for stage in &call.stages {
+            let evaluation = &stage.review.evaluation;
+            if evaluation.effective_rule != Rule::Deny {
+                continue;
+            }
+            for id in &evaluation.matched_rule_ids {
+                if let Ok(rule) = id.parse() {
+                    app.navigation = PortalTabOpen::from_navigation_response(
+                        &ui.link(format!("Deny rule · {id}")),
+                        || PortalTabTarget::RuleProfile {
+                            profile: chat.status.profile.clone(),
+                            rule: Some(rule),
+                        },
+                    )
+                    .or(app.navigation.take());
+                }
             }
         }
     }
@@ -633,6 +741,9 @@ impl DurableReview {
         error: Option<&str>,
     ) -> Result<()> {
         Self::preview_rules(ui, app, chat, call);
+        if call.execution_denied() {
+            Self::denial_links(app, ui, chat, call);
+        }
         let offer = call.execution == ChatGate::Approved && app.agent_chat.ready_rules().is_some();
         let result = typed_result(app, chat, call)?;
         let mut refinement = None;

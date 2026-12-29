@@ -125,6 +125,7 @@ pub(super) struct ReviewPage<'a> {
     ctx: Context,
     width: f32,
     submitted: bool,
+    pane: usize,
 }
 
 impl<'a> ReviewPage<'a> {
@@ -139,6 +140,7 @@ impl<'a> ReviewPage<'a> {
             ctx,
             width,
             submitted: false,
+            pane: 0,
         })
     }
 
@@ -173,7 +175,10 @@ impl<'a> ReviewPage<'a> {
                             | ChatState::AwaitingDisclosure { revision, .. } => {
                                 self.submitted |= ui
                                     .group(|ui| {
-                                        DurableReview::show(&mut page, ui, chat, call, revision)
+                                        ui.push_id(self.pane, |ui| {
+                                            DurableReview::show(&mut page, ui, chat, call, revision)
+                                        })
+                                        .inner
                                     })
                                     .inner?;
                             }
@@ -317,6 +322,33 @@ fn future_permits(
         }
     }
     Ok(permits)
+}
+
+#[tokio::test]
+async fn switching_review_panes_keeps_the_live_draft_and_submits_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let chat = pending_chat(&rules, "echo sample")?;
+    let mut page = ReviewPage::new(&rules, 880.)?;
+    page.click(&chat, "Response draft");
+    let labels = page.labels(&chat).join("\n");
+    assert!(
+        labels.contains("$request.operation") && labels.contains("EchoCommand"),
+        "{labels}"
+    );
+    page.click(&chat, "Deny");
+    page.pane = 1;
+    assert!(page.labels(&chat).iter().any(|s| s == "Save denial rule"));
+    page.click(&chat, "Save denial rule");
+    page.click(&chat, "+ OR group");
+    assert!(page.labels(&chat).iter().any(|s| s == "OR"));
+    page.pane = 0;
+    assert!(page.labels(&chat).iter().any(|s| s == "OR"));
+    page.click(&chat, "One call");
+    let updated = page.submit(&chat).await?;
+    assert_eq!(updated.calls[0].execution, ChatGate::Denied);
+    assert_eq!(updated.calls[0].local_text(), Some("Execution denied"));
+    Ok(())
 }
 
 #[tokio::test]

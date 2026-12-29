@@ -1016,11 +1016,11 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
             let mut denied = record.clone();
             denied.disclosure = ChatGate::Denied;
             assert_eq!(
-                denied.model_text(&results, 0, 0, false)?,
+                denied.model_text(&results, 0, 0, false, None)?,
                 ("Output withheld by policy".to_owned(), false)
             );
             let (expired, withheld_expired) =
-                record.model_text(&crate::ShellToolResults::default(), 0, 4096, true)?;
+                record.model_text(&crate::ShellToolResults::default(), 0, 4096, true, None)?;
             assert!(withheld_expired);
             assert!(!expired.contains("tool-result show"));
             assert!(expired.contains("unavailable"));
@@ -1032,7 +1032,7 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
             )?;
             let mut long_text = record.clone();
             long_text.outcome = ChatOutcome::Succeeded("🌱".repeat(1000));
-            let (notice, withheld_long) = long_text.model_text(&live, 0, 100_000, true)?;
+            let (notice, withheld_long) = long_text.model_text(&live, 0, 100_000, true, None)?;
             assert!(withheld_long);
             assert!(notice.contains("tool-result show 17 | substring --start 0 --length 100"));
             assert!(!notice.contains('🌱'));

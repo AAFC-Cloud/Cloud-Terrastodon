@@ -1,3 +1,4 @@
+use crate::agent_chat::PendingChatReview;
 use crate::authorization_draft::AuthorizationDraft;
 use crate::authorization_request_view::AuthorizationRequestView;
 use crate::authorization_session::AuthorizationSession;
@@ -16,6 +17,7 @@ use cloud_terrastodon_execution::ResourceDescriptor;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::RuleVerdict;
+use eframe::egui::Id;
 use eframe::egui::Ui;
 use eframe::egui::vec2;
 use teamy_cancellation::CancellationScope;
@@ -39,6 +41,18 @@ impl AuthorizationReview {
         draft: AuthorizationDraft,
         scope: &CancellationScope,
     ) -> Option<PortalTabOpen> {
+        Self::inline_at(ui, store, profile, request, draft, scope, None)
+    }
+
+    pub fn inline_at(
+        ui: &mut Ui,
+        store: &AgentApprovalStore,
+        profile: &CommandProfileId,
+        request: &AuthorizationDecisionRequest,
+        draft: AuthorizationDraft,
+        scope: &CancellationScope,
+        pending: Option<(PendingChatReview, usize)>,
+    ) -> Option<PortalTabOpen> {
         let session = AuthorizationSession::for_store(ui.ctx(), store);
         let binding = ui.make_persistent_id((
             "authorization-check",
@@ -46,6 +60,9 @@ impl AuthorizationReview {
             draft.phase(),
             profile,
         ));
+        let binding = pending.map_or(binding, |key| {
+            Id::new(("pending-check", key, profile, store.decision_log_path()))
+        });
         let id = ui.data(|data| data.get_temp(binding));
         let Some(snapshot) = session.review(id, profile, request, draft) else {
             ui.weak(
@@ -55,6 +72,9 @@ impl AuthorizationReview {
         };
         if id != Some(snapshot.id) {
             ui.data_mut(|data| data.insert_temp(binding, snapshot.id));
+        }
+        if let Some((review, _)) = pending {
+            review.bind(ui, snapshot.id);
         }
         ui.push_id(snapshot.id, |ui| {
             let mut open = None;
@@ -142,7 +162,25 @@ impl AuthorizationReview {
             }
             Self::Request => CliOutput::facet(snapshot.request.as_deref()?.clone()),
             Self::Draft => {
-                ui.weak("Last draft in this window. Only Submit on the original review can send a response.");
+                let key = id.with(("draft-rule", snapshot.draft_revision));
+                let preview = ui
+                    .data(|d| d.get_temp::<Option<String>>(key))
+                    .unwrap_or_else(|| {
+                        let preview = snapshot
+                            .draft
+                            .as_ref()?
+                            .preview(snapshot.request.as_deref()?);
+                        ui.data_mut(|d| d.insert_temp(key, preview.clone()));
+                        preview
+                    });
+                if let Some(source) = preview {
+                    eframe::egui::ScrollArea::vertical()
+                        .id_salt("draft-source")
+                        .max_height(170.)
+                        .show(ui, |ui| {
+                            ui.monospace(source);
+                        });
+                }
                 snapshot.draft.as_ref()?.output()
             }
             Self::Recorded => CliOutput::facet(snapshot.recorded.as_deref()?.clone()),

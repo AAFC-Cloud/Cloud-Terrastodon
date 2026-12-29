@@ -22,6 +22,9 @@ pub struct AgentCommandRuleEvaluation {
     /// Diagnostic reason or permit note supplied by the winning rule or log entry.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub decision_reason: Option<String>,
+    /// Identify the exact denying revision without recording its source in chat history.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub denial_rule: Option<crate::RuleRevisionRef>,
     /// Most recent matching grant timestamp from the decision log, if any.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub last_granted_at: Option<Timestamp>,

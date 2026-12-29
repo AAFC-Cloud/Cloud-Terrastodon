@@ -4,7 +4,6 @@ use cloud_terrastodon_shell::DisclosureRuleScope;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Ui;
 use eyre::Result;
-use eyre::ensure;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
 
@@ -13,6 +12,7 @@ use std::collections::BTreeMap;
 pub(super) struct DisclosureRuleDraft {
     pub scope: Option<DisclosureRuleScope>,
     duration: String,
+    until: Option<Timestamp>,
     exact: bool,
     selected: Vec<String>,
     arguments: BTreeMap<String, String>,
@@ -46,21 +46,18 @@ impl DisclosureRuleDraft {
         reason: &str,
     ) -> Result<ShellRuleExpression> {
         let old_duration = self.duration.clone();
-        let span = if share {
-            Editor::show_duration_preset(ui, &mut self.duration);
-            Editor::span_input(
-                ui,
-                "Grant timespan",
-                "PT1H or empty for no expiry",
-                &mut self.duration,
-            )
-            .map_err(|e| {
-                self.cached = None;
-                e
-            })?
-        } else {
-            None
-        };
+        Editor::show_duration_preset(ui, &mut self.duration);
+        let span = Editor::span_input(
+            ui,
+            "Rule timespan",
+            "PT1H or empty for no expiry",
+            &mut self.duration,
+        );
+        if old_duration != self.duration {
+            self.until = None;
+            self.cached = None;
+        }
+        Editor::update_expiry(ui, span?, &mut self.until)?;
         let can_match = scope == DisclosureRuleScope::OperationResults
             && requests.len() == 1
             && requests[0].canonical_arguments().is_some();
@@ -101,18 +98,15 @@ impl DisclosureRuleDraft {
                 .cloned()
                 .map_err(|error| eyre::eyre!("{error:#}"));
         }
-        let until = if let Some(span) = span {
-            let now = Timestamp::now();
-            let end = now.checked_add(span)?;
-            ensure!(end > now, "Choose a positive grant duration");
-            Some(end)
-        } else {
-            None
-        };
         let fields = (can_match && (self.exact || !self.selected.is_empty()))
             .then_some(self.selected.as_slice());
-        let expression =
-            scope.expression_with_terms(requests, share, (!share).then_some(reason), until, fields);
+        let expression = scope.expression_with_terms(
+            requests,
+            share,
+            (!share).then_some(reason),
+            self.until,
+            fields,
+        );
         let result = expression
             .as_ref()
             .cloned()

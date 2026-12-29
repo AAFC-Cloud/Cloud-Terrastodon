@@ -238,7 +238,18 @@ impl ChatSnapshot {
                         revision: rev,
                     },
                     G::Allowed => S::Ready(id),
-                    G::Denied => S::ReviewingOutput(id),
+                    G::Denied => {
+                        let call = self.active_mut(id)?;
+                        let reason = call
+                            .stages
+                            .iter()
+                            .find(|s| s.review.evaluation.effective_rule == AgentApprovalRule::Deny)
+                            .and_then(|s| s.review.evaluation.decision_reason.as_deref())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("Command execution was explicitly denied by a rule.");
+                        call.outcome = ChatOutcome::Rejected(reason.to_owned());
+                        S::ReviewingOutput(id)
+                    }
                     _ => {
                         bail!("Invalid execution decision");
                     }
@@ -350,6 +361,13 @@ impl ChatSnapshot {
                         record.execution = G::Approved;
                         S::Ready(call)
                     }
+                    ChatReviewChoice::ShareDenialRule
+                        if !execution && record.denial_rule().is_some() =>
+                    {
+                        record.review = Some(choice.clone());
+                        record.disclosure = G::Approved;
+                        S::Replying(call)
+                    }
                     ChatReviewChoice::Share if !execution => {
                         record.disclosure = G::Approved;
                         S::Replying(call)
@@ -359,7 +377,10 @@ impl ChatSnapshot {
                         if execution {
                             record.execution = G::Denied;
                             record.outcome = ChatOutcome::Rejected(
-                                reason.clone().unwrap_or_else(|| "Execution denied".into()),
+                                reason
+                                    .clone()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| "Execution denied".into()),
                             );
                         } else {
                             record.disclosure = G::Denied;

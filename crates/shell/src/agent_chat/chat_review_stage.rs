@@ -26,6 +26,16 @@ impl From<AgentShellStageEvaluation> for ChatReviewStage {
 }
 
 impl ChatReviewStage {
+    /// A model-facing history lookup must not bypass the disclosure gate.
+    pub(super) fn hide_denial(&mut self) {
+        let evaluation = &mut self.review.evaluation;
+        if evaluation.effective_rule == crate::AgentApprovalRule::Deny {
+            evaluation.decision_reason = None;
+            evaluation.denial_rule = None;
+            evaluation.matched_rule_ids.clear();
+        }
+    }
+
     /// Stage fields skipped by Facet are retained separately in the durable review.
     pub fn restored(&self) -> AgentShellStageEvaluation {
         let mut restored = self.review.clone();

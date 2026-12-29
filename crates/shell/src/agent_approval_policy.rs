@@ -368,6 +368,7 @@ impl AgentApprovalPolicy {
                 configured_rule: AgentApprovalRule::Deny,
                 effective_rule: AgentApprovalRule::Deny,
                 matched_rule_ids: Vec::new(),
+                denial_rule: None,
                 decision_reason: Some("Missing mandatory authorization rules".into()),
                 last_granted_at: None,
                 stale_permit: None,
@@ -453,7 +454,17 @@ impl AgentApprovalPolicy {
                 crate::RuleCheckMode::AdmissionInspect,
             );
         }
+        let denial_rule = if configured_rule == AgentApprovalRule::Deny {
+            engine
+                .rules()
+                .iter()
+                .find(|entry| matched_rule_ids.iter().any(|id| id == entry.id.as_str()))
+                .map(crate::RuleRevisionRef::from)
+        } else {
+            None
+        };
         Ok(AgentCommandRuleEvaluation {
+            denial_rule,
             requires_confirmation,
             fallback_rule,
             configured_rule,
@@ -651,6 +662,61 @@ mod tests {
                     .effective_rule,
                 expected
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn saved_agent_denial_groups_and_expiry() -> Result<()> {
+        let reviewed: CloudTerrastodonShellExpression =
+            "az rg list --tenant personal --account work".parse()?;
+        let request = reviewed
+            .single_stage()?
+            .to_decision_request(ExecutionOrigin::Agent, Default::default());
+        let groups = vec![vec!["tenant".into()], vec!["account".into()]];
+        for (groups, until, expected) in [
+            (
+                groups.clone(),
+                Some(Timestamp::MAX),
+                [true, true, true, false],
+            ),
+            (groups, Some(Timestamp::UNIX_EPOCH), [false; 4]),
+            (
+                vec![vec!["tenant".into(), "account".into()]],
+                Some(Timestamp::MAX),
+                [true, false, false, false],
+            ),
+        ] {
+            let expression = ShellRuleExpression::for_agent_denial_groups(
+                &request,
+                &groups,
+                false,
+                until,
+                Some("Restricted account"),
+            )?;
+            let dir = tempfile::tempdir()?;
+            let store = crate::AgentApprovalStore::new(dir.path().into());
+            let policy = store.enable_shell_rules(vec![expression])?;
+            for (args, denied) in [
+                "--tenant personal --account work",
+                "--tenant personal --account other",
+                "--tenant other --account work",
+                "--tenant other --account other",
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                let call: CloudTerrastodonShellExpression = format!("az rg list {args}").parse()?;
+                assert_eq!(
+                    call.single_stage()?
+                        .evaluate(&policy)?
+                        .evaluation
+                        .effective_rule
+                        == AgentApprovalRule::Deny,
+                    denied,
+                    "{args}"
+                );
+            }
         }
         Ok(())
     }

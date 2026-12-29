@@ -412,6 +412,7 @@ impl StructuredRuleEditor {
                                     for value in [
                                         ResultDisclosureOutcomeKind::Output,
                                         ResultDisclosureOutcomeKind::ExecutionError,
+                                        ResultDisclosureOutcomeKind::PolicyDenied,
                                         ResultDisclosureOutcomeKind::PrepareError,
                                     ] {
                                         changed |= ui

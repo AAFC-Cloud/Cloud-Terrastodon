@@ -579,8 +579,13 @@ impl ChatStore {
                                     .is_some_and(|(_, o)| o.provenance().has_hidden_content());
                         let usage = chat.usage_with_policy(None, &policy)?;
                         let cap = usage.share_allowance(c.max_share_tokens);
-                        let (content, withheld_for_size) =
-                            c.model_text(results, cap, usage.headroom_tokens, allowed)?;
+                        let (content, withheld_for_size) = c.model_text(
+                            results,
+                            cap,
+                            usage.headroom_tokens,
+                            allowed,
+                            Some(&policy),
+                        )?;
                         let reply = c.reply(content);
                         if allowed && withheld_for_size {
                             P::WithheldForSize {
@@ -645,6 +650,7 @@ impl ChatToolCall {
         cap: u64,
         headroom: u64,
         allowed: bool,
+        policy: Option<&crate::AgentApprovalPolicy>,
     ) -> Result<(String, bool)> {
         let live_output = results.for_call(self.id)?;
         if let Some((index, output)) = &live_output
@@ -653,10 +659,24 @@ impl ChatToolCall {
             return Ok((hidden_notice(*index), false));
         }
         if !allowed {
+            if self.execution_denied() {
+                return Ok((
+                    "Execution denied. Details withheld by policy.".into(),
+                    false,
+                ));
+            }
             return Ok(("Output withheld by policy".into(), false));
         }
-        let raw_text = self
-            .local_text()
+        let detailed = if matches!(self.review, Some(ChatReviewChoice::ShareDenialRule))
+            && self.disclosure == ChatGate::Approved
+        {
+            policy.and_then(|p| self.denial_with_rule(p))
+        } else {
+            None
+        };
+        let raw_text = detailed
+            .as_deref()
+            .or_else(|| self.local_text())
             .ok_or_else(|| eyre!("Missing result for {}", self.id))?;
         let preserve_ansi = live_output.as_ref().is_some_and(|(_, output)| {
             output.presentation()
@@ -668,6 +688,11 @@ impl ChatToolCall {
             raw_text.to_owned()
         } else {
             strip_ansi_escapes::strip_str(raw_text)
+        };
+        let text = if self.execution == ChatGate::Denied && text.trim().is_empty() {
+            "Execution denied".to_owned()
+        } else {
+            text
         };
         let tokens = (text.len() as u64).div_ceil(4);
         if tokens <= cap {

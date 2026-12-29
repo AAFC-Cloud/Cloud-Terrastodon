@@ -318,6 +318,9 @@ impl StructuredRule {
                     "ResultDisclosureOutcomeKind::ExecutionError" => {
                         ResultDisclosureOutcomeKind::ExecutionError
                     }
+                    "ResultDisclosureOutcomeKind::PolicyDenied" => {
+                        ResultDisclosureOutcomeKind::PolicyDenied
+                    }
                     "ResultDisclosureOutcomeKind::PrepareError" => {
                         ResultDisclosureOutcomeKind::PrepareError
                     }

@@ -21,6 +21,7 @@ use eyre::eyre;
 use jiff::Error as JiffError;
 use jiff::SignedDuration;
 use jiff::Span;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -36,7 +37,12 @@ pub(crate) struct ReviewResponseDraftEditor {
     timeout: String,
     disclosure_locked: bool,
     save_denial: bool,
-    match_fields: Vec<String>,
+    match_groups: Vec<Vec<String>>,
+    denial_duration: String,
+    denial_until: Option<Timestamp>,
+    denial_message: String,
+    denial_preview: Option<ShellRuleExpression>,
+    denial_arguments: BTreeMap<String, String>,
     permit_fields: Vec<String>,
     reviewed_fields: Option<Vec<String>>,
     permit_fields_locked: bool,
@@ -72,7 +78,12 @@ impl ReviewResponseDraftEditor {
             timeout: String::new(),
             disclosure_locked: false,
             save_denial: false,
-            match_fields: vec![],
+            match_groups: vec![vec![]],
+            denial_duration: String::new(),
+            denial_until: None,
+            denial_message: "Command execution was explicitly denied by a rule.".to_owned(),
+            denial_preview: None,
+            denial_arguments: ShellRuleExpression::denial_arguments(request)?,
             permit_fields: reviewed_fields.clone().unwrap_or_default(),
             permit_fields_locked: reviewed_fields.is_none(),
             reviewed_fields,
@@ -147,13 +158,27 @@ impl ReviewResponseDraftEditor {
         Ok(())
     }
 
+    pub fn preview_denial(&self) -> Option<ShellRuleExpression> {
+        if self.save_denial && !self.is_permit {
+            self.denial_preview.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn saved_denial(&self, request: &Request) -> Result<Option<ShellRuleExpression>> {
         self.validate_reviewed_identity(request)?;
         if self.is_permit || !self.save_denial {
             return Ok(None);
         }
-        ShellRuleExpression::for_agent_denial(request, &self.match_fields, self.all_commands)
-            .map(Some)
+        ShellRuleExpression::for_agent_denial_groups(
+            request,
+            &self.match_groups,
+            self.all_commands,
+            self.denial_until,
+            Some(&self.denial_message),
+        )
+        .map(Some)
     }
 
     pub(crate) fn select_fields(
@@ -180,26 +205,76 @@ impl ReviewResponseDraftEditor {
     }
 
     fn show_denial_scope(&mut self, ui: &mut Ui, request: &Request) -> Result<()> {
-        let fields = ShellRuleExpression::denial_arguments(request)?;
+        let fields = &self.denial_arguments;
+        let visible = !request.has_hidden_inputs()
+            && request.canonical_arguments.as_ref() == Some(&self.reviewed_arguments);
+        if !visible && self.save_denial {
+            bail!("Choose at least one visible field");
+        }
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.save_denial, false, "One call");
-            ui.add_enabled_ui(!fields.is_empty(), |ui| {
-                ui.selectable_value(&mut self.save_denial, true, "Always deny");
+            ui.add_enabled_ui(visible && !fields.is_empty(), |ui| {
+                ui.selectable_value(&mut self.save_denial, true, "Save denial rule");
             });
         });
         if self.save_denial {
-            ui.label(
-                "Deny future agent calls in chats and notebooks when all selected arguments match.",
+            let before = (
+                self.match_groups.clone(),
+                self.all_commands,
+                self.denial_duration.clone(),
             );
-            Self::select_fields(ui, fields, &mut self.match_fields);
+            ui.label(
+                "Deny agent calls matching any group. All checked arguments in a group must match.",
+            );
+            let mut remove = None;
+            let count = self.match_groups.len();
+            for (i, group) in self.match_groups.iter_mut().enumerate() {
+                ui.push_id(("deny-group", i), |ui| {
+                    if i > 0 {
+                        ui.strong("OR");
+                    }
+                    Self::select_fields(ui, fields.clone(), group);
+                    if count > 1 && ui.small_button("Remove group").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                self.match_groups.remove(i);
+            }
+            if ui.button("+ OR group").clicked() {
+                self.match_groups.push(Vec::new());
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.all_commands, false, "This command");
                 ui.selectable_value(&mut self.all_commands, true, "All commands");
             });
-            if self.match_fields.is_empty() {
+            ui.label("Saved rule message");
+            let changed = ui.text_edit_singleline(&mut self.denial_message).changed();
+            Self::show_duration_preset(ui, &mut self.denial_duration);
+            let span = Self::span_input(
+                ui,
+                "Denial timespan",
+                "PT1H or empty for no expiry",
+                &mut self.denial_duration,
+            );
+            if changed
+                || before.0 != self.match_groups
+                || before.1 != self.all_commands
+                || before.2 != self.denial_duration
+            {
+                self.denial_preview = None;
+                if before.2 != self.denial_duration {
+                    self.denial_until = None;
+                }
+            }
+            Self::update_expiry(ui, span?, &mut self.denial_until)?;
+            if self.match_groups.iter().any(Vec::is_empty) {
                 bail!("Select at least one argument to match");
             }
-            self.saved_denial(request)?;
+            if self.denial_preview.is_none() {
+                self.denial_preview = self.saved_denial(request)?;
+            }
         } else if fields.is_empty() {
             ui.weak("No visible arguments are available for a saved rule.");
         }
@@ -474,10 +549,35 @@ impl ReviewResponseDraftEditor {
         })
     }
 
+    pub(crate) fn update_expiry(
+        ui: &mut Ui,
+        span: Option<Span>,
+        until: &mut Option<Timestamp>,
+    ) -> Result<()> {
+        let Some(span) = span else {
+            *until = None;
+            return Ok(());
+        };
+        let now = Timestamp::now();
+        if until.is_none() {
+            let end = now
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .checked_add(span)?
+                .timestamp();
+            ensure!(end > now, "Choose a positive duration");
+            *until = Some(end);
+        }
+        if let Some(end) = *until {
+            ui.weak(format!("Expires {end}"));
+            ensure!(end > now, "Rule expired. Choose a new duration.");
+        }
+        Ok(())
+    }
+
     pub(crate) fn show_duration_preset(ui: &mut Ui, timespan: &mut String) {
         let selected = Self::duration_preset(timespan);
         ui.horizontal_wrapped(|ui| {
-            ui.label("Grant duration preset");
+            ui.label("Duration preset");
             ComboBox::from_id_salt("grant-duration-preset")
                 .selected_text(selected.map_or("Custom", |index| Self::DURATION_PRESETS[index].0))
                 .show_ui(ui, |ui| {
@@ -572,8 +672,7 @@ impl ReviewResponseDraftEditor {
     }
 
     fn show_preview(&self, ui: &mut Ui, request: &Request, valid: bool) {
-        ui.group(|ui| {
-            ui.strong("Review decision preview");
+        eframe::egui::CollapsingHeader::new("Review decision preview").default_open(false).show(ui, |ui| {
             if !valid {
                 ui.colored_label(ui.visuals().error_fg_color,
                     "Invalid form — Submit is disabled. Correct the fields to preview the grant.");
@@ -625,7 +724,7 @@ impl ReviewResponseDraftEditor {
                 ui.label(format!("Reason: {}", self.deny.reason));
                 ui.label(format!("Continuation: {:?}", self.deny.continuation));
                 ui.label("Uses, expiry, execution timeout and output disclosure: not applicable to denying this call");
-                if let Ok(Some(rule)) = self.saved_denial(request) {
+                if self.save_denial && let Some(rule) = &self.denial_preview {
                     ui.strong("Additional saved denial rule (shell source)");
                     ui.monospace(rule.diagnostic_definition());
                 }
@@ -880,6 +979,7 @@ mod tests {
             Arguments::StructurallyEquivalent(_)
         ));
         assert!(form.shows("Review decision preview"));
+        form.click("Review decision preview");
         form.click("This chat");
         assert_eq!(form.editor.permit.max_uses, None);
         assert!(matches!(
@@ -1189,7 +1289,7 @@ mod tests {
         form.frame(vec![]);
         form.click("Deny");
         assert!(form.editor.saved_denial(&form.request)?.is_none());
-        form.click("Always deny");
+        form.click("Save denial rule");
         form.click("Submit");
         assert!(form.submitted.is_none());
         assert!(form.shows("Select at least one argument to match"));

@@ -42,6 +42,11 @@ impl ChatEvent {
             use super::ChatProgress;
             use super::ChatReviewChoice;
             match &mut self.change {
+                ChatChange::Progress(ChatProgress::Validated(stages)) => {
+                    for stage in stages {
+                        stage.hide_denial();
+                    }
+                }
                 ChatChange::Progress(ChatProgress::Rejected(reason)) => {
                     *reason = "Reason withheld".into()
                 }

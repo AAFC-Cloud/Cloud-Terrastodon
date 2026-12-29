@@ -1765,6 +1765,10 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     save_deny_stage: save.then_some(1),
                     match_argument: if save { vec!["text".into()] } else { vec![] },
                     all_commands: false,
+                    or_match_argument: vec![],
+                    rule_until: None,
+                    include_denial_rule: false,
+                    disclosure_arguments: None,
                     save_disclosure_rule: None,
                 };
                 let agent = |chat_id: String| {
@@ -1955,6 +1959,46 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                             .await?;
                     let reason = snapshot.call(blocked)?.local_text().unwrap_or_default();
                     assert!(reason.contains("Denied"), "{reason}");
+                    let mut record = snapshot.call(blocked)?.clone();
+                    let results = store.session(next)?;
+                    let policy = snapshot.policy(&rules)?;
+                    assert!(record.denial_with_rule(&policy).is_some(), "{reason}");
+                    let visible = snapshot.clone().visible_to(Agent);
+                    let denied = &visible.call(blocked)?.stages[0].review.evaluation;
+                    assert!(denied.denial_rule.is_none() && denied.decision_reason.is_none());
+                    let (notice, _) =
+                        record.model_text(&results, 4096, 4096, false, Some(&policy))?;
+                    assert!(notice.contains("denied"));
+                    assert!(!notice.contains("Rule definition"));
+                    let (message, _) =
+                        record.model_text(&results, 4096, 4096, true, Some(&policy))?;
+                    assert!(message.contains("Denied"));
+                    assert!(!message.contains("Rule definition"));
+                    record.review = Some(ChatReviewChoice::ShareDenialRule);
+                    record.disclosure = ChatGate::Approved;
+                    let (full, _) = record.model_text(&results, 4096, 4096, true, Some(&policy))?;
+                    assert!(full.contains("Rule definition"));
+                    let mut changed = record.clone();
+                    changed.stages[0]
+                        .review
+                        .evaluation
+                        .denial_rule
+                        .as_mut()
+                        .unwrap()
+                        .source_sha256
+                        .clear();
+                    assert_eq!(
+                        changed
+                            .model_text(&results, 4096, 4096, true, Some(&policy))?
+                            .0,
+                        message
+                    );
+                    assert_eq!(
+                        record
+                            .model_text(&results, 4096, 4096, false, Some(&policy))?
+                            .0,
+                        notice
+                    );
                     assert!(!matches!(
                         snapshot.status.state,
                         ChatState::AwaitingApproval { .. }
@@ -2012,6 +2056,7 @@ async fn review_respond_saves_and_enables_disclosure_rule_for_prepare_errors() -
                 save_deny_stage: None,
                 match_argument: vec![],
                 all_commands: false,
+                or_match_argument: vec![], rule_until: None, include_denial_rule: false, disclosure_arguments: None,
                 save_disclosure_rule: Some(DisclosureRuleScope::PrepareErrors),
             };
 
@@ -2082,6 +2127,7 @@ async fn review_respond_saves_and_enables_disclosure_rule_for_prepare_errors() -
                 save_deny_stage: None,
                 match_argument: vec![],
                 all_commands: false,
+                or_match_argument: vec![], rule_until: None, include_denial_rule: false, disclosure_arguments: None,
                 save_disclosure_rule: Some(DisclosureRuleScope::PrepareErrors),
             };
             assert!(invalid.invoke(&executor, &rules).is_err());

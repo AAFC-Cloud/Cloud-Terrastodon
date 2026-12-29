@@ -158,7 +158,7 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
     Ok(Some(inventory.rows.len()))
 }
 
-fn pump(app: &MyApp, ui: &Ui, id: AgentChatThreadId, one: bool) -> Result<()> {
+pub(super) fn pump(app: &MyApp, ui: &Ui, id: AgentChatThreadId, one: bool) -> Result<()> {
     let rules = AuthorizationSession::observe(ui.ctx(), app.agent_chat.approval_store());
     let store = rules.chats();
     let executor = app.executor.clone();
@@ -1172,7 +1172,7 @@ fn show_status(ui: &mut Ui, chat: &ChatSnapshot, read_only: bool) {
     }
 }
 
-fn pending_revision(chat: &ChatSnapshot, record: &ChatToolCall) -> Option<u64> {
+pub(super) fn pending_revision(chat: &ChatSnapshot, record: &ChatToolCall) -> Option<u64> {
     match chat.status.state {
         ChatState::AwaitingApproval { call, revision }
         | ChatState::AwaitingDisclosure { call, revision }
@@ -1265,7 +1265,7 @@ pub(super) fn typed_result(
     }))
 }
 
-fn show_review(
+pub(super) fn show_review(
     app: &mut DurablePage<'_>,
     ui: &mut Ui,
     chat: &ChatSnapshot,

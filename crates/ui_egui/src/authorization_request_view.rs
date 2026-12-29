@@ -1,3 +1,4 @@
+use crate::agent_chat::PendingChatReview;
 use crate::app::MyApp;
 use crate::authorization_review::AuthorizationReview;
 use crate::authorization_session::AuthorizationSession;
@@ -104,7 +105,8 @@ impl AuthorizationRequestView {
             snapshot.request = None;
             snapshot.draft = None;
         }
-        let scope = app.executor.cancellation();
+        let executor = app.executor.clone();
+        let scope = executor.cancellation();
         let mut open = None;
         ui.push_id((check, app.egui_config.demo_mode), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -135,6 +137,11 @@ impl AuthorizationRequestView {
             }
             match self {
                 Self::Overview => {
+                    match PendingChatReview::show(ui, app, &snapshot) {
+                        Ok((true, navigation)) => { open = navigation.or(open.take()); return; }
+                        Err(error) => { ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}")); }
+                        _ => {}
+                    }
                     if let Some(entry) = &snapshot.recorded {
                         ScrollArea::vertical().id_salt("check-details").max_height(168.).show(ui, |ui| {
                             open = RuleHistoryView::details(ui, entry).or(open.take());
