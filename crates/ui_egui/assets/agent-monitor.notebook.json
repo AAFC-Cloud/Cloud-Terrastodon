@@ -1,17 +1,17 @@
 [
   {
-    "Markdown": "# Context monitor\n\nThis notebook drives the assigned chat. Queue a message and run all cells. The first cell subscribes to estimated text usage and the second sends a notice when usage reaches 80%. Usage must fall below 70% to enable another notice. Edit either percentage or the message here. The estimate needs a configured context size or a previous model measurement."
+    "Markdown": "# Context monitor\n\nQueue a message in the assigned chat and run all cells. The first cell watches estimated text usage. The next cell drives the chat until it yields. The last code cell checks the recorded threshold crossings and sends a single notice if usage reached 80%. The estimate needs a configured context size or a previous model measurement."
   },
   {
     "Code": "$warnings = agent chat limits watch CHAT_ID --at-least 80 --rearm-below 70 | background"
   },
   {
-    "Code": "$notices = $warnings | map --no-parallel { agent chat send CHAT_ID --steer --role system \"The context monitor notebook reports high text usage. Review your context before continuing.\" } | background"
-  },
-  {
     "Code": "agent chat wait CHAT_ID"
   },
   {
-    "Markdown": "Run the wait cell again after a review or a new message. The two subscriptions stay active until you stop them. To stop monitoring, cancel the first cell and let the second finish. Release the notebook driver when done."
+    "Code": "if { $warnings | snapshot | count } { agent chat send CHAT_ID --steer --role system \"The context monitor notebook reports high text usage. Review your context before continuing.\" } else { echo \"No threshold crossing\" }"
+  },
+  {
+    "Markdown": "The snapshot includes earlier crossings. Cancel the watch before restarting the notebook for a fresh check. Run the wait cell again to process a queued notice. Release the notebook driver when done."
   }
 ]

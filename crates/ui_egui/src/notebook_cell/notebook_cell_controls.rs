@@ -2,6 +2,7 @@ use super::NotebookCell;
 use super::NotebookCellAction;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::ShellVariables;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Align;
 use eframe::egui::Align2;
 use eframe::egui::Button;
@@ -272,7 +273,7 @@ impl NotebookCell {
                         ui.close();
                     }
                 } else {
-                    if ui.checkbox(&mut self.auto_evaluate, "Auto-evaluate")
+                    if ui.add(ShellCheckbox::new(&mut self.auto_evaluate, "Auto-evaluate"))
                         .tooltip_above("Evaluate read-only edits after a short pause. Review pasted or imported code first.")
                         .changed() {
                         if !self.auto_evaluate {
@@ -280,7 +281,7 @@ impl NotebookCell {
                         }
                         self.schedule_automatic_run(ui.ctx(), Instant::now());
                     }
-                    if ui.checkbox(&mut self.trace_enabled, "Trace pipeline")
+                    if ui.add(ShellCheckbox::new(&mut self.trace_enabled, "Trace pipeline"))
                         .tooltip_above("Inspect intermediate results locally on the next run")
                         .changed() && !self.trace_enabled {
                         self.trace = None;

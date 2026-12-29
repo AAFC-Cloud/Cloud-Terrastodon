@@ -95,7 +95,8 @@ impl NotebookCellState {
                     other => other,
                 };
                 match words {
-                    ["var" | "variable", "set", "--", name, ..]
+                    ["solicit", name, "as", _]
+                    | ["var" | "variable", "set", "--", name, ..]
                     | ["var" | "variable", "set", name, ..]
                         if !name.starts_with('-') =>
                     {

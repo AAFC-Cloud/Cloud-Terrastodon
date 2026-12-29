@@ -88,6 +88,7 @@ mod notebook_cell_output;
 mod notebook_cell_preview;
 mod notebook_cell_run;
 mod notebook_cell_trust;
+mod notebook_input;
 #[cfg(test)]
 mod notebook_interaction_tests;
 mod notebook_mapped_table;
@@ -129,7 +130,6 @@ pub(crate) struct NotebookCell {
     trace: Option<ShellPipelineTrace>,
     auto_run_due: Option<Instant>,
     auto_needs_review: bool,
-    pub(crate) run_requested: bool,
     pub(crate) review_caller: Option<CallerPrincipal>,
     pub(crate) agent_profile_id: Option<CommandProfileId>,
     pub review: Option<Vec<String>>,
@@ -154,6 +154,7 @@ pub(crate) struct NotebookCell {
     pending: Option<NotebookCellExecution>,
     events: Option<mpsc::UnboundedReceiver<NotebookCellEvent>>,
     pause: Option<(String, oneshot::Sender<()>)>,
+    pub(crate) solicitation: Option<notebook_input::NotebookInput>,
     live_output: Option<PublishedStream>,
     background_admitted: bool,
     detached: bool,
@@ -487,6 +488,10 @@ impl NotebookCell {
                         self.last_layout = None;
                     }
                 }
+                NotebookCellEvent::Solicit(input) => {
+                    self.solicitation = Some(input);
+                    self.last_layout = None;
+                }
                 NotebookCellEvent::Pause { label, resume } => {
                     if !resume.is_closed() {
                         self.pause = Some((label, resume));
@@ -521,6 +526,7 @@ impl NotebookCell {
     fn clear_runtime(&mut self) {
         self.pending = None;
         self.events = None;
+        self.solicitation = None;
         self.pause = None;
         self.live_output = None;
         self.next_preview = None;
@@ -532,6 +538,7 @@ impl NotebookCell {
     }
 
     fn cancel_execution(&mut self, reason: &'static str) {
+        self.solicitation = None;
         if let Some(job) = &self.pending {
             job.cancellation.request_cancel(reason);
         }
@@ -675,7 +682,8 @@ impl NotebookCell {
     }
 
     pub(crate) fn needs_response(&self) -> bool {
-        self.pause.is_some()
+        self.solicitation.is_some()
+            || self.pause.is_some()
             || self.checking.is_some()
             || self.granting.is_some()
             || self.pending_approval.is_some()
@@ -778,7 +786,6 @@ impl NotebookCell {
             ui.memory_mut(|memory| memory.request_focus(editor_id));
         }
         let (mut run, advance) = Self::take_shortcuts(ui, editor_id);
-        run |= std::mem::take(&mut self.run_requested);
         let area = Rect::from_min_size(
             ui.next_widget_position(),
             vec2(
@@ -908,7 +915,13 @@ impl NotebookCell {
                     }
                 });
             }
+            let mut review_navigation = None;
             self.show_pause(ui);
+            if let Some(input) = &mut self.solicitation {
+                let (open,cancel) = input.show(ui,variables);
+                if let Some(open)=open {review_navigation=Some(open);}
+                if cancel {self.cancel_execution("Input cancelled");}
+            }
             if let Some(result) = crate::background_load::receive(&mut self.checking) {
                 let started = result.and_then(|(approval, source, caller)| {
                     eyre::ensure!(source == self.source, "Cell changed during authorization");
@@ -929,7 +942,6 @@ impl NotebookCell {
                     Err(error) => self.error = Some(capture_gui_failure(error, "Notebook authorization failed")),
                 }
             }
-            let mut review_navigation = None;
             self.show_runtime_approval(ui, decision_log, executor, &human_profile.id, demo_mode, &mut review_navigation);
             if let Some(approval) = &mut self.pending_approval {
                 ui.separator();
@@ -1739,12 +1751,24 @@ impl NotebookCell {
                                 .await
                         } else {
                             let pauses = events.clone();
+                            let requests = events.clone();
+                            let request_ctx = ctx.clone();
                             let stream_events = events.clone();
                             let pause_ctx = ctx.clone();
                             let stream_ctx = ctx.clone();
                             let binding = names.first().cloned().filter(|_| background);
                             let invocation =
                                 prepared.invoke_with_variables_mut(&job_executor, &mut variables);
+                            let invocation = cloud_terrastodon_shell::with_solicit_handler(
+                                move |request| {
+                                    let (input, receiver) =
+                                        notebook_input::NotebookInput::new(request);
+                                    let _ = requests.send(NotebookCellEvent::Solicit(input));
+                                    request_ctx.request_repaint();
+                                    receiver
+                                },
+                                invocation,
+                            );
                             cloud_terrastodon_shell::with_pause_handler(
                                 move |label| {
                                     let (resume, response) = oneshot::channel();
@@ -1843,7 +1867,6 @@ fn test_read_profile() -> Result<CommandProfile> {
 mod tests {
     use super::*;
     use crate::notebook_workspace::NotebookWorkspace;
-    use crate::portal_tab_id::PortalTabId;
     use cloud_terrastodon_app::CliOutput;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
@@ -2414,6 +2437,32 @@ mod tests {
             }).await
     }
 
+    #[test]
+    fn preflight_rejects_invalid_bindings_before_execution() {
+        use cloud_terrastodon_shell::preflight_notebook;
+        for (program, expected) in [
+            ("var show missing", "not been declared"),
+            (
+                "solicit extra as AzureDevOpsWorkItem; var show saved",
+                "standalone",
+            ),
+            ("var show saved | select invalid_field", "invalid_field"),
+            (
+                "var show saved | select url | from string as AzureDevOpsWorkItemUrl | select org_id | select { az devops org show $_ --require-tenant }",
+                "list or record",
+            ),
+        ] {
+            let cells = [
+                "solicit item as AzureDevOpsWorkItem",
+                "var show item | var set saved",
+                program,
+            ]
+            .map(|s| ShellNotebookCell::Code(s.into()));
+            let error = preflight_notebook(&cells).expect_err(program);
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+    }
+
     #[tokio::test]
     async fn group_access_notebook_compares_saved_work_item_and_group_snapshots() -> Result<()> {
         use crate::notebook_ui::GROUP_ACCESS_REVIEW_NOTEBOOK;
@@ -2435,8 +2484,9 @@ mod tests {
                 ShellNotebookCell::Markdown(_) => None,
             })
             .collect();
-        assert_eq!(programs.len(), 17);
-        for program in &programs {
+        assert_eq!(programs.len(), 19);
+        let (inputs, programs) = programs.split_at(2);
+        for program in programs {
             program
                 .parse::<CloudTerrastodonShellExpression>()?
                 .review_notebook()?;
@@ -2453,8 +2503,44 @@ mod tests {
                 )?;
                 let (account, group) = selected_entra_group_fixture()?;
                 let mut workspace = ShellVariables::default();
-                workspace.set("work-item", CliOutput::facet(Arc::new(work_item)))?;
-                workspace.set("checked-groups", CliOutput::facet(ShellEntraGroupSelection::new(account, vec![group])))?;
+                let mut cells = inputs.iter().chain(&programs[..1]).enumerate()
+                    .map(|(index,source)|NotebookCell::new(index as u64+1,false,source.clone(),NotebookCellTrust::Trusted))
+                    .collect::<Vec<_>>();
+                let tracker=AppWorkTracker::new();
+                let ctx=Context::default();
+                let mut batch=crate::notebook_run_all::NotebookRunAll::default();
+                batch.start(&cells);
+                for i in 0..2 {
+                    assert_eq!(batch.poll(&mut cells),Some(i));
+                    let cell=&mut cells[i];
+                    let (revision,review)=cell.prepare_scheduled_run(&workspace)?;
+                    assert!(!review);
+                    batch.track(cell.cell_uuid,revision);
+                    cell.start(&ctx,&workspace,&executor,&GuiWorkCache::CallerOwned,&tracker)?;
+                    tokio::time::timeout(Duration::from_secs(10),async {
+                        while cell.solicitation.is_none() && cell.has_task() {
+                            cell.poll_run(&mut workspace);
+                            tokio::task::yield_now().await;
+                        }
+                    }).await?;
+                    assert!(cell.solicitation.is_some(),"{:?}",cell.error);
+                }
+                assert_eq!(batch.poll(&mut cells),None);
+                let item=CliOutput::facet(Arc::new(work_item));
+                let groups=CliOutput::facet(ShellEntraGroupSelection::new(account,vec![group]));
+                assert!(!cells[0].solicitation.as_mut().unwrap().submit(&groups));
+                for (i,value) in [(1,&groups),(0,&item)] {
+                    assert!(cells[i].solicitation.as_mut().unwrap().submit(value));
+                    tokio::time::timeout(Duration::from_secs(10),async {
+                        while cells[i].has_task() {
+                            cells[i].poll_run(&mut workspace);
+                            tokio::task::yield_now().await;
+                        }
+                    }).await?;
+                    assert!(cells[i].error.is_none(),"{:?}",cells[i].error);
+                    assert_eq!(batch.poll(&mut cells),if i==0 {Some(2)} else {None});
+                }
+                tracker.finish(executor.cancellation()).await?;
                 let run = async |program: &str, workspace: &mut ShellVariables| {
                     program.parse::<CloudTerrastodonShellExpression>()?
                         .prepare_notebook(&executor).await?
@@ -2538,7 +2624,7 @@ mod tests {
                 let (source, _) = programs[14]
                     .split_once("\n| select {")
                     .unwrap();
-                let organization = run(source, &mut workspace).await?;
+                let organization = run(&format!("{source} | select {{ $_.org_id }} | from string as AzureDevOpsOrganizationUrl"), &mut workspace).await?;
                 let organization = organization.peek_facet().unwrap().innermost_peek()
                     .get::<AzureDevOpsOrganizationUrl>()?.clone();
                 assert_eq!(organization, "example".parse()?);
@@ -2607,7 +2693,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notebook_opens_stored_variables_as_executed_code_cells() -> Result<()> {
+    async fn storing_variables_preserves_cells_and_pending_assignments() -> Result<()> {
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let executor = CloudTerrastodonExecutor::new(
@@ -2617,25 +2703,11 @@ mod tests {
                 );
                 let tracker = AppWorkTracker::new();
                 let ctx = Context::default();
-                let tab = PortalTabId(1);
                 let mut workspace = NotebookWorkspace::default();
                 assert_eq!(workspace.cells.len(), 1);
                 assert!(!workspace.cells[0].markdown);
                 assert!(workspace.cells[0].source.is_empty());
 
-                for value in [1_u32, 2] {
-                    let name = workspace.variables.store(CliOutput::facet(value));
-                    workspace.run_variable_cell(None, &name, tab, &ctx);
-                    let cell = workspace.cells.last_mut().unwrap();
-                    assert!(std::mem::take(&mut cell.run_requested));
-                    cell.start(
-                        &ctx,
-                        &workspace.variables,
-                        &executor,
-                        &GuiWorkCache::CallerOwned,
-                        &tracker,
-                    )?;
-                }
                 let mut assignment = NotebookCell::new(
                     3,
                     false,
@@ -2664,16 +2736,8 @@ mod tests {
                 tracker.finish(executor.cancellation()).await?;
                 completed?;
 
-                assert_eq!(workspace.cells.len(), 2);
-                assert_eq!(workspace.cells[0].source, "var show temp1");
-                assert_eq!(workspace.cells[1].source, "var show temp2");
-                assert_eq!(workspace.take_cell_focus(PortalTabId(2)), None);
-                assert_eq!(workspace.take_cell_focus(tab), Some(workspace.cells[1].id));
-                for (cell, expected) in workspace.cells.iter().zip([1_u32, 2]) {
-                    assert!(cell.review.is_none());
-                    let result = cell.output.as_ref().unwrap().value.peek_facet().unwrap();
-                    assert_eq!(*result.get::<u32>()?, expected);
-                }
+                assert_eq!(workspace.cells.len(), 1);
+                assert!(workspace.cells[0].source.is_empty());
                 assert!(workspace.variables.get(&later).is_some());
                 let matches = "$x | flatten | is [1,2,3]"
                     .parse::<CloudTerrastodonShellExpression>()?

@@ -110,6 +110,24 @@ impl FromStr for CloudTerrastodonShellExpression {
             .into_iter()
             .map(|part| Self::parse_single_statement(part.trim()))
             .collect::<Result<Vec<_>>>()?;
+        for statement in &statements {
+            if statement
+                .commands
+                .iter()
+                .any(|stage| matches!(stage.args().shell_command(), Some(ShellCommand::Solicit(_))))
+            {
+                // The token parser has already appended the implicit variable assignment.
+                ensure!(
+                    statements.len() == 1
+                        && statement.commands.len() == 2
+                        && matches!(
+                            statement.commands[0].args().shell_command(),
+                            Some(ShellCommand::Solicit(_))
+                        ),
+                    "Use solicit as a standalone cell"
+                );
+            }
+        }
         let mut first = statements.remove(0);
         first.following_statements = statements;
         Ok(first)
@@ -235,6 +253,30 @@ impl CloudTerrastodonShellExpression {
             ensure!(commands.is_empty(), "expected a shell command after '|'");
         }
         ensure!(!statements.is_empty(), "expected a shell command");
+        let standalone = statements.len() == 1;
+        for statement in &mut statements {
+            if let Some(ShellCommand::Solicit(request)) = statement
+                .commands
+                .first()
+                .and_then(|s| s.args().shell_command())
+            {
+                request.validate()?;
+                ensure!(
+                    standalone && statement.commands.len() == 1,
+                    "Use solicit as a standalone cell"
+                );
+                // Use ordinary assignment review, authorization and publication.
+                statement.commands.push(Self::parse_command(
+                    vec![
+                        "variable".into(),
+                        "set".into(),
+                        "--".into(),
+                        request.name.clone(),
+                    ],
+                    2,
+                )?);
+            }
+        }
         let mut first = statements.remove(0);
         first.following_statements = statements;
         Ok(first)
@@ -1939,6 +1981,10 @@ impl CloudTerrastodonShellExpression {
                 }
                 ShellCommand::Scope(_) => Some(ShellPipelineShape::reflected(usize::SHAPE)),
                 ShellCommand::Pause(_) => input_shape,
+                ShellCommand::Solicit(args) => {
+                    ensure!(!has_input, "solicit cannot consume pipeline input");
+                    Some(ShellPipelineShape::reflected(args.target.shape()))
+                }
                 ShellCommand::Disclose(_) | ShellCommand::As(_) => {
                     ensure!(
                         has_input,
@@ -2055,6 +2101,9 @@ impl CloudTerrastodonShellExpression {
                         Some(ShellPipelineShape::reflected(bool::SHAPE))
                     }
                     VariableSubcommand::Set(_) => Some(ShellPipelineShape::reflected(Value::SHAPE)),
+                    VariableSubcommand::Show(args) if crate::notebook_preflight::active() => {
+                        crate::notebook_preflight::lookup(&args.name)?
+                    }
                     VariableSubcommand::Show(args) => variables
                         .and_then(|variables| variables.get(&args.name))
                         .and_then(ShellPipelineShape::from_output),

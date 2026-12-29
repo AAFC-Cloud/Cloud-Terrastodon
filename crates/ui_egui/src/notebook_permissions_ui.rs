@@ -18,6 +18,7 @@ use crate::rule_profile_picker::show_rule_profile_picker;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::AgentRuleState;
 use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
 use eframe::egui::Color32;
 use eframe::egui::Id;
@@ -91,7 +92,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             "Filter commands, source, or principal",
             260.0,
         );
-        ui.checkbox(&mut write_only, "Writes only");
+        ui.add(ShellCheckbox::new(&mut write_only, "Writes only"));
         ui.selectable_value(&mut filter, NotebookPermissionsFilter::All, "All");
         ui.selectable_value(&mut filter, NotebookPermissionsFilter::Granted, "Granted");
         ui.selectable_value(

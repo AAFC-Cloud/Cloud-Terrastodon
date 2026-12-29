@@ -1,6 +1,12 @@
 [
   {
-    "Markdown": "# Review group access against a work item\n\nStore the saved work item and the Entra group selection as variables. Rename them to `work-item` and `checked-groups` in **Variables**. Edit the two field reference names below to match the work item. Use one email address or sign-in name per line in each field. Run the cells in order."
+    "Markdown": "# Review group access against a work item\n\nRun the input cells and choose a saved work item and an Entra group selection. Use Browse to store a selection as a variable, then return here to submit it. Edit the two field reference names below to match the work item. Use one email address or sign-in name per line in each field. Run the cells in order."
+  },
+  {
+    "Code": "solicit work-item as AzureDevOpsWorkItem"
+  },
+  {
+    "Code": "solicit checked-groups as ShellEntraGroupSelection<EntraGroup>"
   },
   {
     "Markdown": "## 1. Extract the expected addresses"
@@ -75,7 +81,7 @@
     "Markdown": "## 10. Check whether a B2B invitation may be needed\n\nFor addresses with no match in the groups' tenant, check the tenant associated with the work item's Azure DevOps organization. Track the organization with its tenant and configure a default Entra account for that tenant before running this section.\n\nThe first lookup result is for members and the second is for owners. If the address uniquely matches a user here, check whether they need an invitation to the groups' tenant. If it has no match here, verify the address on the work item. Review ambiguous results manually. If the two tenants are the same, there is no second directory to check."
   },
   {
-    "Code": "var show work-item\n| select url\n| from string as AzureDevOpsWorkItemUrl\n| select org_id\n| select { az devops org show $_ --require-tenant }\n| var set work-item-organization"
+    "Code": "var show work-item\n| select url\n| from string as AzureDevOpsWorkItemUrl\n| select org_id,work_item_id\n| select { az devops org show $_.org_id --require-tenant }\n| var set work-item-organization"
   },
   {
     "Code": "var show checked-groups\n| select { var show work-item-organization | select {\n    var show member-resolutions\n    | where { $_.status == \"Unresolved\" }\n    | where { $0.tenant_id != $2.tenant_id }\n    | select { az ad user lookup-address --report --address $_.address --tenant $2.tenant_id }\n} }\n| as json"

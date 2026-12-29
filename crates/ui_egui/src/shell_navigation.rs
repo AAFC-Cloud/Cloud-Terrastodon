@@ -509,7 +509,7 @@ mod tests {
             for title in [
                 "Chats",
                 "Notebooks",
-                "Examples",
+                "Notebook Examples",
                 "Models",
                 "Rules & Profiles",
                 "System prompt",

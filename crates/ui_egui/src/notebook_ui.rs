@@ -53,6 +53,21 @@ use eframe::egui::vec2;
 pub(crate) const GROUP_ACCESS_REVIEW_NOTEBOOK: &str =
     include_str!("../assets/group-access-review.notebook.json");
 
+const CHAT_EXAMPLES: [(&str, &str); 3] = [
+    (
+        "Chat driver",
+        include_str!("../assets/agent-driver.notebook.json"),
+    ),
+    (
+        "Pipeline skill",
+        include_str!("../assets/agent-skill.notebook.json"),
+    ),
+    (
+        "Context monitor",
+        include_str!("../assets/agent-monitor.notebook.json"),
+    ),
+];
+
 const EXAMPLES: [(&str, &str, &str); 3] = [
     (
         "Group access review",
@@ -109,11 +124,7 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
         ui.heading("Chat drivers");
         ui.weak("Choose a chat to assign to an editable notebook. The notebook advances it only when you run the cells.");
         let store = app.agent_chat.approval_store().chats();
-        for (title, source) in [
-            ("Chat driver", include_str!("../assets/agent-driver.notebook.json")),
-            ("Pipeline skill", include_str!("../assets/agent-skill.notebook.json")),
-            ("Context monitor", include_str!("../assets/agent-monitor.notebook.json")),
-        ] {
+        for (title, source) in CHAT_EXAMPLES {
             ui.menu_button(format!("Create {title} and assign to…"), |ui| {
                 let inventory = match crate::agent_chat::load_inventory(ui, app, store.clone()) {
                     Ok(Some(inventory)) => inventory,
@@ -289,7 +300,7 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
         .collect();
 
     if rows.is_empty() {
-        ui.weak("No notebooks yet. Create a notebook above or open Examples to copy a template.");
+        ui.weak("No notebooks yet. Create a notebook above or open Notebook Examples to copy a template.");
         return;
     }
 
@@ -359,6 +370,9 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
         return;
     };
     let revision = workspace.revision;
+    if ui.rect_contains_pointer(ui.max_rect()) {
+        app.notebooks.active_variable_notebook = Some(id);
+    }
     let margin = if view == NotebookView::Editor {
         Margin::symmetric(8, 6)
     } else {
@@ -410,6 +424,15 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                     if let Some(workspace) = app.notebooks.open.get_mut(&id)
                         && let Some(action) = ui
                             .push_id(("variables", id), |ui| {
+                                if let Some(name) = ui.data_mut(|data| {
+                                    data.remove_temp::<String>(eframe::egui::Id::new((
+                                        "reveal-variable",
+                                        app.tabs.active_id(),
+                                        id,
+                                    )))
+                                }) {
+                                    NotebookVariableDetails::reveal(ui, name);
+                                }
                                 NotebookVariableDetails::show_variables(
                                     ui,
                                     &mut workspace.variables,
@@ -439,7 +462,14 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
 pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
     app.notebooks.poll_deletions(ctx, &mut app.tabs);
     let store = app.notebooks.store().clone();
-    app.notebooks.poll_stored_variable(ctx);
+    if let Some((id, name)) = app.notebooks.poll_stored_variable(ctx) {
+        app.open_notebook_variable(
+            PortalTabOpen::Current(NotebookView::Variables.target(id)),
+            id,
+            name,
+            ctx,
+        );
+    }
     let mut changed = false;
     for workspace in app.notebooks.open.values_mut() {
         changed |= workspace.poll_writes();
@@ -538,12 +568,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let document_status = ui.make_persistent_id(("notebook-document-status", id));
     let mut status = ui.data(|data| data.get_temp::<String>(document_status));
     let focus_id = ui.make_persistent_id(("notebook-focus-cell", id));
-    let mut focus = app
-        .notebooks
-        .open
-        .get_mut(&id)
-        .and_then(|workspace| workspace.take_cell_focus(app.tabs.active_id()))
-        .or_else(|| ui.data_mut(|data| data.remove_temp::<u64>(focus_id)));
+    let mut focus = ui.data_mut(|data| data.remove_temp::<u64>(focus_id));
 
     let mut mutated_store = false;
     let mut manage_profile = None;
@@ -586,6 +611,15 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     workspace.remember_finished_run();
                     workspace.run_all.start_run_all_at(&workspace.cells, workspace.revision,CallerPrincipal::Human);
                     ui.ctx().request_repaint();
+                }
+                if ui.add_enabled(has_code, Button::new("Check notebook"))
+                    .tooltip_above("Check commands and variable shapes in order without running cells.")
+                    .clicked()
+                {
+                    status = Some(match cloud_terrastodon_shell::preflight_notebook(&workspace.notebook()) {
+                        Ok(()) => "Notebook preflight passed".to_owned(),
+                        Err(error) => format!("{error:#}"),
+                    });
                 }
                 match &workspace.run_all {
                     NotebookRunAll::Stopped { reason, .. } => { ui.weak(format!("Run all stopped · {reason}")); }

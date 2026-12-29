@@ -5,6 +5,7 @@ use tokio::sync::oneshot;
 /// Scoped to a single execution. Dropping the receiver disconnects stale prompts and bindings.
 pub(super) enum NotebookCellEvent {
     Trace(ShellPipelineTrace),
+    Solicit(super::notebook_input::NotebookInput),
     Pause {
         label: String,
         resume: oneshot::Sender<()>,

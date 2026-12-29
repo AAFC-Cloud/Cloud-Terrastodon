@@ -268,13 +268,13 @@ impl NotebookRegistry {
 
     // Poll independently of the originating tab so closing it never leaves
     // other Store buttons disabled or discards a completed capture.
-    pub fn poll_stored_variable(&mut self, ctx: &Context) {
+    pub fn poll_stored_variable(&mut self, ctx: &Context) -> Option<(NotebookId, String)> {
         let Some((id, job)) = &self.storing_variable else {
-            return;
+            return None;
         };
         let result = match job.try_recv() {
             Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(eyre::eyre!("Variable worker stopped")),
         };
         let id = *id;
@@ -287,7 +287,8 @@ impl NotebookRegistry {
                 self.refresh_summaries();
                 if let Some(workspace) = self.open.get_mut(&notebook_id) {
                     let name = workspace.variables.store(value);
-                    ctx.data_mut(|data| data.insert_temp(id, (notebook_id, name)));
+                    ctx.data_mut(|data| data.insert_temp(id, (notebook_id, name.clone())));
+                    return Some((notebook_id, name));
                 }
             }
             Err(error) => {
@@ -295,6 +296,7 @@ impl NotebookRegistry {
                 ctx.data_mut(|data| data.insert_temp(id.with("store-error"), message));
             }
         }
+        None
     }
 
     /// Capture the current view's value on demand and offer to inspect it in a Notebook.
@@ -306,7 +308,7 @@ impl NotebookRegistry {
         description: &'static str,
         capture: Option<impl FnOnce() -> CliOutput>,
     ) -> Option<(PortalTabOpen, NotebookId, String)> {
-        let mut stored = ui.data(|data| data.get_temp::<(NotebookId, String)>(id));
+        let stored = ui.data(|data| data.get_temp::<(NotebookId, String)>(id));
         if ui
             .add_enabled(capture.is_some() && self.storing_variable.is_none(), button)
             .tooltip_above(description)
@@ -320,7 +322,11 @@ impl NotebookRegistry {
             {
                 let name = workspace.variables.store(value);
                 ui.data_mut(|d| d.insert_temp(id, (notebook_id, name.clone())));
-                stored = Some((notebook_id, name));
+                return Some((
+                    PortalTabOpen::Current(NotebookView::Variables.target(notebook_id)),
+                    notebook_id,
+                    name,
+                ));
             } else {
                 let store = self.store.clone();
                 let job = launch(ui, move || {
@@ -350,9 +356,10 @@ impl NotebookRegistry {
                 .is_some_and(|workspace| workspace.variables.get(name).is_some())
         })?;
         ui.monospace(&name);
-        let response = ui.link("Open notebook");
-        let open =
-            PortalTabOpen::from_response(&response, || NotebookView::Editor.target(notebook_id))?;
+        let response = ui.link("Show in Variables");
+        let open = PortalTabOpen::from_response(&response, || {
+            NotebookView::Variables.target(notebook_id)
+        })?;
         Some((open, notebook_id, name))
     }
 }
@@ -367,11 +374,11 @@ impl MyApp {
     ) {
         let context = context.clone();
         open.open_with(self, move |app, tab| {
-            let store = app.notebooks.store().clone();
-            if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
-                workspace.run_variable_cell(Some(&store), &name, tab, &context);
-            }
-            app.notebooks.refresh_summaries();
+            app.notebooks.active_variable_notebook = Some(notebook_id);
+            context.data_mut(|data| {
+                data.insert_temp(Id::new(("reveal-variable", tab, notebook_id)), name)
+            });
+            context.request_repaint();
         });
     }
 }

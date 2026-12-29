@@ -164,13 +164,14 @@ impl NotebookRunAll {
         let Self::Running { run, .. } = self else {
             return;
         };
-        if let Some(foreground) = run.foreground_cell().cloned()
-            && let Some(revision) = foreground.run_revision
-            && let Some(cell) = cells
-                .iter_mut()
-                .find(|cell| cell.cell_uuid == foreground.cell_id)
-        {
-            cell.stop_scheduled(revision, cancel_task);
+        for foreground in run.cells.iter().filter(|c| c.status.is_active()) {
+            if let Some(revision) = foreground.run_revision
+                && let Some(cell) = cells
+                    .iter_mut()
+                    .find(|cell| cell.cell_uuid == foreground.cell_id)
+            {
+                cell.stop_scheduled(revision, cancel_task);
+            }
         }
         run.cancel(reason.clone());
         let run = run.clone();
@@ -199,6 +200,20 @@ impl NotebookRunAll {
         let Self::Running { run, .. } = self else {
             return None;
         };
+        // Consecutive input requests may wait together. Before any other
+        // cell runs, all of their ordinary variable assignments must finish.
+        let next_is_input = run
+            .cells
+            .iter()
+            .find(|c| c.status == NotebookCellRunStatus::Queued)
+            .is_some_and(|c| {
+                let mut words = c.source.split_whitespace();
+                let command = match words.next() {
+                    Some("ct") => words.next(),
+                    command => command,
+                };
+                command == Some("solicit") && !c.source.contains([';', '|'])
+            });
         let observations: Vec<(NotebookCellId, u64)> = run
             .cells
             .iter()
@@ -214,6 +229,9 @@ impl NotebookRunAll {
                 break;
             };
             let status = match cell.scheduled_status(revision) {
+                NotebookRunProgress::Waiting if next_is_input && cell.solicitation.is_some() => {
+                    NotebookCellRunStatus::Background
+                }
                 NotebookRunProgress::Waiting if cell.at_pause() => NotebookCellRunStatus::Paused,
                 NotebookRunProgress::Waiting if cell.needs_response() => {
                     NotebookCellRunStatus::WaitingForApproval
@@ -234,6 +252,7 @@ impl NotebookRunAll {
                                 NotebookCellRunStatus::Running
                                     | NotebookCellRunStatus::WaitingForApproval
                                     | NotebookCellRunStatus::Paused
+                                    | NotebookCellRunStatus::Background
                             )
                         })
                         .filter_map(|other| {

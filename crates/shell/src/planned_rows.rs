@@ -34,6 +34,21 @@ impl PlannedRows {
         operation: ShellRowOperation,
     ) -> Result<Self> {
         operation.validate(program)?;
+        if let Some(shape) = input.as_ref()
+            && matches!(
+                operation,
+                ShellRowOperation::Map | ShellRowOperation::Associate { .. }
+            )
+            && let Some(source) = shape.source_shape()
+            && let Some(inner) = ShellPipelineShape::innermost(source)
+            && inner
+                .effective_proxy(Some("json"))
+                .map_or(inner, |proxy| proxy.shape)
+                .scalar_type()
+                .is_some()
+        {
+            eyre::bail!("map requires a list or record, but {source} serializes as a scalar");
+        }
         let rows = input.as_ref().and_then(ShellPipelineShape::row_input);
         let (container, item, list) = rows
             .map(|(container, item, list)| (container, Some(item), list))
@@ -54,6 +69,14 @@ impl PlannedRows {
                 } else {
                     None
                 }
+            }
+            ShellRowOperation::Map
+                if matches!(
+                    input,
+                    Some(ShellPipelineShape::Projection { list: false, .. })
+                ) =>
+            {
+                result
             }
             _ if item.is_none() => None,
             ShellRowOperation::Associate { .. } if list => result.and_then(|shape| {

@@ -815,6 +815,7 @@ async fn admitted_companion_calls() -> Result<()> {
                 include_str!("../../ui_egui/assets/live-voice.notebook.json"),
             ] {
                 let demo: Vec<cloud_terrastodon_shell::ShellNotebookCell> = facet_json::from_str(json)?;
+                cloud_terrastodon_shell::preflight_notebook(&demo)?;
                 for cell in demo {
                     if let cloud_terrastodon_shell::ShellNotebookCell::Code(code) = cell {
                         parse(&code)?.review_notebook_with_variables(&demo_variables)?;

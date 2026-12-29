@@ -120,6 +120,8 @@ pub enum ShellCommand {
     New(crate::new_command::NewCommand),
     /// Wait for an explicit response before continuing.
     Pause(crate::pause_command::PauseCommand),
+    /// Ask for a typed notebook variable. Use solicit NAME as TYPE.
+    Solicit(crate::SolicitCommand),
     /// List or inspect jobs in this shell session.
     Job(crate::job_command::JobCommand),
     /// List or inspect streams in this shell session.
@@ -392,6 +394,11 @@ impl ShellCommandArgs {
                 let cmd = AgentShellCommand::for_args(args)?;
                 Ok((cmd, cmd.name.clone(), false))
             }
+            ShellCommand::Solicit(args) => {
+                args.validate()?;
+                let cmd = AgentShellCommand::for_args(args)?;
+                Ok((cmd, cmd.name.clone(), false))
+            }
             ShellCommand::Pause(args) => {
                 let cmd = AgentShellCommand::for_args(args)?;
                 Ok((cmd, cmd.name.clone(), false))
@@ -542,6 +549,7 @@ impl ShellCommandArgs {
             ShellCommand::Pause(args) => {
                 crate::pause_command::pause(args.message, executor, input).await
             }
+            ShellCommand::Solicit(args) => args.invoke(executor).await,
             ShellCommand::Job(args) => args.query().resolve(variables)?.invoke(executor).await,
             ShellCommand::Stream(args) => args.query().resolve(variables)?.invoke(executor).await,
             ShellCommand::Hide(_) => Ok(input
@@ -814,6 +822,7 @@ impl ShellCommandArgs {
                 | ShellCommand::Snapshot(_)
                 | ShellCommand::New(_)
                 | ShellCommand::Pause(_)
+                | ShellCommand::Solicit(_)
                 | ShellCommand::Job(_)
                 | ShellCommand::Stream(_)
                 | ShellCommand::Agent(_)

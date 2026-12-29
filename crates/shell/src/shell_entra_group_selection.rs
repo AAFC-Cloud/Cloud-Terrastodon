@@ -16,6 +16,8 @@ pub struct ShellEntraGroupSelection<T = EntraGroup> {
     account: AzureBearerAuthenticationSelection,
 }
 
+cloud_terrastodon_registry::register_thing!(ShellEntraGroupSelection);
+
 impl ShellEntraGroupSelection {
     pub fn new(account: AzureBearerAuthenticationSelection, groups: Vec<Arc<EntraGroup>>) -> Self {
         Self {

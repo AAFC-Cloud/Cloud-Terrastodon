@@ -591,7 +591,7 @@ even when you repeat `list --no-cache`.
 
 In Entra Groups, check the groups and choose **Store selection as variable**.
 The variable holds the selected rows and their account for the current window.
-**Open Shell** shows the saved rows in a table with their account card. Rename
+**Variables** opens with the saved selection in view. For manual examples, rename
 the variable to `checked-groups` to use the examples below. Use the same Entra
 tenant for the address lookups and group reads. A work item field should contain
 one email address or UPN per line.
@@ -910,17 +910,34 @@ $heard | ? | map --stable { $_ | ollama run MODEL }
 ### Review group access against a work item
 
 Open the work item and choose **Store as variable**. The variable captures the
-saved revision with its custom fields. Choose **Open shell** to inspect it.
+saved revision with its custom fields. Inspect it in **Variables**.
 The equivalent source for CLI use is the typed result from:
 
 ```text
 ct az devops work-item show 123 --org example --project Example --account devops --tenant example --no-cache
 ```
 
-Select the groups in Entra and store that selection as a second variable. In
-the shell's **Variables** page, rename the two variables to `work-item` and
-`checked-groups`. Choose **Group access review** in the notebook toolbar to
-append the workflow. Replace `Custom.MemberEmails` and `Custom.OwnerEmails`
+Open **Notebook Examples** and create **Group access review**. Its first
+two code cells declare the inputs for the review.
+
+```text
+solicit work-item as AzureDevOpsWorkItem
+solicit checked-groups as ShellEntraGroupSelection<EntraGroup>
+```
+
+**Check notebook** checks code cells in order without executing them. It tracks
+declared inputs and assignments, checking later projections when the output
+shape is known. It cannot verify service responses or actual field values.
+
+**Run all** lets you answer consecutive input prompts in either order. Choose
+**Browse** to find a work item or groups. Store the saved work item and the
+group selection as variables in this notebook. Return to the editor, choose
+one matching variable per prompt and select **Submit**. Each submission
+copies the value to the requested name. The original variable remains available.
+Later cells wait until both assignments finish. For your own prompts, use a
+unique short type name or the qualified name copied from **Registry → Types**.
+
+Replace `Custom.MemberEmails` and `Custom.OwnerEmails`
 with the work item's field reference names. Use one email address or UPN per
 line. `from html` extracts text and line breaks from rich-text fields and
 preserves line breaks in plain-text fields.

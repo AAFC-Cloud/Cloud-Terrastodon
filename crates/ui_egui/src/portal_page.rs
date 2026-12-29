@@ -146,7 +146,7 @@ impl PortalPage {
             Self::Notebooks => "Notebooks",
             Self::Excalidraw => "Excalidraw",
             Self::AgentChat => "Chats",
-            Self::NotebookExamples => "Examples",
+            Self::NotebookExamples => "Notebook Examples",
             Self::AgentChatModels => "Models",
             Self::AgentChatTools => "Rules & Profiles",
             Self::AgentChatPrompt => "System prompt",

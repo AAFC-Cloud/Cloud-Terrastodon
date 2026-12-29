@@ -5,6 +5,7 @@ use crate::reflected_value::ReflectedValue;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_shell::ShellPipelineTrace;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Ui;
 use teamy_cancellation::CancellationScope;
 
@@ -49,7 +50,7 @@ pub(super) fn show(
             }
             ui.separator();
             if ui
-                .checkbox(&mut show_links, "Row links")
+                .add(ShellCheckbox::new(&mut show_links, "Row links"))
                 .tooltip_above("Select a row to follow it. Clear to inspect full values.")
                 .changed()
             {

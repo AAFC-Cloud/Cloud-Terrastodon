@@ -17,6 +17,7 @@ use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::ReviewSubmission;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Ui;
 use eyre::Result;
 
@@ -196,10 +197,10 @@ impl NotebookCellApproval {
             .iter()
             .all(|(request, _, _)| request.origin == ExecutionOrigin::User)
         {
-            ui.checkbox(
+            ui.add(ShellCheckbox::new(
                 &mut self.also_grant_agent,
                 "Also grant these permissions to agents",
-            );
+            ));
         } else {
             self.also_grant_agent = false;
         }

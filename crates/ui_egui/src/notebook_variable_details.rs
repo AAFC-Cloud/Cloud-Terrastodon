@@ -34,6 +34,10 @@ pub(crate) struct NotebookVariableDetails<'a> {
 impl NotebookVariableDetails<'_> {
     const MAX_HEIGHT: f32 = 420.0;
 
+    pub fn reveal(ui: &Ui, name: String) {
+        ui.data_mut(|d| d.insert_temp(ui.id().with("reveal-variable"), name));
+    }
+
     pub fn show_variables(
         ui: &mut Ui,
         variables: &mut ShellVariables,
@@ -86,18 +90,23 @@ impl NotebookVariableDetails<'_> {
                 .groupable(),
             ReflectedTableColumn::new("Preview", "preview").with_width(320.0),
         ];
-        let navigation = ReflectedTable::new("notebook-variables", &columns)
+        let table = ReflectedTable::new("notebook-variables", &columns)
             .without_selection()
             .with_result_count()
-            .with_search_hint("Search variables, types or previews")
-            .show_explorable_with_details(
-                ui,
-                rows.iter(),
-                |row| Id::new(&row.name),
-                &mut HashMap::new(),
-                |_| {},
-                &mut details,
-            );
+            .with_search_hint("Search variables, types or previews");
+        if let Some(name) =
+            ui.data_mut(|d| d.remove_temp::<String>(ui.id().with("reveal-variable")))
+        {
+            table.set_search_text(ui, name);
+        }
+        let navigation = table.show_explorable_with_details(
+            ui,
+            rows.iter(),
+            |row| Id::new(&row.name),
+            &mut HashMap::new(),
+            |_| {},
+            &mut details,
+        );
         ui.data_mut(|data| data.insert_temp(heights_id, details.heights));
         let navigation = navigation
             .map(NotebookOutputAction::Open)
@@ -149,6 +158,9 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookVariableDet
             .data(|data| data.get_temp::<String>(draft_id))
             .unwrap_or_else(|| name.clone());
         ui.horizontal_wrapped(|ui| {
+            ui.dnd_drag_source(ui.id().with("drag-variable"), name.clone(), |ui| {
+                ui.label("Drag to input")
+            });
             ui.selectable_value(&mut show_shape, false, "Value");
             ui.add_enabled_ui(shape.is_some(), |ui| {
                 ui.selectable_value(&mut show_shape, true, "Shape");
