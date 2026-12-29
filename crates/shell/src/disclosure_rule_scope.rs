@@ -1,4 +1,5 @@
 use crate::ShellRuleExpression;
+use crate::rule_operand::RuleOperand;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationExecutionResultDisclosureAuthorizationDecisionRequest;
@@ -228,7 +229,7 @@ impl DisclosureRuleScope {
                 let operation = Self::single_resolved_operation(requests).ok_or_else(|| {
                     eyre!("Operation rule scope requires a single resolved command")
                 })?;
-                let op_arg = ShellTokenStream::quote_argument(&facet_json::to_string(&operation)?);
+                let op_arg = RuleOperand::operation_argument(operation)?;
                 format!(
                     r#"if {{ $request.operation | is {op_arg} }} {{ $request | match ResultDisclosure {{ if {{ $variant.outcome_kind | is ResultDisclosureOutcomeKind::PrepareError }} {{ {action} }} }} }}"#
                 )
@@ -251,7 +252,7 @@ impl DisclosureRuleScope {
                 let operation = Self::single_resolved_operation(requests).ok_or_else(|| {
                     eyre!("Operation rule scope requires a single resolved command")
                 })?;
-                let op_arg = ShellTokenStream::quote_argument(&facet_json::to_string(&operation)?);
+                let op_arg = RuleOperand::operation_argument(operation)?;
                 format!(
                     r#"if {{ $request | is ResultDisclosure }} {{ if {{ $request.operation | is {op_arg} }} {{ {action} }} }}"#
                 )
@@ -588,6 +589,11 @@ mod tests {
             true,
             None,
         )?;
+        assert!(
+            op_results
+                .diagnostic_definition()
+                .contains("$request.operation | is example::HelpCommand")
+        );
         assert_eq!(eval(&op_results, &read_output)?, AgentApprovalRule::Allow);
         assert_eq!(eval(&op_results, &read_prepare)?, AgentApprovalRule::Allow);
         assert_eq!(eval(&op_results, &other_output)?, AgentApprovalRule::Ask);

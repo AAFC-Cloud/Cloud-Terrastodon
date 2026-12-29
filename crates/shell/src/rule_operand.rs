@@ -1,6 +1,7 @@
 use crate::RuleEvaluationContext;
 use crate::rule_request_path::RuleRequestPath;
 use crate::shell_selector::ShellSelector::Field;
+use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_auth_types::AuthSource;
 use eyre::Result;
 use eyre::ensure;
@@ -17,11 +18,39 @@ pub(crate) enum RuleOperand {
         effective_name: &'static str,
     },
     Authentication(AuthSource),
+    Operation(String),
     Unset,
 }
 
 impl RuleOperand {
+    /// Only emit plain paths. Other operation names need JSON and shell escaping.
+    pub(crate) fn is_operation_path(source: &str) -> bool {
+        source.contains("::")
+            && source.split("::").all(|part| {
+                let mut chars = part.chars();
+                chars
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+    }
+
+    pub(crate) fn operation_argument(operation: &str) -> Result<String> {
+        if Self::is_operation_path(operation) {
+            return Ok(operation.to_owned());
+        }
+        Ok(ShellTokenStream::quote_argument(&facet_json::to_string(
+            &operation,
+        )?))
+    }
+
     pub(crate) fn parse(path: &RuleRequestPath<'_>, source: &str) -> Result<Option<Self>> {
+        if let RuleRequestPath::Request(steps) = path
+            && matches!(steps.as_slice(), [Field("operation")])
+            && Self::is_operation_path(source)
+        {
+            return Ok(Some(Self::Operation(source.to_owned())));
+        }
         if source == "unset" {
             return Ok(Some(Self::Unset));
         }
@@ -86,6 +115,7 @@ impl RuleOperand {
         path: &RuleRequestPath<'_>,
     ) -> Result<bool> {
         Ok(match self {
+            Self::Operation(expected) => request.request.operation() == expected,
             Self::Variant {
                 name,
                 effective_name,

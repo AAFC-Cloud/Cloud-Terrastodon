@@ -456,7 +456,7 @@ fn show_rule_editor_field(ui: &mut Ui, expression: &mut String, width: f32) {
             .desired_rows(6)
             .desired_width(width)
             .hint_text(
-                r#"if { $request | is Execution } { if { $request.operation | is '"..."' } { permit --timeout 30s --equivalent-args } }"#,
+                "if { $request | is Execution } { if { $request.operation | is cloud_terrastodon_shell::help_command::HelpCommand } { permit --timeout 30s --equivalent-args } }",
             ),
     );
 }

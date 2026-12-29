@@ -429,6 +429,8 @@ mod tests {
                     ("$request | is not Execution", false, true),
                     ("$request.origin | is ExecutionOrigin::Agent", true, true),
                     ("$request.operation | is '\"example::ReadOp\"'", true, true),
+                    ("$request.operation | is example::ReadOp", true, true),
+                    ("$request.operation | is other::ReadOp", false, false),
                     ("$request.read_only() | is true", true, true),
                     ("$request.is_result_disclosure() | is true", false, true),
                 ] {

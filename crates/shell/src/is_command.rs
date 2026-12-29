@@ -21,6 +21,7 @@ pub struct IsCommand {
     /// Compare a JSON value or a qualified registered enum variant such as
     /// ResultDisclosureOutcomeKind::PrepareError. Rules also accept request
     /// references, `unset` (missing or null), and context-dependent aliases.
+    /// On $request.operation, use a full path such as cloud_terrastodon_shell::help_command::HelpCommand.
     #[facet(figue::positional)]
     pub expected: Option<String>,
     /// Compare with ==, !=, <, <=, >, >= or not. Equality is the default.

@@ -25,7 +25,7 @@ Example suggested *predicate* (synthetic ID, not a grant or a runnable claim):
 ```ct
 if { $request | is Execution } {
     if { $request.effective_caller().chat_id() | is '"chat-example"' } {
-        if { $request.operation | is '"example::HelpCommand"' } { permit --any-args --scope thread }
+        if { $request.operation | is example::HelpCommand } { permit --any-args --scope thread }
     }
 }
 ```

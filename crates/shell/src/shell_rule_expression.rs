@@ -12,6 +12,7 @@ use crate::extend_command::ExtendCommand;
 use crate::file_path_normalization::canonical_directory_root;
 use crate::from_json_command::FromJsonCommand;
 use crate::is_command::IsCommand;
+use crate::rule_operand::RuleOperand;
 use crate::rule_request_path::RuleRequestPath;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_row_operation::ShellRowOperation;
@@ -491,8 +492,7 @@ impl ShellRuleExpression {
             );
         }
         if !all_commands {
-            let operation =
-                ShellTokenStream::quote_argument(&facet_json::to_string(&request.operation)?);
+            let operation = RuleOperand::operation_argument(&request.operation)?;
             body = format!("if {{ $request.operation | is {operation} }} {{ {body} }}");
         }
         format!(r#"if {{ $request | is Execution }} {{ if {{ $request.origin | is ExecutionOrigin::Agent }} {{ {body} }} }}"#).parse()
@@ -540,9 +540,7 @@ impl ShellRuleExpression {
         let operation = operation.trim();
         ensure!(!operation.is_empty(), "operation name cannot be empty");
 
-        let operation_json = facet_json::to_string(&operation)
-            .wrap_err("encoding operation name for shell rule expression")?;
-        let operation_arg = ShellTokenStream::quote_argument(&operation_json);
+        let operation_arg = RuleOperand::operation_argument(operation)?;
 
         let decision_body = match action {
             AgentApprovalRule::Allow => {

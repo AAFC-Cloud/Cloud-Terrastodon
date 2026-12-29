@@ -2,6 +2,7 @@ use crate::RuleTarget;
 use crate::ShellRuleExpression;
 use crate::StructuredRuleAction;
 use crate::StructuredRuleCondition;
+use crate::rule_operand::RuleOperand;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -47,6 +48,18 @@ fn tokens(source: &str) -> Result<Vec<ShellToken>> {
 
 /// Strict token-tree comparison: no reconstruction of source we cannot model.
 fn same_tokens(a: &str, b: &str) -> Result<bool> {
+    // Older rules encoded a qualified operation as a JSON string. Accept
+    // that spelling only for an exact comparison of the operation field.
+    if a.trim_start().starts_with("$request.operation")
+        && let Some((path, rhs)) = comparison(a)?
+        && path == "$request.operation"
+        && let Some((other_path, name)) = comparison(b)?
+        && other_path == path
+        && RuleOperand::is_operation_path(&name)
+        && facet_json::from_str::<String>(&rhs).is_ok_and(|old| old == name)
+    {
+        return Ok(true);
+    }
     let a = tokens(a)?;
     let b = tokens(b)?;
     if a.len() != b.len() {
@@ -148,7 +161,10 @@ impl StructuredRule {
                 }
                 Operation(operation) => {
                     ensure!(!operation.trim().is_empty(), "operation must not be empty");
-                    format!("$request.operation | is {}", json_argument(operation)?)
+                    format!(
+                        "$request.operation | is {}",
+                        RuleOperand::operation_argument(operation)?
+                    )
                 }
                 ChatId(id) | NotebookId(id) => {
                     ensure!(
@@ -251,6 +267,7 @@ impl StructuredRule {
                         "ExecutionOrigin::Agent" => ExecutionOrigin::Agent,
                         _ => return Ok(None),
                     }),
+                    "$request.operation" if RuleOperand::is_operation_path(&rhs) => Operation(rhs),
                     "$request.operation" => Operation(facet_json::from_str(&rhs)?),
                     "$request.effective_caller().chat_id()" => ChatId(facet_json::from_str(&rhs)?),
                     "$request.effective_caller().notebook_id()" => {
@@ -361,6 +378,18 @@ mod tests {
     use super::*;
     use crate::StructuredRuleAction::*;
     use crate::StructuredRuleCondition::*;
+
+    #[test]
+    fn operation_paths_roundtrip_from_legacy_and_plain_rules() -> Result<()> {
+        let old = r#"if { $request | is Execution } { if { $request.operation | is '"cloud_terrastodon_shell::help_command::HelpCommand"' } { permit --any-args } }"#.parse()?;
+        let rule = StructuredRule::from_expression(&old).unwrap();
+        let plain = rule.to_expression()?;
+        assert!(plain.as_str().contains(
+            "$request.operation | is cloud_terrastodon_shell::help_command::HelpCommand"
+        ));
+        assert_eq!(StructuredRule::from_expression(&plain), Some(rule));
+        Ok(())
+    }
 
     #[test]
     fn structured_roundtrips_positive_guards_and_distinct_actions() {
