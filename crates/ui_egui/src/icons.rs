@@ -25,6 +25,7 @@ use cloud_terrastodon_ui_shell::reflected_value::ReflectedValue;
 use eframe::egui::Image;
 use eframe::egui::ImageSource;
 use eframe::egui::RichText;
+use eframe::egui::Sense;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eframe::egui::load::Bytes;
@@ -71,8 +72,6 @@ pub(crate) const HELIX_WORK_ORDER_ICON: ImageSource =
     navigation_icon(NavigationIcon::SELECTED_ITEMS);
 pub(crate) const HELIX_TICKETS_ICON: ImageSource =
     navigation_icon(NavigationIcon::DEVOPS_WORK_ITEMS);
-pub const SUBSCRIPTION_ICON: ImageSource = navigation_icon(NavigationIcon::SUBSCRIPTIONS_PNG);
-pub const RESOURCE_GROUP_ICON: ImageSource = navigation_icon(NavigationIcon::RESOURCE_GROUPS_PNG);
 pub const ABOUT_ICON: ImageSource = navigation_icon(NavigationIcon::ABOUT);
 pub const TAG_ICON: ImageSource = navigation_icon(NavigationIcon::TAG);
 pub const TAGS_ICON: ImageSource = navigation_icon(NavigationIcon::TAGS);
@@ -173,6 +172,15 @@ pub(crate) fn portal_target_icon_in(
 
 pub(crate) fn networking_icon() -> ImageSource<'static> {
     svg_source(&AzureVirtualNetworkIcon)
+}
+
+pub(crate) fn page_icon_clicked(ui: &mut Ui, page: PortalPage) -> bool {
+    ui.add(
+        Image::new(page_icon(page))
+            .fit_to_exact_size(Vec2::splat(ui.spacing().icon_width))
+            .sense(Sense::click()),
+    )
+    .clicked()
 }
 
 pub fn page_icon(page: PortalPage) -> ImageSource<'static> {

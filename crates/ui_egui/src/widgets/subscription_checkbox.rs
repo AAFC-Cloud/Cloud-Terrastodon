@@ -1,6 +1,7 @@
 use super::resource_group_checkbox::draw_resource_group_checkbox;
 use crate::app::MyApp;
-use crate::icons::SUBSCRIPTION_ICON;
+use crate::icons::page_icon_clicked;
+use crate::portal_page::PortalPage;
 use crate::workers::load_resource_groups::load_resource_groups;
 use cloud_terrastodon_azure::Subscription;
 use cloud_terrastodon_command::app_work::Loadable;
@@ -47,7 +48,7 @@ fn draw_header(app: &mut MyApp, subscription: &Subscription, ui: &mut Ui) {
         };
 
         let checked = app.checkbox_for(subscription.id);
-        if ui.image(SUBSCRIPTION_ICON).clicked() {
+        if page_icon_clicked(ui, PortalPage::Subscriptions) {
             debug!("Clicked on subscription icon");
             *checked ^= true;
         }

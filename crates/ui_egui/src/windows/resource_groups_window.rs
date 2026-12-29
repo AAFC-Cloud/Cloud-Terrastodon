@@ -1,7 +1,8 @@
 use crate::app::MyApp;
 use crate::azure_account_management::sign_in_again_button;
-use crate::icons::RESOURCE_GROUP_ICON;
+use crate::icons::page_icon;
 use crate::inventory_table::show_inventory_result_count;
+use crate::portal_page::PortalPage;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::workers::load_resource_groups::load_resource_groups;
@@ -67,7 +68,7 @@ pub(crate) fn resource_group_columns(include_subscription: bool) -> Vec<Reflecte
     let mut columns = vec![
         ReflectedTableColumn::new("Name", "name")
             .with_link("id")
-            .with_icon(|_, _| Some(RESOURCE_GROUP_ICON)),
+            .with_icon(|_, _| Some(page_icon(PortalPage::ResourceGroups))),
     ];
     if include_subscription {
         columns.push(

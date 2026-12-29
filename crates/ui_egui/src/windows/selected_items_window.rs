@@ -1,7 +1,7 @@
 use crate::app::MyApp;
 use crate::icons::DEVOPS_PROJECT_ICON;
-use crate::icons::RESOURCE_GROUP_ICON;
-use crate::icons::SUBSCRIPTION_ICON;
+use crate::icons::page_icon_clicked;
+use crate::portal_page::PortalPage;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountSession;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
@@ -64,7 +64,7 @@ pub fn selected_items_ui(app: &mut MyApp, ui: &mut egui::Ui) {
                         continue;
                     }
                     ui.horizontal(|ui| {
-                        if ui.image(SUBSCRIPTION_ICON).clicked() {
+                        if page_icon_clicked(ui, PortalPage::Subscriptions) {
                             debug!("Clicked on subscription icon");
                             *checked ^= true;
                         }
@@ -86,7 +86,7 @@ pub fn selected_items_ui(app: &mut MyApp, ui: &mut egui::Ui) {
                         continue;
                     }
                     ui.horizontal(|ui| {
-                        if ui.image(RESOURCE_GROUP_ICON).clicked() {
+                        if page_icon_clicked(ui, PortalPage::ResourceGroups) {
                             *checked ^= true;
                         }
                         ui.add(ShellCheckbox::new(checked, resource_group.name.as_str()));

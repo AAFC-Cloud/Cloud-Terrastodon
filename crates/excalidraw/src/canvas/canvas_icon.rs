@@ -57,6 +57,14 @@ impl CanvasIcon {
 
     pub fn prepare(assets: &CanvasAssets, key: CanvasIconKey) -> Result<CanvasImage> {
         let (mime, bytes) = key.artwork()?;
+        Self::prepare_artwork(assets, mime, bytes)
+    }
+
+    fn prepare_artwork(
+        assets: &CanvasAssets,
+        mime: CanvasImageMime,
+        bytes: &[u8],
+    ) -> Result<CanvasImage> {
         if mime == CanvasImageMime::Svg {
             return CanvasImage::vector(assets, std::str::from_utf8(bytes)?);
         }
@@ -111,19 +119,20 @@ mod tests {
 
     #[test]
     fn navigation_png_round_trips_as_original_bytes() -> Result<()> {
-        let key = "NavigationSubscriptionsPngIcon".parse::<CanvasIconKey>()?;
+        let bytes = include_bytes!("../../tests/fixtures/excalidraw/smiley.png");
         let folder = tempfile::tempdir()?;
         let store = CanvasStore::new(folder.path().to_owned());
         let doc = store.create("Icons".parse()?, None, CanvasScene::blank()?)?;
-        let placed = CanvasIcon::insert(&store, &doc, key, [0., 0.], None)?;
-        let json = placed.document.scene().excalidraw_json(&store.assets())?;
+        let image = CanvasIcon::prepare_artwork(&store.assets(), CanvasImageMime::Png, bytes)?;
+        let placed = image.place(&doc.document, [0., 0.], Some(CanvasImageWidth::ICON))?;
+        let json = placed.scene().excalidraw_json(&store.assets())?;
         let scene = CanvasScene::import_excalidraw(&json, &store.assets())?;
-        let item = placed.document.selected().unwrap();
+        let item = placed.selected().unwrap();
         let asset = scene.asset(item.file_id.as_ref().unwrap()).unwrap();
         assert!(!asset.is_svg());
         assert_eq!(
             store.assets().read(asset.digest().unwrap())?,
-            key.artwork()?.1
+            bytes.as_slice()
         );
         Ok(())
     }

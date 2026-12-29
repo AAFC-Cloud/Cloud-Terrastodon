@@ -1,6 +1,7 @@
 use super::subscription_checkbox_list::draw_subscription_checkbox_list;
 use crate::app::MyApp;
-use crate::icons::SUBSCRIPTION_ICON;
+use crate::icons::page_icon_clicked;
+use crate::portal_page::PortalPage;
 use crate::workers::load_subscriptions::load_subscriptions;
 use cloud_terrastodon_command::app_work::Loadable;
 use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
@@ -32,7 +33,7 @@ fn draw_header(app: &mut MyApp, ui: &mut Ui, toggle_key: Id) {
     match &app.azure.subscriptions {
         Loadable::Loaded { value: subs, .. } => {
             let subs = subs.clone();
-            if ui.image(SUBSCRIPTION_ICON).clicked() {
+            if page_icon_clicked(ui, PortalPage::Subscriptions) {
                 app.azure.toggle_intents.insert(toggle_key);
             }
 
@@ -49,7 +50,7 @@ fn draw_header(app: &mut MyApp, ui: &mut Ui, toggle_key: Id) {
             }
         }
         _ => {
-            if ui.image(SUBSCRIPTION_ICON).clicked() {
+            if page_icon_clicked(ui, PortalPage::Subscriptions) {
                 app.azure.toggle_intents.insert(toggle_key);
             }
             let elem = ui.label("Subscriptions");

@@ -24,8 +24,6 @@ macro_rules! navigation_icons {
 }
 
 navigation_icons! {
-    SUBSCRIPTIONS_PNG, "SubscriptionsPng", "Subscriptions (PNG)", "resources", "10002-icon-service-Subscriptions-4x.png";
-    RESOURCE_GROUPS_PNG, "ResourceGroupsPng", "Resource groups (PNG)", "resources", "10007-icon-service-Resource-Groups-4x.png";
     ABOUT, "About", "About", "portal", "about.svg";
     ACCESS_CONTROL, "AccessControl", "Access control", "identity", "access-control.svg";
     ACTIVITY_LOG, "ActivityLog", "Activity log", "portal", "activity-log.svg";
@@ -34,7 +32,6 @@ navigation_icons! {
     AUDITING, "Auditing", "Auditing", "portal", "auditing.svg";
     BACK, "Back", "Back", "portal", "back.svg";
     BMC_HELIX, "BmcHelix", "BMC Helix", "portal", "bmc-helix.svg";
-    DEVOPS_PNG, "DevOpsPng", "Azure DevOps (PNG)", "devops", "10261-icon-service-Azure-DevOps-4x.png";
     DEVOPS_AGENT_POOLS, "DevOpsAgentPools", "Azure DevOps agent pools", "devops", "devops-agent-pools.svg";
     DEVOPS_PIPELINES, "DevOpsPipelines", "Azure DevOps pipelines", "devops", "devops-pipelines.svg";
     DEVOPS_PROJECTS, "DevOpsProjects", "Azure DevOps projects", "devops", "devops-projects.svg";

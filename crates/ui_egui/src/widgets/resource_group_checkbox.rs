@@ -1,5 +1,6 @@
 use crate::app::MyApp;
-use crate::icons::RESOURCE_GROUP_ICON;
+use crate::icons::page_icon_clicked;
+use crate::portal_page::PortalPage;
 use cloud_terrastodon_azure::AzureResourceGroup;
 use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Ui;
@@ -12,7 +13,7 @@ pub fn draw_resource_group_checkbox(
 ) {
     ui.horizontal(|ui| {
         let checked = app.checkbox_for(&resource_group.id);
-        if ui.image(RESOURCE_GROUP_ICON).clicked() {
+        if page_icon_clicked(ui, PortalPage::ResourceGroups) {
             debug!("Clicked on resource_group icon");
             *checked ^= true;
         }
