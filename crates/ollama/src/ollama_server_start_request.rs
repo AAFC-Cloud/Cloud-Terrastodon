@@ -39,6 +39,10 @@ use tokio::time::timeout;
 pub struct OllamaServerStartRequest;
 
 impl OllamaServerStartRequest {
+    // A cold daemon can accept TCP connections more than 30 seconds before
+    // it answers /api/version, including when the desktop app started it.
+    const START_TIMEOUT: Duration = Duration::from_secs(90);
+
     async fn probe(
         server: &OllamaServerUrl,
         executor: &CloudTerrastodonExecutor,
@@ -46,7 +50,7 @@ impl OllamaServerStartRequest {
         // Windows loopback TCP connect retransmits for about 2.1 seconds before
         // reporting WSAECONNREFUSED, so a shorter deadline would mask a closed
         // listener as a timeout.
-        const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+        const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
         // Avoid creating REST artifacts for each retry while the process has
         // yet to listen. An open socket still needs the typed version check.
         let listener = tokio::select! {
@@ -56,7 +60,7 @@ impl OllamaServerStartRequest {
                 return Err(eyre!("Ollama probe cancelled"));
             }
             listener = timeout(
-                PROBE_TIMEOUT,
+                CONNECT_TIMEOUT,
                 TcpStream::connect(server.as_url().authority()),
             ) => listener.wrap_err("Waiting for the local Ollama listener")??,
         };
@@ -67,7 +71,7 @@ impl OllamaServerStartRequest {
             server.as_url().join("api/version")?,
             RestService::Ollama,
         )?
-        .transport_timeout(PROBE_TIMEOUT)
+        .transport_timeout(Self::START_TIMEOUT)
         .receive(executor)
         .await
     }
@@ -176,7 +180,6 @@ impl Operation for OllamaServerStartRequest {
     {
         Box::pin(async move {
             static STARTING: Mutex<()> = Mutex::const_new(());
-            const START_TIMEOUT: Duration = Duration::from_secs(20);
             const PROBE_DELAY: Duration = Duration::from_millis(350);
 
             let _starting = STARTING.lock().await;
@@ -191,7 +194,7 @@ impl Operation for OllamaServerStartRequest {
                 "Starting Ollama. Check that Ollama is installed and available on PATH",
             )?;
 
-            let ready = timeout(START_TIMEOUT, async {
+            let ready = timeout(Self::START_TIMEOUT, async {
                 loop {
                     tokio::select! {
                         biased;
@@ -221,7 +224,7 @@ impl Operation for OllamaServerStartRequest {
                     Err(refusal.wrap_err(format!(
                         "Ollama did not become ready at {server} in {} seconds.{detail} \
                          Check the Ollama logs or try running `ollama serve` in a terminal.",
-                        START_TIMEOUT.as_secs()
+                        Self::START_TIMEOUT.as_secs()
                     )))
                 }
             }
@@ -268,6 +271,16 @@ mod tests {
 
     #[tokio::test]
     async fn probe_reads_the_version_from_a_loopback_listener() -> Result<()> {
+        check_version_after(Duration::ZERO).await
+    }
+
+    #[tokio::test]
+    #[ignore = "simulates a slow cold start with a real loopback HTTP connection"]
+    async fn probe_waits_for_a_cold_daemon_after_the_port_opens() -> Result<()> {
+        check_version_after(Duration::from_secs(35)).await
+    }
+
+    async fn check_version_after(delay: Duration) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let server: OllamaServerUrl = format!("http://{address}").parse()?;
@@ -296,6 +309,7 @@ mod tests {
                     request.starts_with("GET /api/version HTTP/1.1\r\n"),
                     "{request}"
                 );
+                sleep(delay).await;
                 let body = r#"{"version":"0.12.0"}"#;
                 stream
                     .write_all(
