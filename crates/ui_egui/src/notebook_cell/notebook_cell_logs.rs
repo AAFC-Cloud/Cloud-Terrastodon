@@ -1,3 +1,5 @@
+use super::notebook_cell_preview::show_cell_preview;
+use crate::portal_log_ui::{level_color, level_text};
 use crate::response_tooltip::ResponseTooltip;
 use crate::run_log_view::RunLogView;
 use cloud_terrastodon_shell::NotebookCellOutputShowArgs;
@@ -6,12 +8,14 @@ use eframe::egui::FontId;
 use eframe::egui::Label;
 use eframe::egui::Layout;
 use eframe::egui::RichText;
+use eframe::egui::Sense;
 use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eframe::egui::collapsing_header::CollapsingState;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use teamy_tracing::capture::LogBuffer;
+use teamy_tracing::capture::LogLevel;
 use teamy_tracing::capture::LogValue;
 use tracing::Span;
 use tracing::info_span;
@@ -22,6 +26,8 @@ pub(super) struct NotebookCellLogs {
     cursor: usize,
     complete: bool,
     view: RunLogView,
+    // Count the entire run, including records evicted from the bounded view.
+    counts: [(LogLevel, usize); 5],
 }
 
 impl NotebookCellLogs {
@@ -34,6 +40,14 @@ impl NotebookCellLogs {
             cursor,
             complete: false,
             view: RunLogView::default(),
+            counts: [
+                LogLevel::Trace,
+                LogLevel::Debug,
+                LogLevel::Info,
+                LogLevel::Warn,
+                LogLevel::Error,
+            ]
+            .map(|level| (level, 0)),
         }
     }
 
@@ -53,6 +67,13 @@ impl NotebookCellLogs {
                         name == "run_id" && matches!(value, LogValue::Text(text) if text == &run_id)
                     })
             }) {
+                if let Some((_, count)) = self
+                    .counts
+                    .iter_mut()
+                    .find(|(level, _)| *level == record.level)
+                {
+                    *count += 1;
+                }
                 self.view.push(record);
             }
         }
@@ -83,37 +104,75 @@ impl NotebookCellLogs {
                 }
             });
         };
-        let header = |ui: &mut Ui, label: RichText| {
+        let header = |ui: &mut Ui, counts: &[(LogLevel, usize)]| {
+            let mut clicked = false;
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let inline = ui
-                    .horizontal(|ui| {
-                        ui.add(Label::new(label).wrap());
-                        if ui.available_width() >= id_width {
-                            cell_link(ui);
-                            true
-                        } else {
-                            false
+                let row = |ui: &mut Ui| {
+                    if counts.is_empty() {
+                        ui.add(
+                            Label::new(RichText::new("No logs emitted for this cell").weak())
+                                .wrap(),
+                        );
+                    } else {
+                        clicked = ui.add(Label::new("Logs").sense(Sense::click())).clicked();
+                        for &(level, count) in counts {
+                            let text = format!("{} {count}", level_text(level));
+                            let label = RichText::new(text).small().color(level_color(ui, level));
+                            clicked |= ui
+                                .add(Label::new(label).extend().sense(Sense::click()))
+                                .tooltip_above(
+                                    "Total for this run, including filtered and evicted records",
+                                )
+                                .clicked();
                         }
-                    })
-                    .inner;
+                    }
+                    if ui.available_width() >= id_width {
+                        cell_link(ui);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                let inline = if counts.is_empty() {
+                    ui.horizontal(row)
+                } else {
+                    ui.horizontal_wrapped(row)
+                }
+                .inner;
                 if !inline {
                     ui.horizontal(cell_link);
                 }
             });
+            clicked
         };
         if let Some(logs) = logs.filter(|logs| !logs.view.is_empty()) {
-            CollapsingState::load_with_default_open(
+            let resize_id = ui.make_persistent_id("log-height");
+            let mut clicked = false;
+            let mut response = CollapsingState::load_with_default_open(
                 ui.ctx(),
                 ui.make_persistent_id("cell-logs"),
                 false,
             )
-            .show_header(ui, |ui| header(ui, RichText::new("Logs")))
-            .body(|ui| {
-                ui.push_id(logs.run_id, |ui| logs.view.show(ui));
+            .show_header(ui, |ui| clicked = header(ui, &logs.counts));
+            if clicked {
+                response.toggle();
+            }
+            response.body(|ui| {
+                show_cell_preview(
+                    ui,
+                    resize_id,
+                    "logs-grip",
+                    260.0,
+                    "Resize logs",
+                    |ui, height| {
+                        ui.set_height(height);
+                        ui.push_id(logs.run_id, |ui| logs.view.show_full_height(ui));
+                    },
+                );
             });
         } else {
-            header(ui, RichText::new("No logs emitted for this cell").weak());
+            header(ui, &[]);
         }
     }
 }
@@ -123,7 +182,6 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::time::SystemTime;
-    use teamy_tracing::capture::LogLevel;
     use teamy_tracing::capture::LogRecord;
     use teamy_tracing::capture::LogSpan;
 
@@ -190,6 +248,64 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == &args.command()))
         );
+    }
+
+    #[test]
+    fn logs_label_toggles_counted_resizable_preview() {
+        use super::super::notebook_interaction_tests::{button, draw, find};
+        use eframe::egui::{Context, Event, Id, vec2};
+        let capture = LogBuffer::new();
+        let mut logs = NotebookCellLogs::new(0);
+        for level in [LogLevel::Debug, LogLevel::Debug, LogLevel::Info] {
+            capture.push(LogRecord {
+                timestamp: SystemTime::now(),
+                level,
+                target: Arc::from("test"),
+                message: Arc::from("synthetic event"),
+                fields: vec![],
+                spans: vec![LogSpan {
+                    name: Arc::from(NotebookCellLogs::SPAN_NAME),
+                    fields: vec![("run_id".into(), LogValue::Text(logs.run_id.to_string()))],
+                }],
+                file: None,
+                line: None,
+            });
+        }
+        logs.poll(&capture, true);
+        let args = NotebookCellOutputShowArgs {
+            pid: None,
+            notebook: Some(Default::default()),
+            cell: Default::default(),
+        };
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut frame = |events| {
+            let mut grip = Id::NULL;
+            let output = draw(&ctx, events, |ui| {
+                grip = ui.make_persistent_id("log-height").with("logs-grip");
+                NotebookCellLogs::show(Some(&mut logs), ui, args.clone());
+            });
+            (output, ctx.read_response(grip).map(|r| r.rect.center()))
+        };
+        let (closed, grip) = frame(vec![]);
+        assert!(grip.is_none());
+        for label in ["TRACE 0", "DEBUG 2", "INFO 1", "WARN 0", "ERROR 0"] {
+            find(&closed, label);
+        }
+        let pos = find(&closed, "Logs");
+        frame(button(pos, true));
+        frame(button(pos, false));
+        let (open, grip) = frame(vec![]);
+        find(&open, "synthetic event");
+        let start = grip.unwrap();
+        let end = start + vec2(0., 50.);
+        frame(button(start, true));
+        frame(vec![Event::PointerMoved(end)]);
+        frame(button(end, false));
+        assert!((frame(vec![]).1.unwrap().y - end.y).abs() <= 1.);
+        frame(button(pos, true));
+        frame(button(pos, false));
+        assert!(frame(vec![]).1.is_none());
     }
 
     #[test]

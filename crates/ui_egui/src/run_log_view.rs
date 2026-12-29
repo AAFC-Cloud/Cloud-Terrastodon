@@ -1,4 +1,5 @@
 use crate::inventory_table::show_inventory_table;
+use crate::portal_log_ui::level_label;
 use crate::portal_log_ui::level_text;
 use crate::portal_log_ui::log_record_text;
 use crate::portal_log_ui::log_scopes;
@@ -11,7 +12,6 @@ use eframe::egui::Button;
 use eframe::egui::ComboBox;
 use eframe::egui::Frame;
 use eframe::egui::Panel;
-use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use egui_extras::Column;
@@ -306,13 +306,7 @@ impl RunLogView {
                             ui.add(eframe::egui::Label::new(log_time_text(record)).truncate());
                         });
                         row.col(|ui| {
-                            let color = match record.level {
-                                LogLevel::Trace | LogLevel::Debug => ui.visuals().weak_text_color(),
-                                LogLevel::Info => ui.visuals().text_color(),
-                                LogLevel::Warn => ui.visuals().warn_fg_color,
-                                LogLevel::Error => ui.visuals().error_fg_color,
-                            };
-                            ui.label(RichText::new(level_text(record.level)).color(color));
+                            ui.label(level_label(ui, record.level));
                         });
                         row.col(|ui| {
                             let scopes = log_scopes(record);

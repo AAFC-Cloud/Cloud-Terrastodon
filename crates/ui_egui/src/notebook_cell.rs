@@ -1034,7 +1034,7 @@ impl NotebookCell {
                 self.show_result(ui, resize_id, demo_mode, executor.cancellation(), show_account);
 
             if !demo_mode {
-                if let Some(notebook) = notebook {
+                if !self.markdown && let Some(notebook) = notebook {
                     // Output renderers can expand the parent Ui. Align the cell
                     // address to the original editor width even for wide output.
                     ui.scope(|ui| {

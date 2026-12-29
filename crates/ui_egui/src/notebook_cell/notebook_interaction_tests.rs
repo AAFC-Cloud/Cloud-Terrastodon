@@ -9,7 +9,7 @@ use eframe::egui::Pos2;
 use eframe::egui::RawInput;
 use eframe::egui::Shape;
 
-fn draw(ctx: &Context, events: Vec<Event>, ui: impl FnMut(&mut Ui)) -> FullOutput {
+pub(super) fn draw(ctx: &Context, events: Vec<Event>, ui: impl FnMut(&mut Ui)) -> FullOutput {
     let mut output = ctx.run_ui(
         RawInput {
             events,
@@ -29,7 +29,7 @@ fn labels(frame: &FullOutput) -> impl Iterator<Item = (&str, Pos2)> {
     })
 }
 
-fn find(frame: &FullOutput, label: &str) -> Pos2 {
+pub(super) fn find(frame: &FullOutput, label: &str) -> Pos2 {
     labels(frame)
         .find(|(s, _)| *s == label)
         .unwrap_or_else(|| {
@@ -41,7 +41,7 @@ fn find(frame: &FullOutput, label: &str) -> Pos2 {
         .1
 }
 
-fn button(pos: Pos2, pressed: bool) -> Vec<Event> {
+pub(super) fn button(pos: Pos2, pressed: bool) -> Vec<Event> {
     vec![
         Event::PointerMoved(pos),
         Event::PointerButton {
@@ -291,9 +291,14 @@ fn split_notebook_keeps_profile_and_cell_address_inside_the_pane() -> Result<()>
         let ctx = Context::default();
         let mut selected = CommandProfileId::default();
         let mut failures = Vec::new();
-        for width in [
+        for (width, markdown) in [
             870., 620., 584., 544., 500., 475., 450., 420., 390., 355., 312., 270., 225.,
-        ] {
+        ]
+        .into_iter()
+        .map(|width| (width, false))
+        .chain([(620., true)])
+        {
+            cell.markdown = markdown;
             let bounds = Rect::from_min_size(Pos2::new(98., 35.), vec2(width, 620.));
             let frame = draw(&ctx, vec![], |ui| {
                 let mut pane = ui.new_child(UiBuilder::new().max_rect(bounds));
@@ -328,6 +333,10 @@ fn split_notebook_keeps_profile_and_cell_address_inside_the_pane() -> Result<()>
                         );
                     });
             });
+            if cell.markdown {
+                assert!(!labels(&frame).any(|(s, _)| s == "No logs emitted for this cell"));
+                continue;
+            }
             for label in ["Follow default · default", id.as_str()] {
                 let text = frame
                     .shapes

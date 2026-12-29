@@ -335,10 +335,7 @@ fn show_log_records(
                             ui.add(Label::new(log_time_text(record)).truncate());
                         });
                         row.col(|ui| {
-                            ui.label(
-                                RichText::new(level_text(record.level))
-                                    .color(level_color(record.level)),
-                            );
+                            ui.label(level_label(ui, record.level));
                         });
                         row.col(|ui| {
                             let target = escape_display(&record.target);
@@ -478,13 +475,21 @@ fn show_fields(ui: &mut Ui, fields: &[(String, LogValue)], full: bool) {
     }
 }
 
-fn level_color(level: LogLevel) -> Color32 {
-    match level {
-        LogLevel::Trace | LogLevel::Debug => Color32::GRAY,
-        LogLevel::Info => Color32::from_rgb(0, 112, 190),
-        LogLevel::Warn => Color32::from_rgb(153, 94, 0),
-        LogLevel::Error => Color32::from_rgb(185, 35, 38),
-    }
+/// Match tracing-subscriber's ANSI hues, adjusted for the current background.
+pub(crate) fn level_color(ui: &Ui, level: LogLevel) -> Color32 {
+    let (light, dark) = match level {
+        LogLevel::Trace => ([133, 54, 151], [220, 148, 255]),
+        LogLevel::Debug => ([0, 90, 174], [103, 181, 255]),
+        LogLevel::Info => ([16, 115, 63], [95, 210, 139]),
+        LogLevel::Warn => ([144, 94, 0], [255, 211, 79]),
+        LogLevel::Error => ([185, 35, 38], [255, 116, 116]),
+    };
+    let [r, g, b] = if ui.visuals().dark_mode { dark } else { light };
+    Color32::from_rgb(r, g, b)
+}
+
+pub(crate) fn level_label(ui: &Ui, level: LogLevel) -> RichText {
+    RichText::new(level_text(level)).color(level_color(ui, level))
 }
 
 pub(crate) fn level_text(level: LogLevel) -> &'static str {
