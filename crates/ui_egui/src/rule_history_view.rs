@@ -262,7 +262,7 @@ impl RuleHistoryView {
             )
     }
 
-    fn type_link(ui: &mut Ui, name: &str) -> Option<PortalTabOpen> {
+    pub(crate) fn type_link(ui: &mut Ui, name: &str) -> Option<PortalTabOpen> {
         match name.parse::<RegisteredShape>() {
             Ok(shape) => {
                 let link = ui

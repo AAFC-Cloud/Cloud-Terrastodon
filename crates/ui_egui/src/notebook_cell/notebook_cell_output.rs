@@ -19,6 +19,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::reflected_value::ReflectedValueCloudExt;
+use crate::reflected_value_tree::ReflectedValueTree;
 use crate::resource_output::format_label;
 use crate::response_tooltip::ResponseTooltip;
 use crate::stream_arrival::StreamArrival;
@@ -177,7 +178,7 @@ impl NotebookCellOutput {
             OutputPresentation::Tree => {
                 if let Some(value) = self.value.peek_facet() {
                     let payload = Self::result_payload(ui, value);
-                    Self::show_tree(ui, height, payload, demo_mode);
+                    return Self::show_tree(ui, height, payload, demo_mode);
                 }
                 None
             }
@@ -319,12 +320,19 @@ impl NotebookCellOutput {
         rendered.show(ui, Self::preview_scroll_area(label, remaining));
     }
 
-    fn show_tree(ui: &mut Ui, height: f32, value: Peek<'_, 'static>, demo_mode: bool) {
-        ReflectedValue::from_peek(value).show_preview(
+    fn show_tree(
+        ui: &mut Ui,
+        height: f32,
+        value: Peek<'_, 'static>,
+        demo_mode: bool,
+    ) -> Option<NotebookOutputAction> {
+        ReflectedValueTree::show_preview(
             ui,
+            value,
             Self::preview_scroll_area("reflected-result", height),
             demo_mode,
-        );
+        )
+        .map(NotebookOutputAction::Open)
     }
 
     fn result_payload<'a>(ui: &mut Ui, value: Peek<'a, 'static>) -> Peek<'a, 'static> {
@@ -500,7 +508,7 @@ impl NotebookCellOutput {
                 let id = ui.make_persistent_id("result-table");
                 return table.show(ui, id, height).map(NotebookOutputAction::Open);
             }
-            Self::show_tree(ui, height, value, demo_mode);
+            return Self::show_tree(ui, height, value, demo_mode);
         }
         None
     }

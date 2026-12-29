@@ -3,7 +3,11 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_tree_expansion::ReflectedTreeExpansion;
 use crate::reflected_value::ReflectedValue;
 use crate::reflected_value::ReflectedValueCloudExt;
+use crate::rule_history_view::RuleHistoryView;
 use cloud_terrastodon_azure::EntraDirectoryObject;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::OperationExecutionResultDisclosureAuthorizationDecisionRequest;
+use cloud_terrastodon_shell::RuleHistoryEntry;
 use cloud_terrastodon_shell::ShellShapeType;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::ScrollArea;
@@ -46,11 +50,12 @@ impl ReflectedValueTree<'_> {
         value: Peek<'_, 'static>,
         scroll: ScrollArea,
         demo_mode: bool,
-    ) {
+    ) -> Option<PortalTabOpen> {
         let id = ui.make_persistent_id("reflected-tree-expansion");
         let mut expansion: ReflectedTreeExpansion =
             ui.data_mut(|data| data.remove_temp(id)).unwrap_or_default();
         let levels = expansion.begin(ui);
+        let mut navigation = None;
         scroll.show(ui, |ui| {
             if !ui.clip_rect().is_positive() {
                 return;
@@ -61,11 +66,13 @@ impl ReflectedValueTree<'_> {
                 ..Default::default()
             };
             tree.show_root(ui, value);
+            navigation = tree.navigation;
         });
         if expansion.levels() != levels {
             ui.ctx().request_repaint();
         }
         ui.data_mut(|data| data.insert_temp(id, expansion));
+        navigation
     }
 
     fn show_root(&mut self, ui: &mut Ui, value: Peek<'_, 'static>) {
@@ -80,7 +87,7 @@ impl ReflectedValueTree<'_> {
         } else if let Some(text) = ReflectedValue::scalar_proxy_text(value) {
             ui.label(text);
         } else if let Ok(record) = value.into_struct() {
-            self.show_record(ui, record, 0);
+            self.show_record(ui, value, record, 0);
         } else {
             self.show_field(ui, value, value.shape().effective_name(), 0, expand_lists);
         }
@@ -119,12 +126,61 @@ impl ReflectedValueTree<'_> {
         });
     }
 
-    fn show_record(&mut self, ui: &mut Ui, record: PeekStruct<'_, 'static>, depth: usize) {
+    fn show_record(
+        &mut self,
+        ui: &mut Ui,
+        owner: Peek<'_, 'static>,
+        record: PeekStruct<'_, 'static>,
+        depth: usize,
+    ) {
         for (index, field) in record.ty().fields.iter().enumerate() {
             let label = field.effective_name().replace('_', " ");
             if field.is_sensitive() {
                 ui.label(format!("{label} · Redacted"));
             } else if let Ok(value) = record.field(index) {
+                let label = if self.expansion.as_ref().is_some_and(|e| e.show_types) {
+                    format!("{label} · {}", value.shape().type_name())
+                } else {
+                    label
+                };
+                // Only the typed authorization records define these fields as registry identities.
+                if self.show_item_names
+                    && matches!(field.name, "argument_shapes" | "operation")
+                    && (owner.get::<OperationAuthorizationDecisionRequest>().is_ok()
+                        || owner
+                            .get::<OperationExecutionResultDisclosureAuthorizationDecisionRequest>()
+                            .is_ok()
+                        || owner.get::<RuleHistoryEntry>().is_ok())
+                {
+                    if field.name == "argument_shapes"
+                        && let Ok(names) = value.get::<Vec<String>>()
+                    {
+                        self.show_header(
+                            ui,
+                            format!("{label} ({})", names.len()),
+                            false,
+                            |tree, ui| {
+                                for (i, name) in names.iter().enumerate() {
+                                    ui.push_id(i, |ui| {
+                                        tree.navigation = RuleHistoryView::type_link(ui, name)
+                                            .or(tree.navigation.take());
+                                    });
+                                }
+                            },
+                        );
+                        continue;
+                    }
+                    if field.name == "operation"
+                        && let Ok(name) = value.get::<String>()
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&label);
+                            self.navigation =
+                                RuleHistoryView::type_link(ui, name).or(self.navigation.take());
+                        });
+                        continue;
+                    }
+                }
                 self.show_field(ui, value, &label, depth, false);
             }
         }
@@ -208,7 +264,7 @@ impl ReflectedValueTree<'_> {
                 self.show_field(ui, value, label, depth + 1, false);
             } else {
                 self.show_header(ui, label, false, |tree, ui| {
-                    tree.show_record(ui, record, depth + 1)
+                    tree.show_record(ui, value, record, depth + 1)
                 });
             }
         } else if let Ok(enumeration) = value.into_enum()
@@ -422,7 +478,7 @@ mod tests {
                             Peek::new(&shape),
                             ScrollArea::both(),
                             false,
-                        )
+                        );
                     },
                 );
                 frame.textures_delta.clear();
@@ -485,7 +541,7 @@ mod tests {
                         Peek::new(&items),
                         ScrollArea::both(),
                         false,
-                    )
+                    );
                 },
             );
             frame.textures_delta.clear();

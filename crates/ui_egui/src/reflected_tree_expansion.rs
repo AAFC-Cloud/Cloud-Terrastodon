@@ -7,6 +7,7 @@ use eframe::egui::collapsing_header::CollapsingState;
 /// The open and closed headers reachable in a reflected result on the last draw.
 #[derive(Clone, Default)]
 pub(crate) struct ReflectedTreeExpansion {
+    pub show_types: bool,
     headers: Vec<(usize, Id, bool)>,
 }
 
@@ -22,6 +23,7 @@ impl ReflectedTreeExpansion {
                 .add_enabled(collapse.is_some(), Button::new("-"))
                 .tooltip_above("Collapse one level")
                 .clicked();
+            ui.checkbox(&mut self.show_types, "Show type names");
             let change = if expand_clicked {
                 expand.map(|level| (level, true))
             } else if collapse_clicked {

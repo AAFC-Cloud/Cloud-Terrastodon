@@ -7,8 +7,7 @@ use crate::format_token_count::format_token_count;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::preview_resize_grip::show_preview_resize_grip;
 use crate::reflected_output_table::ReflectedOutputTable;
-use crate::reflected_value::ReflectedValue;
-use crate::reflected_value::ReflectedValueCloudExt;
+use crate::reflected_value_tree::ReflectedValueTree;
 use crate::resource_output::format_label;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::CliOutput;
@@ -285,14 +284,16 @@ impl AgentChatToolResult {
                         *navigation = Some(target);
                     }
                 } else {
-                    ReflectedValue::from_peek(value).show_preview(
+                    *navigation = ReflectedValueTree::show_preview(
                         ui,
+                        value,
                         ScrollArea::both()
                             .id_salt(picker_id.with("tree"))
                             .max_height(height)
                             .auto_shrink([false, !resizable]),
                         false,
-                    );
+                    )
+                    .or(navigation.take());
                 }
                 if let Some(id) = resize_id {
                     show_preview_resize_grip(
