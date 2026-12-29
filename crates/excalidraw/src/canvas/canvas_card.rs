@@ -40,6 +40,22 @@ impl CanvasCard {
             .resource_address()
             .or(item.text.as_deref())
             .unwrap_or_default();
+        let caption;
+        let source = if let Some(card) = &item.reference.card_presentation {
+            let title = if card.title.is_empty() {
+                source
+            } else {
+                &card.title
+            };
+            caption = if card.subtitle.is_empty() {
+                title.to_owned()
+            } else {
+                format!("{title}\n{}", card.subtitle)
+            };
+            caption.as_str()
+        } else {
+            source
+        };
         let w = item.bounds.width;
         let h = item.bounds.height;
         let default = item.stroke == "#1e1e1e";

@@ -31,6 +31,55 @@ fn change(value: &str) -> Result<CanvasAction> {
 }
 
 #[test]
+fn card_appearance_survives_reopen_without_changing_the_destination() -> Result<()> {
+    use super::CanvasCardPresentation;
+    let presentation = CanvasCardPresentation {
+        title: "Synthetic subscription".into(),
+        subtitle: "00000000-0000-0000-0000-000000000001".into(),
+        icon: Some("AzureStorageAccountIcon".parse()?),
+    };
+    let action = CanvasAction::SetCard {
+        presentation: presentation.clone(),
+    };
+    let wire = facet_json::to_string(&action)?;
+    let doc = CanvasDocument::open(CanvasScene::blank()?)?
+        .apply(&[insert()?, facet_json::from_str(&wire)?])?;
+    let reopened = CanvasDocument::open(doc.scene().clone())?;
+    let item = &reopened.drawing().elements[0];
+    assert_eq!(item.resource_address(), Some(ADDRESS));
+    assert_eq!(
+        item.reference.card_presentation.as_ref(),
+        Some(&presentation)
+    );
+    let changed = doc.apply(&[change("ct another")?])?;
+    assert_eq!(
+        changed
+            .selected()
+            .unwrap()
+            .reference
+            .card_presentation
+            .as_ref(),
+        Some(&presentation)
+    );
+    let reset = changed.apply(&[CanvasAction::SetCard {
+        presentation: Default::default(),
+    }])?;
+    assert!(
+        reset
+            .selected()
+            .unwrap()
+            .reference
+            .card_presentation
+            .is_none()
+    );
+    assert_eq!(
+        reset.selected().unwrap().resource_address(),
+        Some("ct another")
+    );
+    Ok(())
+}
+
+#[test]
 fn address_actions_require_one_line_and_keep_the_wire_spelling() -> Result<()> {
     assert_eq!(
         CanvasResourceAddress::input("\u{a0}ct  list\u{2009}"),

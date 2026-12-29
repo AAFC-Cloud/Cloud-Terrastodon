@@ -638,6 +638,7 @@ impl CanvasDocument {
             | CanvasAction::InsertPoint { .. }
             | CanvasAction::RemovePoint { .. }
             | CanvasAction::SetReference { .. }
+            | CanvasAction::SetCard { .. }
             | CanvasAction::FlipImage { .. }
             | CanvasAction::SetText { .. } => self.edit_selection(action, None)?,
         }
@@ -849,6 +850,7 @@ impl CanvasDocument {
                 | CanvasAction::InsertPoint { .. }
                 | CanvasAction::RemovePoint { .. }
                 | CanvasAction::SetReference { .. }
+                | CanvasAction::SetCard { .. }
                 | CanvasAction::SetText { .. }
                 | CanvasAction::FlipImage { .. }
                 | CanvasAction::Resize { .. }
@@ -966,6 +968,19 @@ impl CanvasDocument {
                         }
                     }
                     path_geometry(fields, &points)
+                }
+                CanvasAction::SetCard { presentation } => {
+                    ensure!(
+                        item.can_edit_reference(),
+                        "Select one editable CT reference"
+                    );
+                    let mut data = custom_data(fields)?.unwrap_or_default();
+                    if presentation == &Default::default() {
+                        data.remove("ctCard");
+                    } else {
+                        set(&mut data, "ctCard", presentation)?;
+                    }
+                    set(fields, "customData", &data)
                 }
                 CanvasAction::SetReference { address } => {
                     ensure!(

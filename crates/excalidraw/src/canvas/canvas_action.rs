@@ -1,6 +1,7 @@
 use super::CanvasAlignment;
 use super::CanvasBranchCount;
 use super::CanvasBranchDirection;
+use super::CanvasCardPresentation;
 use super::CanvasDistribution;
 use super::CanvasElementKind;
 use super::CanvasImageFlip;
@@ -62,6 +63,10 @@ pub enum CanvasAction {
     },
     SetReference {
         address: CanvasResourceAddress,
+    },
+    /// Change the visible card without changing its navigation address.
+    SetCard {
+        presentation: CanvasCardPresentation,
     },
     Select {
         ids: Vec<ExcalidrawElementId>,
@@ -183,6 +188,7 @@ impl CanvasAction {
             [CanvasAction::UnbindLabel] => "Unbind label",
             [CanvasAction::Reference { .. }] => "Insert reference",
             [CanvasAction::SetReference { .. }] => "Edit reference",
+            [CanvasAction::SetCard { .. }] => "Edit reference card",
             [CanvasAction::Style { .. }] => "Change style",
             [CanvasAction::PasteStyle { .. }] => "Paste style",
             [CanvasAction::Move { .. }] => "Move",

@@ -1,8 +1,9 @@
+use super::CanvasCardPresentation;
 use super::CanvasResourceAddress;
 use crate::interactive_scene_fields::SceneFields;
 use facet::Facet;
 
-/// The two fields are flattened into the existing CLI inspection format.
+/// These fields are flattened into the CLI inspection format.
 /// File and URL targets remain plain strings. Only a verified text element
 /// may expose its address as an editable CT reference.
 #[derive(Clone, Debug, Default, Eq, Facet, PartialEq)]
@@ -11,6 +12,8 @@ pub struct CanvasReference {
     reference: Option<String>,
     #[facet(default)]
     is_resource_reference: bool,
+    #[facet(default)]
+    pub card_presentation: Option<CanvasCardPresentation>,
 }
 
 impl CanvasReference {
@@ -30,6 +33,10 @@ impl CanvasReference {
         Self {
             reference,
             is_resource_reference,
+            card_presentation: custom
+                .get("ctCard")
+                .filter(|_| is_resource_reference)
+                .and_then(|data| facet_json::from_str(data.as_str()).ok()),
         }
     }
 
