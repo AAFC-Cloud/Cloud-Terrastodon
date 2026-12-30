@@ -1,4 +1,5 @@
 use super::ShellStream;
+use crate::ShellPipelineShape;
 use crate::shell_stream_handle::ShellStreamHandle;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::StreamCursor;
@@ -16,6 +17,12 @@ pub struct PublishedStream(pub(super) Arc<ShellStream>);
 impl PublishedStream {
     pub fn item_count(&self) -> usize {
         self.0.history.len()
+    }
+
+    /// Return the static pipeline shape captured when this stream started, if known.
+    #[must_use]
+    pub fn shape(&self) -> Option<ShellPipelineShape> {
+        self.0.shape.clone()
     }
 
     pub fn handle(&self) -> CliOutput {

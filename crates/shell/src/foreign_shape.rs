@@ -6,10 +6,16 @@ use cloud_terrastodon_ctmp::Thing;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use facet::Facet;
+use facet::Shape;
+use facet_value::Value;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
+use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct ForeignShape {
@@ -45,8 +51,81 @@ impl ForeignShape {
         None
     }
 
-    pub(crate) fn is_list(&self) -> bool {
+    pub fn is_list(&self) -> bool {
         matches!(self.inner(&self.root), Some(Thing::List(_)))
+    }
+
+    pub(crate) fn into_list(mut self) -> Self {
+        if self.is_list() {
+            return self;
+        }
+        let item = self.root.clone();
+        self.root = self.insert(Thing::List(item));
+        self
+    }
+
+    /// Return the row input contract for collection operators (`map`, `select`, `where`).
+    pub(crate) fn row_input(&self) -> Option<(Option<&'static Shape>, &'static Shape, bool)> {
+        match self.inner(&self.root)? {
+            Thing::List(item_id) => Some((None, self.static_shape(item_id), true)),
+            Thing::Record(_) | Thing::Enum(_) | Thing::Tagged { .. } | Thing::Untagged(_) => {
+                Some((None, Value::SHAPE, false))
+            }
+            _ => None,
+        }
+    }
+
+    fn static_shape(&self, id: &str) -> &'static Shape {
+        match self.inner(id) {
+            Some(Thing::Scalar(name)) => match name.as_str() {
+                "String" | "str" | "Url" => String::SHAPE,
+                "bool" => bool::SHAPE,
+                "char" => char::SHAPE,
+                "()" => <()>::SHAPE,
+                "i8" => i8::SHAPE,
+                "i16" => i16::SHAPE,
+                "i32" => i32::SHAPE,
+                "i64" => i64::SHAPE,
+                "isize" => isize::SHAPE,
+                "u8" => u8::SHAPE,
+                "u16" => u16::SHAPE,
+                "u32" => u32::SHAPE,
+                "u64" => u64::SHAPE,
+                "usize" => usize::SHAPE,
+                "f32" => f32::SHAPE,
+                "f64" => f64::SHAPE,
+                "Timestamp" => Timestamp::SHAPE,
+                "Uuid" => Uuid::SHAPE,
+                "PathBuf" => PathBuf::SHAPE,
+                _ => Value::SHAPE,
+            },
+            Some(Thing::Result { ok, error })
+                if ok == "core::String" && error == "core::String" =>
+            {
+                std::result::Result::<String, String>::SHAPE
+            }
+            _ => Value::SHAPE,
+        }
+    }
+
+    /// Return the declared field names when this shape describes a record or list of records.
+    pub fn record_fields(&self) -> Option<Vec<String>> {
+        let target = match self.inner(&self.root)? {
+            Thing::List(item) => self.inner(item)?,
+            other => other,
+        };
+        match target {
+            Thing::Record(fields) => Some(fields.keys().cloned().collect()),
+            _ => None,
+        }
+    }
+
+    /// True when this shape describes a list whose items are scalars.
+    pub fn is_scalar_list(&self) -> bool {
+        matches!(
+            self.inner(&self.root),
+            Some(Thing::List(item)) if matches!(self.inner(item), Some(Thing::Scalar(_)))
+        )
     }
 
     pub(crate) fn picked_item(self) -> Result<Self> {

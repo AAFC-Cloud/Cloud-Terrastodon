@@ -381,13 +381,13 @@ impl NotebookCell {
             && let Ok(snapshot) = handle.snapshot()
         {
             let mut preview = NotebookCellOutput::preview(snapshot, result_items);
-            preview.set_arrivals(handle);
+            preview.attach_stream(handle);
             self.output = Some(preview);
             self.preview_error = None;
         } else if let Ok(run) = &mut result
             && let Some(handle) = &self.live_output
         {
-            run.output.set_arrivals(handle);
+            run.output.attach_stream(handle);
         }
         self.clear_runtime();
         self.last_layout = None;
@@ -1080,7 +1080,7 @@ impl NotebookCell {
                                 snapshot,
                                 cloud_terrastodon_shell::stream_is_result(value),
                             );
-                            preview.set_arrivals(value);
+                            preview.attach_stream(value);
                             self.output = Some(preview);
                             self.preview_error = None;
                         }

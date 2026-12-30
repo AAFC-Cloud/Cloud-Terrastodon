@@ -33,6 +33,7 @@ use cloud_terrastodon_azure::EntraGroup;
 use cloud_terrastodon_shell::ShellEntraGroupSelection;
 use cloud_terrastodon_shell::ShellEntraGroupSummary;
 use cloud_terrastodon_shell::ShellMappedEntry;
+use cloud_terrastodon_shell::ShellPipelineShape;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Id;
@@ -53,6 +54,7 @@ use teamy_tracing::DiagnosticReport;
 pub(crate) struct NotebookCellOutput {
     pub value: CliOutput,
     pub(super) result_items: bool,
+    pub(super) stream_shape: Option<ShellPipelineShape>,
     pub(super) arrivals: Vec<StreamArrival>,
     rendered: Option<(OutputFormat, Arc<RenderedCellText>)>,
 }
@@ -64,6 +66,7 @@ impl NotebookCellOutput {
         Self {
             value,
             result_items,
+            stream_shape: None,
             arrivals: Vec::new(),
             rendered: None,
         }
@@ -81,13 +84,15 @@ impl NotebookCellOutput {
         };
         Ok(Self {
             value,
+            stream_shape: None,
             arrivals: Vec::new(),
             rendered,
             result_items: false,
         })
     }
 
-    pub(super) fn set_arrivals(&mut self, handle: &cloud_terrastodon_shell::PublishedStream) {
+    pub(super) fn attach_stream(&mut self, handle: &cloud_terrastodon_shell::PublishedStream) {
+        self.stream_shape = handle.shape();
         if let Some(value) = self.value.peek_facet()
             && let Ok(rows) = value.innermost_peek().into_list_like()
         {
@@ -437,7 +442,12 @@ impl NotebookCellOutput {
                         .show(ui, height, &self.arrivals)
                         .map(NotebookOutputAction::Open);
                 }
-                if rows.def().t().is_type::<ShellMappedEntry>() {
+                if rows.def().t().is_type::<ShellMappedEntry>()
+                    || self
+                        .stream_shape
+                        .as_ref()
+                        .is_some_and(ShellPipelineShape::is_mapped_entries)
+                {
                     return NotebookMappedTable { demo_mode }
                         .show(ui, height, rows, &self.arrivals)
                         .map(NotebookOutputAction::Open);
@@ -467,6 +477,7 @@ impl NotebookCellOutput {
                     return ReflectedTable::new("shell-directory-objects", &columns)
                         .with_search_hint("Search directory objects")
                         .without_selection()
+                        .with_object_inspector()
                         .show_inline_rows(
                             ui,
                             height,
@@ -481,14 +492,23 @@ impl NotebookCellOutput {
                         )
                         .map(NotebookOutputAction::Open);
                 }
-                if !self.arrivals.is_empty() {
+                if !self.arrivals.is_empty() || self.stream_shape.is_some() {
                     let mut columns = ReflectedOutputTable::columns(row);
+                    if columns.is_empty()
+                        && let Some(shape) = self.stream_shape.as_ref()
+                    {
+                        columns = ReflectedOutputTable::columns_for_pipeline_shape(shape);
+                    }
+                    if columns.is_empty() {
+                        columns = ReflectedOutputTable::columns_for_dynamic_rows(rows.iter());
+                    }
                     if columns.is_empty() {
                         columns.push(ReflectedTableColumn::new("Value", ""));
                     }
                     StreamArrival::prepend_columns(&mut columns, &self.arrivals);
                     return ReflectedTable::new("stream-results", &columns)
                         .without_selection()
+                        .with_object_inspector()
                         .show_inline_rows(
                             ui,
                             height,
@@ -504,7 +524,9 @@ impl NotebookCellOutput {
                         .map(NotebookOutputAction::Open);
                 }
             }
-            if let Some(table) = ReflectedOutputTable::new(value) {
+            if let Some(table) =
+                ReflectedOutputTable::new_with_shape(value, self.stream_shape.as_ref())
+            {
                 let id = ui.make_persistent_id("result-table");
                 return table.show(ui, id, height).map(NotebookOutputAction::Open);
             }
@@ -643,6 +665,7 @@ impl NotebookCellOutput {
             .scope_links(&|link| link.with_directory_account(account))
             .with_search_hint("Search groups by name or ID")
             .without_selection()
+            .with_object_inspector()
             .show_inline_rows(
                 ui,
                 height,
@@ -1394,6 +1417,280 @@ mod tests {
             frame.textures_delta.clear();
             assert!(visible_label(&frame, "Open account page").is_some());
             assert!(visible_label(&frame, "Sign in").is_none());
+            Ok(())
+        })
+    }
+
+    #[tokio::test]
+    async fn background_mapped_stream_renders_key_result_columns_and_object_inspector() -> Result<()>
+    {
+        use cloud_terrastodon_execution::ExecutionOrigin;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                )
+                .with_origin(ExecutionOrigin::User);
+                let mut variables = ShellVariables::default();
+                variables.set(
+                    "heard",
+                    CliOutput::facet(vec![
+                        std::result::Result::<String, String>::Ok("what time is it".to_owned()),
+                        std::result::Result::<String, String>::Ok("hello world".to_owned()),
+                    ]),
+                )?;
+
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let _ = cloud_terrastodon_shell::with_stream_handler(
+                    move |stream| {
+                        let _ = tx.send(stream);
+                    },
+                    "$replies = $heard | ? | map --stable { $_ } | background"
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                        .await?
+                        .invoke_with_variables_mut(&executor, &mut variables),
+                )
+                .await?;
+                let published = rx.recv().await.expect("published background stream");
+                assert!(
+                    published
+                        .shape()
+                        .as_ref()
+                        .is_some_and(ShellPipelineShape::is_mapped_entries),
+                    "background mapped stream must preserve mapped shape"
+                );
+                let mut cell = NotebookCellOutput::preview(
+                    published.snapshot()?,
+                    cloud_terrastodon_shell::stream_is_result(&published),
+                );
+                cell.attach_stream(&published);
+
+                let ctx = Context::default();
+                let draw = |events| {
+                    let mut frame = ctx.run_ui(
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 520.0))),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            cell.show(
+                                ui,
+                                Id::new("mapped-stream-height"),
+                                false,
+                                executor.cancellation(),
+                                |_, _| {},
+                            );
+                        },
+                    );
+                    frame.textures_delta.clear();
+                    frame
+                };
+                let texts = |frame: &FullOutput| -> Vec<String> {
+                    frame
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            Shape::Text(text) => Some(text.galley.text().to_owned()),
+                            _ => None,
+                        })
+                        .collect()
+                };
+
+                let collapsed = draw(vec![]);
+                let collapsed_texts = texts(&collapsed);
+                assert!(
+                    collapsed_texts.iter().any(|t| t.starts_with("Key")),
+                    "{collapsed_texts:?}"
+                );
+                assert!(
+                    collapsed_texts.iter().any(|t| t.starts_with("Result")),
+                    "{collapsed_texts:?}"
+                );
+                assert!(
+                    collapsed_texts.iter().any(|t| t == "what time is it"),
+                    "{collapsed_texts:?}"
+                );
+                assert!(
+                    !collapsed_texts.iter().any(|t| t == "2 fields"),
+                    "must not fall back to opaque 2 fields: {collapsed_texts:?}"
+                );
+
+                // Click `▸` on the first row and verify Summary | Rich | JSON switcher appears.
+                let chevron = collapsed
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Text(text) if text.galley.text() == "▸" => {
+                            Some(text.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .expect("expand chevron on mapped stream row");
+                for pressed in [true, false] {
+                    draw(vec![
+                        Event::PointerMoved(chevron),
+                        Event::PointerButton {
+                            pos: chevron,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]);
+                }
+                let expanded = draw(vec![]);
+                let expanded_texts = texts(&expanded);
+                assert!(expanded_texts.iter().any(|t| t == "Summary"));
+                assert!(expanded_texts.iter().any(|t| t == "Rich"));
+                assert!(expanded_texts.iter().any(|t| t == "JSON"));
+                Ok(())
+            })
+            .await
+    }
+
+    #[test]
+    fn stream_results_discover_dynamic_columns_show_json_previews_and_expand_recursively()
+    -> Result<()> {
+        use facet_value::Value;
+
+        CancellationToken::new().with_scope(|scope| {
+            let rows: Vec<Value> = facet_json::from_str(
+                r#"[
+                    {
+                        "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-1/providers/Microsoft.Compute/virtualMachineScaleSets/vmss-1",
+                        "name": "vmss-1",
+                        "type": "microsoft.compute/virtualmachinescalesets",
+                        "sku": {"name": "Standard_B2s", "tier": "Standard", "capacity": 1},
+                        "properties": {"provisioningState": "Succeeded"}
+                    }
+                ]"#,
+            )?;
+            let mut cell = NotebookCellOutput::new(CliOutput::facet(rows), &scope)?;
+            cell.arrivals = vec![StreamArrival {
+                ordinal: 1,
+                received_at: jiff::Timestamp::UNIX_EPOCH,
+            }];
+
+            let ctx = Context::default();
+            let draw = |events| {
+                let mut frame = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 560.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        cell.show(ui, Id::new("arg-stream-height"), false, &scope, |_, _| {});
+                    },
+                );
+                frame.textures_delta.clear();
+                frame
+            };
+            let texts = |frame: &FullOutput| -> Vec<String> {
+                frame
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+
+            let collapsed = draw(vec![]);
+            let collapsed_texts = texts(&collapsed);
+            for expected_col in ["Ordinal", "Received", "Id", "Name", "Type", "Sku", "Properties"] {
+                assert!(
+                    collapsed_texts.iter().any(|t| t.starts_with(expected_col)),
+                    "missing header {expected_col:?} in {collapsed_texts:?}"
+                );
+            }
+            assert!(
+                collapsed_texts
+                    .iter()
+                    .any(|t| t.contains(r#"{"name":"Standard_B2s","tier":"Standard","capacity":1}"#)),
+                "expected compact JSON preview in sku column: {collapsed_texts:?}"
+            );
+            assert!(
+                !collapsed_texts
+                    .iter()
+                    .any(|t| t == "3 fields" || t == "1 fields"),
+                "must not render opaque field count: {collapsed_texts:?}"
+            );
+
+            // Expand the row into ReflectedObjectInspector (`Rich` mode).
+            let chevron = collapsed
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == "▸" => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("outer row expand chevron");
+            for pressed in [true, false] {
+                draw(vec![
+                    Event::PointerMoved(chevron),
+                    Event::PointerButton {
+                        pos: chevron,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            let expanded = draw(vec![]);
+            let expanded_texts = texts(&expanded);
+            assert!(
+                expanded_texts.iter().any(|t| t == "Column"),
+                "{expanded_texts:?}"
+            );
+            assert!(
+                expanded_texts.iter().any(|t| t == "Data type"),
+                "{expanded_texts:?}"
+            );
+            assert!(
+                expanded_texts.iter().any(|t| t == "sku"),
+                "{expanded_texts:?}"
+            );
+
+            // Click the nested `▸` expander on `sku` inside ReflectedObjectInspector.
+            let nested_chevron = expanded
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == "▸" => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("nested sku expand chevron");
+            for pressed in [true, false] {
+                draw(vec![
+                    Event::PointerMoved(nested_chevron),
+                    Event::PointerButton {
+                        pos: nested_chevron,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            let deeply_expanded = draw(vec![]);
+            let deep_texts = texts(&deeply_expanded);
+            assert!(
+                deep_texts.iter().any(|t| t == "Standard_B2s"),
+                "{deep_texts:?}"
+            );
+            assert!(
+                deep_texts.iter().any(|t| t == "Standard"),
+                "{deep_texts:?}"
+            );
             Ok(())
         })
     }

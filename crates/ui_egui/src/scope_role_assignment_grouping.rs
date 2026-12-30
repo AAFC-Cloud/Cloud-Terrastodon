@@ -3,6 +3,7 @@ use crate::scope_role_assignment_row::ScopeRoleAssignmentRow;
 use crate::scope_role_assignment_scope_filter::ScopeRoleAssignmentScopeFilter;
 use cloud_terrastodon_azure::HasSlug;
 use eframe::egui::Id;
+use std::borrow::Cow;
 
 /// How the visible assignment rows are partitioned into expandable groups.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -47,9 +48,9 @@ impl ScopeRoleAssignmentGrouping {
             id: id.with(self),
             label,
             field: match self {
-                Self::Role => Some("role"),
-                Self::PrincipalType => Some("principal_type"),
-                Self::Scope => Some("scope_label"),
+                Self::Role => Some(Cow::Borrowed("role")),
+                Self::PrincipalType => Some(Cow::Borrowed("principal_type")),
+                Self::Scope => Some(Cow::Borrowed("scope_label")),
                 Self::None => None,
             },
         }

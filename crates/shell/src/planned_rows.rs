@@ -54,7 +54,14 @@ impl PlannedRows {
             .map(|(container, item, list)| (container, Some(item), list))
             .unwrap_or_default();
         let current = match operation {
-            ShellRowOperation::MapValues { .. } => Some(Value::SHAPE),
+            ShellRowOperation::MapValues { .. } => match &input {
+                Some(ShellPipelineShape::Projection { fields, list: true }) => fields
+                    .iter()
+                    .find(|(name, _)| name == "value")
+                    .map(|(_, shape)| *shape)
+                    .or(Some(Value::SHAPE)),
+                _ => Some(Value::SHAPE),
+            },
             _ => item,
         };
         let scope = ShellRowScope::new(container, current, parent);
@@ -65,7 +72,25 @@ impl PlannedRows {
             ShellRowOperation::Extend => None,
             ShellRowOperation::MapValues { .. } => {
                 if list && item.is_some_and(|s| s.is_type::<ShellMappedEntry>()) {
-                    result.map(|_| ShellPipelineShape::reflected(Vec::<ShellMappedEntry>::SHAPE))
+                    Some(ShellPipelineShape::reflected(
+                        Vec::<ShellMappedEntry>::SHAPE,
+                    ))
+                } else if let Some(ShellPipelineShape::Projection { fields, list: true }) = input
+                    && fields.len() == 2
+                    && fields[0].0 == "key"
+                    && fields[1].0 == "value"
+                {
+                    let value_shape = result
+                        .as_ref()
+                        .and_then(ShellPipelineShape::source_shape)
+                        .unwrap_or(Value::SHAPE);
+                    Some(ShellPipelineShape::Projection {
+                        fields: vec![
+                            ("key".to_owned(), fields[0].1),
+                            ("value".to_owned(), value_shape),
+                        ],
+                        list: true,
+                    })
                 } else {
                     None
                 }
@@ -79,20 +104,28 @@ impl PlannedRows {
                 result
             }
             _ if item.is_none() => None,
-            ShellRowOperation::Associate { .. } if list => result.and_then(|shape| {
+            ShellRowOperation::Associate { .. } if list => {
+                let key_shape = item.unwrap_or(Value::SHAPE);
+                let value_shape = result
+                    .as_ref()
+                    .and_then(ShellPipelineShape::source_shape)
+                    .unwrap_or(Value::SHAPE);
                 Some(ShellPipelineShape::Projection {
                     fields: vec![
-                        ("key".to_owned(), item?),
-                        ("value".to_owned(), shape.source_shape()?),
+                        ("key".to_owned(), key_shape),
+                        ("value".to_owned(), value_shape),
                     ],
                     list: true,
                 })
-            }),
+            }
             ShellRowOperation::Map if list => result.and_then(|shape| match shape {
                 ShellPipelineShape::Projection {
                     fields,
                     list: false,
                 } => Some(ShellPipelineShape::Projection { fields, list: true }),
+                ShellPipelineShape::Foreign(foreign) => {
+                    Some(ShellPipelineShape::Foreign(foreign.into_list()))
+                }
                 _ => shape.source_shape().map(ShellPipelineShape::List),
             }),
             ShellRowOperation::Map | ShellRowOperation::Associate { .. } => result,

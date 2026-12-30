@@ -246,6 +246,7 @@ pub(crate) use cloud_terrastodon_ui_shell::portal_window_id;
 mod portal_work_item_leave;
 mod portal_workspace;
 mod preview_resize_grip;
+mod reflected_output_rows;
 mod reflected_output_table;
 mod reflected_shape_renderer;
 mod reflected_table;

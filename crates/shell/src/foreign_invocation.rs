@@ -443,7 +443,13 @@ impl ForeignInvocation {
                     ShellPipelineShape::reflected(<Result<String, String>>::SHAPE)
                 }
             } else if shape.is_string() {
-                ShellPipelineShape::reflected(String::SHAPE)
+                if self.streaming {
+                    ShellPipelineShape::List(String::SHAPE)
+                } else {
+                    ShellPipelineShape::reflected(String::SHAPE)
+                }
+            } else if self.streaming {
+                ShellPipelineShape::Foreign(shape.into_list())
             } else {
                 ShellPipelineShape::Foreign(shape)
             }

@@ -727,4 +727,118 @@ mod tests {
             })
             .await
     }
+
+    #[tokio::test]
+    async fn published_stream_shape_preserves_mapped_projection_across_foreign_and_background()
+    -> Result<()> {
+        use crate::foreign_shape::ForeignShape;
+        use cloud_terrastodon_ctmp::Thing;
+        use std::collections::BTreeMap;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                )
+                .with_origin(ExecutionOrigin::User);
+                let mut things = BTreeMap::new();
+                things.insert(
+                    "core::String".to_owned(),
+                    Thing::Scalar("String".to_owned()),
+                );
+                things.insert(
+                    "transcriber::Utterance".to_owned(),
+                    Thing::Record(BTreeMap::from([
+                        ("text".to_owned(), "core::String".to_owned()),
+                        ("speaker".to_owned(), "core::String".to_owned()),
+                    ])),
+                );
+                things.insert(
+                    "transcriber::ResultText".to_owned(),
+                    Thing::Result {
+                        ok: "core::String".to_owned(),
+                        error: "core::String".to_owned(),
+                    },
+                );
+                things.insert(
+                    "transcriber::StreamText".to_owned(),
+                    Thing::List("transcriber::ResultText".to_owned()),
+                );
+                things.insert(
+                    "transcriber::ResultUtterance".to_owned(),
+                    Thing::Result {
+                        ok: "transcriber::Utterance".to_owned(),
+                        error: "core::String".to_owned(),
+                    },
+                );
+                things.insert(
+                    "transcriber::StreamUtterance".to_owned(),
+                    Thing::List("transcriber::ResultUtterance".to_owned()),
+                );
+
+                // Verify foreign record stream retains its record fields for column discovery.
+                let utterance_stream =
+                    ForeignShape::new("transcriber::Utterance".to_owned(), things.clone())
+                        .into_list();
+                assert_eq!(
+                    utterance_stream.record_fields().as_deref(),
+                    Some(&["speaker".to_owned(), "text".to_owned()][..])
+                );
+
+                for (root, expected_key_is_string) in [
+                    ("transcriber::StreamText", true),
+                    ("transcriber::StreamUtterance", false),
+                ] {
+                    let foreign = ForeignShape::new(root.to_owned(), things.clone());
+                    let (writer, history) = StreamHistory::open(CancellationToken::new());
+                    writer.append(facet_json::from_str(r#"[{"Ok":"hello"}]"#)?)?;
+                    writer.finish(StreamEnd::Completed);
+                    let source = ShellStream::fixture(
+                        executor.caller().clone(),
+                        history,
+                        Some(ShellPipelineShape::Foreign(foreign)),
+                    );
+                    let mut variables = ShellVariables::default();
+                    variables.set("heard", ShellStreamHandle(source).into_output())?;
+
+                    let (tx, mut rx) = mpsc::unbounded_channel();
+                    let _ = shell_stream::with_stream_handler(
+                        move |published| {
+                            tx.send(published).unwrap();
+                        },
+                        cell(
+                            "$replies = $heard | ? | map --stable { $_ } | background",
+                            &mut variables,
+                            &executor,
+                        ),
+                    )
+                    .await?;
+                    let published = rx
+                        .recv()
+                        .await
+                        .ok_or_else(|| eyre!("missing published stream"))?;
+                    let published_shape = published
+                        .shape()
+                        .ok_or_else(|| eyre!("PublishedStream::shape() dropped to None"))?;
+                    assert!(
+                        published_shape.is_mapped_entries(),
+                        "expected mapped entry shape for {root}"
+                    );
+                    let ShellPipelineShape::Projection { fields, list: true } = published_shape
+                    else {
+                        panic!("expected mapped Projection for {root}");
+                    };
+                    assert_eq!(fields[0].0, "key");
+                    assert_eq!(fields[1].0, "value");
+                    if expected_key_is_string {
+                        assert!(fields[0].1.is_type::<String>());
+                        assert!(fields[1].1.is_type::<String>());
+                    }
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
 }

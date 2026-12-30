@@ -79,22 +79,18 @@ impl<'a> NotebookResultTables<'a> {
                         ReflectedOutputTable::columns(first.shape())
                     };
                     if columns.is_empty() {
-                        // Common fields from dynamic wire values stay searchable.
-                        // Expanded rows always expose the entire reflected payload.
-                        let row = ReflectedValue::from_peek(first);
-                        for field in ["text", "name", "location", "code", "message", "reason"] {
-                            if row.field(field).is_some() {
-                                columns.push(ReflectedTableColumn::new(field, field).groupable());
-                            }
-                        }
-                        if columns.is_empty() {
-                            columns.push(ReflectedTableColumn::new("Value", "").groupable());
-                        }
+                        columns = ReflectedOutputTable::columns_for_dynamic_rows(
+                            payloads.iter().map(|(_, value)| *value),
+                        );
+                    }
+                    if columns.is_empty() {
+                        columns.push(ReflectedTableColumn::new("Value", "").groupable());
                     }
                     StreamArrival::prepend_columns(&mut columns, arrivals);
                     ReflectedTable::new("results", &columns)
                         .without_selection()
                         .with_row_expansion_controls()
+                        .with_object_inspector()
                         .show_inline_rows(
                             ui,
                             height,
@@ -129,11 +125,30 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookResultTable
         row.show_preview(ui, ScrollArea::both().max_height(height), self.demo_mode);
         None
     }
+
+    fn inspectable_value(&self, row: ReflectedValue<'row>) -> Option<ReflectedValue<'row>> {
+        (!self.demo_mode).then_some(row)
+    }
+
+    fn has_custom_summary(&self) -> bool {
+        self.demo_mode
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::FullOutput;
+    use eframe::egui::Modifiers;
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::vec2;
+    use facet_value::Value;
 
     #[test]
     fn stream_result_tables_keep_each_variants_order_and_raw_payload() {
@@ -156,5 +171,109 @@ mod tests {
                 .unwrap(),
             &42
         );
+    }
+
+    #[test]
+    fn dynamic_result_tables_discover_actual_keys_and_expand_into_object_inspector()
+    -> eyre::Result<()> {
+        let items: Vec<Value> = facet_json::from_str(
+            r#"[
+                {"Ok":{"tenantId":"00000000-0000-4000-8000-000000000001","sku":{"name":"Standard_B2s","tier":"Standard"}}},
+                {"Err":{"diagnostic_code":"E_OFFLINE","retry_after_s":15}}
+            ]"#,
+        )?;
+        let rows = Peek::new(&items).into_list_like().unwrap();
+        let ctx = Context::default();
+        let draw = |events| {
+            let mut frame = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 520.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let tables = NotebookResultTables::split(rows, false).unwrap();
+                    tables.show(ui, 460.0, &[]);
+                },
+            );
+            frame.textures_delta.clear();
+            frame
+        };
+        let texts = |frame: &FullOutput| -> Vec<String> {
+            frame
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let collapsed = draw(vec![]);
+        let collapsed_texts = texts(&collapsed);
+        assert!(
+            collapsed_texts.iter().any(|t| t.starts_with("TenantId")),
+            "{collapsed_texts:?}"
+        );
+        assert!(
+            collapsed_texts.iter().any(|t| t.starts_with("Sku")),
+            "{collapsed_texts:?}"
+        );
+        assert!(
+            collapsed_texts
+                .iter()
+                .any(|t| t.starts_with("Diagnostic code")),
+            "{collapsed_texts:?}"
+        );
+        assert!(
+            collapsed_texts
+                .iter()
+                .any(|t| t.contains(r#"{"name":"Standard_B2s","tier":"Standard"}"#)),
+            "{collapsed_texts:?}"
+        );
+        assert!(!collapsed_texts.iter().any(|t| t == "2 fields"));
+
+        // Click the first row's `▸` chevron to expand into ReflectedObjectInspector (Rich mode).
+        let chevron = collapsed
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text() == "▸" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("row expand chevron");
+        for pressed in [true, false] {
+            draw(vec![
+                Event::PointerMoved(chevron),
+                Event::PointerButton {
+                    pos: chevron,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        let expanded = draw(vec![]);
+        let expanded_texts = texts(&expanded);
+        assert!(
+            expanded_texts.iter().any(|t| t == "Column"),
+            "{expanded_texts:?}"
+        );
+        assert!(
+            expanded_texts.iter().any(|t| t == "Data type"),
+            "{expanded_texts:?}"
+        );
+        assert!(
+            expanded_texts.iter().any(|t| t == "Rich"),
+            "{expanded_texts:?}"
+        );
+        assert!(
+            expanded_texts.iter().any(|t| t == "JSON"),
+            "{expanded_texts:?}"
+        );
+        Ok(())
     }
 }

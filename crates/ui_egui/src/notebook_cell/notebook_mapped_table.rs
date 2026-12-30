@@ -2,6 +2,7 @@ use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::reflected_output_table::ReflectedOutputTable;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
@@ -201,6 +202,7 @@ impl NotebookMappedTable {
             })
             .without_selection()
             .with_row_expansion_controls()
+            .with_object_inspector()
             .show_inline_rows(
                 ui,
                 height,
@@ -261,8 +263,16 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable
         }
 
         let directory_objects = directory_columns.is_some();
-        let columns =
-            directory_columns.unwrap_or_else(|| vec![ReflectedTableColumn::new("Value", "")]);
+        let columns = directory_columns.unwrap_or_else(|| {
+            let discovered = ReflectedOutputTable::columns_for_dynamic_rows(
+                (0..count).filter_map(|index| array.array_get(index)),
+            );
+            if discovered.is_empty() {
+                vec![ReflectedTableColumn::new("Value", "")]
+            } else {
+                discovered
+            }
+        });
         let account = row
             .get::<ShellMappedEntry>()
             .and_then(|entry| entry.key_account);
@@ -274,6 +284,7 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable
                 "Search mapped entries"
             })
             .without_selection()
+            .with_object_inspector()
             .show_inline_rows(
                 ui,
                 height - 54.0,
@@ -281,5 +292,9 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable
                 |index| array.array_get(index).map(ReflectedValue::from_peek),
                 None,
             )
+    }
+
+    fn inspectable_value(&self, row: ReflectedValue<'row>) -> Option<ReflectedValue<'row>> {
+        (!self.demo_mode).then_some(row)
     }
 }

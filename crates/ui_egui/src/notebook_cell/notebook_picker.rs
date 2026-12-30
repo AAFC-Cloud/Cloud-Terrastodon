@@ -140,7 +140,11 @@ impl NotebookPicker {
             && let Some(rows) = dynamic.as_array()
         {
             let total = rows.len();
-            let columns = Self::dynamic_columns(rows.as_slice());
+            let mut columns =
+                ReflectedOutputTable::columns_for_dynamic_rows(rows.iter().map(Peek::new));
+            if columns.is_empty() {
+                columns.push(ReflectedTableColumn::new("Value", ""));
+            }
             let (highlighted, clicked, visible) =
                 ReflectedTable::new("notebook-picker-table", &columns)
                     .initially_unsorted()
@@ -163,7 +167,10 @@ impl NotebookPicker {
             let total = rows.len();
             let mut columns = ReflectedOutputTable::columns(rows.def().t());
             if columns.is_empty() {
-                columns = Self::fallback_columns(rows.get(0));
+                columns = ReflectedOutputTable::columns_for_dynamic_rows(rows.iter());
+            }
+            if columns.is_empty() {
+                columns.push(ReflectedTableColumn::new("Value", ""));
             }
             let (highlighted, clicked, visible) =
                 ReflectedTable::new("notebook-picker-table", &columns)
@@ -180,80 +187,6 @@ impl NotebookPicker {
             return (highlighted, clicked, visible, total);
         }
         (None, false, 0, 0)
-    }
-
-    fn dynamic_columns(rows: &[Value]) -> Vec<ReflectedTableColumn> {
-        if let Some(first) = rows.first()
-            && let Some(object) = first.as_object()
-        {
-            let preferred = [
-                "name",
-                "display_name",
-                "displayName",
-                "title",
-                "model",
-                "id",
-                "status",
-                "size",
-                "modified_at",
-            ];
-            let mut columns = Vec::new();
-            for field in preferred {
-                if object.get(field).is_some() {
-                    columns.push(ReflectedTableColumn::new(field, field));
-                }
-            }
-            if !columns.is_empty() {
-                return columns;
-            }
-            let dynamic_columns: Vec<_> = object
-                .keys()
-                .take(6)
-                .filter_map(|key| {
-                    let key_str: &'static str = match key.as_str() {
-                        "key" => "key",
-                        "value" => "value",
-                        "label" => "label",
-                        "text" => "text",
-                        "message" => "message",
-                        "description" => "description",
-                        "path" => "path",
-                        "url" => "url",
-                        _ => return None,
-                    };
-                    Some(ReflectedTableColumn::new(key_str, key_str))
-                })
-                .collect();
-            if !dynamic_columns.is_empty() {
-                return dynamic_columns;
-            }
-        }
-        vec![ReflectedTableColumn::new("Value", "")]
-    }
-
-    fn fallback_columns(first: Option<Peek<'_, 'static>>) -> Vec<ReflectedTableColumn> {
-        if let Some(first) = first {
-            let row = ReflectedValue::from_peek(first);
-            let mut columns = Vec::new();
-            for field in [
-                "name",
-                "display_name",
-                "displayName",
-                "title",
-                "model",
-                "id",
-                "text",
-                "message",
-            ] {
-                if row.field(field).is_some() {
-                    columns.push(ReflectedTableColumn::new(field, field));
-                }
-            }
-            if !columns.is_empty() {
-                return columns;
-            }
-        }
-        vec![ReflectedTableColumn::new("Value", "")]
     }
 }
 

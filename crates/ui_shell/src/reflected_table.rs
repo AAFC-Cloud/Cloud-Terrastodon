@@ -56,6 +56,7 @@ use facet::Type;
 use facet::UserType;
 use facet_reflect::PeekListLike;
 use jiff::Timestamp;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -68,7 +69,7 @@ type InlineTableOrder = (
     usize,
     Vec<TableFilter>,
     String,
-    Option<&'static str>,
+    Option<Cow<'static, str>>,
     Arc<ReflectedTableRows>,
 );
 
@@ -287,7 +288,12 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 let shown = visible.len();
                 let semantics = &self.semantics;
                 let group = grouping
-                    .and_then(|field| self.columns.iter().find(|column| column.field == field))
+                    .as_deref()
+                    .and_then(|field| {
+                        self.columns
+                            .iter()
+                            .find(|column| column.field.as_ref() == field)
+                    })
                     .map(|column| {
                         move |row: ReflectedValue<'row>| group_by_column(column, row, semantics)
                     });
@@ -767,7 +773,10 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 primary_rows.get(index).map(|row| (*row).into())
             });
         let sort = self.sort(ui);
-        let sort_field = self.columns.get(sort.column).map(|column| column.field);
+        let sort_field = self
+            .columns
+            .get(sort.column)
+            .map(|column| column.field.as_ref());
 
         let mut tree_state = ReflectedTableTreeState::load(ui.ctx(), self.id);
         let mut tree_result: Option<(ReflectedTableTree, Vec<ReflectedTableTreeNode>, bool)> = None;
@@ -903,9 +912,11 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             show_inventory_footer(ui, self.id, rows.len(), total, self.status);
         }
         let no_match = !self.result_count && !search.is_empty() && rows.is_empty();
-        let navigation = if let Some(column) =
-            grouping.and_then(|field| self.columns.iter().find(|column| column.field == field))
-        {
+        let navigation = if let Some(column) = grouping.as_deref().and_then(|field| {
+            self.columns
+                .iter()
+                .find(|column| column.field.as_ref() == field)
+        }) {
             self.show_rows(
                 ui,
                 rows,
@@ -945,7 +956,9 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         let mut shapes: Vec<Option<&'static Shape>> = self
             .columns
             .iter()
-            .map(|column| root_shape.and_then(|root| shape_at_field_path(root, column.field)))
+            .map(|column| {
+                root_shape.and_then(|root| shape_at_field_path(root, column.field.as_ref()))
+            })
             .collect();
         for row_idx in 0..sample_count {
             let Some(row) = value_at(row_idx) else {
@@ -956,7 +969,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 if kinds[col_idx] != ReflectedValueKind::Other && shapes[col_idx].is_some() {
                     continue;
                 }
-                if let Some(cell) = row.column(column.field) {
+                if let Some(cell) = row.column(column.field.as_ref()) {
                     if kinds[col_idx] == ReflectedValueKind::Other {
                         let kind = cell.kind();
                         if kind != ReflectedValueKind::Other {
@@ -993,7 +1006,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         ui: &mut Ui,
         sample_kinds: &[ReflectedValueKind],
         custom_presentations: &[Vec<ReflectedValuePresentationDescriptor>],
-    ) -> (String, Option<&'static str>, Vec<TableFilter>) {
+    ) -> (String, Option<Cow<'static, str>>, Vec<TableFilter>) {
         self.show_exploration_controls_with(
             ui,
             sample_kinds,
@@ -1010,18 +1023,19 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         custom_presentations: &[Vec<ReflectedValuePresentationDescriptor>],
         allow_grouping: bool,
         extra: impl FnOnce(&mut Ui, &str, &[TableFilter]),
-    ) -> (String, Option<&'static str>, Vec<TableFilter>) {
+    ) -> (String, Option<Cow<'static, str>>, Vec<TableFilter>) {
         let table_id = ui.id().with(self.id);
         let search_id = table_id.with("search");
         let grouping_id = table_id.with("grouping");
         let mut search = self.search_text(ui);
         let previous_grouping = if allow_grouping {
-            ui.data(|data| data.get_temp::<Option<&'static str>>(grouping_id))
-                .unwrap_or(self.initial_grouping)
+            ui.data(|data| data.get_temp::<Option<Cow<'static, str>>>(grouping_id))
+                .unwrap_or_else(|| self.initial_grouping.map(Cow::Borrowed))
         } else {
             None
         };
         let mut grouping = previous_grouping
+            .clone()
             .filter(|field| self.columns.iter().any(|column| column.field == *field));
         let (search_changed, filters, filters_changed) = ui
             .horizontal_wrapped(|ui| {
@@ -1036,8 +1050,11 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 if !self.columns.is_empty() {
                     if allow_grouping {
                         let label = grouping
+                            .as_deref()
                             .and_then(|field| {
-                                self.columns.iter().find(|column| column.field == field)
+                                self.columns
+                                    .iter()
+                                    .find(|column| column.field.as_ref() == field)
                             })
                             .map_or("None", |column| column.label.as_ref());
                         ui.push_id(grouping_id, |ui| {
@@ -1053,7 +1070,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                     if ui
                                         .selectable_value(
                                             &mut grouping,
-                                            Some(column.field),
+                                            Some(column.field.clone()),
                                             column.label.as_ref(),
                                         )
                                         .clicked()
@@ -1086,7 +1103,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                     data.insert_temp(search_id, search.clone());
                 }
                 if allow_grouping {
-                    data.insert_temp(grouping_id, grouping);
+                    data.insert_temp(grouping_id, grouping.clone());
                 }
             });
         }
@@ -1130,13 +1147,14 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             return true;
         }
         self.columns.iter().any(|column| {
-            std::iter::once(column.field)
+            let column_field = column.field.as_ref();
+            std::iter::once(column_field)
                 .chain(column.secondary_text)
-                .chain(column.link_field.filter(|field| *field != column.field))
+                .chain(column.link_field.filter(|field| *field != column_field))
                 .chain(
                     column
                         .identifier_field
-                        .filter(|field| *field != column.field),
+                        .filter(|field| *field != column_field),
                 )
                 .filter_map(|field| row.column(field))
                 .any(|value| {
@@ -1147,7 +1165,9 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                 .semantics
                                 .shape_expanded_text(value)
                                 .is_some_and(matches));
-                    shape_matches || self.semantics.table_text(value).is_some_and(matches)
+                    shape_matches
+                        || self.semantics.table_text(value).is_some_and(matches)
+                        || (value.is_complex() && matches(value.redacted_json_preview(512)))
                 })
         })
     }
@@ -1210,7 +1230,10 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         value: impl Fn(&K) -> R,
     ) -> Vec<ReflectedTableGroupHeading> {
         let table_id = ui.id().with(self.id);
-        let field = self.columns.get(sort.column).map(|column| column.field);
+        let field = self
+            .columns
+            .get(sort.column)
+            .map(|column| column.field.as_ref());
         let headings = group.map_or_else(Vec::new, |group| {
             group_rows(ui, table_id, rows, field.unwrap_or(""), sort, &|row| {
                 group(value(row))
@@ -1646,7 +1669,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                         }
                                         return;
                                     }
-                                    let cell = reflected.column(column.field);
+                                    let cell = reflected.column(column.field.as_ref());
                                     if let (Some(render), Some(cell)) = (column.render_cell, cell)
                                         && *resolved_presentation
                                             == ReflectedValuePresentation::Default
@@ -1710,11 +1733,10 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                             )
                                         }) {
                                         (text, None)
-                                    } else if self.inline_height.is_some()
-                                        && let Some(cell) = cell
-                                        && let Some(summary) = cell.table_compound_summary()
+                                    } else if let Some(cell) = cell
+                                        && cell.is_complex()
                                     {
-                                        (summary, Some(cell))
+                                        (cell.redacted_json_preview(256), Some(cell))
                                     } else {
                                         ("—".to_owned(), None)
                                     };
@@ -1747,7 +1769,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                             } else if let Some(link) = open {
                                                 if let Some(open) = O::from_cell_response(
                                                     &response,
-                                                    column.field,
+                                                    column.field.as_ref(),
                                                     &text,
                                                     || {
                                                         Some(match self.scope_link {
@@ -1823,9 +1845,25 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                             }
                                         });
                                     } else if let Some(cell) = inspect {
+                                        let tooltip_preview = cell.redacted_json_preview(2048);
                                         response
-                                            .tooltip_above("Right-click to inspect")
+                                            .tooltip_ui_above(|ui| {
+                                                ui.label(
+                                                    RichText::new(&tooltip_preview).monospace(),
+                                                );
+                                                ui.weak("Right-click to copy or inspect");
+                                            })
                                             .context_menu(|ui| {
+                                                if ui.button("Copy JSON").clicked() {
+                                                    ui.ctx().copy_text(cell.redacted_json_pretty());
+                                                    ui.close();
+                                                }
+                                                if ui.button("Copy compact JSON").clicked() {
+                                                    ui.ctx()
+                                                        .copy_text(cell.redacted_json_compact());
+                                                    ui.close();
+                                                }
+                                                ui.separator();
                                                 ScrollArea::both()
                                                     .max_width(360.0)
                                                     .max_height(260.0)
@@ -2051,7 +2089,7 @@ where
 {
     let row = row.into();
     let label = row
-        .column(column.field)
+        .column(column.field.as_ref())
         .and_then(|value| semantics.table_text(value));
     let identity = column
         .identifier_field
@@ -2062,8 +2100,11 @@ where
                 .and_then(|value| semantics.table_text(value))
         });
     ReflectedTableGroup {
-        id: Id::new((column.field, identity.as_deref().or(label.as_deref()))),
-        field: Some(column.field),
+        id: Id::new((
+            column.field.as_ref(),
+            identity.as_deref().or(label.as_deref()),
+        )),
+        field: Some(column.field.clone()),
         label: label
             .or(identity)
             .unwrap_or_else(|| "Unspecified".to_owned()),
@@ -2089,7 +2130,7 @@ fn group_rows<T>(
     let mut groups: Vec<_> = groups.into_values().collect();
     let group_sort = if groups
         .first()
-        .is_some_and(|(group, _)| group.field == Some(sort_field))
+        .is_some_and(|(group, _)| group.field.as_deref() == Some(sort_field))
     {
         sort
     } else {
@@ -2849,7 +2890,7 @@ mod tests {
                     &|label| ReflectedTableGroup {
                         id: Id::new(label),
                         label: (*label).to_owned(),
-                        field: Some("api_name"),
+                        field: Some(Cow::Borrowed("api_name")),
                     },
                 );
                 assert_eq!(
@@ -3398,6 +3439,74 @@ mod tests {
         assert_eq!(
             opened,
             Some(ShellTabOpen::Current(TestRoute::Detail("z-1".into())))
+        );
+    }
+
+    #[test]
+    fn outer_table_renders_compact_redacted_json_preview_for_nested_objects() {
+        #[derive(Facet)]
+        struct NestedSku {
+            name: String,
+            tier: String,
+            capacity: u32,
+            #[facet(sensitive)]
+            secret: String,
+        }
+
+        #[derive(Facet)]
+        struct ResourceRow {
+            name: String,
+            sku: NestedSku,
+        }
+
+        let rows = [ResourceRow {
+            name: "vmss-1".to_owned(),
+            sku: NestedSku {
+                name: "Standard_B2s".to_owned(),
+                tier: "Standard".to_owned(),
+                capacity: 1,
+                secret: "never-leak-secret".to_owned(),
+            },
+        }];
+        let columns = [
+            ReflectedTableColumn::<()>::new("Name", "name"),
+            ReflectedTableColumn::new("Sku", "sku").with_width(420.0),
+        ];
+        let context = Context::default();
+        let mut frame = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ReflectedTable::new("nested-preview-test", &columns)
+                    .without_selection()
+                    .with_object_inspector()
+                    .show_explorable(ui, &rows, |row| Id::new(&row.name), &mut HashMap::new());
+            },
+        );
+        frame.textures_delta.clear();
+        let texts: Vec<_> = frame
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains(
+                r#"{"name":"Standard_B2s","tier":"Standard","capacity":1,"secret":"<redacted>"}"#
+            )),
+            "expected compact redacted JSON preview in outer table cell: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "4 fields" || t == "NestedSku"),
+            "outer cell must not show opaque compound count/type summary: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("never-leak-secret")),
+            "sensitive nested field must stay redacted: {texts:?}"
         );
     }
 }

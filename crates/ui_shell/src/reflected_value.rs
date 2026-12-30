@@ -179,7 +179,7 @@ impl<'a> ReflectedValue<'a> {
         if let Ok(dynamic) = peek.into_dynamic_value() {
             return dynamic.object_len().is_some() || dynamic.array_len().is_some();
         }
-        if peek.into_map().is_ok() || peek.into_list_like().is_ok() {
+        if peek.into_map().is_ok() || peek.into_list_like().is_ok() || peek.into_result().is_ok() {
             return true;
         }
         if Self::scalar_proxy_text(peek).is_some() {
@@ -238,6 +238,11 @@ impl<'a> ReflectedValue<'a> {
                 .pointee
                 .map_or_else(|| shape.type_name().to_string(), Self::shape_type_name),
             Def::Option(option) => format!("Option<{}>", Self::shape_type_name(option.t)),
+            Def::Result(result) => format!(
+                "Result<{}, {}>",
+                Self::shape_type_name(result.t),
+                Self::shape_type_name(result.e)
+            ),
             Def::List(list) => format!("Vec<{}>", Self::shape_type_name(list.t)),
             Def::Array(array) => format!("[{}; {}]", Self::shape_type_name(array.t), array.n),
             Def::Slice(slice) => format!("[{}]", Self::shape_type_name(slice.t)),
@@ -255,7 +260,25 @@ impl<'a> ReflectedValue<'a> {
     #[must_use]
     pub fn redacted_json_compact(self) -> String {
         let mut out = String::new();
-        write_redacted_json(self.0, &mut out, None, 0);
+        write_redacted_json(self.0, &mut out, None, 0, None);
+        out
+    }
+
+    /// Serialize this reflected value to a bounded single-line compact JSON preview
+    /// while redacting `#[facet(sensitive)]` fields. Stops once `max_chars` characters
+    /// are written and appends `"…"` when truncated so large objects stay fast on the UI thread.
+    #[must_use]
+    pub fn redacted_json_preview(self, max_chars: usize) -> String {
+        if max_chars == 0 {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut remaining = max_chars.saturating_add(1);
+        write_redacted_json(self.0, &mut out, None, 0, Some(&mut remaining));
+        if remaining == 0 {
+            out.pop();
+            out.push('…');
+        }
         out
     }
 
@@ -263,7 +286,7 @@ impl<'a> ReflectedValue<'a> {
     #[must_use]
     pub fn redacted_json_pretty(self) -> String {
         let mut out = String::new();
-        write_redacted_json(self.0, &mut out, Some(0), 0);
+        write_redacted_json(self.0, &mut out, Some(0), 0, None);
         out
     }
 
@@ -560,29 +583,73 @@ fn show_generic_dynamic(
     }
 }
 
-fn write_json_string(out: &mut String, text: &str) {
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
+fn push_bounded_str(out: &mut String, text: &str, remaining: &mut Option<&mut usize>) -> bool {
+    let Some(budget) = remaining.as_deref_mut() else {
+        out.push_str(text);
+        return false;
+    };
+    if *budget == 0 {
+        return true;
     }
-    out.push('"');
+    for ch in text.chars() {
+        if *budget == 0 {
+            return true;
+        }
+        out.push(ch);
+        *budget -= 1;
+    }
+    false
 }
 
-fn write_indent(out: &mut String, indent: usize) {
+fn push_bounded_char(out: &mut String, ch: char, remaining: &mut Option<&mut usize>) -> bool {
+    let Some(budget) = remaining.as_deref_mut() else {
+        out.push(ch);
+        return false;
+    };
+    if *budget == 0 {
+        return true;
+    }
+    out.push(ch);
+    *budget -= 1;
+    false
+}
+
+fn budget_exhausted(remaining: &Option<&mut usize>) -> bool {
+    remaining.as_deref().is_some_and(|budget| *budget == 0)
+}
+
+fn write_json_string(out: &mut String, text: &str, remaining: &mut Option<&mut usize>) {
+    if push_bounded_char(out, '"', remaining) {
+        return;
+    }
+    for ch in text.chars() {
+        let truncated = match ch {
+            '"' => push_bounded_str(out, "\\\"", remaining),
+            '\\' => push_bounded_str(out, "\\\\", remaining),
+            '\u{08}' => push_bounded_str(out, "\\b", remaining),
+            '\u{0C}' => push_bounded_str(out, "\\f", remaining),
+            '\n' => push_bounded_str(out, "\\n", remaining),
+            '\r' => push_bounded_str(out, "\\r", remaining),
+            '\t' => push_bounded_str(out, "\\t", remaining),
+            c if (c as u32) < 0x20 => {
+                let mut escaped = String::with_capacity(6);
+                let _ = write!(escaped, "\\u{:04x}", c as u32);
+                push_bounded_str(out, &escaped, remaining)
+            }
+            c => push_bounded_char(out, c, remaining),
+        };
+        if truncated {
+            return;
+        }
+    }
+    let _ = push_bounded_char(out, '"', remaining);
+}
+
+fn write_indent(out: &mut String, indent: usize, remaining: &mut Option<&mut usize>) {
     for _ in 0..indent {
-        out.push_str("  ");
+        if push_bounded_str(out, "  ", remaining) {
+            return;
+        }
     }
 }
 
@@ -591,22 +658,52 @@ fn write_redacted_json(
     out: &mut String,
     indent: Option<usize>,
     depth: usize,
+    mut remaining: Option<&mut usize>,
 ) {
+    if budget_exhausted(&remaining) {
+        return;
+    }
     if depth >= 12 {
-        write_json_string(out, "...");
+        write_json_string(out, "...", &mut remaining);
         return;
     }
     if let Ok(option) = value.into_option() {
         match option.value() {
-            Some(inner) => write_redacted_json(inner, out, indent, depth),
-            None => out.push_str("null"),
+            Some(inner) => write_redacted_json(inner, out, indent, depth, remaining),
+            None => {
+                let _ = push_bounded_str(out, "null", &mut remaining);
+            }
         }
         return;
     }
     if let Ok(pointer) = value.into_pointer() {
         match pointer.borrow_inner() {
-            Some(inner) => write_redacted_json(inner, out, indent, depth),
-            None => out.push_str("null"),
+            Some(inner) => write_redacted_json(inner, out, indent, depth, remaining),
+            None => {
+                let _ = push_bounded_str(out, "null", &mut remaining);
+            }
+        }
+        return;
+    }
+    if let Ok(result) = value.into_result() {
+        if let Some(ok) = result.ok() {
+            write_json_entries(
+                std::iter::once((Cow::Borrowed("Ok"), Some(ok))),
+                out,
+                indent,
+                depth,
+                remaining,
+            );
+        } else if let Some(err) = result.err() {
+            write_json_entries(
+                std::iter::once((Cow::Borrowed("Err"), Some(err))),
+                out,
+                indent,
+                depth,
+                remaining,
+            );
+        } else {
+            let _ = push_bounded_str(out, "{}", &mut remaining);
         }
         return;
     }
@@ -617,68 +714,75 @@ fn write_redacted_json(
                 out,
                 indent,
                 depth,
+                remaining,
             );
             return;
         }
         if let Some(items) = dynamic.array_iter() {
-            write_json_items(items, out, indent, depth);
+            write_json_items(items, out, indent, depth, remaining);
             return;
         }
         match dynamic.kind() {
-            DynValueKind::Null => out.push_str("null"),
+            DynValueKind::Null => {
+                let _ = push_bounded_str(out, "null", &mut remaining);
+            }
             DynValueKind::Bool => {
-                out.push_str(if dynamic.as_bool().unwrap_or(false) {
-                    "true"
-                } else {
-                    "false"
-                });
+                let _ = push_bounded_str(
+                    out,
+                    if dynamic.as_bool().unwrap_or(false) {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                    &mut remaining,
+                );
             }
             DynValueKind::Number => {
                 if let Ok(raw) = facet_json::peek_to_string(dynamic.peek()) {
-                    out.push_str(&raw);
+                    let _ = push_bounded_str(out, &raw, &mut remaining);
                 } else {
-                    out.push_str("null");
+                    let _ = push_bounded_str(out, "null", &mut remaining);
                 }
             }
             DynValueKind::String => {
-                write_json_string(out, dynamic.as_str().unwrap_or(""));
+                write_json_string(out, dynamic.as_str().unwrap_or(""), &mut remaining);
             }
             _ => {
                 if let Ok(raw) = facet_json::peek_to_string(dynamic.peek()) {
-                    out.push_str(&raw);
+                    let _ = push_bounded_str(out, &raw, &mut remaining);
                 } else {
-                    write_json_string(out, &format!("{:?}", dynamic.kind()));
+                    write_json_string(out, &format!("{:?}", dynamic.kind()), &mut remaining);
                 }
             }
         }
         return;
     }
     if let Ok(&flag) = value.get::<bool>() {
-        out.push_str(if flag { "true" } else { "false" });
+        let _ = push_bounded_str(out, if flag { "true" } else { "false" }, &mut remaining);
         return;
     }
     if let Some(number) = ReflectedValue::from_peek(value).as_i128() {
-        let _ = write!(out, "{number}");
+        let _ = push_bounded_str(out, &number.to_string(), &mut remaining);
         return;
     }
     if let Some(number) = ReflectedValue::from_peek(value).as_f64() {
         if number.is_finite() {
-            let _ = write!(out, "{number}");
+            let _ = push_bounded_str(out, &number.to_string(), &mut remaining);
         } else {
-            out.push_str("null");
+            let _ = push_bounded_str(out, "null", &mut remaining);
         }
         return;
     }
     if let Ok(timestamp) = value.get::<Timestamp>() {
-        write_json_string(out, &timestamp.to_string());
+        write_json_string(out, &timestamp.to_string(), &mut remaining);
         return;
     }
     if let Ok(path) = value.get::<PathBuf>() {
-        write_json_string(out, &path.display().to_string());
+        write_json_string(out, &path.display().to_string(), &mut remaining);
         return;
     }
     if let Some(text) = ReflectedValue::scalar_proxy_text(value) {
-        write_json_string(out, &text);
+        write_json_string(out, &text, &mut remaining);
         return;
     }
     if let Ok(map) = value.into_map() {
@@ -695,11 +799,11 @@ fn write_redacted_json(
             })
             .collect();
         entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        write_json_entries(entries.into_iter(), out, indent, depth);
+        write_json_entries(entries.into_iter(), out, indent, depth, remaining);
         return;
     }
     if let Ok(list) = value.into_list_like() {
-        write_json_items(list.iter(), out, indent, depth);
+        write_json_items(list.iter(), out, indent, depth, remaining);
         return;
     }
     if let Ok(record) = value.into_struct() {
@@ -708,7 +812,7 @@ fn write_redacted_json(
             && value.shape().is_transparent()
             && let Ok(inner) = record.field(0)
         {
-            write_redacted_json(inner, out, indent, depth);
+            write_redacted_json(inner, out, indent, depth, remaining);
             return;
         }
         let entries = record.ty().fields.iter().enumerate().filter_map(|(i, f)| {
@@ -721,14 +825,14 @@ fn write_redacted_json(
                     .map(|val| (Cow::Borrowed(f.effective_name()), Some(val)))
             }
         });
-        write_json_entries(entries, out, indent, depth);
+        write_json_entries(entries, out, indent, depth, remaining);
         return;
     }
     if let Ok(enumeration) = value.into_enum()
         && let Ok(variant) = enumeration.active_variant()
     {
         if variant.data.fields.is_empty() {
-            write_json_string(out, variant.effective_name());
+            write_json_string(out, variant.effective_name(), &mut remaining);
         } else {
             let entries = variant.data.fields.iter().enumerate().filter_map(|(i, f)| {
                 if f.is_sensitive() {
@@ -741,26 +845,44 @@ fn write_redacted_json(
                         .map(|val| (Cow::Borrowed(f.effective_name()), Some(val)))
                 }
             });
-            out.push('{');
-            if let Some(level) = indent {
-                out.push('\n');
-                write_indent(out, level + 1);
+            if push_bounded_char(out, '{', &mut remaining) {
+                return;
             }
-            write_json_string(out, variant.effective_name());
-            out.push_str(if indent.is_some() { ": " } else { ":" });
-            write_json_entries(entries, out, indent.map(|level| level + 1), depth + 1);
             if let Some(level) = indent {
-                out.push('\n');
-                write_indent(out, level);
+                if push_bounded_char(out, '\n', &mut remaining) {
+                    return;
+                }
+                write_indent(out, level + 1, &mut remaining);
             }
-            out.push('}');
+            write_json_string(out, variant.effective_name(), &mut remaining);
+            if push_bounded_str(
+                out,
+                if indent.is_some() { ": " } else { ":" },
+                &mut remaining,
+            ) {
+                return;
+            }
+            write_json_entries(
+                entries,
+                out,
+                indent.map(|level| level + 1),
+                depth + 1,
+                remaining.as_deref_mut(),
+            );
+            if let Some(level) = indent {
+                if push_bounded_char(out, '\n', &mut remaining) {
+                    return;
+                }
+                write_indent(out, level, &mut remaining);
+            }
+            let _ = push_bounded_char(out, '}', &mut remaining);
         }
         return;
     }
     if matches!(value.shape().def, Def::Scalar) && value.shape().vtable.has_display() {
-        write_json_string(out, &value.to_string());
+        write_json_string(out, &value.to_string(), &mut remaining);
     } else {
-        write_json_string(out, value.shape().effective_name());
+        write_json_string(out, value.shape().effective_name(), &mut remaining);
     }
 }
 
@@ -769,33 +891,58 @@ fn write_json_entries<'a>(
     out: &mut String,
     indent: Option<usize>,
     depth: usize,
+    mut remaining: Option<&mut usize>,
 ) {
-    let entries: Vec<_> = entries.collect();
-    if entries.is_empty() {
-        out.push_str("{}");
+    if budget_exhausted(&remaining) {
         return;
     }
-    out.push('{');
-    for (index, (key, val)) in entries.into_iter().enumerate() {
-        if index > 0 {
-            out.push(',');
+    let mut entries = entries.peekable();
+    if entries.peek().is_none() {
+        let _ = push_bounded_str(out, "{}", &mut remaining);
+        return;
+    }
+    if push_bounded_char(out, '{', &mut remaining) {
+        return;
+    }
+    for (index, (key, val)) in entries.enumerate() {
+        if budget_exhausted(&remaining) {
+            return;
+        }
+        if index > 0 && push_bounded_char(out, ',', &mut remaining) {
+            return;
         }
         if let Some(level) = indent {
-            out.push('\n');
-            write_indent(out, level + 1);
+            if push_bounded_char(out, '\n', &mut remaining) {
+                return;
+            }
+            write_indent(out, level + 1, &mut remaining);
         }
-        write_json_string(out, &key);
-        out.push_str(if indent.is_some() { ": " } else { ":" });
+        write_json_string(out, &key, &mut remaining);
+        if push_bounded_str(
+            out,
+            if indent.is_some() { ": " } else { ":" },
+            &mut remaining,
+        ) {
+            return;
+        }
         match val {
-            Some(inner) => write_redacted_json(inner, out, indent.map(|l| l + 1), depth + 1),
-            None => write_json_string(out, "<redacted>"),
+            Some(inner) => write_redacted_json(
+                inner,
+                out,
+                indent.map(|l| l + 1),
+                depth + 1,
+                remaining.as_deref_mut(),
+            ),
+            None => write_json_string(out, "<redacted>", &mut remaining),
         }
     }
     if let Some(level) = indent {
-        out.push('\n');
-        write_indent(out, level);
+        if push_bounded_char(out, '\n', &mut remaining) {
+            return;
+        }
+        write_indent(out, level, &mut remaining);
     }
-    out.push('}');
+    let _ = push_bounded_char(out, '}', &mut remaining);
 }
 
 fn write_json_items<'a>(
@@ -803,28 +950,47 @@ fn write_json_items<'a>(
     out: &mut String,
     indent: Option<usize>,
     depth: usize,
+    mut remaining: Option<&mut usize>,
 ) {
-    let items: Vec<_> = items.collect();
-    if items.is_empty() {
-        out.push_str("[]");
+    if budget_exhausted(&remaining) {
         return;
     }
-    out.push('[');
-    for (index, item) in items.into_iter().enumerate() {
-        if index > 0 {
-            out.push(',');
+    let mut items = items.peekable();
+    if items.peek().is_none() {
+        let _ = push_bounded_str(out, "[]", &mut remaining);
+        return;
+    }
+    if push_bounded_char(out, '[', &mut remaining) {
+        return;
+    }
+    for (index, item) in items.enumerate() {
+        if budget_exhausted(&remaining) {
+            return;
+        }
+        if index > 0 && push_bounded_char(out, ',', &mut remaining) {
+            return;
         }
         if let Some(level) = indent {
-            out.push('\n');
-            write_indent(out, level + 1);
+            if push_bounded_char(out, '\n', &mut remaining) {
+                return;
+            }
+            write_indent(out, level + 1, &mut remaining);
         }
-        write_redacted_json(item, out, indent.map(|l| l + 1), depth + 1);
+        write_redacted_json(
+            item,
+            out,
+            indent.map(|l| l + 1),
+            depth + 1,
+            remaining.as_deref_mut(),
+        );
     }
     if let Some(level) = indent {
-        out.push('\n');
-        write_indent(out, level);
+        if push_bounded_char(out, '\n', &mut remaining) {
+            return;
+        }
+        write_indent(out, level, &mut remaining);
     }
-    out.push(']');
+    let _ = push_bounded_char(out, ']', &mut remaining);
 }
 
 #[cfg(test)]
@@ -879,5 +1045,32 @@ mod tests {
         let mut counts = [10usize, 2, 100, 21, 0];
         counts.sort_by_cached_key(|value| ReflectedValue::new(value).table_sort_key());
         assert_eq!(counts, [0, 2, 10, 21, 100]);
+    }
+
+    #[test]
+    fn redacted_json_preview_bounds_output_redacts_secrets_and_renders_results() {
+        let record = ProtectedRecord {
+            label: "Synthetic".to_owned(),
+            path: PathBuf::from("a/b"),
+            credential: "top-secret-token".to_owned(),
+        };
+        let full = ReflectedValue::new(&record).redacted_json_compact();
+        assert!(full.contains(r#""label":"Synthetic""#), "{full}");
+        assert!(full.contains(r#""credential":"<redacted>""#), "{full}");
+        assert!(!full.contains("top-secret-token"), "{full}");
+
+        let exact = ReflectedValue::new(&record).redacted_json_preview(full.chars().count());
+        assert_eq!(exact, full);
+
+        let truncated = ReflectedValue::new(&record).redacted_json_preview(16);
+        assert!(truncated.ends_with('…'), "{truncated}");
+        assert_eq!(truncated.chars().count(), 17);
+
+        let ok: Result<String, String> = Ok("hello".to_owned());
+        assert!(ReflectedValue::new(&ok).is_complex());
+        assert_eq!(
+            ReflectedValue::new(&ok).redacted_json_compact(),
+            r#"{"Ok":"hello"}"#
+        );
     }
 }

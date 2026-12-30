@@ -1,4 +1,7 @@
 use crate::reflected_object_format::ReflectedObjectFormat;
+use crate::reflected_object_inspector_column::ReflectedObjectInspectorColumn;
+use crate::reflected_object_inspector_node::ReflectedObjectInspectorNode;
+use crate::reflected_object_inspector_sort::ReflectedObjectInspectorSort;
 use crate::reflected_value::ReflectedValue;
 use crate::response_tooltip::ResponseTooltip;
 use crate::ui_theme_colors::UiThemeColors;
@@ -12,29 +15,17 @@ use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
 use eframe::egui::Stroke;
+use eframe::egui::TextEdit;
 use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
-use facet::Def;
-use facet_reflect::Peek;
 use std::collections::HashSet;
 
 const ROW_HEIGHT: f32 = 24.0;
 const HEADER_HEIGHT: f32 = 24.0;
-const MAX_DEPTH: usize = 8;
-const LIST_PAGE_SIZE: usize = 50;
-const MIN_INSPECTOR_HEIGHT: f32 = 96.0;
-const MAX_INSPECTOR_HEIGHT: f32 = 340.0;
-
-struct InspectorRow<'a> {
-    path: String,
-    depth: usize,
-    name: String,
-    type_name: String,
-    value: Option<ReflectedValue<'a>>,
-    redacted: bool,
-    expandable: bool,
-}
+const FILTER_BAR_HEIGHT: f32 = 26.0;
+const MIN_INSPECTOR_HEIGHT: f32 = 112.0;
+const MAX_INSPECTOR_HEIGHT: f32 = 360.0;
 
 /// Recursive Azure-style table-within-a-table (`Column | Data type | Value`) and
 /// formatted JSON inspector for any Facet-reflected value.
@@ -46,6 +37,18 @@ impl ReflectedObjectInspector {
     #[must_use]
     pub fn expanded_paths_id(inspector_id: Id) -> Id {
         inspector_id.with("nested-paths")
+    }
+
+    /// Storage ID tracking the active column sort inside `inspector_id`.
+    #[must_use]
+    pub fn sort_id(inspector_id: Id) -> Id {
+        inspector_id.with("sort")
+    }
+
+    /// Storage ID tracking the inline field filter string inside `inspector_id`.
+    #[must_use]
+    pub fn filter_id(inspector_id: Id) -> Id {
+        inspector_id.with("filter")
     }
 
     /// Storage ID tracking the selected [`ReflectedObjectFormat`] for a table.
@@ -153,7 +156,8 @@ impl ReflectedObjectInspector {
     }
 
     /// Deterministically estimate the vertical height required to display `value` in `format`,
-    /// accounting for currently expanded nested paths so virtualized outer tables keep stable scroll height.
+    /// accounting for currently expanded nested paths and active field filters so virtualized
+    /// outer tables keep stable scroll height.
     #[must_use]
     pub fn estimated_height(
         ctx: &Context,
@@ -170,15 +174,22 @@ impl ReflectedObjectInspector {
                     .clamp(MIN_INSPECTOR_HEIGHT, MAX_INSPECTOR_HEIGHT)
             }
             ReflectedObjectFormat::Rich => {
-                let expanded = ctx
-                    .data(|data| {
+                let (expanded, filter) = ctx.data(|data| {
+                    (
                         data.get_temp::<HashSet<String>>(Self::expanded_paths_id(inspector_id))
-                    })
-                    .unwrap_or_default();
-                let mut rows = Vec::new();
-                collect_root_rows(value, &expanded, &mut rows);
+                            .unwrap_or_default(),
+                        data.get_temp::<String>(Self::filter_id(inspector_id))
+                            .unwrap_or_default(),
+                    )
+                });
+                let rows = ReflectedObjectInspectorNode::collect_visible_rows(
+                    value,
+                    &expanded,
+                    &filter,
+                    ReflectedObjectInspectorSort::default(),
+                );
                 let row_count = u16::try_from(rows.len().clamp(1, 20)).unwrap_or(20);
-                (HEADER_HEIGHT + 12.0 + f32::from(row_count) * ROW_HEIGHT)
+                (FILTER_BAR_HEIGHT + HEADER_HEIGHT + 16.0 + f32::from(row_count) * ROW_HEIGHT)
                     .clamp(MIN_INSPECTOR_HEIGHT, MAX_INSPECTOR_HEIGHT)
             }
         }
@@ -220,32 +231,69 @@ fn show_json_view(ui: &mut Ui, inspector_id: Id, value: ReflectedValue<'_>, max_
 
 fn show_rich_table(ui: &mut Ui, inspector_id: Id, value: ReflectedValue<'_>, max_height: f32) {
     let paths_id = ReflectedObjectInspector::expanded_paths_id(inspector_id);
-    let mut expanded = ui
-        .data(|data| data.get_temp::<HashSet<String>>(paths_id))
-        .unwrap_or_default();
-    let mut rows = Vec::new();
-    collect_root_rows(value, &expanded, &mut rows);
-
-    if rows.is_empty() {
-        ui.weak("No fields to display.");
-        return;
-    }
+    let sort_id = ReflectedObjectInspector::sort_id(inspector_id);
+    let filter_id = ReflectedObjectInspector::filter_id(inspector_id);
+    let (mut expanded, mut sort, mut filter) = ui.data(|data| {
+        (
+            data.get_temp::<HashSet<String>>(paths_id)
+                .unwrap_or_default(),
+            data.get_temp::<ReflectedObjectInspectorSort>(sort_id)
+                .unwrap_or_default(),
+            data.get_temp::<String>(filter_id).unwrap_or_default(),
+        )
+    });
 
     let available_width = ui.available_width().max(320.0);
+    let previous_filter = filter.clone();
+    let mut filter_changed = false;
+    ui.horizontal(|ui| {
+        let input_width = (available_width * 0.45).clamp(150.0, 260.0);
+        let response = ui.add(
+            TextEdit::singleline(&mut filter)
+                .id(filter_id.with("input"))
+                .desired_width(input_width)
+                .hint_text("Filter fields…"),
+        );
+        filter_changed |= response.changed();
+        if !filter.is_empty()
+            && ui
+                .small_button("×")
+                .tooltip_above("Clear field filter")
+                .clicked()
+        {
+            filter.clear();
+            filter_changed = true;
+        }
+    });
+    if filter_changed || filter != previous_filter {
+        ui.data_mut(|data| {
+            if filter.is_empty() {
+                data.remove::<String>(filter_id);
+            } else {
+                data.insert_temp(filter_id, filter.clone());
+            }
+        });
+        ui.ctx().request_repaint();
+    }
+
+    let rows = ReflectedObjectInspectorNode::collect_visible_rows(value, &expanded, &filter, sort);
+    let filtering = !filter.trim().is_empty();
     let col_name_width = (available_width * 0.28).clamp(130.0, 260.0);
     let col_type_width = (available_width * 0.22).clamp(100.0, 220.0);
     let col_value_width = (available_width - col_name_width - col_type_width - 28.0).max(120.0);
     let divider_color = UiThemeColors::table_divider_color(ui.visuals());
 
     let mut toggled = None;
+    let mut sort_changed = false;
+    let scroll_height = (max_height - FILTER_BAR_HEIGHT).max(48.0);
     ScrollArea::vertical()
         .id_salt(inspector_id.with("rich-scroll"))
-        .max_height(max_height.max(48.0))
+        .max_height(scroll_height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
 
-            // Column header strip: [chevron] | Column | Data type | Value
+            // Sortable column header strip: [chevron] | Column | Data type | Value
             let (header_rect, _) =
                 ui.allocate_exact_size(Vec2::new(available_width, HEADER_HEIGHT), Sense::hover());
             let mut header_ui = ui.new_child(
@@ -254,23 +302,47 @@ fn show_rich_table(ui: &mut Ui, inspector_id: Id, value: ReflectedValue<'_>, max
                     .layout(Layout::left_to_right(Align::Center)),
             );
             header_ui.add_space(24.0);
-            allocate_cell(&mut header_ui, col_name_width, |ui| {
-                ui.add(Label::new(RichText::new("Column").strong().small()).truncate());
-            });
-            allocate_cell(&mut header_ui, col_type_width, |ui| {
-                ui.add(Label::new(RichText::new("Data type").strong().small()).truncate());
-            });
-            allocate_cell(&mut header_ui, col_value_width, |ui| {
-                ui.add(Label::new(RichText::new("Value").strong().small()).truncate());
-            });
+            for (column, width) in [
+                (ReflectedObjectInspectorColumn::Column, col_name_width),
+                (ReflectedObjectInspectorColumn::DataType, col_type_width),
+                (ReflectedObjectInspectorColumn::Value, col_value_width),
+            ] {
+                allocate_cell(&mut header_ui, width, |ui| {
+                    let label = sort.header_label(column);
+                    if ui
+                        .add(
+                            Button::new(RichText::new(label.as_ref()).strong().small())
+                                .frame(false)
+                                .truncate(),
+                        )
+                        .tooltip_above(format!(
+                            "Click to sort by {} (ascending, descending, or default order)",
+                            column.label()
+                        ))
+                        .clicked()
+                    {
+                        sort.toggle(column);
+                        sort_changed = true;
+                    }
+                });
+            }
             ui.painter().hline(
                 header_rect.x_range(),
                 header_rect.bottom(),
                 Stroke::new(1.0, divider_color),
             );
 
+            if rows.is_empty() {
+                ui.add_space(6.0);
+                ui.weak(if filtering {
+                    "No fields match the filter."
+                } else {
+                    "No fields to display."
+                });
+                return;
+            }
+
             for (row_idx, row) in rows.iter().enumerate() {
-                let is_open = expanded.contains(&row.path);
                 let (row_rect, _) =
                     ui.allocate_exact_size(Vec2::new(available_width, ROW_HEIGHT), Sense::hover());
                 let mut row_ui = ui.new_child(
@@ -286,14 +358,14 @@ fn show_rich_table(ui: &mut Ui, inspector_id: Id, value: ReflectedValue<'_>, max
                 let indent = (row.depth as f32) * 14.0;
                 row_ui.add_space(indent);
                 if row.expandable {
-                    let glyph = if is_open { "▾" } else { "▸" };
+                    let glyph = if row.is_open { "▾" } else { "▸" };
                     if row_ui
                         .add(
                             Button::new(glyph)
                                 .frame(false)
                                 .min_size(Vec2::new(20.0, 20.0)),
                         )
-                        .tooltip_above(if is_open {
+                        .tooltip_above(if row.is_open {
                             "Collapse nested object"
                         } else {
                             "Expand nested object"
@@ -308,8 +380,18 @@ fn show_rich_table(ui: &mut Ui, inspector_id: Id, value: ReflectedValue<'_>, max
 
                 let name_width = (col_name_width - indent).max(60.0);
                 allocate_cell(&mut row_ui, name_width, |ui| {
-                    ui.add(Label::new(&row.name).truncate())
-                        .tooltip_above(&row.path);
+                    let name_text = if row.is_context {
+                        RichText::new(&row.name).weak()
+                    } else {
+                        RichText::new(&row.name)
+                    };
+                    let tooltip = if row.is_context {
+                        format!("{} · Ancestor shown for context", row.path)
+                    } else {
+                        row.path.clone()
+                    };
+                    ui.add(Label::new(name_text).truncate())
+                        .tooltip_above(tooltip);
                 });
                 allocate_cell(&mut row_ui, col_type_width, |ui| {
                     ui.add(
@@ -321,23 +403,16 @@ fn show_rich_table(ui: &mut Ui, inspector_id: Id, value: ReflectedValue<'_>, max
                 allocate_cell(&mut row_ui, col_value_width, |ui| {
                     let display = if row.redacted {
                         "Redacted".to_owned()
-                    } else if let Some(val) = row.value {
-                        if row.expandable {
-                            if is_open {
-                                val.table_compound_summary()
-                                    .unwrap_or_else(|| val.type_name_display())
-                            } else {
-                                val.redacted_json_compact()
-                            }
-                        } else {
-                            val.table_text().unwrap_or_else(|| "—".to_owned())
-                        }
+                    } else if row.expandable && row.is_open {
+                        row.value
+                            .and_then(ReflectedValue::table_compound_summary)
+                            .unwrap_or_else(|| row.type_name.clone())
                     } else {
-                        "—".to_owned()
+                        row.value_preview.clone()
                     };
-                    let text = if row.redacted || display == "—" {
+                    let text = if row.redacted || display == "—" || row.is_context {
                         RichText::new(&display).weak()
-                    } else if row.expandable && !is_open {
+                    } else if row.expandable && !row.is_open {
                         RichText::new(&display).monospace()
                     } else {
                         RichText::new(&display)
@@ -347,7 +422,16 @@ fn show_rich_table(ui: &mut Ui, inspector_id: Id, value: ReflectedValue<'_>, max
                         .tooltip_above(&display);
                     resp.context_menu(|ui| {
                         if ui.button("Copy value").clicked() {
-                            ui.ctx().copy_text(display.clone());
+                            let copied = if row.redacted {
+                                "Redacted".to_owned()
+                            } else if row.expandable
+                                && let Some(val) = row.value
+                            {
+                                val.redacted_json_pretty()
+                            } else {
+                                display.clone()
+                            };
+                            ui.ctx().copy_text(copied);
                             ui.close();
                         }
                         if ui.button("Copy field path").clicked() {
@@ -365,6 +449,10 @@ fn show_rich_table(ui: &mut Ui, inspector_id: Id, value: ReflectedValue<'_>, max
             }
         });
 
+    if sort_changed {
+        ui.data_mut(|data| data.insert_temp(sort_id, sort));
+        ui.ctx().request_repaint();
+    }
     if let Some(path) = toggled {
         if !expanded.remove(&path) {
             expanded.insert(path);
@@ -385,187 +473,6 @@ fn allocate_cell(ui: &mut Ui, width: f32, add_contents: impl FnOnce(&mut Ui)) {
     add_contents(&mut cell);
 }
 
-fn collect_root_rows<'a>(
-    value: ReflectedValue<'a>,
-    expanded: &HashSet<String>,
-    out: &mut Vec<InspectorRow<'a>>,
-) {
-    let Some(unwrapped) = value.table_value() else {
-        out.push(InspectorRow {
-            path: "value".to_owned(),
-            depth: 0,
-            name: "value".to_owned(),
-            type_name: value.type_name_display(),
-            value: None,
-            redacted: false,
-            expandable: false,
-        });
-        return;
-    };
-    if !collect_children(unwrapped.peek(), "", 0, expanded, out) {
-        out.push(InspectorRow {
-            path: "value".to_owned(),
-            depth: 0,
-            name: "value".to_owned(),
-            type_name: unwrapped.type_name_display(),
-            value: Some(unwrapped),
-            redacted: false,
-            expandable: false,
-        });
-    }
-}
-
-/// Append children of `peek` into `out`. Returns `true` if `peek` is a container whose
-/// children were emitted directly, or `false` if `peek` is a scalar/leaf.
-fn collect_children<'a>(
-    peek: Peek<'a, 'static>,
-    prefix: &str,
-    depth: usize,
-    expanded: &HashSet<String>,
-    out: &mut Vec<InspectorRow<'a>>,
-) -> bool {
-    if depth >= MAX_DEPTH {
-        return false;
-    }
-    if let Ok(option) = peek.into_option() {
-        return option
-            .value()
-            .is_some_and(|inner| collect_children(inner, prefix, depth, expanded, out));
-    }
-    if let Ok(pointer) = peek.into_pointer() {
-        return pointer
-            .borrow_inner()
-            .is_some_and(|inner| collect_children(inner, prefix, depth, expanded, out));
-    }
-    if let Ok(dynamic) = peek.into_dynamic_value() {
-        if let Some(entries) = dynamic.object_iter() {
-            for (key, child) in entries {
-                push_child_row(prefix, key, child, depth, false, expanded, out);
-            }
-            return true;
-        }
-        if let Some(items) = dynamic.array_iter() {
-            for (index, child) in items.take(LIST_PAGE_SIZE).enumerate() {
-                let name = format!("[{index}]");
-                push_child_row(prefix, &name, child, depth, false, expanded, out);
-            }
-            return true;
-        }
-        return false;
-    }
-    if let Ok(map) = peek.into_map() {
-        let mut entries: Vec<_> = map
-            .iter()
-            .enumerate()
-            .map(|(index, (key, val))| {
-                let key_name = if matches!(key.shape().def, Def::Scalar) {
-                    key.to_string()
-                } else {
-                    format!("[{index}]")
-                };
-                (key_name, val)
-            })
-            .collect();
-        entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        for (key_name, val) in entries.into_iter().take(LIST_PAGE_SIZE) {
-            push_child_row(prefix, &key_name, val, depth, false, expanded, out);
-        }
-        return true;
-    }
-    if let Ok(list) = peek.into_list_like() {
-        for (index, child) in list.iter().take(LIST_PAGE_SIZE).enumerate() {
-            let name = format!("[{index}]");
-            push_child_row(prefix, &name, child, depth, false, expanded, out);
-        }
-        return true;
-    }
-    if ReflectedValue::scalar_proxy_text(peek).is_some() {
-        return false;
-    }
-    if let Ok(record) = peek.into_struct() {
-        for (index, field) in record.ty().fields.iter().enumerate() {
-            let name = field.effective_name();
-            if field.is_sensitive() {
-                let path = join_path(prefix, name);
-                out.push(InspectorRow {
-                    path,
-                    depth,
-                    name: name.to_owned(),
-                    type_name: ReflectedValue::shape_type_name(field.shape()),
-                    value: None,
-                    redacted: true,
-                    expandable: false,
-                });
-            } else if let Ok(child) = record.field(index) {
-                push_child_row(prefix, name, child, depth, false, expanded, out);
-            }
-        }
-        return true;
-    }
-    if let Ok(enumeration) = peek.into_enum()
-        && let Ok(variant) = enumeration.active_variant()
-        && !variant.data.fields.is_empty()
-    {
-        for (index, field) in variant.data.fields.iter().enumerate() {
-            let name = field.effective_name();
-            if field.is_sensitive() {
-                let path = join_path(prefix, name);
-                out.push(InspectorRow {
-                    path,
-                    depth,
-                    name: name.to_owned(),
-                    type_name: ReflectedValue::shape_type_name(field.shape()),
-                    value: None,
-                    redacted: true,
-                    expandable: false,
-                });
-            } else if let Ok(Some(child)) = enumeration.field(index) {
-                push_child_row(prefix, name, child, depth, false, expanded, out);
-            }
-        }
-        return true;
-    }
-    false
-}
-
-fn push_child_row<'a>(
-    prefix: &str,
-    name: &str,
-    child: Peek<'a, 'static>,
-    depth: usize,
-    redacted: bool,
-    expanded: &HashSet<String>,
-    out: &mut Vec<InspectorRow<'a>>,
-) {
-    let path = join_path(prefix, name);
-    let reflected = ReflectedValue::from_peek(child);
-    let type_name = reflected.type_name_display();
-    let expandable = !redacted && depth + 1 < MAX_DEPTH && reflected.is_complex();
-    let is_open = expandable && expanded.contains(&path);
-    out.push(InspectorRow {
-        path: path.clone(),
-        depth,
-        name: name.to_owned(),
-        type_name,
-        value: (!redacted).then_some(reflected),
-        redacted,
-        expandable,
-    });
-    if is_open {
-        let _ = collect_children(child, &path, depth + 1, expanded, out);
-    }
-}
-
-fn join_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_owned()
-    } else if name.starts_with('[') {
-        format!("{prefix}{name}")
-    } else {
-        format!("{prefix}.{name}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,12 +490,14 @@ mod tests {
     struct NestedSku {
         name: String,
         tier: String,
+        capacity: u32,
     }
 
     #[derive(Facet)]
     struct SampleStorage {
-        name: String,
+        zebra: String,
         sku: NestedSku,
+        alpha: u32,
         #[facet(sensitive)]
         access_key: String,
     }
@@ -604,14 +513,40 @@ mod tests {
             .collect()
     }
 
+    fn text_y(frame: &FullOutput, label: &str) -> Option<f32> {
+        frame
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center().y)
+                }
+                _ => None,
+            })
+    }
+
+    fn text_pos(frame: &FullOutput, label: &str) -> Option<Pos2> {
+        frame
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+    }
+
     #[test]
     fn rich_inspector_renders_columns_types_compact_json_and_expands_recursively() {
         let sample = SampleStorage {
-            name: "storage01".to_owned(),
+            zebra: "storage01".to_owned(),
             sku: NestedSku {
                 name: "Standard_LRS".to_owned(),
                 tier: "Standard".to_owned(),
+                capacity: 2,
             },
+            alpha: 7,
             access_key: "super-secret-value".to_owned(),
         };
         let value = ReflectedValue::new(&sample);
@@ -648,7 +583,7 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|t| t.contains(r#"{"name":"Standard_LRS","tier":"Standard"}"#)),
+                .any(|t| t.contains(r#"{"name":"Standard_LRS","tier":"Standard","capacity":2}"#)),
             "{texts:?}"
         );
         assert!(texts.iter().any(|t| t == "Redacted"), "{texts:?}");
@@ -658,17 +593,15 @@ mod tests {
         );
         assert!(!texts.iter().any(|t| t == "tier"), "{texts:?}");
 
+        let collapsed_height = ReflectedObjectInspector::estimated_height(
+            &ctx,
+            inspector_id,
+            value,
+            ReflectedObjectFormat::Rich,
+        );
+
         // Click the `▸` expander on `sku` to open nested rows recursively.
-        let chevron = collapsed
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
-                Shape::Text(text) if text.galley.text() == "▸" => {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .expect("sku expander chevron");
+        let chevron = text_pos(&collapsed, "▸").expect("sku expander chevron");
         for pressed in [true, false] {
             draw(vec![
                 Event::PointerMoved(chevron),
@@ -690,12 +623,219 @@ mod tests {
             expanded_texts.iter().any(|t| t == "Standard_LRS"),
             "{expanded_texts:?}"
         );
+        let expanded_height = ReflectedObjectInspector::estimated_height(
+            &ctx,
+            inspector_id,
+            value,
+            ReflectedObjectFormat::Rich,
+        );
+        assert!(
+            expanded_height > collapsed_height,
+            "expanded height {expanded_height} should exceed collapsed height {collapsed_height}"
+        );
 
         // Verify JSON view also redacts sensitive fields.
         let json = value.redacted_json_pretty();
         assert!(json.contains("Standard_LRS"), "{json}");
         assert!(json.contains("<redacted>"), "{json}");
         assert!(!json.contains("super-secret-value"), "{json}");
+    }
+
+    #[test]
+    fn rich_inspector_sorts_siblings_recursively_while_keeping_children_under_parent() {
+        let sample = SampleStorage {
+            zebra: "storage01".to_owned(),
+            sku: NestedSku {
+                name: "Standard_LRS".to_owned(),
+                tier: "Standard".to_owned(),
+                capacity: 2,
+            },
+            alpha: 7,
+            access_key: "super-secret-value".to_owned(),
+        };
+        let value = ReflectedValue::new(&sample);
+        let ctx = Context::default();
+        let inspector_id = Id::new("sort-inspector");
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                ReflectedObjectInspector::expanded_paths_id(inspector_id),
+                HashSet::from(["sku".to_owned()]),
+            );
+        });
+
+        let draw = |events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 420.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ReflectedObjectInspector::show_body(
+                        ui,
+                        inspector_id,
+                        value,
+                        ReflectedObjectFormat::Rich,
+                        320.0,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |label: &str| {
+            let frame = draw(vec![]);
+            let pos = text_pos(&frame, label)
+                .unwrap_or_else(|| panic!("missing {label:?} in {:?}", all_texts(&frame)));
+            for pressed in [true, false] {
+                draw(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            draw(vec![])
+        };
+
+        // Default declaration order: zebra before sku (and its children) before alpha.
+        let initial = draw(vec![]);
+        assert!(text_y(&initial, "zebra").unwrap() < text_y(&initial, "sku").unwrap());
+        assert!(text_y(&initial, "sku").unwrap() < text_y(&initial, "alpha").unwrap());
+
+        // Click "Column" header -> ascending: access_key < alpha < sku < capacity < name < tier < zebra.
+        let asc = click("Column");
+        assert!(all_texts(&asc).iter().any(|t| t == "Column ↑"));
+        assert!(text_y(&asc, "access_key").unwrap() < text_y(&asc, "alpha").unwrap());
+        assert!(text_y(&asc, "alpha").unwrap() < text_y(&asc, "sku").unwrap());
+        assert!(text_y(&asc, "sku").unwrap() < text_y(&asc, "capacity").unwrap());
+        assert!(text_y(&asc, "capacity").unwrap() < text_y(&asc, "name").unwrap());
+        assert!(text_y(&asc, "name").unwrap() < text_y(&asc, "tier").unwrap());
+        assert!(text_y(&asc, "tier").unwrap() < text_y(&asc, "zebra").unwrap());
+
+        // Click "Column ↑" again -> descending: zebra < sku < tier < name < capacity < alpha < access_key.
+        let desc = click("Column ↑");
+        assert!(all_texts(&desc).iter().any(|t| t == "Column ↓"));
+        assert!(text_y(&desc, "zebra").unwrap() < text_y(&desc, "sku").unwrap());
+        assert!(text_y(&desc, "sku").unwrap() < text_y(&desc, "tier").unwrap());
+        assert!(text_y(&desc, "tier").unwrap() < text_y(&desc, "name").unwrap());
+        assert!(text_y(&desc, "name").unwrap() < text_y(&desc, "capacity").unwrap());
+        assert!(text_y(&desc, "capacity").unwrap() < text_y(&desc, "alpha").unwrap());
+
+        // Click "Column ↓" third time -> restores declaration order.
+        let reset = click("Column ↓");
+        assert!(all_texts(&reset).iter().any(|t| t == "Column"));
+        assert!(text_y(&reset, "zebra").unwrap() < text_y(&reset, "alpha").unwrap());
+
+        // Click "Data type" -> sorts by Data type (NestedSku < String < u32).
+        let by_type = click("Data type");
+        assert!(all_texts(&by_type).iter().any(|t| t == "Data type ↑"));
+        assert!(text_y(&by_type, "sku").unwrap() < text_y(&by_type, "zebra").unwrap());
+        assert!(text_y(&by_type, "zebra").unwrap() < text_y(&by_type, "alpha").unwrap());
+
+        // Click "Value" -> sorts by Value while keeping sku children beneath sku.
+        let by_value = click("Value");
+        assert!(all_texts(&by_value).iter().any(|t| t == "Value ↑"));
+        assert!(text_y(&by_value, "sku").unwrap() < text_y(&by_value, "tier").unwrap());
+    }
+
+    #[test]
+    fn rich_inspector_filters_nested_fields_with_ancestor_context_and_never_matches_secrets() {
+        let sample = SampleStorage {
+            zebra: "storage01".to_owned(),
+            sku: NestedSku {
+                name: "Standard_LRS".to_owned(),
+                tier: "Standard".to_owned(),
+                capacity: 2,
+            },
+            alpha: 7,
+            access_key: "super-secret-value".to_owned(),
+        };
+        let value = ReflectedValue::new(&sample);
+        let ctx = Context::default();
+        let inspector_id = Id::new("filter-inspector");
+
+        let draw_with_filter = |query: &str| {
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    ReflectedObjectInspector::filter_id(inspector_id),
+                    query.to_owned(),
+                );
+            });
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 420.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ReflectedObjectInspector::show_body(
+                        ui,
+                        inspector_id,
+                        value,
+                        ReflectedObjectFormat::Rich,
+                        320.0,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        // Filtering for nested value auto-reveals ancestor `sku` and matching child `name`, hiding unrelated siblings.
+        let filtered = draw_with_filter("Standard_LRS");
+        let texts = all_texts(&filtered);
+        assert!(texts.iter().any(|t| t == "sku"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "name"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Standard_LRS"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "zebra"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "alpha"), "{texts:?}");
+
+        // Filtering for a redacted secret value matches zero fields.
+        let secret_search = draw_with_filter("super-secret-value");
+        let secret_texts = all_texts(&secret_search);
+        assert!(
+            secret_texts
+                .iter()
+                .any(|t| t == "No fields match the filter."),
+            "{secret_texts:?}"
+        );
+        assert!(!secret_texts.iter().any(|t| t == "access_key"));
+
+        // Estimated height shrinks deterministically when a filter narrows visible rows.
+        let unfiltered_height = {
+            ctx.data_mut(|data| {
+                data.remove::<String>(ReflectedObjectInspector::filter_id(inspector_id));
+                data.insert_temp(
+                    ReflectedObjectInspector::expanded_paths_id(inspector_id),
+                    HashSet::from(["sku".to_owned()]),
+                );
+            });
+            ReflectedObjectInspector::estimated_height(
+                &ctx,
+                inspector_id,
+                value,
+                ReflectedObjectFormat::Rich,
+            )
+        };
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                ReflectedObjectInspector::filter_id(inspector_id),
+                "zebra".to_owned(),
+            );
+        });
+        let filtered_height = ReflectedObjectInspector::estimated_height(
+            &ctx,
+            inspector_id,
+            value,
+            ReflectedObjectFormat::Rich,
+        );
+        assert!(
+            filtered_height < unfiltered_height,
+            "filtered height {filtered_height} should be smaller than expanded height {unfiltered_height}"
+        );
     }
 
     #[test]

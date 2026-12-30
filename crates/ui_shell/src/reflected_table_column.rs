@@ -14,7 +14,7 @@ pub struct ReflectedTableColumn<O = ()> {
     pub label: Cow<'static, str>,
     pub render_cell: Option<fn(&mut Ui, ReflectedValue<'_>)>,
     pub header_hint: Option<&'static str>,
-    pub field: &'static str,
+    pub field: Cow<'static, str>,
     pub key: Option<&'static str>,
     pub default_visible: bool,
     pub default_presentation: ReflectedValuePresentation,
@@ -36,7 +36,7 @@ impl<O> ReflectedTableColumn<O> {
             label: Cow::Borrowed(label),
             render_cell: None,
             header_hint: None,
-            field,
+            field: Cow::Borrowed(field),
             key: None,
             default_visible: true,
             default_presentation: ReflectedValuePresentation::Auto,
@@ -52,10 +52,45 @@ impl<O> ReflectedTableColumn<O> {
         }
     }
 
+    /// Construct a column backed by a runtime field path (for example, a projected field
+    /// or dynamic JSON object key).
+    #[must_use]
+    pub fn dynamic(
+        label: impl Into<Cow<'static, str>>,
+        field: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            render_cell: None,
+            header_hint: None,
+            field: field.into(),
+            key: None,
+            default_visible: true,
+            default_presentation: ReflectedValuePresentation::Auto,
+            link_field: None,
+            identifier_field: None,
+            activates_row: false,
+            secondary_text: None,
+            can_group: false,
+            navigation: None,
+            icon: None,
+            shell_icon: None,
+            width: None,
+        }
+    }
+
+    /// Construct a groupable column from a runtime field or dynamic object key name.
+    #[must_use]
+    pub fn from_dynamic_field(field: impl Into<Cow<'static, str>>) -> Self {
+        let field = field.into();
+        let label = Cow::Owned(humanize_field_label(field.as_ref()));
+        Self::dynamic(label, field).groupable()
+    }
+
     /// Stable persistence key for this column, defaulting to `field`.
     #[must_use]
     pub fn key(&self) -> &str {
-        self.key.unwrap_or(self.field)
+        self.key.unwrap_or(self.field.as_ref())
     }
 
     /// Assign an explicit persistence key when multiple columns project the same reflected field
@@ -84,16 +119,7 @@ impl<O> ReflectedTableColumn<O> {
     #[must_use]
     pub fn from_field(field: &Field) -> Self {
         let mut column = Self::new(field.name, field.name).groupable();
-        let name = field.effective_name();
-        let mut text = name.chars();
-        if let Some(first) = text.next() {
-            column.label = Cow::Owned(
-                first
-                    .to_uppercase()
-                    .chain(text.map(|character| if character == '_' { ' ' } else { character }))
-                    .collect(),
-            );
-        }
+        column.label = Cow::Owned(humanize_field_label(field.effective_name()));
         column
     }
 
@@ -141,7 +167,7 @@ impl<O> ReflectedTableColumn<O> {
         if let Some(navigation) = self.navigation {
             return navigation(row);
         }
-        row.column(self.link_field.unwrap_or(self.field))
+        row.column(self.link_field.unwrap_or(self.field.as_ref()))
             .and_then(|value| semantics.default_navigation(value))
     }
 
@@ -215,4 +241,15 @@ impl<O> ReflectedTableColumn<O> {
     pub fn initial_width(&self) -> f32 {
         self.width.unwrap_or(170.0)
     }
+}
+
+fn humanize_field_label(name: &str) -> String {
+    let mut text = name.chars();
+    let Some(first) = text.next() else {
+        return String::new();
+    };
+    first
+        .to_uppercase()
+        .chain(text.map(|character| if character == '_' { ' ' } else { character }))
+        .collect()
 }

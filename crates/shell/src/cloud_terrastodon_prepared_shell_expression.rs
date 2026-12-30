@@ -7,6 +7,7 @@ use crate::CallCommand;
 use crate::IfCommand;
 use crate::ShellCommand;
 use crate::ShellInvocationApproval;
+use crate::ShellPipelineShape;
 use crate::ShellPipelineTrace;
 use crate::ShellRuleEngine;
 use crate::ShellStageGlobalArgs;
@@ -57,6 +58,15 @@ impl CloudTerrastodonPreparedShellExpression {
                     matches!(call.shell_command(), Some(ShellCommand::Background(_)))
                 })
         )
+    }
+
+    /// Return the static pipeline output shape planned for this expression, if known.
+    #[must_use]
+    pub fn output_shape(&self) -> Option<&ShellPipelineShape> {
+        match &self.execution {
+            ShellExecutionPlan::Pipeline { output_shape, .. } => output_shape.as_ref(),
+            _ => None,
+        }
     }
 
     pub fn unset_variable_names(&self) -> Vec<String> {

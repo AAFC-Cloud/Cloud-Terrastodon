@@ -1,48 +1,182 @@
 use crate::portal_tab_open::PortalTabOpen;
+use crate::reflected_output_rows::ReflectedOutputRows;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::reflected_value::ReflectedValue;
 use crate::windows::resource_groups_window::resource_group_columns;
 use cloud_terrastodon_azure::AzureResourceGroup;
+use cloud_terrastodon_shell::ShellPipelineShape;
 use cloud_terrastodon_shell::ShellShapeType;
 use eframe::egui::Id;
 use eframe::egui::Ui;
 use facet::Def;
+use facet::DynValueKind;
 use facet::Shape;
 use facet::Type;
 use facet::UserType;
 use facet_reflect::Peek;
-use facet_reflect::PeekListLike;
+use std::collections::HashSet;
 
 /// An inventory table projected from an existing structured command result.
 pub(crate) struct ReflectedOutputTable<'a> {
-    rows: PeekListLike<'a, 'static>,
+    rows: ReflectedOutputRows<'a>,
     columns: Vec<ReflectedTableColumn>,
 }
 
 impl<'a> ReflectedOutputTable<'a> {
     pub(crate) fn new(value: Peek<'a, 'static>) -> Option<Self> {
+        Self::new_with_shape(value, None)
+    }
+
+    pub(crate) fn new_with_shape(
+        value: Peek<'a, 'static>,
+        pipeline_shape: Option<&ShellPipelineShape>,
+    ) -> Option<Self> {
         let value = value.innermost_peek();
-        let row = match value.shape().def {
-            Def::List(list) => list.t,
-            Def::Array(array) => array.t,
-            Def::Slice(slice) => slice.t,
-            _ => return None,
-        };
-        let columns = Self::columns(row);
-        if columns.is_empty() {
-            return None;
+        if let Some(row) = match value.shape().def {
+            Def::List(list) => Some(list.t),
+            Def::Array(array) => Some(array.t),
+            Def::Slice(slice) => Some(slice.t),
+            _ => None,
+        } {
+            let list = value.into_list_like().ok()?;
+            let mut columns = Self::columns(row);
+            if columns.is_empty()
+                && let Some(shape) = pipeline_shape
+            {
+                columns = Self::columns_for_pipeline_shape(shape);
+            }
+            if columns.is_empty() && matches!(row.def, Def::DynamicValue(_)) {
+                columns = Self::columns_for_dynamic_rows(list.iter());
+                if columns.is_empty() && Self::has_scalar_dynamic_rows(list.iter()) {
+                    columns.push(ReflectedTableColumn::new("Value", ""));
+                }
+            }
+            if columns.is_empty() {
+                return None;
+            }
+            return Some(Self {
+                rows: ReflectedOutputRows::List(list),
+                columns,
+            });
         }
-        Some(Self {
-            rows: value.into_list_like().ok()?,
-            columns,
-        })
+
+        if let Ok(dynamic) = value.into_dynamic_value()
+            && let Some(items) = dynamic.array_iter()
+        {
+            let mut columns = pipeline_shape
+                .map(Self::columns_for_pipeline_shape)
+                .unwrap_or_default();
+            if columns.is_empty() {
+                columns = Self::columns_for_dynamic_rows(items);
+            }
+            if columns.is_empty()
+                && let Some(items) = dynamic.array_iter()
+                && Self::has_scalar_dynamic_rows(items)
+            {
+                columns.push(ReflectedTableColumn::new("Value", ""));
+            }
+            if columns.is_empty() {
+                return None;
+            }
+            return Some(Self {
+                rows: ReflectedOutputRows::DynamicArray(dynamic),
+                columns,
+            });
+        }
+
+        None
     }
 
     pub(crate) fn show(&self, ui: &mut Ui, id: Id, height: f32) -> Option<PortalTabOpen> {
         ReflectedTable::new(id, &self.columns)
             .without_selection()
             .with_object_inspector()
-            .show_inline(ui, height, self.rows)
+            .show_inline_rows(
+                ui,
+                height,
+                self.rows.len(),
+                |index| self.rows.get(index).map(ReflectedValue::from_peek),
+                None,
+            )
+    }
+
+    /// Derive columns from a known static [`ShellPipelineShape`] (reflected struct,
+    /// field projection, or foreign record contract), even before rows arrive or when
+    /// runtime rows are stored as dynamic values.
+    pub(crate) fn columns_for_pipeline_shape(
+        shape: &ShellPipelineShape,
+    ) -> Vec<ReflectedTableColumn> {
+        match shape {
+            ShellPipelineShape::Reflected { .. }
+            | ShellPipelineShape::Serialized(_)
+            | ShellPipelineShape::List(_) => shape
+                .static_row_shape()
+                .map(Self::columns)
+                .unwrap_or_default(),
+            ShellPipelineShape::Projection { fields, .. } => fields
+                .iter()
+                .map(|(name, _)| ReflectedTableColumn::from_dynamic_field(name.clone()))
+                .collect(),
+            ShellPipelineShape::Foreign(foreign) => {
+                if let Some(fields) = foreign.record_fields() {
+                    fields
+                        .into_iter()
+                        .map(ReflectedTableColumn::from_dynamic_field)
+                        .collect()
+                } else if foreign.is_scalar_list() {
+                    vec![ReflectedTableColumn::new("Value", "")]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    /// Derive columns dynamically from the actual object keys observed across `rows`.
+    /// Preserves the first object row's key order and appends any additional keys
+    /// discovered in subsequent rows.
+    pub(crate) fn columns_for_dynamic_rows<'b>(
+        rows: impl IntoIterator<Item = Peek<'b, 'static>>,
+    ) -> Vec<ReflectedTableColumn> {
+        let mut seen = HashSet::new();
+        let mut ordered = Vec::new();
+        for row in rows {
+            let Some(unwrapped) = ReflectedValue::from_peek(row).table_value() else {
+                continue;
+            };
+            if let Ok(dynamic) = unwrapped.peek().into_dynamic_value()
+                && let Some(entries) = dynamic.object_iter()
+            {
+                for (key, _) in entries {
+                    if seen.insert(key.to_owned()) {
+                        ordered.push(key.to_owned());
+                    }
+                }
+            }
+        }
+        ordered
+            .into_iter()
+            .map(ReflectedTableColumn::from_dynamic_field)
+            .collect()
+    }
+
+    fn has_scalar_dynamic_rows<'b>(rows: impl IntoIterator<Item = Peek<'b, 'static>>) -> bool {
+        let mut saw_scalar = false;
+        for row in rows {
+            let Some(unwrapped) = ReflectedValue::from_peek(row).table_value() else {
+                continue;
+            };
+            let Ok(dynamic) = unwrapped.peek().into_dynamic_value() else {
+                return false;
+            };
+            match dynamic.kind() {
+                DynValueKind::Array | DynValueKind::Object => return false,
+                DynValueKind::Null => {}
+                _ => saw_scalar = true,
+            }
+        }
+        saw_scalar
     }
 
     pub(crate) fn columns(mut row: &'static Shape) -> Vec<ReflectedTableColumn> {
@@ -89,6 +223,7 @@ mod tests {
     use super::*;
     use crate::reflected_value::ReflectedValue;
     use facet::Facet;
+    use facet_value::Value;
     use std::sync::Arc;
 
     #[derive(Facet)]
@@ -107,7 +242,7 @@ mod tests {
         let [column] = table.columns.as_slice() else {
             panic!("expected one visible field");
         };
-        assert_eq!(column.field, "name");
+        assert_eq!(column.field.as_ref(), "name");
         assert_eq!(column.label, "Display name");
     }
 
@@ -121,7 +256,7 @@ mod tests {
         let first = ReflectedValue::from_peek(table.rows.get(0).unwrap());
         assert_eq!(
             first
-                .column(column.field)
+                .column(column.field.as_ref())
                 .and_then(ReflectedValue::table_text)
                 .as_deref(),
             Some("41")
@@ -153,7 +288,7 @@ mod tests {
         assert_eq!(bare_table.columns[0].label, "Value");
         assert_eq!(
             ReflectedValue::from_peek(bare_table.rows.get(0).unwrap())
-                .column(bare_table.columns[0].field)
+                .column(bare_table.columns[0].field.as_ref())
                 .and_then(ReflectedValue::table_text)
                 .as_deref(),
             Some("https://dev.azure.com/synthetic")
@@ -164,7 +299,7 @@ mod tests {
             tenant_id: None,
         }];
         let tracked_table = ReflectedOutputTable::new(Peek::new(&tracked)).unwrap();
-        assert_eq!(tracked_table.columns[0].field, "url");
+        assert_eq!(tracked_table.columns[0].field.as_ref(), "url");
         assert_eq!(
             ReflectedValue::from_peek(tracked_table.rows.get(0).unwrap())
                 .column("url")
@@ -173,5 +308,88 @@ mod tests {
             Some("https://dev.azure.com/synthetic")
         );
         Ok(())
+    }
+
+    #[test]
+    fn discovers_columns_dynamically_from_heterogeneous_json_objects_without_whitelist()
+    -> eyre::Result<()> {
+        let rows: Vec<Value> = facet_json::from_str(
+            r#"[
+                {
+                    "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachineScaleSets/vmss-1",
+                    "name": "vmss-1",
+                    "type": "microsoft.compute/virtualmachinescalesets",
+                    "sku": {"name": "Standard_B2s", "tier": "Standard", "capacity": 1}
+                },
+                {
+                    "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-a/providers/Microsoft.Storage/storageAccounts/st1",
+                    "name": "st1",
+                    "type": "microsoft.storage/storageaccounts",
+                    "custom_metric": 42,
+                    "properties": {"provisioningState": "Succeeded"}
+                }
+            ]"#,
+        )?;
+        let table = ReflectedOutputTable::new(Peek::new(&rows)).unwrap();
+        let fields: Vec<_> = table
+            .columns
+            .iter()
+            .map(|column| column.field.as_ref())
+            .collect();
+        // Every observed key appears, with first-row keys first and later-row extras appended.
+        assert_eq!(
+            fields.len(),
+            6,
+            "expected all 6 observed keys across both rows: {fields:?}"
+        );
+        for key in ["id", "name", "type", "sku", "custom_metric", "properties"] {
+            assert!(
+                fields.contains(&key),
+                "missing dynamically discovered key {key:?} in {fields:?}"
+            );
+        }
+        assert!(table.columns.iter().all(|column| column.can_group));
+        let custom_col = table
+            .columns
+            .iter()
+            .find(|column| column.field.as_ref() == "custom_metric")
+            .unwrap();
+        assert_eq!(custom_col.label.as_ref(), "Custom metric");
+
+        // Also works for a single dynamic JSON array value (`Value::Array`).
+        let array_value: Value = facet_json::from_str(r#"[{"key":"hello","value":{"Ok":"hi"}}]"#)?;
+        let array_table = ReflectedOutputTable::new(Peek::new(&array_value)).unwrap();
+        let array_fields: Vec<_> = array_table
+            .columns
+            .iter()
+            .map(|column| column.field.as_ref())
+            .collect();
+        assert!(array_fields.contains(&"key"));
+        assert!(array_fields.contains(&"value"));
+
+        // Nested arrays of arrays remain None so the tree presentation handles them.
+        let nested_arrays: Value = facet_json::from_str(r#"[[{"name":"a"}],[{"name":"b"}]]"#)?;
+        assert!(ReflectedOutputTable::new(Peek::new(&nested_arrays)).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn derives_columns_from_pipeline_projection_even_when_rows_are_empty() {
+        let shape = ShellPipelineShape::Projection {
+            fields: vec![
+                ("tenant_id".to_owned(), String::SHAPE),
+                ("resource_group".to_owned(), String::SHAPE),
+            ],
+            list: true,
+        };
+        let empty_rows: Vec<Value> = Vec::new();
+        let table = ReflectedOutputTable::new_with_shape(Peek::new(&empty_rows), Some(&shape))
+            .expect("empty dynamic rows with known projection should build table");
+        let fields: Vec<_> = table
+            .columns
+            .iter()
+            .map(|column| column.field.as_ref())
+            .collect();
+        assert_eq!(fields, ["tenant_id", "resource_group"]);
     }
 }

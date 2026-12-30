@@ -1,4 +1,5 @@
 use crate::SelectCommand;
+use crate::ShellMappedEntry;
 use crate::ShellShapeType;
 use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
@@ -10,6 +11,7 @@ use facet::ScalarType;
 use facet::Shape;
 use facet::Type;
 use facet::UserType;
+use facet_value::Value;
 use std::collections::HashSet;
 use std::fmt::Display;
 use teamy_cancellation::CancellationScope;
@@ -64,16 +66,64 @@ impl ShellPipelineShape {
         }
     }
 
-    /// The shape of the complete input, the current item, and whether it is a list.
-    pub(crate) fn row_input(&self) -> Option<(Option<&'static Shape>, &'static Shape, bool)> {
-        let value = match *self {
+    /// True when this pipeline shape describes mapped `{ key, value }` entries.
+    #[must_use]
+    pub fn is_mapped_entries(&self) -> bool {
+        match self {
             Self::Reflected {
                 value,
                 pipeline_rows,
-            } => pipeline_rows.unwrap_or(value),
-            Self::Serialized(value) => value,
-            Self::List(item) => return Some((None, item, true)),
-            Self::Foreign(_) | Self::Projection { .. } => return None,
+            } => Self::innermost(pipeline_rows.unwrap_or(*value))
+                .and_then(Self::item)
+                .and_then(Self::innermost)
+                .is_some_and(|item| item.is_type::<ShellMappedEntry>()),
+            Self::Serialized(value) => Self::innermost(value)
+                .and_then(Self::item)
+                .and_then(Self::innermost)
+                .is_some_and(|item| item.is_type::<ShellMappedEntry>()),
+            Self::List(item) => {
+                Self::innermost(item).is_some_and(|item| item.is_type::<ShellMappedEntry>())
+            }
+            Self::Projection { fields, list: true } => {
+                fields.len() == 2 && fields[0].0 == "key" && fields[1].0 == "value"
+            }
+            Self::Projection { list: false, .. } | Self::Foreign(_) => false,
+        }
+    }
+
+    /// Return the Facet row [`Shape`] when this pipeline shape describes a reflected collection
+    /// or single record whose columns can be derived statically.
+    #[must_use]
+    pub fn static_row_shape(&self) -> Option<&'static Shape> {
+        match self {
+            Self::List(item) => Some(*item),
+            Self::Reflected {
+                value,
+                pipeline_rows,
+            } => {
+                let container = Self::innermost(pipeline_rows.unwrap_or(*value))?;
+                Some(Self::item(container).unwrap_or(container))
+            }
+            Self::Serialized(value) => {
+                let container = Self::innermost(value)?;
+                Some(Self::item(container).unwrap_or(container))
+            }
+            Self::Foreign(_) | Self::Projection { .. } => None,
+        }
+    }
+
+    /// The shape of the complete input, the current item, and whether it is a list.
+    pub(crate) fn row_input(&self) -> Option<(Option<&'static Shape>, &'static Shape, bool)> {
+        let value = match self {
+            Self::Reflected {
+                value,
+                pipeline_rows,
+            } => pipeline_rows.unwrap_or(*value),
+            Self::Serialized(value) => *value,
+            Self::List(item) => return Some((None, *item, true)),
+            Self::Foreign(foreign) => return foreign.row_input(),
+            Self::Projection { list: true, .. } => return Some((None, Value::SHAPE, true)),
+            Self::Projection { list: false, .. } => return None,
         };
         let container = Self::innermost(value)?;
         if value.has_any_proxy() || container.has_any_proxy() {

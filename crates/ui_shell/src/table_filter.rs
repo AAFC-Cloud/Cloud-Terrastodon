@@ -8,11 +8,12 @@ use eframe::egui::ComboBox;
 use eframe::egui::Id;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
+use std::borrow::Cow;
 
 /// A column predicate filter evaluated against Facet-reflected table rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableFilter {
-    field: &'static str,
+    field: Cow<'static, str>,
     predicate: &'static str,
     value: String,
 }
@@ -37,7 +38,10 @@ impl TableFilter {
 
     #[must_use]
     pub fn matches(&self, row: ReflectedValue<'_>) -> bool {
-        self.matches_text(row.column(self.field).and_then(ReflectedValue::table_text))
+        self.matches_text(
+            row.column(self.field.as_ref())
+                .and_then(ReflectedValue::table_text),
+        )
     }
 
     #[must_use]
@@ -47,7 +51,7 @@ impl TableFilter {
         S: ReflectedTableSemantics<O>,
     {
         self.matches_text(
-            row.column(self.field)
+            row.column(self.field.as_ref())
                 .and_then(|value| semantics.table_text(value)),
         )
     }
@@ -132,7 +136,7 @@ impl TableFilter {
             draft = Some((
                 filters.len(),
                 Self {
-                    field: first.field,
+                    field: first.field.clone(),
                     predicate: "equals",
                     value: String::new(),
                 },
@@ -148,7 +152,11 @@ impl TableFilter {
                 .selected_text(selected.label.as_ref())
                 .show_ui(ui, |ui| {
                     for field in columns {
-                        ui.selectable_value(&mut edit.field, field.field, field.label.as_ref());
+                        ui.selectable_value(
+                            &mut edit.field,
+                            field.field.clone(),
+                            field.label.as_ref(),
+                        );
                     }
                 });
             ComboBox::from_id_salt(id.with("predicate"))
@@ -214,9 +222,9 @@ fn reflected_filters_match_boolean_text_and_numeric_fields() {
         count: 12,
         secret: "private".into(),
     };
-    let matches = |field, predicate, value: &str| {
+    let matches = |field: &'static str, predicate, value: &str| {
         TableFilter {
-            field,
+            field: Cow::Borrowed(field),
             predicate,
             value: value.into(),
         }

@@ -1344,7 +1344,7 @@ mod tests {
         });
         let mut setup = ctx.run_ui(RawInput::default(), |ui| {
             let grouping = ui.id().with(Id::new("mod-versions")).with("grouping");
-            ui.data_mut(|d| d.insert_temp(grouping, Some("present")));
+            ui.data_mut(|d| d.insert_temp(grouping, Some(std::borrow::Cow::Borrowed("present"))));
         });
         setup.textures_delta.clear();
         let frame = draw_page(&mut page, &ctx, vec![], Modifiers::NONE);

@@ -207,3 +207,77 @@ fn live_voice_notebook_picks_ollama_model_and_flattens_inner_ollama_run_stage() 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn live_voice_replies_background_pipeline_preserves_mapped_shape_through_ollama_run()
+-> Result<()> {
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_shell::ShellPipelineShape;
+    use cloud_terrastodon_shell::ShellVariables;
+    use std::sync::Arc;
+    use teamy_cancellation::CancellationToken;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            )
+            .with_origin(ExecutionOrigin::User);
+            let mut variables = ShellVariables::default();
+            variables.set("model", CliOutput::facet("llama3.2:latest".to_owned()))?;
+            let expr: CloudTerrastodonShellExpression =
+                "$replies = transcriber listen | ? | map --stable { $_ | ollama run $model } | background"
+                    .parse()?;
+            let shape_expr: CloudTerrastodonShellExpression =
+                "transcriber listen | ? | map --stable { $_ | ollama run $model } | shape"
+                    .parse()?;
+            let prepared = expr
+                .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                .await?;
+            assert!(prepared.is_background());
+            let background_shape = prepared
+                .output_shape()
+                .expect("background pipeline must preserve mapped output shape");
+            assert!(background_shape.is_mapped_entries());
+            let ShellPipelineShape::Projection { fields, list: true } = background_shape else {
+                panic!("expected list projection on background pipeline");
+            };
+            assert_eq!(fields[0].0, "key");
+            assert!(fields[0].1.is_type::<String>());
+            assert_eq!(fields[1].0, "value");
+            assert!(fields[1].1.is_type::<std::result::Result<String, String>>());
+
+            let shape_output = shape_expr
+                .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                .await?
+                .invoke_with_variables_mut(&executor, &mut variables)
+                .await?;
+            let types = shape_output
+                .peek_facet()
+                .unwrap()
+                .get::<Vec<cloud_terrastodon_shell::ShellShapeType>>()?;
+            let root = &types[0];
+            assert!(
+                root.members.iter().any(|member| member.name == "item"),
+                "expected list projection root, got {}",
+                root.type_name
+            );
+            let projection = &types[1];
+            let member_names: Vec<_> = projection
+                .members
+                .iter()
+                .map(|member| (member.name.as_str(), member.type_name.as_str()))
+                .collect();
+            assert_eq!(
+                member_names,
+                [("key", "String"), ("value", "Result<String, String>")]
+            );
+            eyre::Ok(())
+        })
+        .await
+}
