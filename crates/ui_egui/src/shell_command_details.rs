@@ -91,7 +91,7 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for ShellCommandDetails
             match text {
                 Ok(text) => {
                     self.help
-                        .insert(path.to_owned(), Arc::new(RenderedCellText::help(text)));
+                        .insert(path.to_owned(), Arc::new(RenderedCellText::new(text)));
                     ui.ctx().request_repaint();
                 }
                 Err(e) => {
@@ -157,6 +157,7 @@ mod tests {
                 let first = frame(&mut details);
                 assert!(first.as_str().contains("--profile"));
                 assert!(first.as_str().contains("--disclose"));
+                assert!(first.as_str().contains("USAGE:"));
                 assert!(!first.as_str().contains('\x1b'));
                 assert!(Arc::ptr_eq(&first, &frame(&mut details)));
                 assert_eq!(details.help.len(), 1);

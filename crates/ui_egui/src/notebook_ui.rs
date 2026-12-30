@@ -484,12 +484,12 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
             }
         }
         let mut completions = Vec::new();
-        for (index, cell) in workspace.cells.iter_mut().enumerate() {
+        for cell in &mut workspace.cells {
             if !cell.has_task() {
                 continue;
             }
             if let Some(completion) = cell.poll_run(&mut workspace.variables) {
-                completions.push((index, completion));
+                completions.push((cell.cell_uuid, completion));
             }
             cell.sync_result(workspace.id, &workspace.variables);
             cell.poll_logs(&app.log_capture, app.log_toast_cursor);
@@ -497,8 +497,8 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
-        for (index, completion) in completions {
-            workspace.record_cell_execution(&store, index, completion);
+        for (cell_id, completion) in completions {
+            workspace.record_cell_execution(&store, cell_id, completion);
             changed = true;
         }
         let Some(index) = workspace.run_all.poll(&mut workspace.cells) else {
@@ -824,6 +824,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         let total = workspace.cells.len();
         let mut rects = Vec::with_capacity(total);
         let batch_running = workspace.run_all.running();
+        let run_all = &workspace.run_all;
         for (index, cell) in workspace.cells.iter_mut().enumerate() {
             cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
             if let Some(markdown) = ui
@@ -832,8 +833,9 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 })
                 .inner
             {
-                insertion = Some((index, markdown));
+                insertion = Some((Some(cell.cell_uuid), markdown));
             }
+            let cell_active_in_run = run_all.is_cell_active(cell.cell_uuid);
             let row = ui.push_id(cell.id, |ui| {
                 ui.set_max_width(available_width);
                 cell.poll_logs(&app.log_capture, app.log_toast_cursor);
@@ -859,6 +861,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     selection.ids.contains(&cell.cell_uuid),
                     index,
                     batch_running,
+                    cell_active_in_run,
                     app.egui_config.demo_mode,
                     |ui, selection| {
                         app.account_picker.show_account_summary(
@@ -869,7 +872,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                         )
                     },
                 ) {
-                    actions.push((index, cell_action));
+                    actions.push((cell.cell_uuid, cell_action));
                 }
             });
             rects.push(row.response.rect);
@@ -880,20 +883,22 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             })
             .inner
         {
-            insertion = Some((total, markdown));
+            insertion = Some((None, markdown));
         }
         dropped_at = selection.drop_target(ui, &rects);
         // Leave enough room to scroll the last editor up even while its output is cleared.
         ui.add_space((viewport.height() - 64.0).max(0.0));
     });
 
-    // Changing selection can also commit the editor that lost focus. Apply
-    // both actions, working backwards so removals preserve earlier indices.
+    // Changing selection can also commit the editor that lost focus. Resolve
+    // each target by stable NotebookCellId so removals cannot shift indices.
     let mut next_focus = None;
-    for (index, action) in actions.into_iter().rev() {
+    for (cell_id, action) in actions.into_iter().rev() {
         next_focus = match action {
             NotebookCellAction::BeginDrag(gutter) => {
-                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                if let Some(workspace) = app.notebooks.open.get_mut(&id)
+                    && let Some(index) = workspace.index_of_cell(cell_id)
+                {
                     workspace.commit_cell_source(&store, index);
                     selection.begin_drag(&workspace.cells, index, gutter);
                     ui.ctx().request_repaint();
@@ -903,6 +908,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             NotebookCellAction::RunAbove | NotebookCellAction::RunFromHere => {
                 if let Some(workspace) = app.notebooks.open.get_mut(&id)
                     && !workspace.run_all.running()
+                    && let Some(index) = workspace.index_of_cell(cell_id)
                 {
                     workspace.commit_cell_source(&store, index);
                     workspace.remember_finished_run();
@@ -926,7 +932,9 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 None
             }
             NotebookCellAction::Select(modifiers, gutter) => {
-                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                if let Some(workspace) = app.notebooks.open.get_mut(&id)
+                    && let Some(index) = workspace.index_of_cell(cell_id)
+                {
                     workspace.commit_cell_source(&store, index);
                     selection.select(&workspace.cells, index, modifiers, gutter);
                     ui.ctx().request_repaint();
@@ -935,28 +943,34 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             }
             NotebookCellAction::Advance => {
                 mutated_store = true;
-                app.notebooks.open.get_mut(&id).map(|workspace| {
+                app.notebooks.open.get_mut(&id).and_then(|workspace| {
+                    let index = workspace.index_of_cell(cell_id)?;
                     workspace.commit_cell_source(&store, index);
-                    workspace.next_cell_or_append_persisted(&store, index)
+                    Some(workspace.next_cell_or_append_persisted(&store, index))
                 })
             }
-            NotebookCellAction::Remove => {
+            NotebookCellAction::Remove => app.notebooks.open.get_mut(&id).and_then(|workspace| {
+                let index = workspace.index_of_cell(cell_id)?;
+                if !workspace.can_remove_cell(&workspace.cells[index]) {
+                    return None;
+                }
                 mutated_store = true;
-                app.notebooks
-                    .open
-                    .get_mut(&id)
-                    .and_then(|workspace| workspace.remove_cell_persisted(&store, index))
-            }
+                workspace.remove_cell_persisted(&store, index)
+            }),
             NotebookCellAction::DisclosureChanged(disclosure) => {
-                mutated_store = true;
-                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                if let Some(workspace) = app.notebooks.open.get_mut(&id)
+                    && let Some(index) = workspace.index_of_cell(cell_id)
+                {
+                    mutated_store = true;
                     workspace.record_cell_disclosure(&store, index, disclosure);
                 }
                 None
             }
             NotebookCellAction::SourceCommitted => {
-                mutated_store = true;
-                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                if let Some(workspace) = app.notebooks.open.get_mut(&id)
+                    && let Some(index) = workspace.index_of_cell(cell_id)
+                {
+                    mutated_store = true;
                     workspace.commit_cell_source(&store, index);
                 }
                 None
@@ -975,13 +989,14 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         ui.ctx().request_repaint();
     }
     ui.data_mut(|data| data.insert_temp(selection_id, selection));
-    if let Some((index, markdown)) = insertion {
+    if let Some((before_cell, markdown)) = insertion {
         mutated_store = true;
-        next_focus = app
-            .notebooks
-            .open
-            .get_mut(&id)
-            .map(|workspace| workspace.insert_cell_persisted(&store, index, markdown));
+        next_focus = app.notebooks.open.get_mut(&id).map(|workspace| {
+            let index = before_cell
+                .and_then(|cell_id| workspace.index_of_cell(cell_id))
+                .unwrap_or(workspace.cells.len());
+            workspace.insert_cell_persisted(&store, index, markdown)
+        });
     }
 
     if mutated_store {

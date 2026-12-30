@@ -197,6 +197,10 @@ impl NotebookCell {
     }
 
     /// Draw into the space above the source, without changing the height on hover.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Cell toolbar buttons use explicit run-all, active-cell, and variable state"
+    )]
     pub(super) fn show_toolbar(
         &mut self,
         ui: &mut Ui,
@@ -204,6 +208,7 @@ impl NotebookCell {
         variables: &mut ShellVariables,
         index: usize,
         batch_running: bool,
+        cell_active_in_run: bool,
         run: &mut bool,
     ) -> Option<NotebookCellAction> {
         let popup = ui.make_persistent_id("cell-actions");
@@ -318,7 +323,10 @@ impl NotebookCell {
                     }
                 }
             });
-            if Self::delete_button(ui, !batch_running && !self.has_task() && !self.needs_response()) {
+            if Self::delete_button(
+                ui,
+                !cell_active_in_run && !self.has_task() && !self.needs_response(),
+            ) {
                 action = Some(NotebookCellAction::Remove);
             }
         });

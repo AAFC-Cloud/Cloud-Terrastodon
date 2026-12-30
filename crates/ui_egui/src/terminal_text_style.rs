@@ -1,17 +1,19 @@
 use eframe::egui::Color32;
 use eframe::egui::FontId;
 use eframe::egui::Stroke;
+use eframe::egui::Ui;
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 use teamy_tracing::gui::escape_display;
 
 /// Select Graphic Rendition (SGR) state carried across terminal text chunks and lines.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub(crate) struct TerminalTextStyle {
     foreground: Option<Color32>,
     background: Option<Color32>,
     bold: bool,
+    dim: bool,
     italic: bool,
     underline: bool,
     inverse: bool,
@@ -64,8 +66,120 @@ impl TerminalTextStyle {
         }
     }
 
+    /// Apply SGR parameters parsed by `vte`, supporting both semicolon-separated
+    /// (`38;5;n`, `38;2;r;g;b`) and colon-separated (`38:2::r:g:b`) subparameters.
+    pub(crate) fn apply_vte_params(&mut self, params: &vte::Params) {
+        if params.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        let mut iter = params.iter();
+        while let Some(group) = iter.next() {
+            let Some(&code) = group.first() else {
+                continue;
+            };
+            if group.len() > 1 && matches!(code, 38 | 48) {
+                self.set_color(code as u8, extended_vte_subparams(&group[1..]));
+                continue;
+            }
+            match code {
+                0 => *self = Self::default(),
+                1 => self.bold = true,
+                2 => self.dim = true,
+                3 => self.italic = true,
+                4 => self.underline = true,
+                7 => self.inverse = true,
+                9 => self.strikethrough = true,
+                22 => {
+                    self.bold = false;
+                    self.dim = false;
+                }
+                23 => self.italic = false,
+                24 => self.underline = false,
+                27 => self.inverse = false,
+                29 => self.strikethrough = false,
+                30..=37 => self.foreground = Some(terminal_color((code - 30) as u8)),
+                39 => self.foreground = None,
+                40..=47 => self.background = Some(terminal_color((code - 40) as u8)),
+                49 => self.background = None,
+                90..=97 => self.foreground = Some(terminal_color((code - 82) as u8)),
+                100..=107 => self.background = Some(terminal_color((code - 92) as u8)),
+                38 | 48 => {
+                    let mut next_byte = || {
+                        iter.next()
+                            .and_then(|sub| sub.first().copied())
+                            .and_then(|value| u8::try_from(value).ok())
+                    };
+                    let color = match next_byte() {
+                        Some(2) => {
+                            let (Some(r), Some(g), Some(b)) =
+                                (next_byte(), next_byte(), next_byte())
+                            else {
+                                return;
+                            };
+                            Some(Color32::from_rgb(r, g, b))
+                        }
+                        Some(5) => {
+                            let Some(index) = next_byte() else {
+                                return;
+                            };
+                            Some(terminal_color(index))
+                        }
+                        _ => return,
+                    };
+                    self.set_color(code as u8, color);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Build a theme-aware `TextFormat` for GUI surfaces (such as notebook cells
+    /// and command help previews) that adapt to both dark mode and light mode.
+    pub(crate) fn text_format_for_ui(self, font_id: &FontId, ui: &Ui) -> TextFormat {
+        let visuals = ui.visuals();
+        let surface_bg = self.background.unwrap_or(visuals.panel_fill);
+        let dark_surface = self.background.map_or(visuals.dark_mode, is_dark_color);
+
+        let mut foreground = match self.foreground {
+            Some(color) if dark_surface => color,
+            // Standard ANSI palettes target dark terminals. Darken channels on
+            // light surfaces so hues stay recognizable and legible.
+            Some(color) => Color32::from_rgb(color.r() / 2, color.g() / 2, color.b() / 2),
+            None if self.bold && !self.dim => visuals.strong_text_color(),
+            None if self.dim => visuals.weak_text_color(),
+            None => visuals.text_color(),
+        };
+        if self.dim && (self.foreground.is_some() || self.bold) {
+            foreground = foreground.lerp_to_gamma(surface_bg, 0.38);
+        }
+
+        let (foreground, background) = if self.inverse {
+            (surface_bg, foreground)
+        } else {
+            (foreground, self.background.unwrap_or(Color32::TRANSPARENT))
+        };
+
+        let mut format = TextFormat::simple(font_id.clone(), foreground);
+        format.background = background;
+        format.italics = self.italic;
+        if self.bold {
+            format.coords = VariationCoords::new([("wght", 650.0)]);
+        }
+        if self.underline {
+            format.underline = Stroke::new(1.0, foreground);
+        }
+        if self.strikethrough {
+            format.strikethrough = Stroke::new(1.0, foreground);
+        }
+        format
+    }
+
     fn text_format(self, font_id: &FontId, default_foreground: Color32) -> TextFormat {
-        let foreground = self.foreground.unwrap_or(default_foreground);
+        let mut foreground = self.foreground.unwrap_or(default_foreground);
+        if self.dim {
+            foreground = foreground.gamma_multiply(0.65);
+        }
         let (foreground, background) = if self.inverse {
             (self.background.unwrap_or(Self::BACKGROUND), foreground)
         } else {
@@ -98,11 +212,15 @@ impl TerminalTextStyle {
             match parse_sgr(value) {
                 Some(0) => *self = Self::default(),
                 Some(1) => self.bold = true,
+                Some(2) => self.dim = true,
                 Some(3) => self.italic = true,
                 Some(4) => self.underline = true,
                 Some(7) => self.inverse = true,
                 Some(9) => self.strikethrough = true,
-                Some(22) => self.bold = false,
+                Some(22) => {
+                    self.bold = false;
+                    self.dim = false;
+                }
                 Some(23) => self.italic = false,
                 Some(24) => self.underline = false,
                 Some(27) => self.inverse = false,
@@ -129,6 +247,24 @@ impl TerminalTextStyle {
                 self.background = Some(color);
             }
         }
+    }
+}
+
+fn is_dark_color(color: Color32) -> bool {
+    let luminance =
+        0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());
+    luminance < 128.0
+}
+
+fn extended_vte_subparams(subparams: &[u16]) -> Option<Color32> {
+    match subparams {
+        [5, index] => Some(terminal_color(u8::try_from(*index).ok()?)),
+        [2, r, g, b] | [2, _, r, g, b] => Some(Color32::from_rgb(
+            u8::try_from(*r).ok()?,
+            u8::try_from(*g).ok()?,
+            u8::try_from(*b).ok()?,
+        )),
+        _ => None,
     }
 }
 

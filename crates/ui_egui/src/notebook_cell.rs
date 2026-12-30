@@ -673,6 +673,19 @@ impl NotebookCell {
         cancellation
     }
 
+    #[cfg(test)]
+    pub(crate) fn begin_test_run_at(&mut self, revision: u64) -> CancellationToken {
+        self.output_revision = revision;
+        self.begin_test_run()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_runtime_for_test(&mut self, completed_revision: u64) {
+        self.clear_runtime();
+        self.output_revision = completed_revision;
+        self.completed_revision = Some(completed_revision);
+    }
+
     pub(crate) fn can_retry_approval(&self) -> bool {
         !self.has_task()
             && self.checking.is_none()
@@ -777,6 +790,7 @@ impl NotebookCell {
         selected: bool,
         index: usize,
         batch_running: bool,
+        cell_active_in_run: bool,
         demo_mode: bool,
         show_account: impl FnMut(&mut Ui, AzureBearerAuthenticationSelection),
     ) -> Option<NotebookCellAction> {
@@ -806,7 +820,15 @@ impl NotebookCell {
                 top: 3,
                 bottom: 3,
             });
-        let toolbar = self.show_toolbar(ui, area, variables, index, batch_running, &mut run);
+        let toolbar = self.show_toolbar(
+            ui,
+            area,
+            variables,
+            index,
+            batch_running,
+            cell_active_in_run,
+            &mut run,
+        );
         let remove = matches!(toolbar, Some(NotebookCellAction::Remove));
         self.show_play(ui, area, editor_id, &mut run);
         let cell = frame.show(ui, |ui| {
@@ -3094,6 +3116,7 @@ mod tests {
                                                 0,
                                                 false,
                                                 false,
+                                                false,
                                                 |_, _| {},
                                             );
                                         }
@@ -3304,6 +3327,7 @@ mod tests {
                                 false,
                                 false,
                                 0,
+                                false,
                                 false,
                                 false,
                                 |_, _| {},

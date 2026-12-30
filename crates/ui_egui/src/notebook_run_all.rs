@@ -42,6 +42,23 @@ impl NotebookRunAll {
         matches!(self, Self::Running { .. })
     }
 
+    pub fn is_cell_active(&self, cell_id: NotebookCellId) -> bool {
+        matches!(self, Self::Running { run, .. } if run.is_cell_active(cell_id))
+    }
+
+    /// Remove a still-queued cell when it is deleted from the notebook,
+    /// settling the run cleanly if no non-terminal cells remain.
+    pub fn remove_queued_cell(&mut self, cell_id: NotebookCellId) -> bool {
+        let Self::Running { run, .. } = self else {
+            return false;
+        };
+        let removed = run.remove_queued_cell(cell_id);
+        if removed {
+            self.settle_terminal();
+        }
+        removed
+    }
+
     pub fn run(&self) -> Option<&NotebookRun> {
         match self {
             Self::Running { run, .. } | Self::Complete { run } => Some(run),
@@ -138,24 +155,7 @@ impl NotebookRunAll {
             cell.stop_scheduled(revision, true);
         }
         if run.is_idle() {
-            let run = match std::mem::replace(self, Self::Idle) {
-                Self::Running { run, .. } => run,
-                other => {
-                    *self = other;
-                    return Some(id);
-                }
-            };
-            let reason = run
-                .message
-                .clone()
-                .unwrap_or_else(|| run.state.label().into());
-            *self = match run.state {
-                NotebookRunState::Completed => Self::Complete { run },
-                _ => Self::Stopped {
-                    reason,
-                    run: Some(run),
-                },
-            };
+            self.settle_terminal();
         }
         Some(id)
     }
@@ -272,32 +272,15 @@ impl NotebookRunAll {
                 break;
             }
         }
+        run.prune_missing_queued_cells(|id| cells.iter().any(|cell| cell.cell_uuid == id));
         run.finish_if_done();
         let paused = run.state == NotebookRunState::Paused;
-        if run.state.is_terminal() {
-            let reason = run
-                .message
-                .clone()
-                .unwrap_or_else(|| run.state.label().into());
-            let run = match std::mem::replace(self, Self::Idle) {
-                Self::Running { run, .. } => run,
-                other => {
-                    *self = other;
-                    return None;
-                }
-            };
-            *self = match run.state {
-                NotebookRunState::Completed => Self::Complete { run },
-                _ => Self::Stopped {
-                    reason,
-                    run: Some(run),
-                },
-            };
+        if self.settle_terminal() || paused {
             return None;
         }
-        if paused {
+        let Self::Running { run, .. } = self else {
             return None;
-        }
+        };
         let (id, source) = run.next_launch()?;
         let index = cells
             .iter()
@@ -419,5 +402,99 @@ mod tests {
         run.cancel(&mut cells, "test");
         assert!(!run.running());
         assert!(cancellation.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn deleting_queued_idle_completed_and_failed_cells_mid_run_preserves_batch()
+    -> eyre::Result<()> {
+        use crate::notebook_workspace::NotebookWorkspace;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_shell::NotebookStore;
+        use cloud_terrastodon_shell::ShellNotebookCell;
+        use eframe::egui::Context;
+        use teamy_tracing::DiagnosticReport;
+
+        let dir = tempfile::tempdir()?;
+        let store = NotebookStore::new(dir.path().into());
+        let ctx = Context::default();
+        let mut workspace = NotebookWorkspace::from_snapshot(
+            &ctx,
+            store.create("Live voice", ExecutionOrigin::User)?,
+        );
+        workspace.insert_sources(
+            &store,
+            0,
+            vec![
+                ShellNotebookCell::Markdown("# Live voice".into()),
+                ShellNotebookCell::Code("echo completed".into()),
+                ShellNotebookCell::Code("echo running".into()),
+                ShellNotebookCell::Code("variable set --help".into()),
+                ShellNotebookCell::Code("echo after".into()),
+            ],
+        );
+
+        let completed_id = workspace.cells[1].cell_uuid;
+        let running_id = workspace.cells[2].cell_uuid;
+        let queued_delete_id = workspace.cells[3].cell_uuid;
+        let final_id = workspace.cells[4].cell_uuid;
+
+        workspace.run_all.start_run_all(&workspace.cells);
+
+        // Complete cell 1 first.
+        assert_eq!(workspace.run_all.poll(&mut workspace.cells), Some(1));
+        workspace.cells[1].clear_runtime_for_test(1);
+        workspace.run_all.track(completed_id, 1);
+
+        // Launch cell 2 and keep it actively running.
+        assert_eq!(workspace.run_all.poll(&mut workspace.cells), Some(2));
+        let _active_cancel = workspace.cells[2].begin_test_run_at(1);
+        workspace.run_all.track(running_id, 1);
+        assert!(workspace.run_all.poll(&mut workspace.cells).is_none());
+        assert!(workspace.run_all.running());
+
+        // Add an idle cell and a failed cell while the batch is running.
+        workspace.add_cell_persisted(&store, false);
+        let idle_id = workspace.cells.last().unwrap().cell_uuid;
+        workspace.add_cell_persisted(&store, false);
+        let failed_cell = workspace.cells.last_mut().unwrap();
+        failed_cell.error = Some(DiagnosticReport::new(eyre::eyre!("earlier error")));
+        let failed_id = failed_cell.cell_uuid;
+
+        // Running cell cannot be removed; idle, completed, failed, markdown, and queued cells can.
+        let running_index = workspace.index_of_cell(running_id).unwrap();
+        assert!(!workspace.can_remove_cell(&workspace.cells[running_index]));
+        assert!(
+            workspace
+                .remove_cell_persisted(&store, running_index)
+                .is_none()
+        );
+
+        for removable_id in [
+            workspace.cells[0].cell_uuid,
+            completed_id,
+            queued_delete_id,
+            idle_id,
+            failed_id,
+        ] {
+            let index = workspace.index_of_cell(removable_id).unwrap();
+            assert!(workspace.can_remove_cell(&workspace.cells[index]));
+            assert!(workspace.remove_cell_persisted(&store, index).is_some());
+            assert!(workspace.index_of_cell(removable_id).is_none());
+        }
+
+        // Batch is still healthy; running cell is now at index 0 and final queued cell at index 1.
+        assert!(workspace.run_all.running());
+        assert_eq!(workspace.index_of_cell(running_id), Some(0));
+        assert_eq!(workspace.index_of_cell(final_id), Some(1));
+        assert!(workspace.run_all.poll(&mut workspace.cells).is_none());
+
+        // Finish the running cell; the remaining queued cell launches at its new index (1) and completes.
+        workspace.cells[0].clear_runtime_for_test(1);
+        assert_eq!(workspace.run_all.poll(&mut workspace.cells), Some(1));
+        workspace.cells[1].clear_runtime_for_test(1);
+        workspace.run_all.track(final_id, 1);
+        assert!(workspace.run_all.poll(&mut workspace.cells).is_none());
+        assert!(matches!(workspace.run_all, NotebookRunAll::Complete { .. }));
+        Ok(())
     }
 }

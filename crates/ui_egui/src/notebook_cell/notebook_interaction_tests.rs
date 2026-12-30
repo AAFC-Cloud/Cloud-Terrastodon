@@ -188,6 +188,7 @@ async fn ctrl_enter_keeps_the_editor_focused_through_two_manual_runs() -> Result
                         0,
                         false,
                         false,
+                        false,
                         |_, _| {},
                     );
                     assert!(ui.memory(|m| m.has_focus(ui.make_persistent_id("shell-cell-editor"))));
@@ -329,6 +330,7 @@ fn split_notebook_keeps_profile_and_cell_address_inside_the_pane() -> Result<()>
                             0,
                             false,
                             false,
+                            false,
                             |_, _| {},
                         );
                     });
@@ -392,6 +394,7 @@ fn notebook_gutter_selects_and_drags_separately_from_the_hover_toolbar() -> Resu
                     1,
                     false,
                     false,
+                    false,
                     |_, _| {},
                 );
             });
@@ -453,6 +456,87 @@ fn notebook_gutter_selects_and_drags_separately_from_the_hover_toolbar() -> Resu
         ));
         assert!(cell.trace_enabled);
         assert!(cell.pending.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn delete_button_stays_enabled_during_batch_run_for_non_active_cells_only() -> Result<()> {
+    CancellationToken::new().with_scope(|scope| {
+        let executor = CloudTerrastodonExecutor::new(
+            WorkCache::temporary()?,
+            Arc::new(AnonymousAuthenticationProvider),
+            scope,
+        );
+        let tracker = AppWorkTracker::new();
+        let profile = super::test_read_profile()?;
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let ctx = Context::default();
+        let mut variables = ShellVariables::default();
+        let notebook = NotebookId::new().to_string();
+
+        let click_delete = |cell: &mut NotebookCell,
+                            vars: &mut ShellVariables,
+                            batch_running: bool,
+                            cell_active_in_run: bool| {
+            let mut render = |events| {
+                let mut action = None;
+                let frame = draw(&ctx, events, |ui| {
+                    ui.add_space(32.0);
+                    action = cell.show(
+                        ui,
+                        vars,
+                        &executor,
+                        &GuiWorkCache::CallerOwned,
+                        &tracker,
+                        &notebook,
+                        &profile,
+                        &log,
+                        true,
+                        false,
+                        0,
+                        batch_running,
+                        cell_active_in_run,
+                        false,
+                        |_, _| {},
+                    );
+                });
+                (frame, action)
+            };
+            let (frame, _) = render(Vec::new());
+            let more = find(&frame, "…");
+            let delete = more + vec2(31.0, 0.0);
+            render(button(delete, true));
+            render(button(delete, false)).1
+        };
+
+        // Queued / idle cell while a batch run is active: Delete MUST be enabled.
+        let mut queued = NotebookCell::new(
+            1,
+            false,
+            "variable set --help".into(),
+            NotebookCellTrust::Trusted,
+        );
+        assert!(matches!(
+            click_delete(&mut queued, &mut variables, true, false),
+            Some(NotebookCellAction::Remove)
+        ));
+
+        // Actively running cell in the batch: Delete MUST be disabled.
+        let mut active = NotebookCell::new(
+            2,
+            false,
+            "$heard = transcriber listen | background".into(),
+            NotebookCellTrust::Trusted,
+        );
+        let _cancel = active.begin_test_run();
+        assert!(click_delete(&mut active, &mut variables, true, true).is_none());
+
+        // Cell marked active in run (even before task spawns): Delete MUST be disabled.
+        let mut scheduled_active =
+            NotebookCell::new(3, false, "pause".into(), NotebookCellTrust::Trusted);
+        assert!(click_delete(&mut scheduled_active, &mut variables, true, true).is_none());
+
         Ok(())
     })
 }

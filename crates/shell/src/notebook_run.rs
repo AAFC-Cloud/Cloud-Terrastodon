@@ -204,6 +204,43 @@ impl NotebookRun {
     pub fn cell(&self, cell_id: NotebookCellId) -> Option<&NotebookCellRun> {
         self.cells.iter().find(|cell| cell.cell_id == cell_id)
     }
+
+    /// Whether `cell_id` is currently running, paused, awaiting approval, or in
+    /// the background for this non-terminal run. Queued and terminal cells are
+    /// not active and may be removed without disrupting the run.
+    pub fn is_cell_active(&self, cell_id: NotebookCellId) -> bool {
+        !self.state.is_terminal()
+            && self
+                .cell(cell_id)
+                .is_some_and(|cell| cell.status.is_active())
+    }
+
+    /// Drop a still-queued cell when it is deleted from the notebook. Returns
+    /// `true` if a queued entry was removed and settles the run when no
+    /// non-terminal cells remain.
+    pub fn remove_queued_cell(&mut self, cell_id: NotebookCellId) -> bool {
+        let before = self.cells.len();
+        self.cells.retain(|cell| {
+            !(cell.cell_id == cell_id && cell.status == NotebookCellRunStatus::Queued)
+        });
+        if self.cells.len() == before {
+            return false;
+        }
+        self.finish_if_done();
+        true
+    }
+
+    /// Drop any still-queued cells that no longer exist in the notebook.
+    pub fn prune_missing_queued_cells(&mut self, present: impl Fn(NotebookCellId) -> bool) -> bool {
+        let before = self.cells.len();
+        self.cells
+            .retain(|cell| cell.status != NotebookCellRunStatus::Queued || present(cell.cell_id));
+        if self.cells.len() == before {
+            return false;
+        }
+        self.finish_if_done();
+        true
+    }
 }
 
 #[cfg(test)]
@@ -279,5 +316,40 @@ mod tests {
         cancelled.cancel("stop");
         assert!(cancelled.is_idle());
         assert_eq!(cancelled.state, NotebookRunState::Cancelled);
+    }
+
+    #[test]
+    fn removing_queued_cells_preserves_active_and_later_cells_and_settles_when_empty() {
+        let first = NotebookCellId::new();
+        let queued_removed = NotebookCellId::new();
+        let queued_kept = NotebookCellId::new();
+        let mut run = NotebookRun::new(
+            NotebookRunKind::RunAll,
+            [source(first), source(queued_removed), source(queued_kept)],
+        );
+        assert_eq!(run.next_launch().unwrap().0, first);
+        run.track(first, 1);
+        assert!(run.is_cell_active(first));
+        assert!(!run.is_cell_active(queued_removed));
+        assert!(!run.is_cell_active(queued_kept));
+
+        // Active cells are never dropped by remove_queued_cell.
+        assert!(!run.remove_queued_cell(first));
+        assert!(run.cell(first).is_some());
+
+        // Queued cells drop cleanly without disturbing the active cell or remaining queue.
+        assert!(run.remove_queued_cell(queued_removed));
+        assert!(run.cell(queued_removed).is_none());
+        assert!(!run.is_idle());
+
+        run.observe(first, NotebookCellRunStatus::Completed);
+        assert!(!run.is_cell_active(first));
+        assert!(!run.is_idle());
+
+        // Removing the last remaining queued cell settles the run as Completed.
+        run.pause();
+        assert!(run.remove_queued_cell(queued_kept));
+        assert!(run.is_idle());
+        assert_eq!(run.state, NotebookRunState::Completed);
     }
 }

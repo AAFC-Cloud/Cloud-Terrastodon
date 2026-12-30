@@ -4,6 +4,8 @@ use crate::HelpCommand;
 use crate::ShellContextKind;
 use crate::shell_help_command::ShellHelpCommand;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::output::stdout_supports_ansi_colors;
+use cloud_terrastodon_app::output::styled_preview_active;
 use cloud_terrastodon_ctmp::Command;
 use cloud_terrastodon_mods::Snapshot;
 use eyre::Result;
@@ -189,6 +191,118 @@ impl ShellHelpCommand {
             .collect::<Vec<_>>()
             .join("\n")
     }
+    /// Render a foreign CTMP provider command using Figue's section layout and
+    /// ANSI palette when no in-process Rust `Shape` exists.
+    pub(crate) fn render_foreign_leaf_help(&self, styled: bool) -> String {
+        let heading = |title: &str| {
+            if styled {
+                format!("\x1b[33;1m{title}\x1b[0m:")
+            } else {
+                format!("{title}:")
+            }
+        };
+        let token = |text: &str| {
+            if styled {
+                format!("\x1b[32m{text}\x1b[0m")
+            } else {
+                text.to_owned()
+            }
+        };
+
+        let mut out = String::new();
+        out.push_str(&self.path);
+        out.push('\n');
+        if let Some(description) = self.description.as_deref().filter(|d| !d.trim().is_empty()) {
+            out.push('\n');
+            out.push_str(description.trim());
+            out.push('\n');
+        }
+        if let Some(details) = self.details.as_deref().filter(|d| !d.trim().is_empty()) {
+            out.push('\n');
+            out.push_str(details.trim());
+            out.push('\n');
+        }
+
+        let positionals: Vec<_> = self
+            .arguments
+            .iter()
+            .filter(|arg| arg.flags.is_empty())
+            .collect();
+        let options: Vec<_> = self
+            .arguments
+            .iter()
+            .filter(|arg| !arg.flags.is_empty())
+            .collect();
+
+        out.push('\n');
+        out.push_str(&heading("USAGE"));
+        out.push_str("\n    ");
+        out.push_str(&self.path);
+        if !options.is_empty() {
+            out.push_str(" [OPTIONS]");
+        }
+        for arg in &positionals {
+            let name = arg.name.to_uppercase();
+            if arg.required {
+                out.push_str(&format!(" <{name}>"));
+            } else {
+                out.push_str(&format!(" [{name}]"));
+            }
+        }
+        out.push('\n');
+
+        if !positionals.is_empty() {
+            out.push('\n');
+            out.push_str(&heading("ARGUMENTS"));
+            out.push('\n');
+            for arg in &positionals {
+                out.push_str("        ");
+                out.push_str(&token(&format!("<{}>", arg.name.to_uppercase())));
+                if arg.required {
+                    out.push_str(" [Required]");
+                }
+                if let Some(summary) = arg.description.as_deref().filter(|d| !d.trim().is_empty()) {
+                    out.push_str("\n            ");
+                    out.push_str(summary.trim());
+                }
+                if !arg.accepted_values.is_empty() {
+                    out.push_str("\n            [possible values: ");
+                    out.push_str(&arg.accepted_values.join(", "));
+                    out.push(']');
+                }
+                out.push('\n');
+            }
+        }
+
+        if !options.is_empty() {
+            out.push('\n');
+            out.push_str(&heading("OPTIONS"));
+            out.push('\n');
+            for arg in &options {
+                out.push_str("        ");
+                let styled_flags: Vec<_> = arg.flags.iter().map(|flag| token(flag)).collect();
+                out.push_str(&styled_flags.join(", "));
+                if !arg.counted && arg.value_type != "bool" {
+                    let placeholder = arg
+                        .label
+                        .as_deref()
+                        .map(str::to_uppercase)
+                        .unwrap_or_else(|| arg.value_type.to_uppercase());
+                    out.push_str(&format!(" <{placeholder}>"));
+                }
+                if arg.required {
+                    out.push_str(" [Required]");
+                }
+                if let Some(summary) = arg.description.as_deref().filter(|d| !d.trim().is_empty()) {
+                    out.push_str("\n            ");
+                    out.push_str(summary.trim());
+                }
+                out.push('\n');
+            }
+        }
+
+        out.trim_end().to_owned()
+    }
 }
 
 impl HelpCommand {
@@ -226,16 +340,37 @@ impl HelpCommand {
         Ok(node.clone())
     }
 
-    pub(crate) fn live_text(&self, tree: &ShellHelpCommand, snapshot: &Snapshot) -> String {
-        if !self.short
-            && tree.subcommands.is_empty()
-            && let Ok(command) = AgentShellCommand::resolve(&tree.path)
-            && snapshot.has_builtin(command.mod_id())
-            && let Some(help) = self.native_help(&tree.path)
-        {
-            return help;
+    pub(crate) fn live_text_with_style(
+        &self,
+        tree: &ShellHelpCommand,
+        snapshot: &Snapshot,
+        styled: bool,
+    ) -> String {
+        if self.short {
+            return tree.render_live(true);
         }
-        tree.render_live(self.short)
+        let render_leaf = |leaf: &ShellHelpCommand| {
+            if let Ok(command) = AgentShellCommand::resolve(&leaf.path)
+                && snapshot.has_builtin(command.mod_id())
+            {
+                return self.render_command_help(command, styled);
+            }
+            leaf.render_foreign_leaf_help(styled)
+        };
+        if tree.subcommands.is_empty() && !tree.path.is_empty() {
+            return render_leaf(tree);
+        }
+        if !tree.path.is_empty() && self.command.first().map(String::as_str) != Some("list") {
+            let leaves = tree.leaves();
+            if !leaves.is_empty() {
+                return leaves
+                    .into_iter()
+                    .map(render_leaf)
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+            }
+        }
+        tree.render_live(false)
     }
 
     pub(crate) fn live_output(
@@ -257,25 +392,27 @@ impl HelpCommand {
         }
         if self.text {
             return Ok(CliOutput::facet_with_text(
-                self.live_text(&tree, snapshot),
+                self.live_text_with_style(&tree, snapshot, false),
                 |text, writer, _| {
                     writer.write_all(text.as_bytes())?;
                     Ok(())
                 },
             ));
         }
-        if self.wants_leaf_text(&tree) {
-            let text = self.live_text(&tree, snapshot);
-            return Ok(CliOutput::facet_with_text(tree, move |_, writer, _| {
-                writer.write_all(text.as_bytes())?;
-                Ok(())
-            })
-            .with_default_format(cloud_terrastodon_app::OutputFormat::Text));
-        }
-        Ok(CliOutput::facet_with_text(tree, |tree, writer, _| {
-            writer.write_all(tree.render_live(false).as_bytes())?;
+        let prefer_text = self.wants_leaf_text(&tree);
+        let help = self.clone();
+        let snapshot = snapshot.clone();
+        let output = CliOutput::facet_with_text(tree, move |tree, writer, _| {
+            let styled = styled_preview_active() || stdout_supports_ansi_colors();
+            let text = help.live_text_with_style(tree, &snapshot, styled);
+            writer.write_all(text.as_bytes())?;
             Ok(())
-        }))
+        });
+        Ok(if prefer_text {
+            output.with_default_format(cloud_terrastodon_app::OutputFormat::Text)
+        } else {
+            output
+        })
     }
 }
 
@@ -297,5 +434,103 @@ mod tests {
         assert!(ShellHelpCommand::imported(&command, "", Some(&notebook), true).is_none());
         let tree = ShellHelpCommand::imported(&command, "", Some(&terminal), true).unwrap();
         assert_eq!(tree.leaves()[0].available_to_agent, Some(false));
+    }
+
+    #[test]
+    fn live_catalogue_renders_genuine_figue_styled_help_for_shell_builtins() -> Result<()> {
+        use cloud_terrastodon_app::OutputFormat;
+        use cloud_terrastodon_ctmp::Manifest;
+        use cloud_terrastodon_ctmp::ModDescriptor;
+        use cloud_terrastodon_ctmp::PROTOCOL;
+        use cloud_terrastodon_mods::Build;
+        use cloud_terrastodon_mods::Origin;
+        use cloud_terrastodon_mods::Store;
+        use std::collections::BTreeMap;
+        use teamy_cancellation::CancellationToken;
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(
+            dir.path().to_path_buf(),
+            Build {
+                digest: "test-digest".into(),
+                origin: Origin::BuiltIn,
+                manifest: Manifest {
+                    protocol: PROTOCOL,
+                    provider: "cloud-terrastodon".into(),
+                    version: "0.0.0-test".into(),
+                    mods: vec![ModDescriptor {
+                        id: "shell".into(),
+                        commands: vec![
+                            Command::new("help", &[]),
+                            Command::new("variable", &[]),
+                            Command::new("as", &[]),
+                        ],
+                        things: BTreeMap::new(),
+                    }],
+                    dependencies: BTreeMap::new(),
+                },
+            },
+        )?;
+        let initial = store.snapshot()?;
+        let edits: Vec<_> = initial
+            .rows
+            .iter()
+            .flat_map(|row| {
+                [
+                    cloud_terrastodon_mods::Change::Permit(row.key.clone()),
+                    cloud_terrastodon_mods::Change::Activate(row.key.clone()),
+                ]
+            })
+            .collect();
+        let snapshot = store.change(&edits)?;
+        CancellationToken::new().with_scope(|scope| {
+            for (path, expected_marker) in [
+                (vec!["variable", "set"], "<NAME>"),
+                (vec!["as"], "--max-tokens"),
+            ] {
+                let help = HelpCommand {
+                    command: path.into_iter().map(str::to_owned).collect(),
+                    short: false,
+                    text: false,
+                };
+                let output = help.live_output(&snapshot, None)?;
+                let styled = output
+                    .render_styled_preview(OutputFormat::Text, &scope)?
+                    .unwrap();
+                assert!(
+                    styled.contains("\x1b["),
+                    "expected Figue ANSI styling in live preview:\n{styled}"
+                );
+                assert!(
+                    styled.contains("\x1b[32m"),
+                    "expected Figue green flag/argument styling:\n{styled}"
+                );
+                let plain = output
+                    .render(Some(OutputFormat::Text), false, &scope)?
+                    .unwrap();
+                assert!(!plain.contains('\x1b'), "plain text leaked ANSI:\n{plain}");
+                assert!(plain.contains("USAGE:"), "missing Figue USAGE:\n{plain}");
+                assert!(
+                    plain.contains(expected_marker),
+                    "missing {expected_marker} in Figue help:\n{plain}"
+                );
+                assert_eq!(strip_ansi_escapes::strip_str(&styled), plain);
+            }
+
+            let group = HelpCommand {
+                command: vec!["variable".into()],
+                short: false,
+                text: false,
+            }
+            .live_output(&snapshot, None)?;
+            let group_styled = group
+                .render_styled_preview(OutputFormat::Text, &scope)?
+                .unwrap();
+            assert!(group_styled.contains("\x1b[32m"));
+            assert!(group_styled.contains("variable set"));
+            assert!(group_styled.contains("variable show"));
+            assert!(group_styled.contains("variable unset"));
+            Ok(())
+        })
     }
 }

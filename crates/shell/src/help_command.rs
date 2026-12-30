@@ -6,6 +6,9 @@ use crate::shell_cli_source::ShellCliSource;
 use crate::shell_help_command::ShellHelpCommand;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::output::stdout_supports_ansi_colors;
+use cloud_terrastodon_app::output::styled_preview_active;
+use cloud_terrastodon_app::output::with_styled_ansi_colors;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -144,8 +147,9 @@ impl HelpCommand {
         let owned_context = context.cloned();
         let prefer_text = self.wants_leaf_text(&scope_tree);
         let output = CliOutput::facet_with_text(scope_tree, move |_, writer, scope| {
+            let styled = styled_preview_active() || stdout_supports_ansi_colors();
             writer.write_all(
-                self.text_in_context(owned_context.as_ref(), scope)?
+                self.text_in_context_styled(owned_context.as_ref(), scope, styled)?
                     .as_bytes(),
             )?;
             Ok(())
@@ -163,18 +167,10 @@ impl HelpCommand {
             && self.command.first().is_some_and(|name| name != "list")
     }
 
-    /// Render an inventory leaf with the application's native help colors
-    /// when available. Piped help stays plain for text operations.
+    /// Render command documentation with genuine Figue ANSI styling for GUI
+    /// previews. Piped text output strips styling unless ANSI is requested.
     pub fn preview(&self, scope: &CancellationScope) -> Result<String> {
-        let path = self.command.join(" ");
-        if !self.short
-            && let Ok(command) = AgentShellCommand::resolve(&path)
-            && live_catalogue()?.is_none_or(|snapshot| snapshot.has_builtin(command.mod_id()))
-            && let Some(help) = self.render_native_help(&path)
-        {
-            return Ok(help.trim_end().to_owned());
-        }
-        self.text(scope)
+        self.text_in_context_styled(None, scope, true)
     }
 
     fn render_native_help(&self, path: &str) -> Option<String> {
@@ -185,12 +181,33 @@ impl HelpCommand {
         render(path)
     }
 
-    pub(crate) fn native_help(&self, path: &str) -> Option<String> {
-        Some(
-            strip_ansi_escapes::strip_str(self.render_native_help(path)?)
-                .trim_end()
-                .to_owned(),
-        )
+    /// Render a built-in or mounted command through Figue. Native application
+    /// CLI leaves use the mounted host CLI so inherited flags and repository
+    /// links appear; shell built-ins render directly from their Facet shape.
+    pub(crate) fn render_command_help(&self, command: &AgentShellCommand, styled: bool) -> String {
+        let render = || {
+            if let Some(help) = self.render_native_help(&command.name) {
+                return help;
+            }
+            let description = (command.registration.shape.doc.is_empty()
+                && !command.description.is_empty())
+            .then(|| command.description.clone());
+            figue::generate_help_for_shape(
+                command.registration.shape,
+                &figue::HelpConfig {
+                    program_name: Some(command.name.clone()),
+                    description,
+                    include_implementation_source_file: true,
+                    ..figue::HelpConfig::default()
+                },
+            )
+        };
+        let help = if styled {
+            with_styled_ansi_colors(render)
+        } else {
+            strip_ansi_escapes::strip_str(render())
+        };
+        help.trim_end().to_owned()
     }
 
     pub(crate) fn static_output_shape(&self) -> Option<ShellPipelineShape> {
@@ -217,8 +234,21 @@ impl HelpCommand {
         context: Option<&CloudTerrastodonShellContext>,
         scope: &CancellationScope,
     ) -> Result<String> {
+        self.text_in_context_styled(context, scope, false)
+    }
+
+    fn text_in_context_styled(
+        &self,
+        context: Option<&CloudTerrastodonShellContext>,
+        scope: &CancellationScope,
+        styled: bool,
+    ) -> Result<String> {
         if let Some(snapshot) = live_catalogue()? {
-            return Ok(self.live_text(&self.live_scope(&snapshot, context)?, &snapshot));
+            return Ok(self.live_text_with_style(
+                &self.live_scope(&snapshot, context)?,
+                &snapshot,
+                styled,
+            ));
         }
         let commands = self.matching_commands_in_context(context)?;
         if self.short {
@@ -252,24 +282,11 @@ impl HelpCommand {
                 "Shell commands\n\n{entries}\n\nStage options (accepted by any shell stage)\n\n{stage_options}\n\nRun help <command> for arguments or help list --short for command paths."
             ));
         }
-        if commands.len() == 1
-            && self.command_scope()?.subcommands.is_empty()
-            && let Some(help) = self.native_help(&commands[0].name)
-        {
-            return Ok(help);
-        }
         Ok(commands
             .into_iter()
             .map(|command| {
                 scope.bail_if_cancelled()?;
-                let help = figue::generate_help_for_shape(
-                    command.registration.shape,
-                    &figue::HelpConfig {
-                        program_name: Some(command.name.clone()),
-                        ..figue::HelpConfig::default()
-                    },
-                );
-                Ok(strip_ansi_escapes::strip_str(help).trim_end().to_owned())
+                Ok(self.render_command_help(command, styled))
             })
             .collect::<Result<Vec<_>>>()?
             .join("\n\n"))

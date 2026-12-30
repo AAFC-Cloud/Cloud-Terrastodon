@@ -1,8 +1,7 @@
-use eframe::egui::Color32;
+use crate::terminal_text_style::TerminalTextStyle;
 use eframe::egui::FontId;
 use eframe::egui::Label;
 use eframe::egui::ScrollArea;
-use eframe::egui::TextFormat;
 use eframe::egui::TextStyle;
 use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
@@ -14,12 +13,13 @@ use vte::Params;
 use vte::Parser;
 use vte::Perform;
 
-/// Plain copyable output plus the foreground changes from the command renderer.
+/// Plain copyable output plus the SGR style transitions from the command renderer.
 /// Only the visible lines are shaped into galleys for a large result.
 #[derive(Default)]
 pub(crate) struct RenderedCellText {
     text: String,
-    colors: Vec<(usize, Option<Color32>)>,
+    styles: Vec<(usize, TerminalTextStyle)>,
+    current_style: TerminalTextStyle,
     line_ranges: Vec<Range<usize>>,
     measured_width: Mutex<Option<(FontId, f32, f32)>>,
 }
@@ -35,89 +35,29 @@ impl Perform for RenderedCellText {
         }
     }
 
-    // Interpret only foreground styling. Do not forward terminal controls,
+    // Interpret only SGR styling. Do not forward terminal controls,
     // hyperlinks, cursor movement or clipboard operations into the GUI.
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if action != 'm' || ignore || !intermediates.is_empty() {
             return;
         }
-        let mut params = params.iter().filter_map(|p| p.first().copied());
-        while let Some(code) = params.next() {
-            let color = match code {
-                0 | 39 => None,
-                30..=37 => Some(Self::indexed_color((code - 30) as u8)),
-                90..=97 => Some(Self::indexed_color((code - 90 + 8) as u8)),
-                38 | 48 => {
-                    let mut byte = || params.next().and_then(|n| u8::try_from(n).ok());
-                    match byte() {
-                        Some(2) => {
-                            let (Some(r), Some(g), Some(b)) = (byte(), byte(), byte()) else {
-                                return;
-                            };
-                            if code == 48 {
-                                continue;
-                            }
-                            Some(Color32::from_rgb(r, g, b))
-                        }
-                        Some(5) => {
-                            let Some(index) = byte() else { return };
-                            if code == 48 {
-                                continue;
-                            }
-                            Some(Self::indexed_color(index))
-                        }
-                        _ => return,
-                    }
-                }
-                _ => continue,
-            };
-            if let Some((at, prior)) = self.colors.last_mut()
-                && *at == self.text.len()
-            {
-                *prior = color;
-            } else {
-                self.colors.push((self.text.len(), color));
-            }
+        let previous = self.current_style;
+        self.current_style.apply_vte_params(params);
+        if self.current_style == previous {
+            return;
+        }
+        if let Some((at, prior)) = self.styles.last_mut()
+            && *at == self.text.len()
+        {
+            *prior = self.current_style;
+        } else {
+            self.styles.push((self.text.len(), self.current_style));
         }
     }
 }
 
 impl RenderedCellText {
     const VIRTUALIZE_LINE_THRESHOLD: usize = 64;
-
-    // ANSI's default and bright colors, the 6×6×6 cube and the gray ramp.
-    fn indexed_color(index: u8) -> Color32 {
-        match index {
-            0..=15 => {
-                const COLORS: [[u8; 3]; 16] = [
-                    [0, 0, 0],
-                    [205, 49, 49],
-                    [13, 188, 121],
-                    [229, 229, 16],
-                    [36, 114, 200],
-                    [188, 63, 188],
-                    [17, 168, 205],
-                    [229, 229, 229],
-                    [102, 102, 102],
-                    [241, 76, 76],
-                    [35, 209, 139],
-                    [245, 245, 67],
-                    [59, 142, 234],
-                    [214, 112, 214],
-                    [41, 184, 219],
-                    [255, 255, 255],
-                ];
-                let [r, g, b] = COLORS[usize::from(index)];
-                Color32::from_rgb(r, g, b)
-            }
-            16..=231 => {
-                let i = usize::from(index - 16);
-                let steps = [0, 95, 135, 175, 215, 255];
-                Color32::from_rgb(steps[i / 36], steps[(i / 6) % 6], steps[i % 6])
-            }
-            232..=255 => Color32::from_gray(8 + (index - 232) * 10),
-        }
-    }
 
     pub fn new(text: String) -> Self {
         let mut rendered = Self::default();
@@ -131,38 +71,6 @@ impl RenderedCellText {
         rendered
     }
 
-    /// Help piped through the shell is plain text. Apply the Figue palette to
-    /// headings, options and argument names without changing terminal settings
-    /// or inserting escape sequences into the copyable help.
-    pub fn help(text: String) -> Self {
-        let mut rendered = Self::new(text);
-        if !rendered.colors.is_empty() {
-            return rendered;
-        }
-        for range in &rendered.line_ranges {
-            let line = &rendered.text[range.clone()];
-            let mut start = range.start;
-            for token in line.split_inclusive(char::is_whitespace) {
-                let word = token.trim_end();
-                let color = if start == range.start && word.ends_with(':') {
-                    Some(Self::indexed_color(14))
-                } else if word.starts_with("--") || (word.starts_with('-') && word.len() > 1) {
-                    Some(Self::indexed_color(10))
-                } else if word.starts_with('<') || word.starts_with('[') {
-                    Some(Self::indexed_color(11))
-                } else {
-                    None
-                };
-                if let Some(color) = color {
-                    rendered.colors.push((start, Some(color)));
-                    rendered.colors.push((start + word.len(), None));
-                }
-                start += token.len();
-            }
-        }
-        rendered
-    }
-
     pub fn as_str(&self) -> &str {
         &self.text
     }
@@ -170,22 +78,19 @@ impl RenderedCellText {
     fn layout(&self, ui: &Ui, font: &FontId, range: Range<usize>) -> LayoutJob {
         let mut job = LayoutJob::default();
         let mut start = range.start;
-        let mut i = self.colors.partition_point(|(at, _)| *at <= start);
+        let mut i = self.styles.partition_point(|(at, _)| *at <= start);
         while start < range.end {
             let end = self
-                .colors
+                .styles
                 .get(i)
                 .map_or(range.end, |(at, _)| (*at).min(range.end));
-            let color = match i.checked_sub(1).and_then(|j| self.colors[j].1) {
-                Some(c) if ui.visuals().dark_mode => c,
-                // Facet uses a dark-terminal palette. Retain its hue on light surfaces.
-                Some(c) => Color32::from_rgb(c.r() / 2, c.g() / 2, c.b() / 2),
-                None => ui.visuals().text_color(),
-            };
+            let style = i
+                .checked_sub(1)
+                .map_or_else(TerminalTextStyle::default, |j| self.styles[j].1);
             job.append(
                 &self.text[start..end],
                 0.0,
-                TextFormat::simple(font.clone(), color),
+                style.text_format_for_ui(font, ui),
             );
             start = end;
             i += 1;
@@ -298,18 +203,161 @@ mod tests {
     use eframe::egui::vec2;
 
     #[test]
-    fn help_colors_headings_and_flags_without_altering_copied_text() {
-        let help = "Usage: ct command [OPTIONS]\n  --flag <VALUE>  Description";
-        let rendered = RenderedCellText::help(help.into());
-        assert_eq!(rendered.as_str(), help);
-        for label in ["Usage:", "--flag", "<VALUE>"] {
-            assert!(
-                rendered
-                    .colors
+    fn renders_full_sgr_attributes_and_resets_across_dark_and_light_modes() {
+        use eframe::egui::Color32;
+        use eframe::egui::Stroke;
+        use eframe::egui::Visuals;
+        use eframe::egui::epaint::text::VariationCoords;
+
+        let input = "\x1b[33;1mUSAGE\x1b[0m:\n  \x1b[32m--flag\x1b[0m \x1b[2mdim\x1b[22m \x1b[3mitalic\x1b[23m \x1b[4munderline\x1b[24m \x1b[48;5;236;97mbadge\x1b[49;39m plain";
+        let rendered = RenderedCellText::new(input.into());
+        assert_eq!(
+            rendered.as_str(),
+            "USAGE:\n  --flag dim italic underline badge plain"
+        );
+        assert!(!rendered.as_str().contains('\x1b'));
+
+        for dark in [true, false] {
+            let ctx = Context::default();
+            ctx.set_visuals(if dark {
+                Visuals::dark()
+            } else {
+                Visuals::light()
+            });
+            let mut job = None;
+            let mut frame = ctx.run_ui(RawInput::default(), |ui| {
+                let font = TextStyle::Monospace.resolve(ui.style());
+                job = Some(rendered.layout(ui, &font, 0..rendered.as_str().len()));
+            });
+            frame.textures_delta.clear();
+            let job = job.unwrap();
+            let section_for = |needle: &str| {
+                let start = job.text.find(needle).unwrap();
+                job.sections
                     .iter()
-                    .any(|(index, color)| color.is_some() && help[*index..].starts_with(label))
-            );
+                    .find(|section| section.byte_range.start.0 == start)
+                    .unwrap_or_else(|| panic!("missing section for {needle:?}"))
+            };
+
+            let usage = section_for("USAGE");
+            assert_eq!(usage.format.coords, VariationCoords::new([("wght", 650.0)]));
+            if dark {
+                assert_eq!(usage.format.color, Color32::from_rgb(229, 229, 16));
+            } else {
+                assert_eq!(usage.format.color, Color32::from_rgb(114, 114, 8));
+            }
+
+            let flag = section_for("--flag");
+            assert_eq!(flag.format.coords, VariationCoords::default());
+            if dark {
+                assert_eq!(flag.format.color, Color32::from_rgb(13, 188, 121));
+            } else {
+                assert_eq!(flag.format.color, Color32::from_rgb(6, 94, 60));
+            }
+
+            let dim = section_for("dim");
+            let plain = section_for(" plain");
+            assert_ne!(dim.format.color, plain.format.color);
+            assert_eq!(dim.format.coords, VariationCoords::default());
+
+            let italic = section_for("italic");
+            assert!(italic.format.italics);
+            assert!(!plain.format.italics);
+
+            let underline = section_for("underline");
+            assert_eq!(underline.format.underline.width, 1.0);
+            assert_eq!(plain.format.underline, Stroke::NONE);
+
+            let badge = section_for("badge");
+            assert_eq!(badge.format.background, Color32::from_gray(48));
+            assert_eq!(badge.format.color, Color32::WHITE);
+            assert_eq!(plain.format.background, Color32::TRANSPARENT);
         }
+    }
+
+    #[tokio::test]
+    async fn genuine_figue_help_renders_bold_and_colored_sections_with_plain_copy()
+    -> eyre::Result<()> {
+        use cloud_terrastodon_app::OutputFormat;
+        use cloud_terrastodon_cache::WorkCache;
+        use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+        use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+        use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+        use cloud_terrastodon_shell::HelpCommand;
+        use cloud_terrastodon_shell::ShellVariables;
+        use eframe::egui::epaint::text::VariationCoords;
+        use std::sync::Arc;
+        use teamy_cancellation::CancellationToken;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+                let variables = ShellVariables::default();
+                for (command, preview_path, expected_token) in [
+                    ("variable set --help", vec!["variable", "set"], "<NAME>"),
+                    (
+                        "safety rule add --help",
+                        vec!["safety", "rule", "add"],
+                        "--exact-arguments",
+                    ),
+                ] {
+                    let preview = HelpCommand {
+                        command: preview_path.into_iter().map(str::to_owned).collect(),
+                        short: false,
+                        text: false,
+                    }
+                    .preview(&scope)?;
+                    assert!(
+                        preview.contains("\x1b["),
+                        "expected ANSI in {command} preview"
+                    );
+                    let rendered = RenderedCellText::new(preview);
+                    assert!(!rendered.as_str().contains('\x1b'));
+                    assert!(rendered.as_str().contains("USAGE:"));
+                    assert!(rendered.as_str().contains(expected_token));
+
+                    let mut job = None;
+                    let mut frame = Context::default().run_ui(RawInput::default(), |ui| {
+                        let font = TextStyle::Monospace.resolve(ui.style());
+                        job = Some(rendered.layout(ui, &font, 0..rendered.as_str().len()));
+                    });
+                    frame.textures_delta.clear();
+                    let job = job.unwrap();
+                    assert!(
+                        job.sections
+                            .iter()
+                            .any(|s| s.format.coords == VariationCoords::new([("wght", 650.0)])),
+                        "expected bold heading section from Figue for {command}"
+                    );
+                    assert!(
+                        job.sections
+                            .windows(2)
+                            .any(|w| w[0].format.color != w[1].format.color),
+                        "expected colored sections from Figue for {command}"
+                    );
+
+                    // Also exercise the end-to-end shell expression + NotebookCellOutput styled preview path.
+                    let output = command
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook(&executor)
+                        .await?
+                        .invoke_with_variables(&executor, &variables)
+                        .await?;
+                    let cell_rendered = RenderedCellText::new(
+                        output
+                            .render_styled_preview(OutputFormat::Text, &scope)?
+                            .unwrap(),
+                    );
+                    assert_eq!(cell_rendered.as_str(), rendered.as_str());
+                    assert!(!cell_rendered.styles.is_empty());
+                }
+                eyre::Ok(())
+            })
+            .await
     }
 
     #[test]

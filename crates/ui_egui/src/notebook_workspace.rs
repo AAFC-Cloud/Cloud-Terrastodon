@@ -205,6 +205,7 @@ impl NotebookWorkspace {
             }
         }
         for removed in existing_by_uuid.into_values() {
+            self.run_all.remove_queued_cell(removed.cell_uuid);
             self.variables
                 .notebook_outputs
                 .clear_cell(self.id, removed.cell_uuid);
@@ -291,11 +292,24 @@ impl NotebookWorkspace {
         ui_id
     }
 
+    /// Whether a cell can be removed without interrupting an active execution
+    /// or pending approval. Idle, completed, failed, Markdown, and queued cells
+    /// remain removable even while a batch run is in progress.
+    pub fn can_remove_cell(&self, cell: &NotebookCell) -> bool {
+        !self.run_all.is_cell_active(cell.cell_uuid) && !cell.has_task() && !cell.needs_response()
+    }
+
+    pub fn index_of_cell(&self, cell_id: NotebookCellId) -> Option<usize> {
+        self.cells.iter().position(|cell| cell.cell_uuid == cell_id)
+    }
+
     pub fn remove_cell_persisted(&mut self, store: &NotebookStore, index: usize) -> Option<u64> {
-        if index >= self.cells.len() {
+        let cell = self.cells.get(index)?;
+        if !self.can_remove_cell(cell) {
             return None;
         }
         let removed = self.cells.remove(index);
+        self.run_all.remove_queued_cell(removed.cell_uuid);
         self.variables
             .notebook_outputs
             .clear_cell(self.id, removed.cell_uuid);
@@ -358,13 +372,9 @@ impl NotebookWorkspace {
     pub fn record_cell_execution(
         &mut self,
         store: &NotebookStore,
-        index: usize,
+        cell_id: NotebookCellId,
         summary: NotebookCellExecutionSummary,
     ) {
-        let Some(cell) = self.cells.get(index) else {
-            return;
-        };
-        let cell_id = cell.cell_uuid;
         self.persist_event(store, NotebookEventKind::CellExecuted { cell_id, summary });
     }
 

@@ -454,9 +454,14 @@ impl CloudTerrastodonShellExpression {
             [ShellToken::Literal(command), ..] => Some(command),
             _ => None,
         };
-        if command.is_some_and(|s| s == "run-as") {
+        if command.is_some_and(|s| s == "run-as")
+            && !matches!(
+                tokens.last(),
+                Some(ShellToken::Literal(arg)) if matches!(arg.as_str(), "--help" | "-h")
+            )
+        {
             ensure!(
-                matches!(tokens.last(),Some(ShellToken::Block(s)) if !s.trim().is_empty()),
+                matches!(tokens.last(), Some(ShellToken::Block(s)) if !s.trim().is_empty()),
                 "expected run-as agent {{ ... }}"
             );
         }
@@ -2729,6 +2734,68 @@ mod tests {
             let output = help("help --help")?;
             let text = render_text(&output)?;
             assert!(text.contains("Show only command paths"));
+
+            // Both shell built-ins and registered commands produce genuine Figue ANSI help
+            // in styled previews (and `| as ansi`) while keeping plain text and `help --text`
+            // free of escape sequences.
+            for (input, expected_summary, expected_token) in [
+                (
+                    "variable set --help",
+                    "Store a value or the preceding pipeline's typed result.",
+                    "<NAME>",
+                ),
+                (
+                    "var set --help",
+                    "Store a value or the preceding pipeline's typed result.",
+                    "<JSON>",
+                ),
+                ("help variable set", "Workspace variable name.", "<NAME>"),
+                (
+                    "safety rule add --help",
+                    "Propose a `ct` shell authorization rule",
+                    "--exact-arguments",
+                ),
+                ("run-as --help", "agent permissions", "USAGE:"),
+            ] {
+                let output = help(input)?;
+                let styled = output
+                    .render_styled_preview(OutputFormat::Text, &scope)?
+                    .unwrap();
+                assert!(
+                    styled.contains("\x1b["),
+                    "{input} styled preview missed Figue ANSI sequences:\n{styled}"
+                );
+                assert!(
+                    styled.contains("\x1b[32m"),
+                    "{input} styled preview missed Figue green option/arg styling:\n{styled}"
+                );
+                let plain = render_text(&output)?;
+                assert!(
+                    !plain.contains('\x1b'),
+                    "{input} plain text leaked ANSI:\n{plain}"
+                );
+                assert!(plain.contains("USAGE:"), "{input} missed USAGE:\n{plain}");
+                assert!(
+                    plain.contains(expected_summary),
+                    "{input} missed summary {expected_summary:?}:\n{plain}"
+                );
+                assert!(
+                    plain.contains(expected_token),
+                    "{input} missed token {expected_token:?}:\n{plain}"
+                );
+                assert_eq!(strip_ansi_escapes::strip_str(&styled), plain);
+
+                let ansi = output
+                    .render(Some(OutputFormat::Ansi), false, &scope)?
+                    .unwrap();
+                assert_eq!(ansi, styled);
+            }
+
+            let plain_help_value = help("help --text variable set")?;
+            let plain_string = plain_help_value.peek_facet().unwrap().get::<String>()?;
+            assert!(!plain_string.contains('\x1b'));
+            assert!(plain_string.contains("USAGE:"));
+            assert!(plain_string.contains("<NAME>"));
             Ok(())
         })
     }

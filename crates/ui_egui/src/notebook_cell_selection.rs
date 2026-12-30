@@ -134,12 +134,11 @@ impl NotebookCellSelection {
         }
         let any = !selected.is_empty();
         let idle = !workspace.run_all.running() && !self.is_dragging();
-        let can_remove = idle
+        let can_remove = !self.is_dragging()
             && any
-            && selected.iter().all(|&i| {
-                let cell = &workspace.cells[i];
-                !cell.has_task() && !cell.needs_response()
-            });
+            && selected
+                .iter()
+                .all(|&i| workspace.can_remove_cell(&workspace.cells[i]));
         let mut copy = false;
         let mut cut = false;
         let mut delete = false;
@@ -446,6 +445,80 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notebook_selection_can_delete_queued_cells_while_batch_runs_but_not_active_cell()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = NotebookStore::new(dir.path().into());
+        let ctx = Context::default();
+        let mut book = NotebookWorkspace::from_snapshot(
+            &ctx,
+            store.create("Selection during run", ExecutionOrigin::User)?,
+        );
+        book.insert_sources(
+            &store,
+            0,
+            vec![
+                ShellNotebookCell::Code("echo running".into()),
+                ShellNotebookCell::Code("variable set --help".into()),
+                ShellNotebookCell::Code("echo later".into()),
+            ],
+        );
+        let running_id = book.cells[0].cell_uuid;
+        let queued_id = book.cells[1].cell_uuid;
+        let later_id = book.cells[2].cell_uuid;
+
+        book.run_all.start_run_all(&book.cells);
+        assert_eq!(book.run_all.poll(&mut book.cells), Some(0));
+        let _cancel = book.cells[0].begin_test_run();
+        book.run_all.track(running_id, 1);
+
+        let mut selection = NotebookCellSelection::default();
+        let header = Id::new("selected-during-run");
+        let mut clipboard = None;
+        let delete_key = || Event::Key {
+            key: Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut press_delete = |selection: &mut NotebookCellSelection,
+                                book: &mut NotebookWorkspace| {
+            let mut changed = false;
+            let mut frame = ctx.run_ui(
+                RawInput {
+                    events: vec![delete_key()],
+                    ..Default::default()
+                },
+                |ui| {
+                    if selection.gutter_focus == Some(header) {
+                        ui.memory_mut(|m| m.request_focus(header));
+                    }
+                    changed |= selection.toolbar(ui, book, &store, &mut clipboard).unwrap();
+                },
+            );
+            frame.textures_delta.clear();
+            changed
+        };
+
+        // Selecting the actively running cell blocks deletion.
+        selection.select(&book.cells, 0, Modifiers::NONE, header);
+        assert!(!press_delete(&mut selection, &mut book));
+        assert_eq!(book.cells.len(), 3);
+
+        // Selecting the queued cell allows deletion while the run stays healthy.
+        selection.select(&book.cells, 1, Modifiers::NONE, header);
+        assert!(press_delete(&mut selection, &mut book));
+        assert_eq!(
+            book.cells.iter().map(|c| c.cell_uuid).collect::<Vec<_>>(),
+            [running_id, later_id]
+        );
+        assert!(book.run_all.running());
+        assert!(book.run_all.run().unwrap().cell(queued_id).is_none());
         Ok(())
     }
 }

@@ -19,6 +19,9 @@ pub use command_error::CommandError;
 pub use command_error_span::CommandErrorSpan;
 pub use output_format::OutputFormat;
 pub use output_presentation::OutputPresentation;
+pub use write_facet::stdout_supports_ansi_colors;
+pub use write_facet::styled_preview_active;
+pub use write_facet::with_styled_ansi_colors;
 pub use write_facet::write_facet;
 pub use write_facet::write_facet_peek;
 

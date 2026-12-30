@@ -9,12 +9,46 @@ use facet_pretty::PrettyPrinter;
 use facet_reflect::Peek;
 use std::fmt;
 use std::io::Write;
+use std::sync::Mutex;
 use teamy_cancellation::CancellationScope;
 
 tokio::task_local! {
     // A GUI preview supports styled text independently of the process stdout.
     // Scope this to the synchronous render, never the process color settings.
     pub(super) static STYLED_PREVIEW: ();
+}
+
+// `owo_colors::with_override` mutates a process-global atomic override, so
+// serialize calls that temporarily force ANSI styling (e.g. Figue help) and
+// stdout color checks that should not observe another thread's override.
+static COLOR_OVERRIDE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Whether the current render is collecting a GUI or explicit ANSI preview.
+pub fn styled_preview_active() -> bool {
+    STYLED_PREVIEW.try_with(|_| ()).is_ok()
+}
+
+/// Run a synchronous renderer with `owo-colors` stream detection forced on.
+///
+/// Use this only inside explicit styled preview or ANSI rendering paths (for
+/// example, generating Figue `--help` text for a notebook cell) so libraries
+/// that gate ANSI styles on `Stream::Stdout` emit genuine styling even in GUI
+/// processes without an attached terminal.
+pub fn with_styled_ansi_colors<T>(render: impl FnOnce() -> T) -> T {
+    let _guard = COLOR_OVERRIDE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    color_eyre::owo_colors::with_override(true, render)
+}
+
+/// Whether `stdout` currently supports ANSI colors under `owo-colors` policy
+/// (`NO_COLOR`, `FORCE_COLOR`, and stream detection), without observing another
+/// thread's transient [`with_styled_ansi_colors`] override.
+pub fn stdout_supports_ansi_colors() -> bool {
+    let _guard = COLOR_OVERRIDE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    format!("{}", "".if_supports_color(Stream::Stdout, |_| "1")) == "1"
 }
 
 /// Render a Facet value using the shared CLI format and color policy.
