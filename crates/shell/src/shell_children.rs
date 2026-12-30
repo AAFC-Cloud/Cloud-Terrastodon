@@ -155,6 +155,7 @@ impl ShellChildren {
             | ShellCommand::Open(_)
             | ShellCommand::Path(_)
             | ShellCommand::Pause(_)
+            | ShellCommand::Pick(_)
             | ShellCommand::Solicit(_)
             | ShellCommand::Permit(_)
             | ShellCommand::Repo(_)

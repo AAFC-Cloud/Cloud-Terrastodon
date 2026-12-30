@@ -49,6 +49,16 @@ impl ForeignShape {
         matches!(self.inner(&self.root), Some(Thing::List(_)))
     }
 
+    pub(crate) fn picked_item(self) -> Result<Self> {
+        let Some(Thing::List(item)) = self.inner(&self.root) else {
+            eyre::bail!("pick requires a list input, got {}", self.root);
+        };
+        Ok(Self {
+            root: item.clone(),
+            things: self.things,
+        })
+    }
+
     pub(crate) fn has_result_items(&self) -> bool {
         let item = match self.inner(&self.root) {
             Some(Thing::List(row)) => self.inner(row),

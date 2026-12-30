@@ -217,8 +217,16 @@ impl ShellRowReference {
         let Some(shape) = self.static_shape(scope)? else {
             return Ok(false);
         };
+        Self::check_static_scalar_shape(shape, &self.description())
+    }
+
+    pub(crate) fn check_static_scalar_shape(
+        shape: &'static Shape,
+        description: &str,
+    ) -> Result<bool> {
         let shape = shape
             .effective_proxy(None)
+            .or_else(|| shape.effective_proxy(Some("json")))
             .map_or(shape, |proxy| proxy.shape);
         let Some(shape) = ShellPipelineShape::innermost(shape) else {
             return Ok(false);
@@ -226,8 +234,7 @@ impl ShellRowReference {
         match shape.scalar_type() {
             Some(ScalarType::Unit | ScalarType::Char) => {
                 bail!(
-                    "a row command argument requires text, a number, or a boolean and {} contains {}",
-                    self.description(),
+                    "a row command argument requires text, a number, or a boolean and {description} contains {}",
                     shape.type_name()
                 );
             }
@@ -237,8 +244,7 @@ impl ShellRowReference {
         ensure!(
             ShellPipelineShape::item(shape).is_none()
                 && !matches!(shape.ty, Type::User(UserType::Struct(_))),
-            "a row command argument requires a scalar value and {} contains {}",
-            self.description(),
+            "a row command argument requires a scalar value and {description} contains {}",
             shape.type_name()
         );
         Ok(false)

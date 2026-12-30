@@ -24,9 +24,11 @@ use crate::shell_token_stream::ShellTokenStream;
 use crate::shell_variable_access::ShellVariableAccess;
 use crate::where_command::WhereCommand;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::RegisteredCliLeaf;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::bail;
@@ -177,8 +179,9 @@ impl ShellRowPipeline {
     }
 
     fn parse_command(name: &str, arguments: &[ShellToken]) -> Result<ShellRowCommand> {
-        let schema = ShellCliSource::embedded_schema()?;
-        let mut level = schema.args();
+        let embedded = ShellCliSource::embedded_schema()?;
+        let app_schema;
+        let mut level = embedded.args();
         let mut words = vec![name];
         let mut splats = Vec::new();
         let mut after_flags = false;
@@ -241,6 +244,22 @@ impl ShellRowPipeline {
             };
             path.push(command.cli_name());
             level = command.args();
+        }
+        if path.is_empty() {
+            app_schema = ShellCliSource::get()?.schema()?;
+            level = app_schema.args();
+            for (index, word) in words.iter().enumerate() {
+                let word = if index == 0 {
+                    ShellCommand::normalize_symbol(word)
+                } else {
+                    word
+                };
+                let Some(command) = level.find_subcommand(word) else {
+                    break;
+                };
+                path.push(command.cli_name());
+                level = command.args();
+            }
         }
         if path.is_empty() {
             ensure!(
@@ -384,7 +403,7 @@ impl ShellRowPipeline {
                 && argument.starts_with('-')
                 && !argument.contains('=')
                 && let Some(next) = arguments.peek().copied()
-                && ShellRowReference::parse(next)?.is_some()
+                && ShellRowCommand::is_argument_binding(next)?
             {
                 let flag = find_flag(argument)
                     .ok_or_else(|| eyre!("unknown flag {argument:?} for {}", command.name))?;
@@ -395,14 +414,14 @@ impl ShellRowPipeline {
 
             if flags
                 && let Some((flag, value)) = argument.split_once('=')
-                && ShellRowReference::parse(value)?.is_some()
+                && ShellRowCommand::is_argument_binding(value)?
             {
                 let flag = find_flag(flag)
                     .ok_or_else(|| eyre!("row bindings require a fixed flag name, got {flag:?}"))?;
                 output.push(format!("--{flag}={value}"));
                 continue;
             }
-            if ShellRowReference::parse(argument)?.is_some() && !has_positional {
+            if ShellRowCommand::is_argument_binding(argument)? && !has_positional {
                 let flag = inferred_flag
                     .as_ref()
                     .filter(|_| flags && !inferred)
@@ -420,24 +439,30 @@ impl ShellRowPipeline {
         }
         // A template consisting of named bindings has enough syntax to check
         // the required flags without inventing values to parse as service IDs.
+        let supplied_flags: BTreeSet<String> = output[path.len()..]
+            .iter()
+            .map(String::as_str)
+            .take_while(|argument| *argument != "--")
+            .filter_map(find_flag)
+            .collect();
         let explicit_flags = if splats.is_empty() {
             BTreeSet::new()
         } else {
-            output[path.len()..]
-                .iter()
-                .map(String::as_str)
-                .take_while(|argument| *argument != "--")
-                .filter_map(find_flag)
-                .collect()
+            supplied_flags.clone()
         };
-        let needs_text = if splats.is_empty()
-            && output.iter().all(|word| !word.contains('$'))
-            && command.registration.output_shape.is_some()
-        {
-            CloudTerrastodonShellExpression::parse_command(output.clone(), 1).is_ok_and(|stage| {
-                matches!(stage.args(), ShellStageCommand::Registered(leaf)
-                    if matches!(leaf.pipeline_input(), cloud_terrastodon_app::CliPipelineInput::Required { shape, .. } if shape.is_type::<String>()))
-            })
+        let needs_text = if splats.is_empty() && command.registration.output_shape.is_some() {
+            if output.iter().all(|word| !word.contains('$')) {
+                CloudTerrastodonShellExpression::parse_command(output.clone(), 1).is_ok_and(
+                    |stage| {
+                        matches!(stage.args(), ShellStageCommand::Registered(leaf)
+                            if matches!(leaf.pipeline_input(), cloud_terrastodon_app::CliPipelineInput::Required { shape, .. } if shape.is_type::<String>()))
+                    },
+                )
+            } else {
+                RegisteredCliLeaf::for_shape(command.registration.shape)?
+                    .and_then(RegisteredCliLeaf::pipeline_text_flag)
+                    .is_some_and(|flag| !supplied_flags.contains(flag))
+            }
         } else {
             false
         };
@@ -579,13 +604,18 @@ impl ShellRowPipeline {
         Ok(input)
     }
 
-    fn bind(commands: &[ShellRowCommand], scope: ShellRowScope<'_>) -> Result<Vec<ShellToken>> {
+    fn bind(
+        commands: &[ShellRowCommand],
+        scope: ShellRowScope<'_>,
+        variables: Option<&ShellVariables>,
+        provenance: &mut ValueProvenance,
+    ) -> Result<Vec<ShellToken>> {
         let mut tokens = Vec::new();
         for command in commands {
             if !tokens.is_empty() {
                 tokens.push(ShellToken::Pipe);
             }
-            command.bind(scope, &mut tokens)?;
+            command.bind(scope, variables, &mut tokens, provenance)?;
         }
         Ok(tokens)
     }
@@ -637,11 +667,12 @@ impl ShellRowPipeline {
                     }
                     ShellRowPipelineStage::Commands(commands) => {
                         // Bind after validating the command paths. Data remains a single argument.
-                        let tokens = Self::bind(commands, scope)?;
+                        let mut provenance = scope.provenance();
+                        let tokens = Self::bind(commands, scope, Some(&row), &mut provenance)?;
                         let mut expression = CloudTerrastodonShellExpression::from_tokens(
                             tokens.into_iter().map(Ok),
                         )?;
-                        expression.inherit_row(&scope.provenance())?;
+                        expression.inherit_row(&provenance)?;
                         // Dynamic rows from streams must bind as a scalar, never as re-parsed shell text.
                         if commands.first().is_some_and(|command| command.needs_text)
                             && let Some(value) = output.as_ref().and_then(CliOutput::peek_facet)
@@ -760,7 +791,8 @@ mod tests {
         let [ShellRowPipelineStage::Commands(commands)] = pipeline.stages.as_slice() else {
             bail!("expected fixed commands");
         };
-        ShellRowPipeline::bind(commands, scope)
+        let mut provenance = ValueProvenance::new();
+        ShellRowPipeline::bind(commands, scope, None, &mut provenance)
     }
 
     #[test]

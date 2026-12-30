@@ -24,6 +24,7 @@ use std::sync::LazyLock;
 pub struct RegisteredCliLeaf {
     pub shape: &'static Shape,
     agent_review: Option<AgentCommandRegistration>,
+    pipeline_text_flag: Option<&'static str>,
     borrow: for<'mem> fn(Peek<'mem, 'static>) -> Result<&'mem dyn CliCommand>,
     decode: fn(&ConfigValue) -> Result<Box<dyn CliCommand>, ConfigValueDeserializeError>,
 }
@@ -49,6 +50,7 @@ impl RegisteredCliLeaf {
         Self {
             shape: T::SHAPE,
             agent_review: None,
+            pipeline_text_flag: None,
             borrow: |value| Ok(value.get::<T>()?),
             decode: |value| {
                 Ok(Box::new(figue::from_config_value::<T>(value)?) as Box<dyn CliCommand>)
@@ -60,6 +62,18 @@ impl RegisteredCliLeaf {
     pub const fn with_agent_review(mut self, review: AgentCommandRegistration) -> Self {
         self.agent_review = Some(review);
         self
+    }
+
+    /// Declare the named flag (without leading `--`) whose absence causes this
+    /// leaf to require pipeline `String` input even when other arguments are bound dynamically.
+    pub const fn with_pipeline_text_flag(mut self, flag: &'static str) -> Self {
+        self.pipeline_text_flag = Some(flag);
+        self
+    }
+
+    /// Named flag whose absence requires pipeline `String` input, when declared.
+    pub const fn pipeline_text_flag(&self) -> Option<&'static str> {
+        self.pipeline_text_flag
     }
 
     fn contracts() -> Result<&'static HashMap<&'static Shape, &'static Self>> {
@@ -208,25 +222,29 @@ macro_rules! register_cli_leaf {
         requests: $requests:expr,
         output_shape: $output:expr,
         read_only_usage: $usage:expr
-        $(, page_eligible: $page_eligible:expr)? $(,)?
+        $(, page_eligible: $page_eligible:expr)?
+        $(, pipeline_text_flag: $pipeline_text_flag:expr)? $(,)?
     } $(,)?) => {
         $crate::register_cli_leaf!(@register $args,
             $crate::__registry::AgentCommandRegistration::of::<$args>(
                 $effects, $requests, $output,
             ).with_read_only_usage($usage)
             $(.with_page_eligibility($page_eligible))?
+            $(, pipeline_text_flag = $pipeline_text_flag)?
         );
     };
     ($args:ty $(,)?) => {
         $crate::register_cli_leaf!(@register $args);
     };
-    (@register $args:ty $(, $review:expr)?) => {
+    (@register $args:ty $(, $review:expr)? $(, pipeline_text_flag = $pipeline_text_flag:expr)?) => {
         const _: () = {
             #[$crate::__linkme::distributed_slice($crate::__registry::CONTRACT_REGISTRATION_POINTS)]
             #[linkme(crate = $crate::__linkme)]
             static CLI_LEAF: $crate::__registry::ContractRegistration =
                 $crate::__registry::ContractRegistration::of::<$args, _>(
-                    &$crate::RegisteredCliLeaf::of::<$args>()$(.with_agent_review($review))?,
+                    &$crate::RegisteredCliLeaf::of::<$args>()
+                        $(.with_agent_review($review))?
+                        $(.with_pipeline_text_flag($pipeline_text_flag))?,
                     $crate::__registry::RegistrationSite::new(::core::file!(), ::core::line!()),
                 );
         };

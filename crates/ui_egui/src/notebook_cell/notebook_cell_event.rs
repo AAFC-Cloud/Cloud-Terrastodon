@@ -6,6 +6,7 @@ use tokio::sync::oneshot;
 pub(super) enum NotebookCellEvent {
     Trace(ShellPipelineTrace),
     Solicit(super::notebook_input::NotebookInput),
+    Pick(super::notebook_picker::NotebookPicker),
     Pause {
         label: String,
         resume: oneshot::Sender<()>,

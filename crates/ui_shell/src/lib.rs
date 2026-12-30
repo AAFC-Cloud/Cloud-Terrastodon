@@ -55,6 +55,7 @@ pub mod reflected_table_group_heading;
 pub mod reflected_table_hierarchy;
 pub mod reflected_table_link;
 pub mod reflected_table_object_details;
+mod reflected_table_picker_row;
 pub mod reflected_table_row_details;
 pub mod reflected_table_rows;
 pub mod reflected_table_semantics;

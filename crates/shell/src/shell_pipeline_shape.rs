@@ -104,6 +104,46 @@ impl ShellPipelineShape {
         }
     }
 
+    /// Derive the element shape selected by `pick` from a list-shaped pipeline input.
+    pub fn picked_item(self) -> Result<Option<Self>> {
+        match self {
+            Self::Foreign(value) => Ok(Some(Self::Foreign(value.picked_item()?))),
+            Self::Reflected {
+                value,
+                pipeline_rows,
+            } => {
+                let Some(container) = Self::innermost(pipeline_rows.unwrap_or(value)) else {
+                    return Ok(None);
+                };
+                if matches!(container.def, Def::DynamicValue(_)) {
+                    return Ok(None);
+                }
+                let Some(item) = Self::item(container) else {
+                    bail!("pick requires a list input, got {}", container.type_name());
+                };
+                Ok(Some(Self::reflected(item)))
+            }
+            Self::Serialized(value) => {
+                let Some(container) = Self::innermost(value) else {
+                    return Ok(None);
+                };
+                if matches!(container.def, Def::DynamicValue(_)) {
+                    return Ok(None);
+                }
+                let Some(item) = Self::item(container) else {
+                    bail!("pick requires a list input, got {}", container.type_name());
+                };
+                Ok(Some(Self::Serialized(item)))
+            }
+            Self::List(item) => Ok(Some(Self::Serialized(item))),
+            Self::Projection { fields, list: true } => Ok(Some(Self::Projection {
+                fields,
+                list: false,
+            })),
+            Self::Projection { list: false, .. } => Err(eyre::eyre!("pick requires a list input")),
+        }
+    }
+
     pub fn selected(self, args: &SelectCommand) -> Result<Option<Self>> {
         let (value, row_list, serialized) = match self {
             Self::Foreign(value) => return Ok(Some(Self::Foreign(value.selected(args)?))),

@@ -361,6 +361,8 @@ impl NotebookCell {
                 ui.weak("Select Run to review permissions");
             } else if self.pause.is_some() {
                 ui.weak("Paused");
+            } else if self.picker.is_some() || self.solicitation.is_some() {
+                ui.weak("Waiting for input");
             } else if self.needs_response() {
                 ui.weak("Waiting for approval");
             } else if self.detached {

@@ -1986,6 +1986,13 @@ impl CloudTerrastodonShellExpression {
                 }
                 ShellCommand::Scope(_) => Some(ShellPipelineShape::reflected(usize::SHAPE)),
                 ShellCommand::Pause(_) => input_shape,
+                ShellCommand::Pick(_) => {
+                    ensure!(has_input, "pick requires input from a previous command");
+                    input_shape
+                        .map(ShellPipelineShape::picked_item)
+                        .transpose()?
+                        .flatten()
+                }
                 ShellCommand::Solicit(args) => {
                     ensure!(!has_input, "solicit cannot consume pipeline input");
                     Some(ShellPipelineShape::reflected(args.target.shape()))

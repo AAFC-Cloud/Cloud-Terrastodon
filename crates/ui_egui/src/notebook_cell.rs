@@ -93,6 +93,7 @@ mod notebook_input;
 mod notebook_interaction_tests;
 mod notebook_mapped_table;
 mod notebook_output_action;
+mod notebook_picker;
 mod notebook_pipeline_trace;
 mod notebook_result_tables;
 mod notebook_review_outcome;
@@ -155,6 +156,7 @@ pub(crate) struct NotebookCell {
     events: Option<mpsc::UnboundedReceiver<NotebookCellEvent>>,
     pause: Option<(String, oneshot::Sender<()>)>,
     pub(crate) solicitation: Option<notebook_input::NotebookInput>,
+    pub(crate) picker: Option<notebook_picker::NotebookPicker>,
     live_output: Option<PublishedStream>,
     background_admitted: bool,
     detached: bool,
@@ -318,6 +320,8 @@ impl NotebookCell {
             || self.pending_approval.is_some()
             || self.checking.is_some()
             || self.granting.is_some()
+            || self.picker.is_some()
+            || self.solicitation.is_some()
             || self.result_expansion.is_some()
         {
             return None;
@@ -492,6 +496,10 @@ impl NotebookCell {
                     self.solicitation = Some(input);
                     self.last_layout = None;
                 }
+                NotebookCellEvent::Pick(picker) => {
+                    self.picker = Some(picker);
+                    self.last_layout = None;
+                }
                 NotebookCellEvent::Pause { label, resume } => {
                     if !resume.is_closed() {
                         self.pause = Some((label, resume));
@@ -527,6 +535,7 @@ impl NotebookCell {
         self.pending = None;
         self.events = None;
         self.solicitation = None;
+        self.picker = None;
         self.pause = None;
         self.live_output = None;
         self.next_preview = None;
@@ -539,6 +548,7 @@ impl NotebookCell {
 
     fn cancel_execution(&mut self, reason: &'static str) {
         self.solicitation = None;
+        self.picker = None;
         if let Some(job) = &self.pending {
             job.cancellation.request_cancel(reason);
         }
@@ -696,6 +706,7 @@ impl NotebookCell {
 
     pub(crate) fn needs_response(&self) -> bool {
         self.solicitation.is_some()
+            || self.picker.is_some()
             || self.pause.is_some()
             || self.checking.is_some()
             || self.granting.is_some()
@@ -943,6 +954,15 @@ impl NotebookCell {
                 let (open,cancel) = input.show(ui,variables);
                 if let Some(open)=open {review_navigation=Some(open);}
                 if cancel {self.cancel_execution("Input cancelled");}
+            }
+            if let Some(picker) = &mut self.picker {
+                ui.separator();
+                let cancel = ui
+                    .push_id(("pick", self.output_revision), |ui| picker.show(ui))
+                    .inner;
+                if cancel {
+                    self.cancel_execution("Selection cancelled");
+                }
             }
             if let Some(result) = crate::background_load::receive(&mut self.checking) {
                 let started = result.and_then(|(approval, source, caller)| {
@@ -1775,6 +1795,8 @@ impl NotebookCell {
                             let pauses = events.clone();
                             let requests = events.clone();
                             let request_ctx = ctx.clone();
+                            let picks = events.clone();
+                            let pick_ctx = ctx.clone();
                             let stream_events = events.clone();
                             let pause_ctx = ctx.clone();
                             let stream_ctx = ctx.clone();
@@ -1787,6 +1809,16 @@ impl NotebookCell {
                                         notebook_input::NotebookInput::new(request);
                                     let _ = requests.send(NotebookCellEvent::Solicit(input));
                                     request_ctx.request_repaint();
+                                    receiver
+                                },
+                                invocation,
+                            );
+                            let invocation = cloud_terrastodon_shell::with_pick_handler(
+                                move |request| {
+                                    let (picker, receiver) =
+                                        notebook_picker::NotebookPicker::new(request);
+                                    let _ = picks.send(NotebookCellEvent::Pick(picker));
+                                    pick_ctx.request_repaint();
                                     receiver
                                 },
                                 invocation,
@@ -2005,7 +2037,10 @@ mod tests {
             false,
         ));
         cells[0].background_admitted = true;
-        assert!(!include_str!("../assets/live-voice.notebook.json").contains("ornith-1.5:9b"));
+        let live_voice = include_str!("../assets/live-voice.notebook.json");
+        assert!(!live_voice.contains("ornith-1.5:9b"));
+        assert!(!live_voice.contains("YOUR_INSTALLED_MODEL"));
+        assert!(live_voice.contains("ollama model list | pick"));
         cells[0].live_output = Some(published_stream().await.unwrap());
         let (tx, rx) = mpsc::unbounded_channel();
         cells[0].runtime_approvals = Some(rx);
@@ -3447,6 +3482,96 @@ mod tests {
                 );
                 let (rechecked, _, _) = cell.checking.take().unwrap().recv()??;
                 assert_eq!(rechecked.stages.len(), 1);
+                tracker.finish(executor.cancellation()).await?;
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn notebook_cell_pick_command_suspends_and_resumes_with_selected_model() -> Result<()> {
+        use cloud_terrastodon_ollama_types::OllamaModel;
+        use cloud_terrastodon_ollama_types::OllamaModelName;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+                let tracker = AppWorkTracker::new();
+                let ctx = Context::default();
+                let mut variables = ShellVariables::default();
+                let make_model = |name: &str, size: u64| -> Result<OllamaModel> {
+                    let model_name: OllamaModelName = name.parse()?;
+                    Ok(OllamaModel {
+                        name: model_name.clone(),
+                        model: model_name,
+                        modified_at: Timestamp::UNIX_EPOCH,
+                        size,
+                        digest: format!("sha256:{name}"),
+                        details: None,
+                        capabilities: Vec::new(),
+                        remote_model: None,
+                        remote_host: None,
+                    })
+                };
+                variables.set(
+                    "models",
+                    CliOutput::facet(vec![
+                        make_model("llama3.2:latest", 2_000_000_000)?,
+                        make_model("qwen2.5:7b", 4_700_000_000)?,
+                    ]),
+                )?;
+
+                let mut cell = NotebookCell::new(
+                    1,
+                    false,
+                    "$model = $models | pick \"Choose an Ollama model\" | select name".to_owned(),
+                    NotebookCellTrust::Trusted,
+                );
+                cell.start(
+                    &ctx,
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                )?;
+
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while cell.picker.is_none() && cell.has_task() {
+                        cell.poll_run(&mut variables);
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                assert!(
+                    cell.picker.is_some(),
+                    "expected inline picker: {:?}",
+                    cell.error
+                );
+                assert!(cell.needs_response());
+
+                let submitted = cell.picker.as_mut().unwrap().submit_index(1)?;
+                assert!(submitted);
+
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while cell.has_task() {
+                        cell.poll_run(&mut variables);
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                assert!(cell.error.is_none(), "{:?}", cell.error);
+                let chosen = variables
+                    .get("model")
+                    .expect("model variable should be bound")
+                    .peek_facet()
+                    .unwrap()
+                    .innermost_peek()
+                    .get::<OllamaModelName>()?;
+                assert_eq!(chosen.as_str(), "qwen2.5:7b");
                 tracker.finish(executor.cancellation()).await?;
                 eyre::Ok(())
             })

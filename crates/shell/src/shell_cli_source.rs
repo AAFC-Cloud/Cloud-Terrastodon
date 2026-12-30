@@ -21,6 +21,7 @@ pub struct ShellCliSource {
     pub(crate) native_help: Option<fn(&str) -> Option<String>>,
     catalogue: fn() -> Result<Vec<AgentShellCommand>>,
     help: fn() -> Result<ShellHelpCommand>,
+    schema: fn() -> Result<Schema>,
     #[allow(
         clippy::type_complexity,
         reason = "Bind the selected Figue route to one parsed pipeline stage."
@@ -48,6 +49,11 @@ impl ShellCliSource {
                 let mut config = figue::builder::<T>()?.build();
                 RegisteredCliFamily::mount(&mut config.schema)?;
                 ShellHelpCommand::from_schema(&config.schema)
+            },
+            schema: || {
+                let mut config = figue::builder::<T>()?.build();
+                RegisteredCliFamily::mount(&mut config.schema)?;
+                Ok(config.schema)
             },
             parse: Self::parse_stage::<T>,
         }
@@ -82,6 +88,10 @@ impl ShellCliSource {
 
     pub(crate) fn help(&self) -> Result<ShellHelpCommand> {
         (self.help)()
+    }
+
+    pub(crate) fn schema(&self) -> Result<Schema> {
+        (self.schema)()
     }
 
     pub(crate) fn parse(

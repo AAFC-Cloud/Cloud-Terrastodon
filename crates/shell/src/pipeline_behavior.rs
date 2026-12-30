@@ -123,6 +123,7 @@ impl<'a> PipelineBehavior<'a> {
             | Cmd::Open(_)
             | Cmd::Path(_)
             | Cmd::Pause(_)
+            | Cmd::Pick(_)
             | Cmd::Solicit(_)
             | Cmd::Permit(_)
             | Cmd::Repo(_)

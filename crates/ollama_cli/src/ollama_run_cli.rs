@@ -201,6 +201,7 @@ cloud_terrastodon_app::register_cli_leaf!(
         read_only_usage: None,
         // A model turn must be requested explicitly, including with a bound prompt.
         page_eligible: false,
+        pipeline_text_flag: "prompt",
     },
 );
 

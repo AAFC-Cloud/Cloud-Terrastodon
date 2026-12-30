@@ -12,6 +12,7 @@ use crate::reflected_table_group_heading::ReflectedTableGroupHeading;
 use crate::reflected_table_hierarchy::ReflectedTableHierarchy;
 use crate::reflected_table_link::ReflectedTableLink;
 use crate::reflected_table_object_details::ReflectedTableObjectDetails;
+use crate::reflected_table_picker_row::ReflectedTablePickerRow;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_table_rows::ReflectedTableRows;
 use crate::reflected_table_semantics::ReflectedTableSemantics;
@@ -446,6 +447,69 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             None,
         );
         (clicked.or(highlighted), clicked.is_some())
+    }
+
+    /// Pick one row from reflected inline rows with built-in case-insensitive
+    /// substring filtering and column sorting. Returns the highlighted source
+    /// index, whether a click confirmed it, and the number of matching rows.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Inline picker takes explicit height, total count, search query, row projector, cursor, and scroll reveal flag"
+    )]
+    pub fn show_inline_picker<'row>(
+        mut self,
+        ui: &mut Ui,
+        height: f32,
+        total: usize,
+        search: &str,
+        value_at: impl Fn(usize) -> Option<ReflectedValue<'row>>,
+        cursor: usize,
+        reveal: bool,
+    ) -> (Option<usize>, bool, usize) {
+        if self.columns.is_empty() {
+            return (None, false, 0);
+        }
+        self.selection_enabled = false;
+        self.inline_height = Some(height);
+        let search = search.trim().to_lowercase();
+        let mut ordered: Vec<_> = (0..total)
+            .filter_map(|index| value_at(index).map(|row| (index, row)))
+            .filter(|(_, row)| self.matches_reflected_search(*row, &search))
+            .map(|(index, value)| {
+                (
+                    Id::new(index),
+                    ReflectedTablePickerRow {
+                        original: index,
+                        value,
+                    },
+                )
+            })
+            .collect();
+        self.prepare_rows(ui, &mut ordered, self.sort(ui), None, |row| *row);
+        let visible_count = ordered.len();
+        let clamped_cursor = cursor.min(visible_count.saturating_sub(1));
+        self.reveal_row = (reveal && visible_count > 0).then_some(clamped_cursor);
+        let mut checked = HashMap::new();
+        let highlighted = ordered.get(clamped_cursor).map(|&(id, row)| {
+            checked.insert(id, true);
+            row.original
+        });
+        let mut clicked = None;
+        self.draw_rows(
+            ui,
+            ordered.len(),
+            &|index| {
+                let (id, row) = ordered[index];
+                (id, Some(row))
+            },
+            &[],
+            &mut checked,
+            Some(&mut |row: ReflectedTablePickerRow<'row>| clicked = Some(row.original)),
+            None,
+            None,
+            None,
+        );
+        (clicked.or(highlighted), clicked.is_some(), visible_count)
     }
 
     pub fn show<'row, T: Facet<'static> + 'row>(
