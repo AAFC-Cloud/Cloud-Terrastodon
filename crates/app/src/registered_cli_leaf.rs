@@ -133,6 +133,16 @@ impl RegisteredCliLeaf {
         Ok(AgentCommandRegistration::for_shape(shape))
     }
 
+    pub(crate) fn agent_review_output_shapes() -> Vec<&'static Shape> {
+        let Ok(contracts) = Self::contracts() else {
+            return Vec::new();
+        };
+        contracts
+            .values()
+            .filter_map(|leaf| leaf.agent_review.as_ref()?.output_shape)
+            .collect()
+    }
+
     /// Find the argument struct payload of the selected Figue command.
     pub fn selected_value<'mem>(
         mut value: Peek<'mem, 'static>,

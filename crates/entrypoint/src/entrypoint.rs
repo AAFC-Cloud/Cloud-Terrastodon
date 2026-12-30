@@ -879,6 +879,213 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn cli_shape_flag_resolves_host_and_mounted_operations_without_auth_or_required_args()
+    -> Result<()> {
+        let app = App::new("cloud_terrastodon", "test");
+        let parse_shape = |args: &[&str]| -> Result<String> {
+            let err = app
+                .parse_registered_from::<Cli>(args.iter().copied())?
+                .unwrap_err();
+            assert_eq!(
+                err.exit_code(),
+                0,
+                "expected exit code 0 for {args:?}, got {err}"
+            );
+            let text = err
+                .shape_text()
+                .unwrap_or_else(|| panic!("expected DriverError::Shape for {args:?}, got {err:?}"));
+            Ok(strip_ansi(text))
+        };
+
+        // Host subcommand RegisteredOperation: default depth and deeper depth.
+        let ollama_depth_2 = parse_shape(&["ollama", "model", "list", "--shape"])?;
+        assert!(
+            ollama_depth_2.contains("Vec<OllamaModel> (list)"),
+            "{ollama_depth_2}"
+        );
+        assert!(
+            ollama_depth_2.contains("OllamaModel (struct)"),
+            "{ollama_depth_2}"
+        );
+        assert!(
+            ollama_depth_2.contains("details: Option<OllamaModelDetails>"),
+            "{ollama_depth_2}"
+        );
+        assert!(
+            !ollama_depth_2.contains("OllamaModelDetails (struct)"),
+            "{ollama_depth_2}"
+        );
+
+        let ollama_depth_3 = parse_shape(&["ollama", "model", "list", "--shape=3"])?;
+        assert!(
+            ollama_depth_3.contains("OllamaModelDetails (struct)"),
+            "{ollama_depth_3}"
+        );
+
+        // Mounted RegisteredCliFamily operation (`az sub list`).
+        let sub_list = parse_shape(&["az", "sub", "list", "--shape"])?;
+        assert!(
+            sub_list.contains("SubscriptionListOutput (transparent -> Vec<TenantSubscriptions>)"),
+            "{sub_list}"
+        );
+        assert!(
+            sub_list.contains("TenantSubscriptions (struct)"),
+            "{sub_list}"
+        );
+
+        // Mounted RegisteredCliFamily operation with required positional & named flags
+        // (`az devops work-item show`) succeeds without passing those arguments or auth.
+        let work_item = parse_shape(&["az", "devops", "work-item", "show", "--shape"])?;
+        assert!(
+            work_item.contains("WorkItem") || work_item.contains("AzureDevOpsWorkItem"),
+            "{work_item}"
+        );
+
+        // Unit-output RegisteredOperation reports no declared output shape.
+        let clean_shape = parse_shape(&["clean", "--shape"])?;
+        assert!(
+            clean_shape.contains("does not declare an output shape"),
+            "{clean_shape}"
+        );
+
+        // Mounted command group lists subcommands cleanly.
+        let azure_group = parse_shape(&["az", "--shape"])?;
+        assert!(azure_group.contains("is a command group"), "{azure_group}");
+        assert!(azure_group.contains("subscription"), "{azure_group}");
+        Ok(())
+    }
+
+    #[test]
+    fn cli_shape_command_lists_filters_and_shows_registered_domain_shapes() -> Result<()> {
+        let app = App::new("cloud_terrastodon", "test");
+        let parse_shape = |args: &[&str]| -> Result<String> {
+            let err = app
+                .parse_registered_from::<Cli>(args.iter().copied())?
+                .unwrap_err();
+            assert_eq!(err.exit_code(), 0, "{args:?}: {err}");
+            let text = err
+                .shape_text()
+                .unwrap_or_else(|| panic!("expected DriverError::Shape for {args:?}, got {err:?}"));
+            Ok(strip_ansi(text))
+        };
+
+        let list = parse_shape(&["shape", "list"])?;
+        let line_count = list.lines().count();
+        assert!(
+            line_count >= 200,
+            "expected rich registered domain shape catalogue, found {line_count} entries"
+        );
+        for expected in ["OllamaModel", "Subscription", "EntraUser"] {
+            assert!(
+                list.contains(expected),
+                "expected {expected} in `shape list`"
+            );
+        }
+        assert!(
+            !list.lines().any(|line| line.starts_with("() (tuple)")),
+            "unit tuple must not appear in `shape list`"
+        );
+        assert!(
+            !list.lines().any(|line| line.starts_with("Vec<")),
+            "wrapper container shapes must not clutter `shape list`"
+        );
+
+        let filtered = parse_shape(&["shape", "list", "OllamaModel"])?;
+        assert!(filtered.contains("OllamaModel"), "{filtered}");
+        assert!(!filtered.contains("EntraUser"), "{filtered}");
+
+        let shown = parse_shape(&["shape", "show", "OllamaModel", "--depth", "3"])?;
+        assert!(shown.contains("OllamaModel (struct)"), "{shown}");
+        assert!(shown.contains("OllamaModelDetails (struct)"), "{shown}");
+
+        let shown_sub = parse_shape(&["shape", "show", "Subscription"])?;
+        assert!(shown_sub.contains("Subscription (struct)"), "{shown_sub}");
+
+        let shape_help = rendered_cli_help(&["shape", "--help"]);
+        assert!(shape_help.contains("list"), "{shape_help}");
+        assert!(shape_help.contains("show"), "{shape_help}");
+
+        let root_help = rendered_cli_help(&["--help"]);
+        assert!(root_help.contains("--shape"), "{root_help}");
+        assert!(root_help.contains("shape"), "{root_help}");
+
+        let Err(figue::DriverError::Completions { script }) = app
+            .parse_registered_from::<Cli>(["--completions", "bash"])?
+            .into_result()
+        else {
+            panic!("expected Bash completions");
+        };
+        assert!(
+            script.contains("--shape") && script.contains("shape"),
+            "{script}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shell_shape_flag_works_in_notebooks_for_host_and_mounted_commands() -> Result<()> {
+        use cloud_terrastodon_cache::WorkCache;
+        use cloud_terrastodon_command::CancellationToken;
+        use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+        use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+        use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+        use cloud_terrastodon_shell::ShellShapeType;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                for (source, expected_type) in [
+                    ("ollama model list --shape", "OllamaModel"),
+                    ("ollama model list --shape=3", "OllamaModelDetails"),
+                    ("az sub list --shape", "SubscriptionListOutput"),
+                    ("az devops work-item show --shape", "WorkItem"),
+                ] {
+                    let review = source
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .review_read_only()?;
+                    assert_eq!(review.len(), 1, "{source}");
+                    assert_eq!(review[0].command, "shape show", "{source}");
+                    let expr: CloudTerrastodonShellExpression = source.parse()?;
+                    let output = expr
+                        .prepare_read_only(&executor, None)
+                        .await?
+                        .invoke(&executor)
+                        .await?;
+                    let types = output.peek_facet().unwrap().get::<Vec<ShellShapeType>>()?;
+                    assert!(
+                        types.iter().any(|ty| ty.type_name.contains(expected_type)),
+                        "{source}: expected {expected_type} in {:?}",
+                        types.iter().map(|ty| &ty.type_name).collect::<Vec<_>>()
+                    );
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    fn strip_ansi(input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        let mut chars = input.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' && chars.as_str().starts_with('[') {
+                let _ = chars.next();
+                for seq in chars.by_ref() {
+                    if ('@'..='~').contains(&seq) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
     fn collect_duplicates(by_key: BTreeMap<String, Vec<String>>) -> Vec<String> {
         by_key
             .into_iter()

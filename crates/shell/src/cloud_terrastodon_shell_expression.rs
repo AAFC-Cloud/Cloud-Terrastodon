@@ -630,6 +630,12 @@ impl CloudTerrastodonShellExpression {
                     position,
                 );
             }
+            if let Some(depth) = ShapeCommand::parse_shape_flag(&args[path_len..])? {
+                return Self::parse_command(
+                    ShapeCommand::rewrite_command_shape(command, depth, position)?,
+                    position,
+                );
+            }
             let mut stage = ShellCliSource::get()?
                 .parse(command, route, args, path_len, position, invocation)
                 .wrap_err_with(|| {
@@ -657,6 +663,12 @@ impl CloudTerrastodonShellExpression {
                 };
                 path_len += 1;
                 level = command.args();
+            }
+            if ShapeCommand::parse_shape_flag(&args[path_len..])?.is_some() {
+                let group = args[..path_len.max(1)].join(" ");
+                bail!(
+                    "`{group}` is a command group and does not declare an output shape. Run `help list {group} --short` to see available subcommands"
+                );
             }
             if path_len > 0
                 && path_len < args.len()
@@ -686,6 +698,7 @@ impl CloudTerrastodonShellExpression {
             path_len += 1;
             level = command.args();
         }
+        let is_command_group = level.has_subcommands();
         let command_path = args[..path_len.max(1)].join(" ");
         let mut registered = Vec::new();
         for command in catalogue
@@ -735,6 +748,24 @@ impl CloudTerrastodonShellExpression {
                         help.join(" ")
                     );
                     return Self::parse_command(help, position);
+                }
+                if let Some(depth) = ShapeCommand::parse_shape_flag(&args[path_len..])? {
+                    if is_command_group {
+                        bail!(
+                            "`{command_path}` is a command group and does not declare an output shape. Run `help list {command_path} --short` to see available subcommands"
+                        );
+                    }
+                    if path_len > 0
+                        && let Some(command) = catalogue.iter().find(|command| {
+                            command.name == command_path
+                                || command.aliases.iter().any(|alias| alias == &command_path)
+                        })
+                    {
+                        return Self::parse_command(
+                            ShapeCommand::rewrite_command_shape(command, depth, position)?,
+                            position,
+                        );
+                    }
                 }
                 return Err(error).wrap_err_with(|| {
                     format!(

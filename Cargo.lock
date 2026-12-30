@@ -7833,7 +7833,7 @@ dependencies = [
 [[package]]
 name = "teamy-figue"
 version = "6.0.0-rc.10"
-source = "git+https://github.com/TeamDman/figue.git?rev=1c9291a38abfd06dc6384b179f00230ba7e24ab4#1c9291a38abfd06dc6384b179f00230ba7e24ab4"
+source = "git+https://github.com/TeamDman/figue.git?rev=a4502929ab79bfc2a90e8212d8532bffc57826c5#a4502929ab79bfc2a90e8212d8532bffc57826c5"
 dependencies = [
  "arbitrary",
  "ariadne",
@@ -7861,7 +7861,7 @@ dependencies = [
 [[package]]
 name = "teamy-figue-attrs"
 version = "6.0.0-rc.7"
-source = "git+https://github.com/TeamDman/figue.git?rev=1c9291a38abfd06dc6384b179f00230ba7e24ab4#1c9291a38abfd06dc6384b179f00230ba7e24ab4"
+source = "git+https://github.com/TeamDman/figue.git?rev=a4502929ab79bfc2a90e8212d8532bffc57826c5#a4502929ab79bfc2a90e8212d8532bffc57826c5"
 dependencies = [
  "teamy-facet",
 ]

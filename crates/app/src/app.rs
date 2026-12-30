@@ -7,6 +7,8 @@ use crate::RegisteredCliFamily;
 use crate::app_cli::AppCli;
 use crate::cancel_on_drop::CancelOnDrop;
 use crate::prepare_process;
+use crate::shape_registry::registered_domain_shapes;
+use crate::shape_registry::resolve_command_output_shape;
 use crate::startup::install_panic_hook;
 #[cfg(feature = "terminal")]
 use crate::terminal_session::TerminalSession;
@@ -175,13 +177,20 @@ impl App {
                 }
                 help
             })
+            .shape(|shape| {
+                shape
+                    .resolver(resolve_command_output_shape)
+                    .catalogue(registered_domain_shapes)
+                    .include_command_output_shapes(false)
+            })
             .build())
     }
 
     /// Parse process arguments, run the handler, and emit its command output.
     ///
-    /// Help, version, completions and parse errors use Figue's CLI exit behavior
-    /// before runtime/auth/log initialization. Handler errors return to `main`.
+    /// Help, version, completions, shape inspection and parse errors use Figue's
+    /// CLI exit behavior before runtime/auth/log initialization. Handler errors
+    /// return to `main`.
     /// Call once at process entry, not inside another async runtime or a host
     /// which already owns tracing/error/signal hooks. The handler is automatically
     /// cancellable by default and respects linked nested deferrals. Call
