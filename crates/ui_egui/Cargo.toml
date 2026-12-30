@@ -34,7 +34,6 @@ cloud_terrastodon_command.workspace = true
 cloud_terrastodon_cli_types.workspace = true
 cloud_terrastodon_config.workspace = true
 cloud_terrastodon_auth_types.workspace = true
-cloud_terrastodon_hcl.workspace = true
 cloud_terrastodon_iconography.workspace = true
 cloud_terrastodon_iconography_azure_devops = { workspace = true, features = ["organizations"] }
 cloud_terrastodon_iconography_azure = { workspace = true, features = ["all", "resource-types"] }
@@ -43,7 +42,6 @@ cloud_terrastodon_ollama_types.workspace = true
 cloud_terrastodon_pathing.workspace = true
 cloud_terrastodon_ui_shell.workspace = true
 cloud_terrastodon_user_input.workspace = true
-cloud_terrastodon_zombies.workspace = true
 jiff.workspace = true
 crossterm.workspace = true
 eframe.workspace = true

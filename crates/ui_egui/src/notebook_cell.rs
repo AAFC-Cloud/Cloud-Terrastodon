@@ -3069,8 +3069,10 @@ mod tests {
             let human_profile = test_read_profile()?;
             let notebook_id = workspace.id.to_string();
             let decision_log = OperationAuthorizationDecisionLog::in_memory();
+            let total_cells = workspace.cells.len();
             let mut render = || {
                 let mut culled_count = 0usize;
+                let mut rendered_count = 0usize;
                 let mut content_height = 0.0f32;
                 let mut frame = context.run_ui(
                     RawInput {
@@ -3087,7 +3089,7 @@ mod tests {
                                 let available_width = ui.available_width();
                                 let visible_top = viewport.min.y - 240.0;
                                 let visible_bottom = viewport.max.y + 240.0;
-                                for cell in &mut workspace.cells {
+                                for (index, cell) in workspace.cells.iter_mut().enumerate() {
                                     ui.push_id(cell.id, |ui| {
                                         let cell_top =
                                             ui.next_widget_position().y - content_origin_y;
@@ -3102,6 +3104,7 @@ mod tests {
                                             culled_count += 1;
                                             ui.allocate_space(vec2(available_width, height));
                                         } else {
+                                            rendered_count += 1;
                                             cell.show(
                                                 ui,
                                                 &mut workspace.variables,
@@ -3113,7 +3116,7 @@ mod tests {
                                                 &decision_log,
                                                 false,
                                                 false,
-                                                0,
+                                                index,
                                                 false,
                                                 false,
                                                 false,
@@ -3127,19 +3130,54 @@ mod tests {
                     },
                 );
                 frame.textures_delta.clear();
-                (frame.shapes.len(), culled_count, content_height)
+                let last_gutter_label = format!("[{total_cells}]");
+                let drew_last_cell_gutter = frame.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == last_gutter_label)
+                });
+                (
+                    frame.shapes.len(),
+                    culled_count,
+                    rendered_count,
+                    content_height,
+                    drew_last_cell_gutter,
+                )
             };
 
-            let (first_shapes, first_culled, first_height) = render();
-            let (second_shapes, second_culled, second_height) = render();
+            let (
+                first_shapes,
+                first_culled,
+                first_rendered,
+                first_height,
+                first_drew_last_gutter,
+            ) = render();
+            let (
+                second_shapes,
+                second_culled,
+                second_rendered,
+                second_height,
+                second_drew_last_gutter,
+            ) = render();
             assert_eq!(first_culled, 0);
+            assert_eq!(first_rendered, total_cells);
             assert!(
-                second_culled >= 15,
-                "expected majority of 28 populated cells to be culled off-screen, got {second_culled}"
+                first_drew_last_gutter,
+                "first measurement frame should draw all cells including off-screen cell [{total_cells}]"
             );
             assert!(
-                second_shapes * 2 < first_shapes,
-                "expected off-screen culling to cut shapes by >50%: first={first_shapes}, second={second_shapes}"
+                second_culled >= 20,
+                "expected majority of {total_cells} populated cells to be culled off-screen, got {second_culled}"
+            );
+            assert!(
+                second_rendered * 5 < first_rendered,
+                "expected off-screen culling to skip >80% of cells: first={first_rendered}, second={second_rendered}"
+            );
+            assert!(
+                !second_drew_last_gutter,
+                "culled off-screen cell [{total_cells}] should not emit gutter shapes on the second frame"
+            );
+            assert!(
+                first_shapes.saturating_sub(second_shapes) >= 100,
+                "expected off-screen culling to eliminate off-screen cell shapes: first={first_shapes}, second={second_shapes}"
             );
             assert!(
                 (first_height - second_height).abs() < 1.0,

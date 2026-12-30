@@ -337,11 +337,18 @@ impl DiagnosticPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloud_terrastodon_cache::{
-        ArtifactObservation, ArtifactRetention, ArtifactSet, AuthPartition, CacheKey,
-        CacheOperationOwner, CacheScope, ExecutorKind, NonEmptyString, WorkCache,
-    };
-    use std::time::{Duration, SystemTime};
+    use cloud_terrastodon_cache::ArtifactObservation;
+    use cloud_terrastodon_cache::ArtifactRetention;
+    use cloud_terrastodon_cache::ArtifactSet;
+    use cloud_terrastodon_cache::AuthPartition;
+    use cloud_terrastodon_cache::CacheKey;
+    use cloud_terrastodon_cache::CacheOperationOwner;
+    use cloud_terrastodon_cache::CacheScope;
+    use cloud_terrastodon_cache::ExecutorKind;
+    use cloud_terrastodon_cache::NonEmptyString;
+    use cloud_terrastodon_cache::WorkCache;
+    use std::time::Duration;
+    use std::time::SystemTime;
     use teamy_cancellation::CancellationToken;
     use teamy_tracing::capture::LogLevel;
 
@@ -428,7 +435,8 @@ mod tests {
 
     #[test]
     fn failed_graph_row_links_to_the_unwrapped_registry_type() -> eyre::Result<()> {
-        use cloud_terrastodon_azure::{AzureStorageAccount, ResourceGraphData};
+        use cloud_terrastodon_azure::AzureStorageAccount;
+        use cloud_terrastodon_azure::ResourceGraphData;
         use facet::Facet;
         let table: ResourceGraphData = facet_json::from_str(
             r#"{"columns":[{"name":"name","type":"string"}],"rows":[["synthetic"]]}"#,

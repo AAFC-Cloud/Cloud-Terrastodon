@@ -1,10 +1,13 @@
+use crate::CloudTerrastodonShellExpression;
 use crate::PipelineInput;
+use crate::ShellCommand;
+use crate::ShellNotebookCell;
+use crate::ShellPipelineShape;
+use crate::ShellVariables;
 use crate::variable_command::VariableSubcommand;
-use crate::{
-    CloudTerrastodonShellExpression, ShellCommand, ShellNotebookCell, ShellPipelineShape,
-    ShellVariables,
-};
-use eyre::{Result, WrapErr, eyre};
+use eyre::Result;
+use eyre::WrapErr;
+use eyre::eyre;
 use std::cell::RefCell;
 use std::collections::HashMap;
 

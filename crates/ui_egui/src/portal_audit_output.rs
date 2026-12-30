@@ -8,7 +8,6 @@ use cloud_terrastodon_command::app_work::LoadableWorkBuilder;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
-
 use eframe::egui::Id;
 use eframe::egui::Label;
 use eframe::egui::RichText;

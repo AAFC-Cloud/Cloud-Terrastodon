@@ -1,13 +1,19 @@
-use super::durable_chat::{pending_revision, pump, show_review};
+use super::durable_chat::pending_revision;
+use super::durable_chat::pump;
+use super::durable_chat::show_review;
 use super::durable_page::DurablePage;
 use crate::app::MyApp;
 use crate::authorization_snapshot::AuthorizationSnapshot;
 use crate::background_load::load_with_activity;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
-use cloud_terrastodon_shell::agent_chat::{ChatCallId, ChatState};
-use cloud_terrastodon_shell::{AgentChatThreadId, RuleCheckId};
-use eframe::egui::{Id, ScrollArea, Ui};
+use cloud_terrastodon_shell::AgentChatThreadId;
+use cloud_terrastodon_shell::RuleCheckId;
+use cloud_terrastodon_shell::agent_chat::ChatCallId;
+use cloud_terrastodon_shell::agent_chat::ChatState;
+use eframe::egui::Id;
+use eframe::egui::ScrollArea;
+use eframe::egui::Ui;
 use eyre::Result;
 use std::time::Duration;
 

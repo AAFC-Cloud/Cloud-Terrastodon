@@ -519,6 +519,10 @@ fn path_svg(points: &[[f64; 2]], fill: Option<&str>) -> String {
 
 /// Render positioned text identically for normal labels and JSON Canvas
 /// cards. Polygonal PNG glyphs and accessible SVG text share the same anchor.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Text line rendering takes explicit output buffer, coordinates, typography, stroke, and fallback glyph outline parameters"
+)]
 fn text_line(
     xml: &mut String,
     line: &str,

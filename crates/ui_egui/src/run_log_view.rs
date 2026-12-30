@@ -345,7 +345,11 @@ mod tests {
 
     #[test]
     fn full_height_logs_grow_with_the_pane_and_reserve_selected_details() {
-        use eframe::egui::{Context, Pos2, RawInput, Rect, Vec2};
+        use eframe::egui::Context;
+        use eframe::egui::Pos2;
+        use eframe::egui::RawInput;
+        use eframe::egui::Rect;
+        use eframe::egui::Vec2;
         let context = Context::default();
         let mut view = RunLogView::default();
         for _ in 0..100 {

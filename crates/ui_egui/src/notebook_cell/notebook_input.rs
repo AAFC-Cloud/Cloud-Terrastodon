@@ -4,8 +4,11 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::registry_view::RegistryView;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItem;
-use cloud_terrastodon_shell::{ShellEntraGroupSelection, ShellVariables, SolicitCommand};
-use eframe::egui::{Frame, Ui};
+use cloud_terrastodon_shell::ShellEntraGroupSelection;
+use cloud_terrastodon_shell::ShellVariables;
+use cloud_terrastodon_shell::SolicitCommand;
+use eframe::egui::Frame;
+use eframe::egui::Ui;
 use tokio::sync::oneshot;
 
 /// One input prompt owned by the execution that requested it.

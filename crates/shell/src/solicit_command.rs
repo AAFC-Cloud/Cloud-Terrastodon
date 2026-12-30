@@ -2,8 +2,12 @@ use crate::ShellVariables;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_registry::RegisteredShape;
-use eyre::{Result, WrapErr, ensure, eyre};
-use facet::{Def, Facet};
+use eyre::Result;
+use eyre::WrapErr;
+use eyre::ensure;
+use eyre::eyre;
+use facet::Def;
+use facet::Facet;
 use tokio::sync::oneshot;
 
 /// Request one existing typed value from a human notebook user.

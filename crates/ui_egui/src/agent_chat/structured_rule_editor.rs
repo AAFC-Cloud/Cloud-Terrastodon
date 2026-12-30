@@ -15,6 +15,7 @@ use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
+use facet_value::Value;
 use std::mem::discriminant;
 
 /// Independent staged editor. No edits mutate the source until explicitly
@@ -57,8 +58,7 @@ fn condition_label(condition: &StructuredRuleCondition) -> &'static str {
 
 fn condition_options() -> [StructuredRuleCondition; 8] {
     use StructuredRuleCondition::*;
-    let empty =
-        || CanonicalOperationArguments::from_json_str("null").expect("valid built-in JSON null");
+    let empty = || CanonicalOperationArguments::new(Value::NULL);
     [
         Origin(ExecutionOrigin::Agent),
         Operation(String::new()),
@@ -455,10 +455,10 @@ impl StructuredRuleEditor {
                     if ui.button("Read source as structured").clicked() {
                         self.read_source(source);
                     }
-                    if ui.button("Start new structured draft").clicked() {
-                        if let Err(error) = self.reset(StructuredRule::default()) {
-                            self.status = error.to_string();
-                        }
+                    if ui.button("Start new structured draft").clicked()
+                        && let Err(error) = self.reset(StructuredRule::default())
+                    {
+                        self.status = error.to_string();
                     }
                 });
                 if self.rule.is_some() {

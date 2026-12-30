@@ -677,10 +677,12 @@ impl CanvasEditor {
         if !issues_first && CanvasImageIssue::menu(ui, &images.issues, textures) {
             self.focus = true;
         }
-        if !self.busy && !self.doc.selection.is_empty() && ui.available_width() > 70. {
-            if ui.selectable_label(!self.style_hidden, "Style").clicked() {
-                self.style_hidden = !self.style_hidden;
-            }
+        if !self.busy
+            && !self.doc.selection.is_empty()
+            && ui.available_width() > 70.
+            && ui.selectable_label(!self.style_hidden, "Style").clicked()
+        {
+            self.style_hidden = !self.style_hidden;
         }
     }
 

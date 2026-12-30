@@ -11,7 +11,6 @@ use eframe::egui::Ui;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
-
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
@@ -37,15 +36,13 @@ pub(crate) fn show_artifacts(
         "Inputs and responses may contain sensitive data. Select a file to preview it locally.",
     );
     let selection = ui.make_persistent_id(("attempt", id, format!("{view:?}")));
+    let default_attempt = match view {
+        DiagnosticView::Entry { attempt, .. } => attempt,
+        _ => 0,
+    };
     let mut index = ui
         .data(|d| d.get_temp::<usize>(selection))
-        .unwrap_or_else(|| {
-            if let DiagnosticView::Entry { attempt, .. } = view {
-                attempt
-            } else {
-                0
-            }
-        });
+        .unwrap_or(default_attempt);
     if failures.len() > 1 {
         ComboBox::from_id_salt(selection)
             .selected_text(format!("Attempt {}", index + 1))

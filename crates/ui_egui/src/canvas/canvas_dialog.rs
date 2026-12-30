@@ -14,18 +14,21 @@ use cloud_terrastodon_excalidraw::CanvasResourceAddress;
 use cloud_terrastodon_excalidraw::CanvasTitle;
 use cloud_terrastodon_ui_shell::reflected_table::ReflectedTable;
 use cloud_terrastodon_ui_shell::reflected_table_column::ReflectedTableColumn;
+use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Event;
 use eframe::egui::Key;
 use eframe::egui::KeyboardShortcut;
 use eframe::egui::Modal;
 use eframe::egui::Modifiers;
+use eframe::egui::Rect;
 use eframe::egui::ScrollArea;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
+use eframe::egui::UiBuilder;
 use eframe::egui::text::CCursor;
 use eframe::egui::text::CCursorRange;
-use eframe::egui::{Align, Rect, UiBuilder, vec2};
+use eframe::egui::vec2;
 use std::path::PathBuf;
 
 pub(super) enum CanvasDialog {

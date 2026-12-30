@@ -187,10 +187,10 @@ impl PermitCommand {
         context: &RuleEvaluationContext,
     ) -> Result<CliOutput> {
         self.validate_flags()?;
-        if let Some(until) = self.until {
-            if !context.request.is_result_disclosure() || context.now >= until {
-                return Ok(CliOutput::none());
-            }
+        if let Some(until) = self.until
+            && (!context.request.is_result_disclosure() || context.now >= until)
+        {
+            return Ok(CliOutput::none());
         }
         let resource_grants = if let Some(dir) = &self.read_under {
             // The request identity has already been canonicalized during preparation.

@@ -27,10 +27,10 @@ impl RuleEvaluationTrace {
     }
 
     pub fn outcome(&mut self, index: usize, outcome: RuleEvaluationOutcome) {
-        if !self.multiple_rule_sets {
-            if let Some(current) = self.outcomes.get_mut(index) {
-                *current = outcome;
-            }
+        if !self.multiple_rule_sets
+            && let Some(current) = self.outcomes.get_mut(index)
+        {
+            *current = outcome;
         }
     }
 

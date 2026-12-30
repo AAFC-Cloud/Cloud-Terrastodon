@@ -1,5 +1,6 @@
 use super::notebook_cell_preview::show_cell_preview;
-use crate::portal_log_ui::{level_color, level_text};
+use crate::portal_log_ui::level_color;
+use crate::portal_log_ui::level_text;
 use crate::response_tooltip::ResponseTooltip;
 use crate::run_log_view::RunLogView;
 use cloud_terrastodon_shell::NotebookCellOutputShowArgs;
@@ -252,8 +253,13 @@ mod tests {
 
     #[test]
     fn logs_label_toggles_counted_resizable_preview() {
-        use super::super::notebook_interaction_tests::{button, draw, find};
-        use eframe::egui::{Context, Event, Id, vec2};
+        use super::super::notebook_interaction_tests::button;
+        use super::super::notebook_interaction_tests::draw;
+        use super::super::notebook_interaction_tests::find;
+        use eframe::egui::Context;
+        use eframe::egui::Event;
+        use eframe::egui::Id;
+        use eframe::egui::vec2;
         let capture = LogBuffer::new();
         let mut logs = NotebookCellLogs::new(0);
         for level in [LogLevel::Debug, LogLevel::Debug, LogLevel::Info] {

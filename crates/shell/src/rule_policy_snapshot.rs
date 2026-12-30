@@ -43,10 +43,14 @@ pub(crate) fn linked_registry_fingerprint() -> Option<String> {
                 facet_json::to_string(&records)?.as_bytes(),
             ))
         })();
-        match result {
-            Ok(digest) => Some(digest),
-            Err(_) => None, // Optional evidence; never affect authorization.
-        }
+        result
+            .inspect_err(|error| {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "Computing linked registry fingerprint failed; omitting optional policy snapshot digest"
+                );
+            })
+            .ok()
     });
     DIGEST.clone()
 }

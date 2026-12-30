@@ -1,5 +1,14 @@
-use eframe::egui::{Id, Key, Label, Modifiers, RichText, ScrollArea, TextEdit, TextStyle, Ui};
-use eframe::egui::{TextFormat, text::LayoutJob};
+use eframe::egui::Id;
+use eframe::egui::Key;
+use eframe::egui::Label;
+use eframe::egui::Modifiers;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::TextEdit;
+use eframe::egui::TextFormat;
+use eframe::egui::TextStyle;
+use eframe::egui::Ui;
+use eframe::egui::text::LayoutJob;
 use std::sync::Arc;
 
 /// Search positions refer to the original UTF-8 text; no document data is persisted.
@@ -153,7 +162,9 @@ pub(crate) fn show(ui: &mut Ui, id: Id, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Context, Event, RawInput};
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::RawInput;
     #[test]
     fn shortcut_finds_utf8_across_lines() {
         let ctx = Context::default();

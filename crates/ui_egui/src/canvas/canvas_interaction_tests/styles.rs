@@ -740,7 +740,8 @@ async fn inline_text_font_and_style_visibility() -> Result<()> {
 
 #[tokio::test]
 async fn drawing_style_carries_over_without_restylizing_existing_text() -> Result<()> {
-    use cloud_terrastodon_excalidraw::{CanvasRect, CanvasTypeface};
+    use cloud_terrastodon_excalidraw::CanvasRect;
+    use cloud_terrastodon_excalidraw::CanvasTypeface;
     CancellationToken::new()
         .with_async_scope(async |scope| {
             let temp = tempfile::tempdir()?;
