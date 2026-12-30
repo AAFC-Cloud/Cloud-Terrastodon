@@ -1,4 +1,5 @@
 use crate::CommandProfileId;
+use crate::RuleContribution;
 use crate::RuleHistory;
 use crate::RuleVerdict;
 use crate::ShellRuleEngine;
@@ -102,10 +103,26 @@ impl CommandProfile {
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
+        let (decision, _) =
+            self.review_notebook_explained(request, decision_log, history, now, cancellation)?;
+        Ok(decision)
+    }
+
+    /// Same as [`Self::review_notebook`], also returning the contributing rules
+    /// in evaluation order for per-cell permission inspection.
+    pub fn review_notebook_explained(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        decision_log: &OperationAuthorizationDecisionLog,
+        history: &RuleHistory,
+        now: Timestamp,
+        cancellation: &CancellationScope,
+    ) -> Result<(OperationAuthorizationDecision, Vec<RuleContribution>)> {
         let (result, trace) = futures::executor::block_on(ShellRuleEngine::explain_audited(
             self.evaluate_at(request, &[], Some(decision_log), false, now, cancellation),
         ));
         let decision = result?;
+        let contributions = trace.contributions.clone();
         if matches!(&decision, OperationAuthorizationDecision::Deny(_))
             || matches!(&decision, OperationAuthorizationDecision::Ask(ask) if !ask.requires_confirmation)
         {
@@ -117,7 +134,7 @@ impl CommandProfile {
                 crate::RuleCheckMode::AdmissionInspect,
             );
         }
-        Ok(decision)
+        Ok((decision, contributions))
     }
 
     /// Synchronous helper for UI authorization preflight without requiring callers
@@ -130,14 +147,25 @@ impl CommandProfile {
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
-        futures::executor::block_on(self.evaluate_at(
-            request,
-            base_rules,
-            decision_log,
-            false,
-            now,
-            cancellation,
-        ))
+        let (decision, _) =
+            self.evaluate_sync_explained(request, base_rules, decision_log, now, cancellation)?;
+        Ok(decision)
+    }
+
+    /// Same as [`Self::evaluate_sync`], also returning the contributing rules
+    /// in evaluation order.
+    pub fn evaluate_sync_explained(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        base_rules: &[ShellRuleEntry],
+        decision_log: Option<&OperationAuthorizationDecisionLog>,
+        now: Timestamp,
+        cancellation: &CancellationScope,
+    ) -> Result<(OperationAuthorizationDecision, Vec<RuleContribution>)> {
+        let (result, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
+            self.evaluate_at(request, base_rules, decision_log, false, now, cancellation),
+        ));
+        Ok((result?, contributions))
     }
 
     /// Evaluate `request` through `base_rules`, this profile's composed `ct` shell

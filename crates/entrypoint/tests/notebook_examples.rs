@@ -1,12 +1,20 @@
 //! Check the shipped cells against the actual application command tree.
 //! Speech mods are external executables. Supply only their offline argument
 //! and result contracts here. The staged mod test also checks their real schemas.
-use cloud_terrastodon_app::{CliCommand, CliFamily, CliFamilyFuture, CliOutput, CliPipelineInput};
+use cloud_terrastodon_app::CliCommand;
+use cloud_terrastodon_app::CliFamily;
+use cloud_terrastodon_app::CliFamilyFuture;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::CliPipelineInput;
 use cloud_terrastodon_entrypoint as _;
-use cloud_terrastodon_execution::{CloudTerrastodonExecutor, ExecutionFuture};
-use cloud_terrastodon_shell::{ShellNotebookCell, preflight_notebook};
-use eyre::{Result, WrapErr};
-use facet::{Facet, Shape};
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_shell::ShellNotebookCell;
+use cloud_terrastodon_shell::preflight_notebook;
+use eyre::Result;
+use eyre::WrapErr;
+use facet::Facet;
+use facet::Shape;
 use std::path::Path;
 
 #[derive(Facet)]
@@ -142,5 +150,60 @@ fn bundled_notebooks_pass_preflight() -> Result<()> {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(checked >= 6);
+    Ok(())
+}
+
+#[test]
+fn live_voice_notebook_picks_ollama_model_and_flattens_inner_ollama_run_stage() -> Result<()> {
+    use cloud_terrastodon_registry::Effect;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_shell::ShellVariables;
+
+    let raw = include_str!("../../ui_egui/assets/live-voice.notebook.json");
+    assert!(!raw.contains("YOUR_INSTALLED_MODEL"));
+    let cells: Vec<ShellNotebookCell> = facet_json::from_str(raw)?;
+    preflight_notebook(&cells)?;
+
+    let code_cells: Vec<&str> = cells
+        .iter()
+        .filter_map(|cell| match cell {
+            ShellNotebookCell::Code(code) => Some(code.as_str()),
+            ShellNotebookCell::Markdown(_) => None,
+        })
+        .collect();
+    assert!(
+        code_cells.contains(
+            &"$model = ollama model list | pick \"Choose an Ollama model\" | select name"
+        ),
+        "expected model picker cell in live-voice.notebook.json: {code_cells:?}"
+    );
+    let replies_cell = code_cells
+        .iter()
+        .find(|code| code.contains("ollama run $model"))
+        .expect("expected replies cell using $model");
+
+    let mut variables = ShellVariables::default();
+    variables.set(
+        "heard",
+        CliOutput::facet(vec![std::result::Result::<String, String>::Ok(
+            "hello".to_owned(),
+        )]),
+    )?;
+    let stages = replies_cell
+        .parse::<CloudTerrastodonShellExpression>()?
+        .review_notebook_with_variables(&variables)?
+        .expect("expected executable stages for replies cell");
+    let ollama_stage = stages
+        .iter()
+        .find(|stage| stage.command == "ollama run")
+        .expect("expected flattened inner ollama run stage from map { $_ | ollama run $model }");
+    assert_eq!(
+        ollama_stage.operation_name,
+        "cloud_terrastodon_ollama_cli::ollama_run_cli::OllamaRunArgs"
+    );
+    assert_eq!(
+        ollama_stage.subspace_snapshot().transitive_effects(),
+        vec![Effect::Read]
+    );
     Ok(())
 }

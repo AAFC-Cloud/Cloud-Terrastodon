@@ -123,10 +123,10 @@ impl NotebookPicker {
             });
         });
 
-        if let Some(index) = chosen_index {
-            if let Err(error) = self.submit_index(index) {
-                self.error = Some(format!("{error:#}"));
-            }
+        if let Some(index) = chosen_index
+            && let Err(error) = self.submit_index(index)
+        {
+            self.error = Some(format!("{error:#}"));
         }
         cancel
     }

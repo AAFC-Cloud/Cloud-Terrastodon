@@ -41,9 +41,7 @@ pub struct ShellRuleEngine {
 }
 
 impl ShellRuleEngine {
-    pub(crate) async fn explain<T>(
-        evaluation: impl Future<Output = T>,
-    ) -> (T, Vec<RuleContribution>) {
+    pub async fn explain<T>(evaluation: impl Future<Output = T>) -> (T, Vec<RuleContribution>) {
         let (result, trace) = Self::explain_audited(evaluation).await;
         (result, trace.contributions)
     }

@@ -1,3 +1,4 @@
+use super::notebook_cell_permissions::NotebookCellPermissions;
 use super::notebook_review_outcome::NotebookReviewOutcome;
 use crate::action_subspace_view::show_action_subspace;
 use crate::authorization_draft::AuthorizationDraft;
@@ -35,6 +36,8 @@ pub(crate) struct NotebookCellApproval {
     pub advance_after_approval: bool,
     pub reason: Option<String>,
     pub force_ask: bool,
+    pub permissions: NotebookCellPermissions,
+    pub denied: Option<String>,
 }
 
 impl NotebookCellApproval {
@@ -64,6 +67,8 @@ impl NotebookCellApproval {
             advance_after_approval,
             reason,
             force_ask,
+            permissions: NotebookCellPermissions::default(),
+            denied: None,
         }
     }
 
@@ -84,6 +89,8 @@ impl NotebookCellApproval {
             advance_after_approval: false,
             reason,
             force_ask,
+            permissions: NotebookCellPermissions::default(),
+            denied: None,
         }
     }
 

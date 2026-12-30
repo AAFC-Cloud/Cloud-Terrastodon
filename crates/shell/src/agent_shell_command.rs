@@ -861,6 +861,7 @@ mod tests {
         assert!(agent_normal.contains("agent window navigate"));
         for workspace_command in [
             "for-each",
+            "pick",
             "set-diff",
             "variable set",
             "variable show",
@@ -891,6 +892,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "for-each",
+                "pick",
                 "safety history",
                 "safety profile list",
                 "safety profile show",
@@ -976,6 +978,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "for-each",
+                "pick",
                 "scope pop",
                 "scope push",
                 "set-diff",
@@ -1053,6 +1056,7 @@ mod tests {
             "error",
             "for-each",
             "info",
+            "pick",
             "set-diff",
             "time",
             "tool-result list",

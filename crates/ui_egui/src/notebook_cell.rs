@@ -14,6 +14,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 #[cfg(test)]
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::ExpressionSurface;
+#[cfg(test)]
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
@@ -35,6 +36,7 @@ use cloud_terrastodon_shell::NotebookCellState;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::PublishedStream;
 use cloud_terrastodon_shell::ShellPipelineTrace;
+#[cfg(test)]
 use cloud_terrastodon_shell::ShellRunAs;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
@@ -85,6 +87,10 @@ mod notebook_cell_event;
 mod notebook_cell_execution;
 mod notebook_cell_logs;
 mod notebook_cell_output;
+mod notebook_cell_permission_outcome;
+mod notebook_cell_permission_stage;
+mod notebook_cell_permissions;
+mod notebook_cell_preflight_outcome;
 mod notebook_cell_preview;
 mod notebook_cell_run;
 mod notebook_cell_trust;
@@ -108,6 +114,7 @@ use notebook_cell_event::NotebookCellEvent;
 use notebook_cell_execution::NotebookCellExecution;
 use notebook_cell_logs::NotebookCellLogs;
 pub(crate) use notebook_cell_output::NotebookCellOutput;
+use notebook_cell_permissions::NotebookCellPermissions;
 use notebook_cell_run::NotebookCellRun;
 pub(crate) use notebook_cell_trust::NotebookCellTrust;
 pub(crate) use notebook_output_action::NotebookOutputAction;
@@ -150,6 +157,7 @@ pub(crate) struct NotebookCell {
     error_output: Option<(DiagnosticReport, NotebookCellOutput)>,
     published_revision: Option<u64>,
     logs: Option<NotebookCellLogs>,
+    pub(crate) permissions: Option<NotebookCellPermissions>,
     last_log_cursor: usize,
     last_layout: Option<(f32, bool, f32)>,
     pending: Option<NotebookCellExecution>,
@@ -497,7 +505,17 @@ impl NotebookCell {
                     self.last_layout = None;
                 }
                 NotebookCellEvent::Pick(picker) => {
-                    self.picker = Some(picker);
+                    self.picker = Some(*picker);
+                    self.last_layout = None;
+                }
+                NotebookCellEvent::PermissionsPreflight(permissions) => {
+                    self.permissions = Some(permissions);
+                    self.last_layout = None;
+                }
+                NotebookCellEvent::Permission(stage) => {
+                    self.permissions
+                        .get_or_insert_default()
+                        .record_runtime(stage);
                     self.last_layout = None;
                 }
                 NotebookCellEvent::Pause { label, resume } => {
@@ -965,8 +983,13 @@ impl NotebookCell {
                 }
             }
             if let Some(result) = crate::background_load::receive(&mut self.checking) {
-                let started = result.and_then(|(approval, source, caller)| {
+                let started = result.and_then(|(mut approval, source, caller)| {
                     eyre::ensure!(source == self.source, "Cell changed during authorization");
+                    self.permissions = Some(std::mem::take(&mut approval.permissions));
+                    self.last_layout = None;
+                    if let Some(denial) = approval.denied.take() {
+                        bail!("{denial}");
+                    }
                     if !approval.stages.is_empty() {
                         self.pending_approval = Some(approval);
                         self.last_layout = None;
@@ -1076,6 +1099,13 @@ impl NotebookCell {
                 self.show_result(ui, resize_id, demo_mode, executor.cancellation(), show_account);
 
             if !demo_mode {
+                if !self.markdown && self.permissions.as_ref().is_some_and(|p| !p.is_empty()) {
+                    ui.scope(|ui| {
+                        ui.set_max_width(body_width);
+                        ui.separator();
+                        NotebookCellPermissions::show(self.permissions.as_ref(), ui);
+                    });
+                }
                 if !self.markdown && let Some(notebook) = notebook {
                     // Output renderers can expand the parent Ui. Align the cell
                     // address to the original editor width even for wide output.
@@ -1325,6 +1355,7 @@ impl NotebookCell {
             self.checking = None;
             self.clear_result();
             self.logs = None;
+            self.permissions = None;
             if self.source.trim().is_empty() {
                 self.trust = NotebookCellTrust::Trusted;
             } else if clipboard_edit {
@@ -1523,14 +1554,16 @@ impl NotebookCell {
         let source = self.source.clone();
         let variables = variables.clone();
         let human_profile = human_profile.clone();
-        let history = AuthorizationSession::observe(
+        let agent_profile_id = self.agent_profile_id.clone();
+        let approval_store = AuthorizationSession::observe(
             ctx,
             AgentApprovalStore::for_demo_scope(executor.account_scope().map(|s| s.account_id())),
-        )
-        .history();
+        );
+        let history = approval_store.history();
         let decision_log = decision_log.clone();
         self.auto_run_due = None;
         self.clear_result();
+        self.permissions = None;
         self.checking = Some(crate::background_load::launch_context(ctx, move || {
             let expression = source.parse::<CloudTerrastodonShellExpression>()?;
             // Agent review happens during preparation, after canonicalization but
@@ -1539,52 +1572,29 @@ impl NotebookCell {
                 .review_notebook_with_variables(&variables)?
                 .unwrap_or_default();
             let now = Timestamp::now();
-            let mut asking_stages = Vec::new();
-            let mut ask_reason = None;
-            for stage in stages.into_iter().filter(|stage| {
-                stage.will_execute
-                    && !stage.awaits_method()
-                    && !stage.is_caller_transition()
-                    && caller.is_human()
-                    && stage.run_as != Some(ShellRunAs::Agent)
-            }) {
-                let request = stage.decision_for_executor(&authorized_executor);
-                let decision = human_profile.review_notebook(
-                    &request,
-                    &decision_log,
-                    &history,
-                    now,
-                    authorized_executor.cancellation(),
-                )?;
-                match decision {
-                    OperationAuthorizationDecision::Permit(_)
-                    | OperationAuthorizationDecision::Abstain => {}
-                    OperationAuthorizationDecision::Deny(deny) => {
-                        bail!("{}", deny.format_diagnostic());
-                    }
-                    // A rule requiring fresh confirmation must bind its answer
-                    // to the concrete attempt allocated by the prepared plan.
-                    OperationAuthorizationDecision::Ask(ask) if ask.requires_confirmation => {}
-                    OperationAuthorizationDecision::Ask(ask) => {
-                        if ask_reason.is_none() {
-                            ask_reason = ask.reason;
-                        }
-                        asking_stages.push(stage);
-                    }
-                }
-            }
-            Ok((
-                NotebookCellApproval::new(
-                    asking_stages,
-                    &caller,
-                    advance,
-                    ask_reason,
-                    scope_context,
-                    false,
-                ),
-                source,
-                caller,
-            ))
+            let preflight = NotebookCellPermissions::evaluate_preflight(
+                stages,
+                &caller,
+                &authorized_executor,
+                &human_profile,
+                agent_profile_id.as_ref(),
+                &approval_store,
+                &decision_log,
+                &history,
+                now,
+                false,
+            )?;
+            let mut approval = NotebookCellApproval::new(
+                preflight.asking_stages,
+                &caller,
+                advance,
+                preflight.ask_reason,
+                scope_context,
+                false,
+            );
+            approval.permissions = preflight.permissions;
+            approval.denied = preflight.denial_error;
+            Ok((approval, source, caller))
         }));
         Ok(false)
     }
@@ -1703,6 +1713,7 @@ impl NotebookCell {
             async move |scope| {
                 let result = async {
                     let executor = job_executor.with_cancellation_scope(scope);
+                    let agent_profile_for_preflight = agent_profile_id.clone();
                     let agent = if !executor.caller().is_human()
                         || expression.notebook_agent_access()? != NotebookAgentAccess::None
                     {
@@ -1730,6 +1741,45 @@ impl NotebookCell {
                         #[cfg(test)]
                         NotebookAdmission::Test => CommandProfileId::default(),
                     };
+                    if let NotebookAdmission::Automatic(profile, log) = &admission {
+                        match command
+                            .parse::<CloudTerrastodonShellExpression>()
+                            .and_then(|parsed| parsed.review_notebook_with_variables(&variables))
+                        {
+                            Ok(Some(stages)) => {
+                                match NotebookCellPermissions::evaluate_automatic_async(
+                                    stages,
+                                    executor.caller(),
+                                    &executor,
+                                    profile,
+                                    agent_profile_for_preflight.as_ref(),
+                                    &store,
+                                    log,
+                                    Timestamp::now(),
+                                )
+                                .await
+                                {
+                                    Ok(report) => {
+                                        let _ = events
+                                            .send(NotebookCellEvent::PermissionsPreflight(report));
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            %error,
+                                            "Automatic notebook permission preflight evaluation failed"
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    "Automatic notebook stage inspection failed during permission preflight"
+                                );
+                            }
+                        }
+                    }
                     let executor = match admission {
                         NotebookAdmission::Manual(profile, log) => {
                             let mut policy = NotebookAuthorizationPolicy::new(
@@ -1742,7 +1792,8 @@ impl NotebookCell {
                                 ctx.clone(),
                                 prompts,
                                 executor.cancellation().clone(),
-                            );
+                            )
+                            .with_permission_events(events.clone());
                             policy.agent = agent;
                             executor.with_authorization_policy(Arc::new(policy))
                         }
@@ -1756,6 +1807,7 @@ impl NotebookCell {
                                         log.for_job(executor.cancellation()),
                                     )
                                     .with_history(store.history()),
+                                    events: Some(events.clone()),
                                 },
                             )),
                         #[cfg(test)]
@@ -1817,7 +1869,7 @@ impl NotebookCell {
                                 move |request| {
                                     let (picker, receiver) =
                                         notebook_picker::NotebookPicker::new(request);
-                                    let _ = picks.send(NotebookCellEvent::Pick(picker));
+                                    let _ = picks.send(NotebookCellEvent::Pick(Box::new(picker)));
                                     pick_ctx.request_repaint();
                                     receiver
                                 },
@@ -3572,6 +3624,160 @@ mod tests {
                     .innermost_peek()
                     .get::<OllamaModelName>()?;
                 assert_eq!(chosen.as_str(), "qwen2.5:7b");
+                tracker.finish(executor.cancellation()).await?;
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn per_cell_permissions_tracks_flattened_map_stages_human_grants_and_denials()
+    -> Result<()> {
+        use notebook_cell_permission_outcome::NotebookCellPermissionOutcome;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+                let tracker = AppWorkTracker::new();
+                let ctx = Context::default();
+                let variables = ShellVariables::default();
+                let decision_log = OperationAuthorizationDecisionLog::in_memory();
+                let read_profile = test_read_profile()?;
+                let notebook_id = "nb-permissions-trace";
+
+                // 1. Flattened pipeline with nested `map { echo $_ }` records outer and inner stages.
+                let mut mapped_cell = NotebookCell::new(
+                    1,
+                    false,
+                    "[\"a\", \"b\"] | map { echo $_ }".to_owned(),
+                    NotebookCellTrust::Trusted,
+                );
+                mapped_cell.authorize_and_start(
+                    &ctx,
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    notebook_id,
+                    &read_profile,
+                    &decision_log,
+                    false,
+                )?;
+                let (checked, _, _) = mapped_cell.checking.take().unwrap().recv()??;
+                assert!(checked.denied.is_none());
+                assert!(checked.stages.is_empty());
+                assert!(
+                    checked
+                        .permissions
+                        .stages
+                        .iter()
+                        .any(|stage| stage.command == "map"),
+                    "expected outer map stage in {:?}",
+                    checked.permissions.stages
+                );
+                let inner_echo = checked
+                    .permissions
+                    .stages
+                    .iter()
+                    .find(|stage| stage.command == "echo")
+                    .expect("expected flattened inner echo stage from map block");
+                assert_eq!(
+                    inner_echo.operation,
+                    "cloud_terrastodon_shell::echo_command::EchoCommand"
+                );
+                assert_eq!(inner_echo.outcome, NotebookCellPermissionOutcome::Permit);
+                assert!(
+                    inner_echo.reason.contains("reads"),
+                    "expected matched profile rule id in reason: {}",
+                    inner_echo.reason
+                );
+
+                // 2. Write command asks first, then reports human approval granted after submission.
+                let strict_profile = CommandProfile::default();
+                let mut write_cell = NotebookCell::new(
+                    2,
+                    false,
+                    "agent prompt set \"hello\"".to_owned(),
+                    NotebookCellTrust::Trusted,
+                );
+                write_cell.authorize_and_start(
+                    &ctx,
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    notebook_id,
+                    &strict_profile,
+                    &decision_log,
+                    false,
+                )?;
+                let (checked_write, _, _) = write_cell.checking.take().unwrap().recv()??;
+                assert_eq!(checked_write.permissions.stages.len(), 1);
+                let stage = &checked_write.permissions.stages[0];
+                assert_eq!(stage.command, "agent prompt set");
+                assert_eq!(stage.effects_label(), "Write");
+                assert_eq!(stage.outcome, NotebookCellPermissionOutcome::Ask);
+
+                checked_write.submit(&decision_log)?;
+                write_cell.authorize_in_run(
+                    &ctx,
+                    &variables,
+                    &executor,
+                    checked_write.scope_context,
+                    &strict_profile,
+                    &decision_log,
+                    false,
+                )?;
+                let (after_grant, _, _) = write_cell.checking.take().unwrap().recv()??;
+                let granted_stage = &after_grant.permissions.stages[0];
+                assert_eq!(granted_stage.outcome, NotebookCellPermissionOutcome::Permit);
+                assert!(
+                    granted_stage.reason.contains("Human approval granted"),
+                    "expected human grant explanation, got: {}",
+                    granted_stage.reason
+                );
+
+                // 3. Denied rule still populates cell permissions with the exact denial reason.
+                let deny_profile = CommandProfile {
+                    rules: vec![cloud_terrastodon_shell::ShellRuleEntry {
+                        revision: None,
+                        id: "deny-all".parse()?,
+                        expression: "deny --reason \"blocked in test\"".parse()?,
+                    }],
+                    ..Default::default()
+                };
+                let mut denied_cell = NotebookCell::new(
+                    3,
+                    false,
+                    "echo blocked".to_owned(),
+                    NotebookCellTrust::Trusted,
+                );
+                denied_cell.authorize_and_start(
+                    &ctx,
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    notebook_id,
+                    &deny_profile,
+                    &decision_log,
+                    false,
+                )?;
+                let (checked_denied, _, _) = denied_cell.checking.take().unwrap().recv()??;
+                assert!(checked_denied.denied.is_some());
+                let denied_stage = &checked_denied.permissions.stages[0];
+                assert_eq!(denied_stage.outcome, NotebookCellPermissionOutcome::Deny);
+                assert!(
+                    denied_stage.reason.contains("deny-all")
+                        && denied_stage.reason.contains("blocked in test"),
+                    "expected rule id and denial reason, got: {}",
+                    denied_stage.reason
+                );
+
                 tracker.finish(executor.cancellation()).await?;
                 eyre::Ok(())
             })

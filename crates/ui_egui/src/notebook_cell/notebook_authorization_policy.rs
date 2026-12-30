@@ -1,4 +1,6 @@
 use super::NotebookCellApproval;
+use super::notebook_cell_event::NotebookCellEvent;
+use super::notebook_cell_permission_stage::NotebookCellPermissionStage;
 use super::notebook_review_outcome::NotebookReviewOutcome;
 use cloud_terrastodon_execution::DenyContinuationMode;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -8,6 +10,8 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationPolicy;
 use cloud_terrastodon_shell::AgentCommandPolicy;
 use cloud_terrastodon_shell::CommandProfilePolicy;
+use cloud_terrastodon_shell::RuleContribution;
+use cloud_terrastodon_shell::ShellRuleEngine;
 use eframe::egui::Context;
 use eyre::eyre;
 use teamy_cancellation::CancellationScope;
@@ -25,6 +29,7 @@ pub(crate) struct NotebookAuthorizationPolicy {
     job: CancellationScope,
     ctx: Context,
     prompts: mpsc::UnboundedSender<ApprovalPrompt>,
+    permission_events: Option<mpsc::UnboundedSender<NotebookCellEvent>>,
     review: Mutex<()>,
 }
 
@@ -41,7 +46,36 @@ impl NotebookAuthorizationPolicy {
             job,
             ctx,
             prompts,
+            permission_events: None,
             review: Mutex::new(()),
+        }
+    }
+
+    pub(super) fn with_permission_events(
+        mut self,
+        events: mpsc::UnboundedSender<NotebookCellEvent>,
+    ) -> Self {
+        self.permission_events = Some(events);
+        self
+    }
+
+    fn record_decision(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        decision: &OperationAuthorizationDecision,
+        contributions: &[RuleContribution],
+    ) {
+        if let Some(events) = &self.permission_events {
+            let entry = NotebookCellPermissionStage::from_decision(
+                NotebookCellPermissionStage::command_label(&request.operation),
+                request,
+                decision,
+                contributions,
+                false,
+                true,
+            );
+            let _ = events.send(NotebookCellEvent::Permission(entry));
+            self.ctx.request_repaint();
         }
     }
 
@@ -73,18 +107,26 @@ impl NotebookAuthorizationPolicy {
                     inner.inspect(request)
                 }
             };
-            let decision = decide().await?;
+            let (result, contributions) = ShellRuleEngine::explain(decide()).await;
+            let decision = result?;
             if !matches!(decision, OperationAuthorizationDecision::Ask(_))
                 || (request.origin != ExecutionOrigin::User
                     && request.effective_caller().notebook_id().is_none())
             {
+                if consume {
+                    self.record_decision(request, &decision, &contributions);
+                }
                 return Ok(decision);
             }
             // Serialize only the approval prompts. A grant issued for an earlier
             // row may already cover the next waiter, so check again under the lock.
             let _guard = self.review.lock().await;
-            let decision = decide().await?;
+            let (result, contributions) = ShellRuleEngine::explain(decide()).await;
+            let decision = result?;
             let OperationAuthorizationDecision::Ask(ask) = decision else {
+                if consume {
+                    self.record_decision(request, &decision, &contributions);
+                }
                 return Ok(decision);
             };
             let (sender, receiver) = oneshot::channel();
@@ -109,7 +151,12 @@ impl NotebookAuthorizationPolicy {
                 .await
                 .map_err(|_| eyre!("Approval cancelled for {}", request.operation))?;
             match approved {
-                NotebookReviewOutcome::Granted => decide().await,
+                NotebookReviewOutcome::Granted => {
+                    let (result, contributions) = ShellRuleEngine::explain(decide()).await;
+                    let decision = result?;
+                    self.record_decision(request, &decision, &contributions);
+                    Ok(decision)
+                }
                 NotebookReviewOutcome::Denied {
                     details,
                     continuation,
@@ -118,7 +165,9 @@ impl NotebookAuthorizationPolicy {
                         self.job
                             .request_cancel("Stopped by the permission reviewer");
                     }
-                    Ok(OperationAuthorizationDecision::Deny(*details))
+                    let decision = OperationAuthorizationDecision::Deny(*details);
+                    self.record_decision(request, &decision, &[]);
+                    Ok(decision)
                 }
             }
         })

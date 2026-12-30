@@ -1,3 +1,5 @@
+use super::notebook_cell_event::NotebookCellEvent;
+use super::notebook_cell_permission_stage::NotebookCellPermissionStage;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -6,19 +8,43 @@ use cloud_terrastodon_execution::OperationAuthorizationPolicy;
 use cloud_terrastodon_execution::ReadOnlyAuthorizationPolicy;
 use cloud_terrastodon_shell::AgentCommandPolicy;
 use cloud_terrastodon_shell::CommandProfilePolicy;
+use cloud_terrastodon_shell::RuleContribution;
+use cloud_terrastodon_shell::ShellRuleEngine;
 use jiff::Timestamp;
+use tokio::sync::mpsc;
 
 /// Automatic evaluation requires a read-only plan and the selected agent
 /// profile's permission. It never opens an interactive approval prompt.
 pub(super) struct AutomaticNotebookPolicy {
     pub agent: Option<AgentCommandPolicy>,
     pub human: CommandProfilePolicy,
+    pub events: Option<mpsc::UnboundedSender<NotebookCellEvent>>,
 }
 
 impl AutomaticNotebookPolicy {
+    fn record(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        decision: &OperationAuthorizationDecision,
+        contributions: &[RuleContribution],
+    ) {
+        if let Some(events) = &self.events {
+            let entry = NotebookCellPermissionStage::from_decision(
+                NotebookCellPermissionStage::command_label(&request.operation),
+                request,
+                decision,
+                contributions,
+                true,
+                true,
+            );
+            let _ = events.send(NotebookCellEvent::Permission(entry));
+        }
+    }
+
     fn admit<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
+        record_event: bool,
         check: impl FnOnce(
             &'a dyn OperationAuthorizationPolicy,
             &'a OperationAuthorizationDecisionRequest,
@@ -29,19 +55,31 @@ impl AutomaticNotebookPolicy {
         Box::pin(async move {
             let read = ReadOnlyAuthorizationPolicy.preview(request).await?;
             if !matches!(read, OperationAuthorizationDecision::Abstain) {
+                if record_event {
+                    self.record(request, &read, &[]);
+                }
                 return Ok(read);
             }
             let policy: &dyn OperationAuthorizationPolicy =
                 if request.origin == ExecutionOrigin::Agent {
                     let Some(agent) = &self.agent else {
-                        return Ok(request
-                            .deny(Timestamp::now(), "Missing notebook safety profile".into()));
+                        let decision = request
+                            .deny(Timestamp::now(), "Missing notebook safety profile".into());
+                        if record_event {
+                            self.record(request, &decision, &[]);
+                        }
+                        return Ok(decision);
                     };
                     agent
                 } else {
                     &self.human
                 };
-            check(policy, request).await
+            let (result, contributions) = ShellRuleEngine::explain(check(policy, request)).await;
+            let decision = result?;
+            if record_event {
+                self.record(request, &decision, &contributions);
+            }
+            Ok(decision)
         })
     }
 }
@@ -57,21 +95,21 @@ impl OperationAuthorizationPolicy for AutomaticNotebookPolicy {
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        self.admit(request, |policy, request| policy.preview(request))
+        self.admit(request, false, |policy, request| policy.preview(request))
     }
 
     fn inspect<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        self.admit(request, |policy, request| policy.inspect(request))
+        self.admit(request, false, |policy, request| policy.inspect(request))
     }
 
     fn evaluate<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        self.admit(request, |policy, request| policy.evaluate(request))
+        self.admit(request, true, |policy, request| policy.evaluate(request))
     }
 }
 
@@ -135,6 +173,7 @@ mod tests {
                                 store.clone(),
                                 log.for_job(parent.cancellation()),
                             )),
+                            events: None,
                         }));
                     "run-as agent { echo hi }"
                         .parse::<CloudTerrastodonShellExpression>()?
@@ -197,6 +236,7 @@ mod tests {
                                 store.clone(),
                                 OperationAuthorizationDecisionLog::in_memory(),
                             )),
+                            events: None,
                         }));
                     let vars = ShellVariables::default();
                     let preview = "if { echo yes } { safety preflight 'run-as agent { echo hi }' }"
