@@ -73,6 +73,15 @@ enum Tts {
 struct SayArgs {
     #[facet(figue::positional)]
     text: Option<String>,
+    #[facet(figue::named, default)]
+    stream: bool,
+}
+
+#[derive(Clone, Facet)]
+#[allow(dead_code)] // Only the reflected schema is exercised.
+struct SpokenToken {
+    sequence: u64,
+    text: String,
 }
 
 macro_rules! family {
@@ -123,10 +132,43 @@ leaf!(
     Vec<std::result::Result<String, String>>,
     CliPipelineInput::Forbidden
 );
-leaf!(
+impl CliCommand for SayArgs {
+    fn output_shape(&self) -> &'static Shape {
+        if self.stream {
+            SpokenToken::SHAPE
+        } else {
+            std::result::Result::<String, String>::SHAPE
+        }
+    }
+
+    fn streams_rows(&self) -> bool {
+        self.stream
+    }
+
+    fn pipeline_input(&self) -> CliPipelineInput {
+        if self.stream {
+            CliPipelineInput::Ignored
+        } else if self.text.is_some() {
+            CliPipelineInput::Forbidden
+        } else {
+            CliPipelineInput::required::<String>("text")
+        }
+    }
+
+    fn invoke<'a>(&'a self, _: &'a CloudTerrastodonExecutor) -> ExecutionFuture<'a, CliOutput> {
+        panic!("preflight must never invoke a command")
+    }
+}
+cloud_terrastodon_registry::register_thing!(SpokenToken);
+cloud_terrastodon_registry::register_thing!(SayArgs);
+cloud_terrastodon_app::register_cli_leaf!(
     SayArgs,
-    std::result::Result<String, String>,
-    CliPipelineInput::required::<String>("text")
+    agent_review = {
+        local_effects: &[cloud_terrastodon_registry::Effect::Read],
+        requests: &[],
+        output_shape: Some(std::result::Result::<String, String>::SHAPE),
+        read_only_usage: None,
+    },
 );
 
 #[test]
@@ -277,6 +319,116 @@ async fn live_voice_replies_background_pipeline_preserves_mapped_shape_through_o
                 member_names,
                 [("key", "String"), ("value", "Result<String, String>")]
             );
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn live_voice_streaming_notebook_parses_and_preserves_token_and_speech_shapes() -> Result<()>
+{
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_shell::ShellPipelineShape;
+    use cloud_terrastodon_shell::ShellVariables;
+    use std::sync::Arc;
+    use teamy_cancellation::CancellationToken;
+
+    let raw = include_str!("../../ui_egui/assets/live-voice-streaming.notebook.json");
+    let cells: Vec<ShellNotebookCell> = facet_json::from_str(raw)?;
+    preflight_notebook(&cells)?;
+
+    let code_cells: Vec<&str> = cells
+        .iter()
+        .filter_map(|cell| match cell {
+            ShellNotebookCell::Code(code) => Some(code.as_str()),
+            ShellNotebookCell::Markdown(_) => None,
+        })
+        .collect();
+    let tokens_cell = code_cells
+        .iter()
+        .find(|code| code.contains("ollama run") && code.contains("--stream"))
+        .expect("expected streaming ollama run cell");
+    let spoken_cell = code_cells
+        .iter()
+        .find(|code| code.contains("tts say --stream"))
+        .expect("expected streaming tts say cell");
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            )
+            .with_origin(ExecutionOrigin::User);
+            let mut variables = ShellVariables::default();
+            let model_output = "echo llama3.2:latest | from string as OllamaModelName"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                .await?
+                .invoke_with_variables_mut(&executor, &mut variables)
+                .await?;
+            variables.set("model", model_output)?;
+
+            let prepared_tokens = tokens_cell
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                .await?;
+            assert!(prepared_tokens.is_background());
+            let tokens_shape = prepared_tokens
+                .output_shape()
+                .expect("streaming ollama run must preserve OllamaStreamToken list shape");
+            let ShellPipelineShape::List(item_shape) = tokens_shape else {
+                panic!("expected List(OllamaStreamToken) shape for $tokens");
+            };
+            assert_eq!(item_shape.type_name().to_string(), "OllamaStreamToken");
+
+            let shape_output = "$model | ollama run --prompt \"hi\" --stream | shape"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                .await?
+                .invoke_with_variables_mut(&executor, &mut variables)
+                .await?;
+            let types = shape_output
+                .peek_facet()
+                .unwrap()
+                .get::<Vec<cloud_terrastodon_shell::ShellShapeType>>()?;
+            let type_names: Vec<&str> = types.iter().map(|ty| ty.type_name.as_str()).collect();
+            assert!(
+                types
+                    .iter()
+                    .any(|ty| ty.type_name.contains("OllamaStreamToken")
+                        && ty.members.iter().any(|m| m.name == "sequence")
+                        && ty.members.iter().any(|m| m.name == "text")
+                        && ty.members.iter().any(|m| m.name == "thinking")
+                        && ty.members.iter().any(|m| m.name == "elapsed_ms")
+                        && ty.members.iter().any(|m| m.name == "done")),
+                "expected OllamaStreamToken fields in shape output: {type_names:?}"
+            );
+
+            let tokens_placeholder =
+                "value '[{\"sequence\":1,\"text\":\"hello\",\"elapsed_ms\":1,\"done\":false}]'"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                    .await?
+                    .invoke_with_variables_mut(&executor, &mut variables)
+                    .await?;
+            variables.set("tokens", tokens_placeholder)?;
+            let prepared_spoken = spoken_cell
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                .await?;
+            assert!(prepared_spoken.is_background());
+            let spoken_shape = prepared_spoken
+                .output_shape()
+                .expect("streaming tts say must preserve SpokenToken list shape");
+            let ShellPipelineShape::List(spoken_item_shape) = spoken_shape else {
+                panic!("expected List(SpokenToken) shape for $spoken");
+            };
+            assert!(spoken_item_shape.is_shape(SpokenToken::SHAPE));
             eyre::Ok(())
         })
         .await

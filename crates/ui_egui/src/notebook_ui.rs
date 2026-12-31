@@ -68,7 +68,7 @@ const CHAT_EXAMPLES: [(&str, &str); 3] = [
     ),
 ];
 
-const EXAMPLES: [(&str, &str, &str); 3] = [
+const EXAMPLES: [(&str, &str, &str); 4] = [
     (
         "Group access review",
         "Review group membership and access in Microsoft Entra.",
@@ -83,6 +83,11 @@ const EXAMPLES: [(&str, &str, &str); 3] = [
         "Live voice",
         "Stream microphone transcripts through Ollama and Teamy TTS until you stop the session.",
         include_str!("../assets/live-voice.notebook.json"),
+    ),
+    (
+        "Streaming live voice",
+        "Stream Ollama tokens directly into Teamy TTS so playback starts before generation finishes.",
+        include_str!("../assets/live-voice-streaming.notebook.json"),
     ),
 ];
 

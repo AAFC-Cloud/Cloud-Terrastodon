@@ -61,9 +61,11 @@ pub async fn drive<F: Future<Output = Result<Option<Value>>>>(
                                 let index = admitted;
                                 admitted += 1;
                                 let map = &map;
-                                active.push(group.cancellable_scope(move |child| async move {
-                                    eyre::Ok((index, map(child, value).await?))
-                                }));
+                                let (_, row_work) =
+                                    group.with_async_child_scope(move |child| async move {
+                                        eyre::Ok((index, map(child, value).await?))
+                                    });
+                                active.push(row_work);
                             }
                         }
                     }
@@ -94,6 +96,7 @@ mod tests {
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
     use futures::stream;
     use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use teamy_cancellation::CancellationToken;
@@ -163,5 +166,47 @@ mod tests {
                 .await?;
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_drive_polls_active_rows_cooperatively_through_cleanup() -> Result<()> {
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        token
+            .with_async_scope(async move |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+                let started = Mutex::new(Some(started_tx));
+                let cleaned_up = AtomicUsize::new(0);
+                let (tx, _rx) = mpsc::channel(1);
+                let rows = stream::iter([eyre::Ok(Some(Value::from("speak me")))]).boxed();
+                let work = drive(rows, tx, &executor, 1, true, |child, _value| {
+                    let started = &started;
+                    let cleaned_up = &cleaned_up;
+                    async move {
+                        if let Some(tx) = started.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        child.cancellation().cancelled().await;
+                        // Simulate sending Cancel and awaiting provider drain without `deferred`.
+                        tokio::task::yield_now().await;
+                        cleaned_up.fetch_add(1, Ordering::SeqCst);
+                        child.cancellation().bail_if_cancelled()?;
+                        eyre::Ok(None)
+                    }
+                });
+                let trigger = async move {
+                    started_rx.await.unwrap();
+                    cancel.request_cancel("user stopped playback");
+                };
+                tokio::join!(work, trigger);
+                assert_eq!(cleaned_up.load(Ordering::SeqCst), 1);
+                eyre::Ok(())
+            })
+            .await
     }
 }

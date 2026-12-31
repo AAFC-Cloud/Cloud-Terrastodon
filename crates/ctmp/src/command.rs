@@ -41,6 +41,18 @@ pub struct Command {
     /// A required text argument that may instead come from a pipeline.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub pipeline_text: Option<String>,
+    /// Optional boolean argument name that switches this command into streaming output mode.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub stream_flag: Option<String>,
+    /// Qualified Thing emitted per item when `stream_flag` activates streaming output.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub stream_output: Option<String>,
+    /// Optional control command name for pushing incremental text chunks into a running call.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub stream_input_control: Option<String>,
+    /// Optional control command name signalling end-of-input for a streaming call.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub stream_end_control: Option<String>,
 }
 
 impl Command {
@@ -60,6 +72,10 @@ impl Command {
             navigation: None,
             transport: None,
             pipeline_text: None,
+            stream_flag: None,
+            stream_output: None,
+            stream_input_control: None,
+            stream_end_control: None,
         }
     }
 

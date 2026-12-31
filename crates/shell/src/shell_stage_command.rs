@@ -19,6 +19,7 @@ use crate::pinned_file_target::PinnedFileTarget;
 use crate::shell_children::ShellChildren;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_variable_access::ShellVariableAccess;
+use crate::stream_pipeline::StreamPipeline;
 use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::CliPipelineInput;
@@ -176,10 +177,22 @@ impl ShellStageCommand {
             || matches!(self, Self::Foreign(call) if call.pipeline_text.is_some())
     }
 
+    pub(crate) fn accepts_stream_input(&self) -> bool {
+        matches!(self, Self::Foreign(call) if call.accepts_stream_input)
+    }
+
     pub(crate) fn validate_pipeline_input(&self, input: &PipelineInput) -> Result<()> {
         use facet::Facet;
         let requirement = match self {
             Self::Registered(leaf) => leaf.pipeline_input(),
+            Self::Foreign(call) if call.accepts_stream_input => {
+                ensure!(
+                    input.is_present(),
+                    "supply text or pipe a stream into {}",
+                    call.command_name()
+                );
+                return Self::validate_stream_text_input(input);
+            }
             Self::Foreign(call) if call.pipeline_text.is_some() => {
                 return Self::validate_shape(input, String::SHAPE);
             }
@@ -195,6 +208,72 @@ impl ShellStageCommand {
             CliPipelineInput::Required { shape, .. } => return Self::validate_shape(input, shape),
         }
         Ok(())
+    }
+
+    fn validate_stream_text_input(input: &PipelineInput) -> Result<()> {
+        use facet::Def;
+        use facet::Facet;
+        use facet::ScalarType;
+        use facet_value::Value;
+
+        fn shape_carries_text(shape: &'static facet::Shape) -> bool {
+            let Some(inner) = ShellPipelineShape::innermost(shape) else {
+                return false;
+            };
+            if matches!(inner.def, Def::DynamicValue(_))
+                || inner.is_shape(Value::SHAPE)
+                || matches!(
+                    inner.scalar_type(),
+                    Some(ScalarType::Str | ScalarType::String | ScalarType::CowStr)
+                )
+            {
+                return true;
+            }
+            if let Some(item) = ShellPipelineShape::item(inner) {
+                return shape_carries_text(item);
+            }
+            crate::SelectCommand::selectable_fields(inner).any(|field| {
+                matches!(field.effective_name(), "text" | "token" | "value")
+                    && shape_carries_text(field.shape())
+            })
+        }
+
+        match input {
+            PipelineInput::Absent => Err(eyre!("supply text or pipe a text stream")),
+            PipelineInput::UnknownShape => Ok(()),
+            PipelineInput::KnownShape(actual) => {
+                let valid = match actual {
+                    ShellPipelineShape::List(item) => shape_carries_text(item),
+                    ShellPipelineShape::Reflected {
+                        value,
+                        pipeline_rows,
+                    } => shape_carries_text(pipeline_rows.unwrap_or(*value)),
+                    ShellPipelineShape::Serialized(value) => shape_carries_text(value),
+                    ShellPipelineShape::Projection { fields, .. } => {
+                        fields.iter().any(|(name, shape)| {
+                            matches!(name.as_str(), "text" | "token" | "value")
+                                && shape_carries_text(shape)
+                        })
+                    }
+                    ShellPipelineShape::Foreign(foreign) => {
+                        foreign.is_string()
+                            || foreign
+                                .row_input()
+                                .is_some_and(|(_, item, _)| shape_carries_text(item))
+                            || foreign.record_fields().is_some_and(|fields| {
+                                fields.iter().any(|field| {
+                                    matches!(field.as_str(), "text" | "token" | "value")
+                                })
+                            })
+                    }
+                };
+                ensure!(
+                    valid,
+                    "streaming pipeline input must yield String values or records with a text, token, or value field"
+                );
+                Ok(())
+            }
+        }
     }
     fn validate_shape(input: &PipelineInput, expected: &'static facet::Shape) -> Result<()> {
         match input {
@@ -526,7 +605,18 @@ impl ShellStageCommand {
         match self {
             Self::Foreign(call) => call.shape(),
             Self::Shell(args, ..) => args.static_source_shape(),
-            Self::Registered(leaf) => Some(ShellPipelineShape::reflected(leaf.output_shape())),
+            Self::Registered(leaf) => {
+                let shape = leaf.output_shape();
+                if leaf.streams_rows()
+                    && ShellPipelineShape::innermost(shape)
+                        .and_then(ShellPipelineShape::item)
+                        .is_none()
+                {
+                    Some(ShellPipelineShape::List(shape))
+                } else {
+                    Some(ShellPipelineShape::reflected(shape))
+                }
+            }
         }
     }
 
@@ -560,12 +650,16 @@ impl ShellStageCommand {
         self,
         executor: &CloudTerrastodonExecutor,
         input: Option<CliOutput>,
+        stream_input: Option<StreamPipeline>,
         tool_results: Option<&ShellToolResults>,
         rule_store: &AgentApprovalStore,
         variables: &mut ShellVariableAccess<'_>,
     ) -> Result<CliOutput> {
         match self {
-            Self::Foreign(call) => call.invoke(executor).await,
+            Self::Foreign(call) => {
+                call.invoke(executor, input, stream_input, variables, rule_store)
+                    .await
+            }
             Self::Shell(args, target, children) => match (*args, target) {
                 (
                     ShellCommandArgs {

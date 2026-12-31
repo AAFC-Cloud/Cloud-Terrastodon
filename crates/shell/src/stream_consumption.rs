@@ -15,6 +15,7 @@ pub(crate) enum StreamConsumption {
     Queue,
     Drain,
     Bind,
+    StreamInput,
     FileRead,
     FileWrite {
         truncate: bool,
@@ -45,6 +46,7 @@ impl StreamConsumption {
             }
             // A method needs the materialized receiver type before admission.
             B::Call | B::Bind | B::Cancel => Self::Bind,
+            B::StreamInput => Self::StreamInput,
             _ => Self::Drain,
         }
     }
@@ -57,7 +59,9 @@ impl StreamConsumption {
             resource.required_rights = match self {
                 Self::FileRead | Self::FileWrite { .. } | Self::Forward => vec![Read],
                 Self::Control => vec![Control],
-                Self::Queue | Self::Finish | Self::Drain | Self::Bind => vec![Read, Subscribe],
+                Self::Queue | Self::Finish | Self::Drain | Self::Bind | Self::StreamInput => {
+                    vec![Read, Subscribe]
+                }
             };
         } else if resource.kind == ResourceKind::LiveFileHandle {
             resource.required_rights = match self {

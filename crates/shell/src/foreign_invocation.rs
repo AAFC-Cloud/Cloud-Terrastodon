@@ -1,3 +1,4 @@
+use crate::AgentApprovalStore;
 use crate::AgentShellStage;
 use crate::CloudTerrastodonShellExpression;
 use crate::ShellStageGlobalArgs;
@@ -6,6 +7,8 @@ use crate::provider_daemon_pool::POOL;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_stage_command::ShellStageCommand;
+use crate::shell_variable_access::ShellVariableAccess;
+use crate::stream_pipeline::StreamPipeline;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_ctmp::Argument;
 use cloud_terrastodon_ctmp::CtmpCallRequest;
@@ -24,6 +27,8 @@ use eyre::ensure;
 use eyre::eyre;
 use facet_value::Value;
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 /// A resolved provider call. The build key pins the complete embedded contract
 /// through the executable digest, even if the selection changes during review.
@@ -35,11 +40,37 @@ pub(crate) struct ForeignInvocation {
     pub pipeline_text: Option<String>,
     pub plan: InvocationPlan,
     pub(crate) streaming: bool,
+    pub(crate) stream_input_control: Option<String>,
+    pub(crate) stream_end_control: Option<String>,
+    pub(crate) accepts_stream_input: bool,
     pub output: Option<ForeignShape>,
     pub arguments: BTreeMap<String, Vec<String>>,
 }
 
 impl ForeignInvocation {
+    pub(crate) fn command_name(&self) -> &str {
+        &self.command
+    }
+
+    /// Extract incremental text from a streamed item while preserving exact
+    /// whitespace tokens (such as `" sky"`). Skips `null` and empty strings.
+    pub(crate) fn extract_stream_text(value: &Value) -> Option<String> {
+        if let Some(text) = value.as_string() {
+            let text = text.as_str();
+            return (!text.is_empty()).then(|| text.to_owned());
+        }
+        if let Some(object) = value.as_object() {
+            for key in ["text", "token", "value"] {
+                if let Some(field) = object.get(key)
+                    && let Some(text) = field.as_string()
+                {
+                    let text = text.as_str();
+                    return (!text.is_empty()).then(|| text.to_owned());
+                }
+            }
+        }
+        None
+    }
     /// Resolve the text as data. No reparsing of generated speech as shell syntax.
     pub(crate) fn bind_text(
         &mut self,
@@ -78,7 +109,14 @@ impl ForeignInvocation {
         Ok(bound)
     }
 
-    pub(crate) async fn invoke(mut self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+    pub(crate) async fn invoke(
+        mut self,
+        executor: &CloudTerrastodonExecutor,
+        input: Option<CliOutput>,
+        stream_input: Option<StreamPipeline>,
+        variables: &mut ShellVariableAccess<'_>,
+        rule_store: &AgentApprovalStore,
+    ) -> Result<CliOutput> {
         // A bound flag or a branch condition can carry hidden content even
         // when the command has no pipeline text. Protect diagnostics too.
         if let Some(stage) = executor.stage_request() {
@@ -89,6 +127,9 @@ impl ForeignInvocation {
             {
                 self.lineage = self.lineage.join(source);
             }
+        }
+        if let Some(collected) = &input {
+            self.lineage = self.lineage.join(collected.provenance());
         }
         let store = crate::mod_store()?;
         let epoch = Store::generation();
@@ -162,25 +203,149 @@ impl ForeignInvocation {
             streaming: self.streaming,
         };
         request.validate(d)?;
+        if self.accepts_stream_input {
+            ensure!(
+                self.stream_input_control.is_some()
+                    && node.stream_input_control == self.stream_input_control
+                    && node.stream_end_control == self.stream_end_control,
+                "provider streaming input controls changed after resolution"
+            );
+        }
         let canonical = CanonicalOperationArguments::new(facet_json::from_str(
             &facet_json::to_string(&self.arguments)?,
         )?);
         let (admitted, timeout) = executor
             .admit_provider(self.plan, contract.input.clone(), canonical)
             .await?;
+        let lineage = self.lineage.clone();
+        let accepts_stream_input = self.accepts_stream_input;
+        let key = self.key.clone();
         let work = crate::shell_stream::supervise_provider(async {
             let session = POOL
-                .acquire(&self.key, epoch, stamp, build.clone(), &admitted)
+                .acquire(&key, epoch, stamp, build.clone(), &admitted)
                 .await?;
-            session.call(&admitted, d, request, &self.lineage).await
+            if let Some(stream_pipeline) = stream_input {
+                let parent_cancellation = admitted.cancellation().clone();
+                let (_, paired) = admitted.with_async_child_scope(|group| async move {
+                    let (input_tx, input_rx) = tokio::sync::mpsc::channel::<Option<String>>(32);
+                    let upstream_failed = AtomicBool::new(false);
+                    let producer = async {
+                        let result = stream_pipeline
+                            .stream_into(
+                                &group,
+                                variables,
+                                rule_store,
+                                input_tx,
+                                Self::extract_stream_text,
+                            )
+                            .await;
+                        if result.is_err() && !parent_cancellation.is_cancelled() {
+                            upstream_failed.store(true, Ordering::Release);
+                            group
+                                .cancellation()
+                                .request_cancel("upstream stream failed");
+                        }
+                        result
+                    };
+                    let consumer = async {
+                        let result = session
+                            .call_with_stream_input(&group, d, request, &lineage, Some(input_rx))
+                            .await;
+                        group
+                            .cancellation()
+                            .request_cancel("provider stream finished");
+                        result
+                    };
+                    let (producer_result, consumer_result) = tokio::join!(producer, consumer);
+                    parent_cancellation.bail_if_cancelled()?;
+                    if upstream_failed.load(Ordering::Acquire) {
+                        let provenance = producer_result?;
+                        return eyre::Ok((consumer_result?, Some(provenance)));
+                    }
+                    let rows = consumer_result?;
+                    let upstream_provenance = match producer_result {
+                        Ok(provenance) => Some(provenance),
+                        Err(error)
+                            if error.chain().any(|cause| {
+                                cause.is::<teamy_cancellation::CancellationError>()
+                            }) =>
+                        {
+                            None
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    eyre::Ok((rows, upstream_provenance))
+                });
+                paired.await
+            } else if accepts_stream_input && let Some(collected) = input {
+                let raw_rows = crate::shell_stream::rows(&collected, admitted.cancellation())?;
+                let chunks: Vec<String> = raw_rows
+                    .iter()
+                    .filter_map(Self::extract_stream_text)
+                    .collect();
+                let parent_cancellation = admitted.cancellation().clone();
+                let (_, paired) = admitted.with_async_child_scope(|group| async move {
+                    let (input_tx, input_rx) = tokio::sync::mpsc::channel::<Option<String>>(32);
+                    let producer = async {
+                        for chunk in chunks {
+                            tokio::select! {
+                                biased;
+                                _ = group.cancellation().cancelled() => {
+                                    group.cancellation().bail_if_cancelled()?;
+                                }
+                                sent = input_tx.send(Some(chunk)) => {
+                                    if sent.is_err() {
+                                        return eyre::Ok(());
+                                    }
+                                }
+                            }
+                        }
+                        tokio::select! {
+                            biased;
+                            _ = group.cancellation().cancelled() => {
+                                group.cancellation().bail_if_cancelled()?;
+                            }
+                            _ = input_tx.send(None) => {}
+                        }
+                        eyre::Ok(())
+                    };
+                    let consumer = async {
+                        let result = session
+                            .call_with_stream_input(&group, d, request, &lineage, Some(input_rx))
+                            .await;
+                        group
+                            .cancellation()
+                            .request_cancel("provider stream finished");
+                        result
+                    };
+                    let (producer_result, consumer_result) = tokio::join!(producer, consumer);
+                    parent_cancellation.bail_if_cancelled()?;
+                    let rows = consumer_result?;
+                    if let Err(error) = producer_result
+                        && !error
+                            .chain()
+                            .any(|cause| cause.is::<teamy_cancellation::CancellationError>())
+                    {
+                        return Err(error);
+                    }
+                    eyre::Ok((rows, None))
+                });
+                paired.await
+            } else {
+                let rows = session.call(&admitted, d, request, &lineage).await?;
+                Ok((rows, None))
+            }
         });
-        let mut rows = if let Some(limit) = timeout {
+        let (mut rows, upstream_provenance) = if let Some(limit) = timeout {
             tokio::time::timeout(limit, work)
                 .await
                 .wrap_err("CTMP invocation timed out")??
         } else {
             work.await?
         };
+        if let Some(provenance) = upstream_provenance {
+            self.lineage = self.lineage.join(&provenance);
+        }
         let output = if self
             .output
             .as_ref()
@@ -274,22 +439,11 @@ impl ForeignInvocation {
                 .contract
                 .as_ref()
                 .ok_or_else(|| eyre!("expected a registered subcommand of {command}"))?;
-            let output = match &contract.output {
-                Output::Unavailable => {
-                    eyre::bail!(
-                        "{command} has unavailable output metadata in this build. Check for an updated provider in Mods."
-                    );
-                }
-                Output::Unit => None,
-                Output::Value(name) | Output::Stream(name) => {
-                    Some(ForeignShape::new(name.clone(), descriptor.things.clone()))
-                }
-            };
+            ensure!(
+                !matches!(contract.output, Output::Unavailable),
+                "{command} has unavailable output metadata in this build. Check for an updated provider in Mods."
+            );
             let mut arguments = Self::bind(&node.arguments, rest, node.pipeline_text.as_deref())?;
-            let pipeline_text = node
-                .pipeline_text
-                .clone()
-                .filter(|name| !arguments.contains_key(name));
             let mut defaults = Vec::new();
             for arg in &node.arguments {
                 ensure!(
@@ -303,6 +457,44 @@ impl ForeignInvocation {
                     defaults.push(format!("Shell default {} = {value}", arg.name));
                 }
             }
+            let stream_flag_enabled = node.stream_flag.as_deref().is_some_and(|flag| {
+                arguments
+                    .get(flag)
+                    .and_then(|values| values.last())
+                    .is_some_and(|value| value == "true")
+            });
+            let streaming = matches!(contract.output, Output::Stream(_)) || stream_flag_enabled;
+            let output = if stream_flag_enabled && let Some(name) = &node.stream_output {
+                Some(ForeignShape::new(name.clone(), descriptor.things.clone()))
+            } else {
+                match &contract.output {
+                    Output::Unavailable => unreachable!(),
+                    Output::Unit => None,
+                    Output::Value(name) | Output::Stream(name) => {
+                        Some(ForeignShape::new(name.clone(), descriptor.things.clone()))
+                    }
+                }
+            };
+            let stream_input_control = streaming
+                .then(|| node.stream_input_control.clone())
+                .flatten()
+                .filter(|name| node.controls.contains_key(name));
+            let stream_end_control = streaming
+                .then(|| node.stream_end_control.clone())
+                .flatten()
+                .filter(|name| node.controls.contains_key(name));
+            let has_literal_pipeline_text = node
+                .pipeline_text
+                .as_ref()
+                .is_some_and(|name| arguments.contains_key(name));
+            let accepts_stream_input = stream_input_control.is_some() && !has_literal_pipeline_text;
+            let pipeline_text = if accepts_stream_input {
+                None
+            } else {
+                node.pipeline_text
+                    .clone()
+                    .filter(|name| !arguments.contains_key(name))
+            };
             let canonical = facet_json::from_str(&facet_json::to_string(&arguments)?)?;
             let key = build.key(&descriptor.id);
             let operation_name = format!("ctmp/{}/{key}/{command}", build.manifest.provider);
@@ -315,7 +507,6 @@ impl ForeignInvocation {
             let mut notes = vec![format!("Provider {} · {key}", build.manifest.provider)];
             notes.extend(defaults);
             notes.extend(global_args.notes());
-            let streaming = matches!(contract.output, Output::Stream(_));
             let approval = AgentShellStage {
                 attempt_id: None,
                 run_as: None,
@@ -350,6 +541,9 @@ impl ForeignInvocation {
                     pipeline_json: None,
                     command: command.clone(),
                     streaming,
+                    stream_input_control,
+                    stream_end_control,
+                    accepts_stream_input,
                     pipeline_text,
                     key,
                     plan,
@@ -454,5 +648,49 @@ impl ForeignInvocation {
                 ShellPipelineShape::Foreign(shape)
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ForeignInvocation;
+    use eyre::Result;
+    use facet_value::Value;
+
+    #[test]
+    fn extract_stream_text_preserves_whitespace_and_skips_empty_or_null() -> Result<()> {
+        assert_eq!(
+            ForeignInvocation::extract_stream_text(&Value::from(" sky")),
+            Some(" sky".to_owned())
+        );
+        assert_eq!(
+            ForeignInvocation::extract_stream_text(&Value::from(" ")),
+            Some(" ".to_owned())
+        );
+        assert_eq!(
+            ForeignInvocation::extract_stream_text(&Value::from("")),
+            None
+        );
+        assert_eq!(ForeignInvocation::extract_stream_text(&Value::NULL), None);
+
+        let token_obj: Value =
+            facet_json::from_str(r#"{"sequence":1,"text":" blue","done":false}"#)?;
+        assert_eq!(
+            ForeignInvocation::extract_stream_text(&token_obj),
+            Some(" blue".to_owned())
+        );
+        let empty_token_obj: Value =
+            facet_json::from_str(r#"{"sequence":2,"text":"","done":true}"#)?;
+        assert_eq!(
+            ForeignInvocation::extract_stream_text(&empty_token_obj),
+            None
+        );
+
+        let value_obj: Value = facet_json::from_str(r#"{"key":"a","value":"spoken"}"#)?;
+        assert_eq!(
+            ForeignInvocation::extract_stream_text(&value_obj),
+            Some("spoken".to_owned())
+        );
+        Ok(())
     }
 }

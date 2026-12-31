@@ -1,0 +1,18 @@
+[
+  {
+    "Markdown": "# Streaming live voice\n\nStream Ollama tokens directly into Teamy TTS so playback starts before generation finishes. Enable the Shell, Ollama, Teamy Transcriber and Teamy TTS mods, prepare a speech model, and start your local Ollama server.\n\nRun the model picker cell first, then start `$tokens` and `$spoken` together to watch LLM tokens and spoken segments stream simultaneously. Cancel the `$spoken` cell mid-speech to interrupt audio playback cleanly."
+  },
+  { "Code": "$model = ollama model list | pick \"Choose an Ollama model\" | select name" },
+  { "Code": "$tokens = $model | ollama run --prompt \"Explain why the sky is blue in two short sentences.\" --stream | background" },
+  { "Code": "$spoken = $tokens | select text | tts say --stream | background" },
+  { "Code": "job list" },
+  { "Code": "stream list" },
+  {
+    "Markdown": "## Live microphone streaming\n\nUse headphones to avoid microphone feedback. Capture live utterances with Transcriber, generate replies with Ollama, and stream replies straight into `tts say --stream`. Cancelling any active cell stops its stream and interrupts in-flight speech."
+  },
+  { "Code": "$heard = transcriber listen | background" },
+  { "Code": "$replies = $heard | ? | map --stable { $_ | ollama run $model } | background" },
+  { "Code": "$mic_spoken = $replies | select value | ? | tts say --stream | background" },
+  { "Code": "pause \"Continue to stop listening\"" },
+  { "Code": "$heard | cancel" }
+]

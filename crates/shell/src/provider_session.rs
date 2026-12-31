@@ -341,8 +341,20 @@ impl ProviderSession {
         request: CtmpCallRequest,
         lineage: &ValueProvenance,
     ) -> Result<Vec<Result<Value, String>>> {
+        self.call_with_stream_input(executor, d, request, lineage, None)
+            .await
+    }
+
+    pub(super) async fn call_with_stream_input(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+        d: &ModDescriptor,
+        request: CtmpCallRequest,
+        lineage: &ValueProvenance,
+        stream_input: Option<mpsc::Receiver<Option<String>>>,
+    ) -> Result<Vec<Result<Value, String>>> {
         self.diagnostics.begin_call(executor.caller(), lineage);
-        self.receive(executor, d, request, lineage)
+        self.receive(executor, d, request, lineage, stream_input)
             .await
             .map_err(|error| self.diagnostics.report(error))
     }
@@ -484,6 +496,42 @@ impl ProviderSession {
         d: &ModDescriptor,
         request: CtmpCallRequest,
         lineage: &ValueProvenance,
+        stream_input: Option<mpsc::Receiver<Option<String>>>,
+    ) -> Result<Vec<Result<Value, String>>> {
+        let client = self
+            .client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| eyre!("provider stopped"))?;
+        Self::exchange_on_client(
+            &client,
+            &self.revoked,
+            executor,
+            d,
+            request,
+            lineage,
+            stream_input,
+            || Self::authorize(executor, self.epoch),
+            |handle| self.attach(executor, handle),
+        )
+        .await
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Vox exchange explicitly threads the client, revocation, authorization, descriptor, request, lineage, and optional input stream"
+    )]
+    async fn exchange_on_client(
+        client: &CtmpClient,
+        revoked: &CancellationToken,
+        executor: &CloudTerrastodonExecutor,
+        d: &ModDescriptor,
+        request: CtmpCallRequest,
+        lineage: &ValueProvenance,
+        mut stream_input: Option<mpsc::Receiver<Option<String>>>,
+        authorize: impl Fn() -> Result<()>,
+        attach: impl Fn(&Arc<dyn LiveHandle>) -> Result<()>,
     ) -> Result<Vec<Result<Value, String>>> {
         let node = request.validate(d)?;
         let contract = node
@@ -495,19 +543,13 @@ impl ProviderSession {
         let (tx, control) = channel::<Control>();
         let (lease, mut commands) = crate::shell_stream::provider_commands(node.supports_pause);
         if let Some(handle) = &lease {
-            self.attach(executor, handle)?;
+            attach(handle)?;
         }
-        Self::authorize(executor, self.epoch)?;
+        authorize()?;
         ensure!(
             facet_json::to_string(&request)?.len() <= 8 * 1024 * 1024,
             "oversized CTMP request"
         );
-        let client = self
-            .client
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .ok_or_else(|| eyre!("provider stopped"))?;
         // Opt in through the manifest's summary contract, independent of provider name.
         let (play_tx, mut play_rx) = mpsc::channel(1);
         let (updates, play_events) = mpsc::channel(8);
@@ -519,13 +561,15 @@ impl ProviderSession {
             play_events,
         );
         if let Some(lease) = &playback {
-            self.attach(executor, &(lease.clone() as Arc<dyn LiveHandle>))?;
+            attach(&(lease.clone() as Arc<dyn LiveHandle>))?;
         }
         let invoke = client.invoke(request, events, control);
         tokio::pin!(invoke);
         let mut acknowledged = false;
         let mut ended = false;
         let mut cancelling = false;
+        let mut cancel_sent = false;
+        let mut input_ended = stream_input.is_none();
         let mut results = Vec::new();
         let mut drain = None;
         let expiry = Self::permit_expired(executor);
@@ -533,8 +577,8 @@ impl ProviderSession {
         while !ended || !acknowledged {
             tokio::select! {
                 biased;
-                _ = self.revoked.cancelled() => {
-                    let reason = self.revoked.cancellation_reason()
+                _ = revoked.cancelled() => {
+                    let reason = revoked.cancellation_reason()
                         .unwrap_or_else(|| "Provider revoked".to_owned());
                     return Err(eyre!("{reason}"));
                 }
@@ -544,7 +588,9 @@ impl ProviderSession {
                     drain = Some(Instant::now() + LivePlaybackHandle::DRAIN);
                     if let Some(lease) = &playback {
                         lease.revoke();
-                    } else {
+                    }
+                    if !cancel_sent {
+                        cancel_sent = true;
                         timeout(LivePlaybackHandle::DRAIN, tx.send(Control::Cancel { reason: None }))
                             .await
                             .wrap_err("Provider cancellation timed out")?
@@ -561,13 +607,16 @@ impl ProviderSession {
                 Some(cancel) = play_rx.recv(), if playback.is_some() && !ended => {
                     cancelling = true;
                     drain.get_or_insert_with(|| Instant::now() + LivePlaybackHandle::DRAIN);
-                    timeout(LivePlaybackHandle::DRAIN, tx.send(cancel))
-                        .await
-                        .wrap_err("Playback cancellation timed out")?
-                        .wrap_err("Sending playback cancellation")?;
+                    if !cancel_sent {
+                        cancel_sent = true;
+                        timeout(LivePlaybackHandle::DRAIN, tx.send(cancel))
+                            .await
+                            .wrap_err("Playback cancellation timed out")?
+                            .wrap_err("Sending playback cancellation")?;
+                    }
                 }
                 Some(message) = commands.recv(), if !ended && !cancelling => {
-                    Self::authorize(executor, self.epoch)?;
+                    authorize()?;
                     message.validate_for(d, node)?;
                     tx.send(message).await.wrap_err("Sending provider control")?;
                 }
@@ -580,15 +629,24 @@ impl ProviderSession {
                         .ok_or_else(|| eyre!("missing terminal event"))?;
                     let mut event = None;
                     frame.map(|v| event = Some(v));
-                    Self::authorize(executor, self.epoch)?;
+                    authorize()?;
                     match event.ok_or_else(|| eyre!("missing event"))? {
                         Event::Item(item) => {
                             ensure!(many || results.is_empty(), "extra scalar");
-                            let (Output::Value(id) | Output::Stream(id)) = &contract.output else {
-                                eyre::bail!("unexpected item");
+                            let item_type_id = if many
+                                && let Some(stream_id) = node.stream_output.as_deref()
+                            {
+                                stream_id
+                            } else {
+                                match &contract.output {
+                                    Output::Value(id) | Output::Stream(id) => id.as_str(),
+                                    Output::Unit | Output::Unavailable => {
+                                        eyre::bail!("unexpected item");
+                                    }
+                                }
                             };
                             let value = match item {
-                                Ok(json) => Ok(validate_ctmp_payload(d, id, &json)?),
+                                Ok(json) => Ok(validate_ctmp_payload(d, item_type_id, &json)?),
                                 Err(e) => Err(format!("{}: {}", e.code, e.message)),
                             };
                             crate::shell_stream::observe(lineage);
@@ -640,6 +698,47 @@ impl ProviderSession {
                                 }
                             }
                             ended = true;
+                        }
+                    }
+                }
+                chunk = async {
+                    match stream_input.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if !input_ended && !ended && !cancelling => {
+                    match chunk {
+                        Some(Some(text)) => {
+                            authorize()?;
+                            let name = node
+                                .stream_input_control
+                                .clone()
+                                .ok_or_else(|| eyre!("missing stream_input_control"))?;
+                            let message = Control::Command {
+                                name,
+                                arguments_json: facet_json::to_string(&text)?,
+                            };
+                            message.validate_for(d, node)?;
+                            tx.send(message)
+                                .await
+                                .wrap_err("Sending provider stream input")?;
+                        }
+                        Some(None) => {
+                            input_ended = true;
+                            if let Some(name) = node.stream_end_control.clone() {
+                                authorize()?;
+                                let message = Control::Command {
+                                    name,
+                                    arguments_json: "true".to_owned(),
+                                };
+                                message.validate_for(d, node)?;
+                                tx.send(message)
+                                    .await
+                                    .wrap_err("Sending provider stream end")?;
+                            }
+                        }
+                        None => {
+                            input_ended = true;
                         }
                     }
                 }
@@ -817,6 +916,603 @@ mod tests {
             assert!(response.unwrap());
             received
         });
+        tokio::time::timeout(LivePlaybackHandle::DRAIN, async {
+            tokio::select! {
+                result = exercise => result,
+                () = serve => Err(eyre!("unexpected disconnect")),
+            }
+        })
+        .await?
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Facet)]
+    struct MockSayArgs {
+        #[facet(default)]
+        text: Option<String>,
+        #[facet(default)]
+        stream: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Facet)]
+    struct MockSpokenToken {
+        sequence: u64,
+        text: String,
+    }
+
+    #[derive(Clone)]
+    struct StreamingSpeaker {
+        descriptor: ModDescriptor,
+        received_cancel: Arc<std::sync::atomic::AtomicBool>,
+        received_chunks: Arc<Mutex<Vec<String>>>,
+        received_end: Arc<std::sync::atomic::AtomicBool>,
+        playing_signal: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    }
+
+    impl CtmpService for StreamingSpeaker {
+        async fn describe(&self) -> String {
+            facet_json::to_string(&self.descriptor).unwrap()
+        }
+
+        async fn invoke(
+            &self,
+            request: CtmpCallRequest,
+            events: Tx<Event>,
+            control: Rx<Control>,
+        ) -> bool {
+            let received_cancel = Arc::clone(&self.received_cancel);
+            let received_chunks = Arc::clone(&self.received_chunks);
+            let received_end = Arc::clone(&self.received_end);
+            let playing_signal = Arc::clone(&self.playing_signal);
+            cloud_terrastodon_ctmp_vox::dispatch(
+                &self.descriptor,
+                request,
+                events,
+                control,
+                async move |_, tx, mut commands| {
+                    tx.send(Event::StateUpdate {
+                        type_name: PLAYBACK_STATE_TYPE_ID.into(),
+                        payload_json: facet_json::to_string(&PlaybackState::Playing)?,
+                    })
+                    .await?;
+                    if let Some(signal) = playing_signal.lock().unwrap().take() {
+                        let _ = signal.send(());
+                    }
+                    let mut sequence = 0u64;
+                    while let Some(command) = commands.recv().await {
+                        match command {
+                            Control::Cancel { .. } => {
+                                received_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                                return Ok(Some(facet_json::to_string(&PlaybackInterruption {
+                                    progress: PlaybackProgress::Unknown,
+                                    elapsed: Duration::from_millis(50),
+                                    spoken_prefix: Some("interrupted".into()),
+                                    remaining_text: None,
+                                    disclosure: Default::default(),
+                                })?));
+                            }
+                            Control::Command {
+                                name,
+                                arguments_json,
+                            } if name == "stream-text" => {
+                                let text: String = facet_json::from_str(&arguments_json)?;
+                                received_chunks.lock().unwrap().push(text.clone());
+                                sequence += 1;
+                                tx.send(Event::Item(Ok(facet_json::to_string(
+                                    &MockSpokenToken { sequence, text },
+                                )?)))
+                                .await?;
+                            }
+                            Control::Command { name, .. } if name == "stream-end" => {
+                                received_end.store(true, std::sync::atomic::Ordering::SeqCst);
+                                return Ok(None);
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(None)
+                },
+            )
+            .await
+        }
+    }
+
+    fn streaming_speaker_descriptor() -> Result<ModDescriptor> {
+        let mut graph = TypeGraph::new("tts");
+        graph.bind_playback::<PlaybackInterruption, PlaybackState>()?;
+        graph.export(PlaybackState::SHAPE)?;
+        let input = graph.export(MockSayArgs::SHAPE)?;
+        let scalar_output = graph.export(String::SHAPE)?;
+        let stream_output = graph.export(MockSpokenToken::SHAPE)?;
+        let string_arg = graph.export(String::SHAPE)?;
+        let bool_arg = graph.export(bool::SHAPE)?;
+        let mut say = CtmpCommand::new("say", &[]);
+        say.summary_type = Some(graph.export(PlaybackInterruption::SHAPE)?);
+        say.pipeline_text = Some("text".to_owned());
+        say.stream_flag = Some("stream".to_owned());
+        say.stream_output = Some(stream_output);
+        say.stream_input_control = Some("stream-text".to_owned());
+        say.stream_end_control = Some("stream-end".to_owned());
+        say.controls.insert("stream-text".to_owned(), string_arg);
+        say.controls.insert("stream-end".to_owned(), bool_arg);
+        say.contract = Some(Contract {
+            input,
+            output: Output::Value(scalar_output),
+            effects: vec![],
+        });
+        let mut root = CtmpCommand::new("tts", &[]);
+        root.children.push(say);
+        Ok(ModDescriptor {
+            id: "tts".into(),
+            commands: vec![root],
+            things: graph.finish(),
+        })
+    }
+
+    #[tokio::test]
+    async fn cancelling_bounded_stream_map_delivers_ctmp_cancel_to_playback_provider() -> Result<()>
+    {
+        use futures::StreamExt;
+        use futures::stream;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::Ordering;
+
+        let descriptor = streaming_speaker_descriptor()?;
+        let received_cancel = Arc::new(AtomicBool::new(false));
+        let (playing_tx, playing_rx) = tokio::sync::oneshot::channel();
+        let speaker = StreamingSpeaker {
+            descriptor: descriptor.clone(),
+            received_cancel: Arc::clone(&received_cancel),
+            received_chunks: Arc::default(),
+            received_end: Arc::default(),
+            playing_signal: Arc::new(Mutex::new(Some(playing_tx))),
+        };
+        let (client_link, server_link) = memory_link_pair(32);
+        let serve = async move {
+            let connection = acceptor_on(server_link)
+                .on_lane(CtmpServiceDispatcher::new(speaker))
+                .establish_connection()
+                .await
+                .unwrap();
+            connection.closed().await;
+        };
+
+        let outer = CancellationToken::new();
+        let cancel_outer = outer.clone();
+        let exercise = outer.with_async_scope(async move |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let client = Arc::new(
+                initiator_on(client_link)
+                    .establish::<CtmpClient>()
+                    .await
+                    .unwrap(),
+            );
+            let revoked = CancellationToken::new();
+            let (out_tx, mut out_rx) = mpsc::channel(4);
+            let rows = stream::iter([eyre::Ok(Some(Value::from("Speak this sentence")))]).boxed();
+            let drive_work = crate::bounded_stream_map::drive(
+                rows,
+                out_tx,
+                &executor,
+                1,
+                true,
+                |child, value| {
+                    let client = Arc::clone(&client);
+                    let descriptor = descriptor.clone();
+                    let revoked = revoked.clone();
+                    async move {
+                        let text = value.as_string().unwrap().as_str().to_owned();
+                        let request = CtmpCallRequest {
+                            command_path: vec!["tts".into(), "say".into()],
+                            arguments_json: facet_json::to_string(&MockSayArgs {
+                                text: Some(text.clone()),
+                                stream: false,
+                            })?,
+                            pipeline_input_json: Some(facet_json::to_string(&text)?),
+                            streaming: false,
+                        };
+                        let res = ProviderSession::exchange_on_client(
+                            &client,
+                            &revoked,
+                            &child,
+                            &descriptor,
+                            request,
+                            &ValueProvenance::new(),
+                            None,
+                            || Ok(()),
+                            |_| Ok(()),
+                        )
+                        .await;
+                        assert!(res.is_err(), "cancelled playback should return Err");
+                        res.map(|_| None)
+                    }
+                },
+            );
+            let trigger = async move {
+                playing_rx.await.unwrap();
+                cancel_outer.request_cancel("user cancelled tts cell");
+            };
+            let ((), ()) = tokio::join!(drive_work, trigger);
+            assert!(
+                received_cancel.load(Ordering::SeqCst),
+                "provider must receive CtmpControlMessage::Cancel before task drops"
+            );
+            let _ = out_rx.try_recv();
+            eyre::Ok(())
+        });
+
+        tokio::time::timeout(LivePlaybackHandle::DRAIN, async {
+            tokio::select! {
+                result = exercise => result,
+                () = serve => Err(eyre!("unexpected disconnect")),
+            }
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn streaming_ctmp_provider_receives_live_chunks_and_emits_before_upstream_ends()
+    -> Result<()> {
+        use crate::AgentApprovalStore;
+        use crate::CloudTerrastodonShellExpression;
+        use crate::ShellPipelineShape;
+        use crate::ShellVariables;
+        use crate::foreign_invocation::ForeignInvocation;
+        use crate::shell_stream::ShellStream;
+        use crate::shell_stream::StreamSubscription;
+        use crate::shell_stream_handle::ShellStreamHandle;
+        use crate::shell_variable_access::ShellVariableAccess;
+        use crate::stream_consumption::StreamConsumption;
+        use crate::stream_pipeline::StreamPipeline;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_execution::StreamEnd;
+        use cloud_terrastodon_execution::StreamHistory;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::Ordering;
+
+        let descriptor = streaming_speaker_descriptor()?;
+        let received_chunks = Arc::new(Mutex::new(Vec::new()));
+        let received_end = Arc::new(AtomicBool::new(false));
+        let speaker = StreamingSpeaker {
+            descriptor: descriptor.clone(),
+            received_cancel: Arc::default(),
+            received_chunks: Arc::clone(&received_chunks),
+            received_end: Arc::clone(&received_end),
+            playing_signal: Arc::new(Mutex::new(None)),
+        };
+        let (client_link, server_link) = memory_link_pair(32);
+        let serve = async move {
+            let connection = acceptor_on(server_link)
+                .on_lane(CtmpServiceDispatcher::new(speaker))
+                .establish_connection()
+                .await
+                .unwrap();
+            connection.closed().await;
+        };
+
+        let exercise = CancellationToken::new().with_async_scope(async move |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            )
+            .with_origin(ExecutionOrigin::User);
+            let client = Arc::new(
+                initiator_on(client_link)
+                    .establish::<CtmpClient>()
+                    .await
+                    .unwrap(),
+            );
+            let (writer, history) = StreamHistory::open(CancellationToken::new());
+            let source = ShellStream::fixture(
+                executor.caller().clone(),
+                history.clone(),
+                Some(ShellPipelineShape::List(Value::SHAPE)),
+            );
+            let mut variables = ShellVariables::default();
+            let handle_output = ShellStreamHandle(source.clone()).into_output();
+            variables.set("tokens", handle_output.clone_value())?;
+            let mut stage = "select text"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .review_with_inherited_input(Some(&variables))?
+                .remove(0);
+            stage.bind_metadata(&executor, &handle_output, StreamConsumption::StreamInput)?;
+            let subscription = StreamSubscription::admit(
+                &source,
+                &executor,
+                &stage.decision_for_executor(&executor),
+            )
+            .await?;
+            let mut pipeline = StreamPipeline::for_consumer(None, subscription);
+            for stage in "select text"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .commands
+            {
+                pipeline.push(stage.into_args(), executor.clone())?;
+            }
+
+            let store = AgentApprovalStore::new(executor.cache()?.root().join("rules"));
+            let (input_tx, input_rx) = mpsc::channel::<Option<String>>(16);
+            let (spoken_tx, mut spoken_rx) = mpsc::unbounded_channel();
+            let revoked = CancellationToken::new();
+
+            let producer = async {
+                let mut access = ShellVariableAccess::Writable(&mut variables);
+                pipeline
+                    .stream_into(
+                        &executor,
+                        &mut access,
+                        &store,
+                        input_tx,
+                        ForeignInvocation::extract_stream_text,
+                    )
+                    .await
+            };
+            let request = CtmpCallRequest {
+                command_path: vec!["tts".into(), "say".into()],
+                arguments_json: facet_json::to_string(&MockSayArgs {
+                    text: None,
+                    stream: true,
+                })?,
+                pipeline_input_json: None,
+                streaming: true,
+            };
+            let consumer = crate::shell_stream::with_stream_handler(
+                move |published| {
+                    let _ = spoken_tx.send(published);
+                },
+                crate::shell_stream::run(
+                    &executor,
+                    executor.caller().clone(),
+                    Default::default(),
+                    "tts say --stream".to_owned(),
+                    None,
+                    |child| {
+                        let client = Arc::clone(&client);
+                        let descriptor = descriptor.clone();
+                        let revoked = revoked.clone();
+                        Box::pin(async move {
+                            let rows = ProviderSession::exchange_on_client(
+                                &client,
+                                &revoked,
+                                &child,
+                                &descriptor,
+                                request,
+                                &ValueProvenance::new(),
+                                Some(input_rx),
+                                || Ok(()),
+                                |_| Ok(()),
+                            )
+                            .await?;
+                            Ok(cloud_terrastodon_app::CliOutput::facet(
+                                rows.into_iter()
+                                    .map(|row| row.map_err(|e| eyre!("{e}")))
+                                    .collect::<Result<Vec<Value>>>()?,
+                            ))
+                        })
+                    },
+                ),
+            );
+            let feeder = async {
+                let published = spoken_rx
+                    .recv()
+                    .await
+                    .ok_or_else(|| eyre!("missing published tts stream"))?;
+                // Push token 1 while upstream is STILL OPEN (not finished!).
+                writer.append(facet_json::from_str(
+                    r#"[{"sequence":1,"text":"Hello"},{"sequence":2,"text":""}]"#,
+                )?)?;
+                // Wait until the provider has emitted SpokenToken #1 BEFORE upstream ends!
+                loop {
+                    let snap = published.snapshot()?;
+                    let count = snap
+                        .peek_facet()
+                        .and_then(|p| p.into_list_like().ok())
+                        .map_or(0, |l| l.len());
+                    if count >= 1 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                assert!(
+                    history.end().is_none(),
+                    "first SpokenToken must arrive while upstream is still streaming"
+                );
+                assert!(!received_end.load(Ordering::SeqCst));
+                // Push whitespace-prefixed token 2 and finish upstream cleanly.
+                writer.append(facet_json::from_str(
+                    r#"[{"sequence":3,"text":" world!"}]"#,
+                )?)?;
+                writer.finish(StreamEnd::Completed);
+                eyre::Ok(published)
+            };
+
+            let (prod_res, cons_res, feed_res) = tokio::join!(producer, consumer, feeder);
+            prod_res?;
+            let output = cons_res?;
+            let _published = feed_res?;
+
+            assert_eq!(
+                *received_chunks.lock().unwrap(),
+                vec!["Hello".to_owned(), " world!".to_owned()]
+            );
+            assert!(received_end.load(Ordering::SeqCst));
+            let spoken = output.peek_facet().unwrap().get::<Vec<Value>>()?;
+            assert_eq!(spoken.len(), 2);
+            let first: MockSpokenToken = facet_json::from_str(&facet_json::to_string(&spoken[0])?)?;
+            let second: MockSpokenToken =
+                facet_json::from_str(&facet_json::to_string(&spoken[1])?)?;
+            assert_eq!(
+                first,
+                MockSpokenToken {
+                    sequence: 1,
+                    text: "Hello".into(),
+                }
+            );
+            assert_eq!(
+                second,
+                MockSpokenToken {
+                    sequence: 2,
+                    text: " world!".into(),
+                }
+            );
+            eyre::Ok(())
+        });
+
+        tokio::time::timeout(LivePlaybackHandle::DRAIN, async {
+            tokio::select! {
+                result = exercise => result,
+                () = serve => Err(eyre!("unexpected disconnect")),
+            }
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn cancelling_streaming_ctmp_mid_stream_sends_cancel_and_stops_upstream() -> Result<()> {
+        use crate::AgentApprovalStore;
+        use crate::CloudTerrastodonShellExpression;
+        use crate::ShellPipelineShape;
+        use crate::ShellVariables;
+        use crate::foreign_invocation::ForeignInvocation;
+        use crate::shell_stream::ShellStream;
+        use crate::shell_stream::StreamSubscription;
+        use crate::shell_stream_handle::ShellStreamHandle;
+        use crate::shell_variable_access::ShellVariableAccess;
+        use crate::stream_consumption::StreamConsumption;
+        use crate::stream_pipeline::StreamPipeline;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_execution::StreamHistory;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::Ordering;
+
+        let descriptor = streaming_speaker_descriptor()?;
+        let received_cancel = Arc::new(AtomicBool::new(false));
+        let received_end = Arc::new(AtomicBool::new(false));
+        let (playing_tx, playing_rx) = tokio::sync::oneshot::channel();
+        let speaker = StreamingSpeaker {
+            descriptor: descriptor.clone(),
+            received_cancel: Arc::clone(&received_cancel),
+            received_chunks: Arc::default(),
+            received_end: Arc::clone(&received_end),
+            playing_signal: Arc::new(Mutex::new(Some(playing_tx))),
+        };
+        let (client_link, server_link) = memory_link_pair(32);
+        let serve = async move {
+            let connection = acceptor_on(server_link)
+                .on_lane(CtmpServiceDispatcher::new(speaker))
+                .establish_connection()
+                .await
+                .unwrap();
+            connection.closed().await;
+        };
+
+        let token = CancellationToken::new();
+        let cancel_token = token.clone();
+        let exercise = token.with_async_scope(async move |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            )
+            .with_origin(ExecutionOrigin::User);
+            let client = Arc::new(
+                initiator_on(client_link)
+                    .establish::<CtmpClient>()
+                    .await
+                    .unwrap(),
+            );
+            let (writer, history) = StreamHistory::open(CancellationToken::new());
+            let source = ShellStream::fixture(
+                executor.caller().clone(),
+                history,
+                Some(ShellPipelineShape::List(Value::SHAPE)),
+            );
+            let mut variables = ShellVariables::default();
+            let handle_output = ShellStreamHandle(source.clone()).into_output();
+            variables.set("tokens", handle_output.clone_value())?;
+            let mut stage = "select text"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .review_with_inherited_input(Some(&variables))?
+                .remove(0);
+            stage.bind_metadata(&executor, &handle_output, StreamConsumption::StreamInput)?;
+            let subscription = StreamSubscription::admit(
+                &source,
+                &executor,
+                &stage.decision_for_executor(&executor),
+            )
+            .await?;
+            let mut pipeline = StreamPipeline::for_consumer(None, subscription);
+            for stage in "select text"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .commands
+            {
+                pipeline.push(stage.into_args(), executor.clone())?;
+            }
+            let store = AgentApprovalStore::new(executor.cache()?.root().join("rules"));
+            let (input_tx, input_rx) = mpsc::channel::<Option<String>>(16);
+            let revoked = CancellationToken::new();
+            let request = CtmpCallRequest {
+                command_path: vec!["tts".into(), "say".into()],
+                arguments_json: facet_json::to_string(&MockSayArgs {
+                    text: None,
+                    stream: true,
+                })?,
+                pipeline_input_json: None,
+                streaming: true,
+            };
+
+            let producer = async {
+                let mut access = ShellVariableAccess::Writable(&mut variables);
+                pipeline
+                    .stream_into(
+                        &executor,
+                        &mut access,
+                        &store,
+                        input_tx,
+                        ForeignInvocation::extract_stream_text,
+                    )
+                    .await
+            };
+            let lineage = ValueProvenance::new();
+            let consumer = ProviderSession::exchange_on_client(
+                &client,
+                &revoked,
+                &executor,
+                &descriptor,
+                request,
+                &lineage,
+                Some(input_rx),
+                || Ok(()),
+                |_| Ok(()),
+            );
+            let trigger = async move {
+                playing_rx.await.unwrap();
+                writer.append(facet_json::from_str(
+                    r#"[{"sequence":1,"text":"Partial"}]"#,
+                )?)?;
+                tokio::task::yield_now().await;
+                cancel_token.request_cancel("user cancelled mid-speech");
+                eyre::Ok(())
+            };
+            let (prod_res, cons_res, trig_res) = tokio::join!(producer, consumer, trigger);
+            trig_res?;
+            assert!(prod_res.is_err());
+            assert!(cons_res.is_err());
+            assert!(
+                received_cancel.load(Ordering::SeqCst),
+                "mid-stream cancel must deliver CtmpControlMessage::Cancel"
+            );
+            assert!(
+                !received_end.load(Ordering::SeqCst),
+                "mid-stream cancel must not send stream-end"
+            );
+            eyre::Ok(())
+        });
+
         tokio::time::timeout(LivePlaybackHandle::DRAIN, async {
             tokio::select! {
                 result = exercise => result,

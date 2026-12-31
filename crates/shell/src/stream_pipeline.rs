@@ -195,6 +195,93 @@ impl StreamPipeline {
         publish: bool,
         rule_store: &AgentApprovalStore,
     ) -> Result<CliOutput> {
+        let mut values = Vec::new();
+        let (final_provenance, _) = self
+            .drive_rows::<()>(
+                executor,
+                variables,
+                publish,
+                rule_store,
+                |row| {
+                    values.push(row);
+                    Ok(None)
+                },
+                None,
+            )
+            .await?;
+        let direct = self.commands.is_empty();
+        if direct && let Some(scalar) = self.subscription.scalar() {
+            return Ok(scalar.clone_value().with_provenance(final_provenance));
+        }
+        Ok(CliOutput::facet(values).with_provenance(final_provenance))
+    }
+
+    /// Drive all queued transforms lazily and stream extracted items to `sink` as they arrive.
+    ///
+    /// Sends `None` after clean upstream completion so downstream streaming providers can emit
+    /// their end-of-input control. Drops `sink` without sending `None` on cancellation or error.
+    pub(crate) async fn stream_into<T: Send>(
+        mut self,
+        executor: &CloudTerrastodonExecutor,
+        variables: &mut ShellVariableAccess<'_>,
+        rule_store: &AgentApprovalStore,
+        sink: tokio::sync::mpsc::Sender<Option<T>>,
+        mut map_item: impl FnMut(&Value) -> Option<T> + Send,
+    ) -> Result<ValueProvenance> {
+        let names = std::mem::take(&mut self.assignments);
+        let source_input = (!names.is_empty()).then(|| self.subscription.as_input());
+        let mut saved = (!names.is_empty()).then(Vec::new);
+        let (final_provenance, closed_early) = self
+            .drive_rows(
+                executor,
+                variables.read(),
+                false,
+                rule_store,
+                |row| {
+                    if let Some(saved) = &mut saved {
+                        saved.push(row.clone());
+                    }
+                    Ok(map_item(&row))
+                },
+                Some(&sink),
+            )
+            .await?;
+        if !closed_early {
+            if let (Some(saved), Some(source_input)) = (saved, source_input) {
+                let output = CliOutput::facet(saved)
+                    .with_provenance(final_provenance.clone())
+                    .with_source_receipt(&source_input)?;
+                let workspace = variables
+                    .write()
+                    .ok_or_else(|| eyre!("Missing workspace for queued assignment"))?;
+                for name in names {
+                    workspace.set(&name, output.clone_value())?;
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = executor.cancellation().cancelled() => {
+                    executor.cancellation().bail_if_cancelled()?;
+                }
+                _ = sink.send(None) => {}
+            }
+        }
+        Ok(final_provenance)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Stream pipeline execution takes the executor, workspace view, publication flag, rule store, row handler, and optional sink directly"
+    )]
+    async fn drive_rows<T: Send>(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
+        publish: bool,
+        rule_store: &AgentApprovalStore,
+        mut on_row: impl FnMut(Value) -> Result<Option<T>> + Send,
+        sink: Option<&tokio::sync::mpsc::Sender<Option<T>>>,
+    ) -> Result<(ValueProvenance, bool)> {
         let source = &self.subscription;
         let filter = self
             .commands
@@ -333,12 +420,16 @@ impl StreamPipeline {
             )
             .boxed();
         }
-        let consume = async move {
-            let mut values = Vec::new();
+        let consume = async {
+            // Take ownership of `items` so returning early (for example after `limit`
+            // or `try` failure) immediately closes downstream channels for `drivers`.
+            let mut items = items;
+            let mut closed_early = false;
             loop {
                 tokio::select! {
                     biased;
                     _ = executor.cancellation().cancelled() => {
+                        executor.cancellation().bail_if_cancelled()?;
                         return Err(eyre!("subscription cancelled"));
                     }
                     item = items.next() => match item.transpose()? {
@@ -350,22 +441,34 @@ impl StreamPipeline {
                                 shell_stream::observe(&provenance());
                                 shell_stream::emit(vec![row.clone()])?;
                             }
-                            values.push(row);
+                            if let Some(item) = on_row(row)?
+                                && let Some(sink) = sink
+                            {
+                                tokio::select! {
+                                    biased;
+                                    _ = executor.cancellation().cancelled() => {
+                                        executor.cancellation().bail_if_cancelled()?;
+                                        return Err(eyre!("subscription cancelled"));
+                                    }
+                                    sent = sink.send(Some(item)) => {
+                                        if sent.is_err() {
+                                            closed_early = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            eyre::Ok(values)
+            eyre::Ok(closed_early)
         };
         // Consumer completion closes the downstream channel. Keep polling every stage through cleanup.
         let (result, _) = tokio::join!(consume, join_all(drivers));
-        let values = result?;
+        let closed_early = result?;
         source.check_lease()?;
-        let direct = self.commands.is_empty();
-        if direct && let Some(scalar) = source.scalar() {
-            return Ok(scalar.clone_value().with_provenance(provenance()));
-        }
-        Ok(CliOutput::facet(values).with_provenance(provenance()))
+        Ok((provenance(), closed_early))
     }
 }
 

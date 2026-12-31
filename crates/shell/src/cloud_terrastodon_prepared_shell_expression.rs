@@ -502,15 +502,32 @@ impl CloudTerrastodonPreparedShellExpression {
             // A producer with downstream operators gets its own history. This
             // keeps raw provider rows out of the final display and lets first
             // release a continuous capture before it completes.
-            let head = 0;
-            if commands.first().is_some_and(|c| c.review().streams_rows)
-                && commands[head + 1..].iter().any(|c| {
-                    !matches!(
-                        c.shell_command(),
-                        Some(ShellCommand::Variable(_) | ShellCommand::Background(_))
-                    )
-                })
-            {
+            let split_head = if matches!(source, ShellPipelineSource::ResumeChild(_)) {
+                None
+            } else {
+                commands
+                    .iter()
+                    .position(|c| c.review().streams_rows)
+                    .filter(|&head| {
+                        !commands[..head].iter().any(|c| {
+                            matches!(
+                                c.shell_command(),
+                                Some(ShellCommand::Variable(v))
+                                    if v.assignment_name().is_some()
+                                        || matches!(
+                                            v.command,
+                                            crate::variable_command::VariableSubcommand::Unset(_)
+                                        )
+                            )
+                        }) && commands[head + 1..].iter().any(|c| {
+                            !matches!(
+                                c.shell_command(),
+                                Some(ShellCommand::Variable(_) | ShellCommand::Background(_))
+                            )
+                        })
+                    })
+            };
+            if let Some(head) = split_head {
                 let shape = commands[head].command().static_source_shape();
                 let owner = commands[head].review().effective_caller(executor);
                 let name = commands[head].review().command.clone();
@@ -541,7 +558,7 @@ impl CloudTerrastodonPreparedShellExpression {
                     crate::shell_stream::run(executor, owner, index, name, shape, move |child| {
                         Box::pin(async move {
                             producer
-                                .execute_stages(
+                                .execute_stages_with_pending(
                                     &child,
                                     rule_store,
                                     producer_workspace.as_ref().map_or(
@@ -549,6 +566,7 @@ impl CloudTerrastodonPreparedShellExpression {
                                         ShellVariableAccess::ReadOnly,
                                     ),
                                     reviewer,
+                                    pending,
                                 )
                                 .await
                         })
@@ -729,6 +747,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 let mut lineage = behavior.provenance(stage.lineage());
                 let mut timeout = None;
                 let mut admitted = None;
+                let mut stream_input = None;
                 if matches!(
                     consumption,
                     Some(StreamConsumption::Queue | StreamConsumption::Drain)
@@ -771,6 +790,14 @@ impl CloudTerrastodonPreparedShellExpression {
                             rows
                         },
                     );
+                } else if consumption == Some(StreamConsumption::StreamInput) {
+                    let value = input.take().ok_or_else(|| eyre!("Missing stream input"))?;
+                    let live = crate::shell_stream::handle(&value)
+                        .ok_or_else(|| eyre!("Expected live stream input"))?;
+                    let read_request = crate::stream_read::StreamRead::request(&stage, dispatch)?;
+                    let subscription =
+                        StreamSubscription::admit(live, dispatch, &read_request).await?;
+                    stream_input = Some(StreamPipeline::for_consumer(pending.take(), subscription));
                 } else if consumption == Some(StreamConsumption::Finish) {
                     let source = input
                         .as_ref()
@@ -928,6 +955,7 @@ impl CloudTerrastodonPreparedShellExpression {
                         &stage.global_args,
                         command,
                         input,
+                        stream_input,
                         tool_results.as_ref(),
                         rule_store,
                         &mut variables,
@@ -1033,7 +1061,7 @@ impl CloudTerrastodonPreparedShellExpression {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "Stage execution passes the explicit executor, command, cancellation bounds, input, and workspace handles."
+        reason = "Stage execution passes the explicit executor, command, cancellation bounds, input, stream input, and workspace handles."
     )]
     async fn invoke_stage_with_global_args(
         executor: &CloudTerrastodonExecutor,
@@ -1041,6 +1069,7 @@ impl CloudTerrastodonPreparedShellExpression {
         global_args: &ShellStageGlobalArgs,
         command: ShellStageCommand,
         input: Option<CliOutput>,
+        stream_input: Option<StreamPipeline>,
         tool_results: Option<&ShellToolResults>,
         rule_store: &AgentApprovalStore,
         variables: &mut ShellVariableAccess<'_>,
@@ -1049,20 +1078,41 @@ impl CloudTerrastodonPreparedShellExpression {
         let stop_after_pattern = global_args.stop_after.as_deref();
         if stop_after_duration.is_none() && stop_after_pattern.is_none() {
             return command
-                .invoke(executor, input, tool_results, rule_store, variables)
+                .invoke(
+                    executor,
+                    input,
+                    stream_input,
+                    tool_results,
+                    rule_store,
+                    variables,
+                )
                 .await;
         }
         let run_with_span_stop = move |stage_executor: CloudTerrastodonExecutor| async move {
             let Some(pattern) = stop_after_pattern else {
                 let output = command
-                    .invoke(&stage_executor, input, tool_results, rule_store, variables)
+                    .invoke(
+                        &stage_executor,
+                        input,
+                        stream_input,
+                        tool_results,
+                        rule_store,
+                        variables,
+                    )
                     .await?;
                 stage_executor.cancellation().bail_if_cancelled()?;
                 return eyre::Ok(output);
             };
             let (token, work) = stage_executor.cancellable_child_scope(move |child| async move {
                 let output = command
-                    .invoke(&child, input, tool_results, rule_store, variables)
+                    .invoke(
+                        &child,
+                        input,
+                        stream_input,
+                        tool_results,
+                        rule_store,
+                        variables,
+                    )
                     .await?;
                 child.cancellation().bail_if_cancelled()?;
                 eyre::Ok(output)

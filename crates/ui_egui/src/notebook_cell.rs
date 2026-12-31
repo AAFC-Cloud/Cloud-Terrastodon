@@ -8,6 +8,8 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::output::CommandError;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_command::CancellationError;
+use cloud_terrastodon_command::CancellationErrorExt;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -355,13 +357,22 @@ impl NotebookCell {
         let job = self.pending.as_mut()?;
         let actor = job.origin;
         let was_automatic = job.automatic;
+        let was_cancelled = job.cancellation.is_cancelled();
+        let cancel_reason = job.cancellation.cancellation_reason();
         let completion = job.completion.try_recv();
         let mut result = match self.poll_events(variables) {
             Ok(()) => match completion {
                 Ok(result) => result,
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Closed) => {
-                    Err(eyre!("Cell task stopped before returning a result"))
+                    if was_cancelled {
+                        Err(CancellationError::new(
+                            cancel_reason.unwrap_or_else(|| "Cell cancelled".to_owned()),
+                        )
+                        .into())
+                    } else {
+                        Err(eyre!("Cell task stopped before returning a result"))
+                    }
                 }
             },
             Err(error) => {
@@ -466,6 +477,7 @@ impl NotebookCell {
                 None
             }
             Err(error) => {
+                let is_cancellation = error.is_cancellation();
                 self.error = Some(capture_gui_failure(error, "Shell cell failed"));
                 if was_automatic {
                     return None;
@@ -481,7 +493,14 @@ impl NotebookCell {
                     row_count: None,
                     preview: None,
                     // Full diagnostics can contain local paths and private arguments.
-                    error_summary: Some("Cell execution failed".into()),
+                    error_summary: Some(
+                        if is_cancellation {
+                            "Cell execution cancelled"
+                        } else {
+                            "Cell execution failed"
+                        }
+                        .into(),
+                    ),
                     assigned_variables,
                     referenced_variables,
                 };
@@ -1706,7 +1725,7 @@ impl NotebookCell {
         );
         let logs = NotebookCellLogs::new(self.last_log_cursor);
         let span = logs.span(self.id);
-        let cancellation = tracker.spawn_cancellable(
+        let cancellation = tracker.spawn_cooperative(
             executor.cancellation(),
             &Handle::current(),
             "Run shell cell".to_owned(),
@@ -1904,8 +1923,8 @@ impl NotebookCell {
                     } else {
                         invocation.await?
                     };
-                    let output = NotebookCellOutput::new(output, job_executor.cancellation())?;
                     job_executor.cancellation().bail_if_cancelled()?;
+                    let output = NotebookCellOutput::new(output, job_executor.cancellation())?;
                     let assignments = names
                         .into_iter()
                         // Background bindings are published as soon as the handle

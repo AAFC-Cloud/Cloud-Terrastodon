@@ -86,6 +86,42 @@ impl AppWorkTracker {
         C: FnOnce(CancellationScope) -> F + Send + 'static,
         F: Future<Output = Result<()>> + Send + 'static,
     {
+        self.spawn_with_mode(cancellation, runtime, description, factory, false)
+    }
+
+    /// Admit tracked cooperative work and return the token for cancelling this task individually.
+    ///
+    /// Unlike [`Self::spawn_cancellable`], once the task is admitted it stays pollable after
+    /// cancellation so it can send downstream cancellation controls, drain cleanup, and deliver
+    /// its final cancelled outcome.
+    #[track_caller]
+    pub fn spawn_cooperative<C, F>(
+        &self,
+        cancellation: &CancellationScope,
+        runtime: &Handle,
+        description: String,
+        factory: C,
+    ) -> Result<CancellationToken>
+    where
+        C: FnOnce(CancellationScope) -> F + Send + 'static,
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.spawn_with_mode(cancellation, runtime, description, factory, true)
+    }
+
+    #[track_caller]
+    fn spawn_with_mode<C, F>(
+        &self,
+        cancellation: &CancellationScope,
+        runtime: &Handle,
+        description: String,
+        factory: C,
+        cooperative: bool,
+    ) -> Result<CancellationToken>
+    where
+        C: FnOnce(CancellationScope) -> F + Send + 'static,
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
         let mut work = self
             .work
             .lock()
@@ -103,7 +139,11 @@ impl AppWorkTracker {
             work_id = %work_id,
             description = %description,
         );
-        let (cancellation, future) = cancellation.cancellable_child_scope(factory);
+        let (cancellation, future) = if cooperative {
+            cancellation.with_async_child_scope(factory)
+        } else {
+            cancellation.cancellable_child_scope(factory)
+        };
         let task = work.tasks.spawn_on(future.instrument(span), runtime);
         work.handles.insert(
             task.id(),
@@ -221,5 +261,50 @@ impl AppWorkTracker {
                 }
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod cooperative_tests {
+    use super::AppWorkTracker;
+    use std::time::Duration;
+    use teamy_cancellation::CancellationToken;
+    use tokio::runtime::Handle;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn spawn_cooperative_runs_shutdown_cleanup_and_delivers_result_on_cancel()
+    -> eyre::Result<()> {
+        timeout(Duration::from_secs(5), async {
+            CancellationToken::new()
+                .with_async_scope(async |scope| {
+                    let tracker = AppWorkTracker::new();
+                    let (started, ready) = oneshot::channel();
+                    let (result_tx, result_rx) = oneshot::channel();
+                    let token = tracker.spawn_cooperative(
+                        &scope,
+                        &Handle::current(),
+                        "cooperative cell".to_owned(),
+                        async move |child| {
+                            let _ = started.send(());
+                            child.cancelled().await;
+                            // Yield across a poll boundary after cancellation to prove
+                            // the task is not auto-dropped before cleanup completes.
+                            tokio::task::yield_now().await;
+                            let outcome = child.bail_if_cancelled();
+                            let _ = result_tx.send(outcome.err().map(|e| e.reason));
+                            eyre::Ok(())
+                        },
+                    )?;
+                    ready.await?;
+                    token.request_cancel("user stopped cell");
+                    let reason = result_rx.await?;
+                    assert_eq!(reason.as_deref(), Some("user stopped cell"));
+                    tracker.finish(&scope).await
+                })
+                .await
+        })
+        .await?
     }
 }

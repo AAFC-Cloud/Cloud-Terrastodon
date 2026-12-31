@@ -15,6 +15,7 @@ pub(crate) enum PipelineBehavior<'a> {
     Load(&'a str),
     Replace,
     Bind,
+    StreamInput,
     Call,
     Scope,
     Branch,
@@ -34,6 +35,9 @@ pub(crate) enum PipelineBehavior<'a> {
 
 impl<'a> PipelineBehavior<'a> {
     pub(crate) fn of(command: &'a ShellStageCommand, present: bool) -> Self {
+        if command.accepts_stream_input() {
+            return Self::StreamInput;
+        }
         if command.needs_pipeline_input() || matches!(command, ShellStageCommand::Foreign(_)) {
             return Self::Bind;
         }

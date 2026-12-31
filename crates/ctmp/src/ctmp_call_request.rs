@@ -36,11 +36,12 @@ impl CtmpCallRequest {
             .contract
             .as_ref()
             .ok_or_else(|| eyre!("missing contract"))?;
-        ensure!(
-            !matches!(contract.output, Output::Unavailable)
-                && self.streaming == matches!(contract.output, Output::Stream(_)),
-            "invalid CTMP output mode"
-        );
+        let valid_output_mode = match &contract.output {
+            Output::Unavailable => false,
+            Output::Stream(_) => self.streaming,
+            Output::Unit | Output::Value(_) => !self.streaming || node.stream_output.is_some(),
+        };
+        ensure!(valid_output_mode, "invalid CTMP output mode");
         type_graph_validator::validate_ctmp_arguments(
             d,
             &contract.input,
