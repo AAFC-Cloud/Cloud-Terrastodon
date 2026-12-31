@@ -33,13 +33,43 @@ pub struct Cli {
 static APPLICATION_CLI: ShellCliSource = ShellCliSource::of::<Cli>().with_native_help(native_help);
 
 fn native_help(path: &str) -> Option<String> {
-    match try_native_help(path) {
+    use std::collections::HashMap;
+    use std::sync::LazyLock;
+    use std::sync::Mutex;
+
+    type NativeHelpCache = Mutex<HashMap<(String, String), Option<String>>>;
+
+    static CACHE: LazyLock<NativeHelpCache> = LazyLock::new(Default::default);
+    let version_key = format!(
+        "{}|{}",
+        crate::version::full_version()
+            .map(|version| version.to_string())
+            .unwrap_or_default(),
+        crate::git_revision::git_revision()
+            .map(|revision| revision.to_string())
+            .unwrap_or_default(),
+    );
+    let cache_key = (path.to_owned(), version_key);
+    if let Some(cached) = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&cache_key)
+        .cloned()
+    {
+        return cached;
+    }
+    let rendered = match try_native_help(path) {
         Ok(help) => help,
         Err(error) => {
             tracing::warn!(%error, path, "Native help unavailable");
             None
         }
-    }
+    };
+    CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(cache_key, rendered.clone());
+    rendered
 }
 
 fn try_native_help(path: &str) -> eyre::Result<Option<String>> {
@@ -1098,5 +1128,88 @@ mod tests {
             setup.client_id.map(|client_id| client_id.to_string()),
             Some("11111111-1111-1111-1111-111111111111".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn ollama_group_and_subcommand_help_render_formatted_figue_help() -> eyre::Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+
+                // Warm once, then verify both group help (`ollama --help`) and leaf help
+                // (`ollama run --help`) parse, default to Text format, render ANSI-styled
+                // Figue documentation cleanly, and execute swiftly.
+                for (command, expected_markers) in [
+                    ("ollama --help", &["USAGE:", "run", "model", "server"][..]),
+                    ("ollama -h", &["USAGE:", "run", "model", "server"][..]),
+                    ("ollama help", &["USAGE:", "run", "model", "server"][..]),
+                    ("help ollama", &["USAGE:", "run", "model", "server"][..]),
+                    ("ollama model --help", &["USAGE:", "list"][..]),
+                    ("ollama run --help", &["USAGE:", "<MODEL>", "--prompt"][..]),
+                ] {
+                    let stages = command
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .review_read_only()?;
+                    assert_eq!(
+                        stages.len(),
+                        1,
+                        "expected single help stage for {command:?}"
+                    );
+                    assert_eq!(stages[0].command, "help", "expected help for {command:?}");
+
+                    let output = command
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook(&executor)
+                        .await?
+                        .invoke(&executor)
+                        .await?;
+                    assert_eq!(
+                        output.default_format(),
+                        Some(OutputFormat::Text),
+                        "expected {command:?} to default to Text presentation in Notebook"
+                    );
+                    let styled = output
+                        .render_styled_preview(OutputFormat::Text, &scope)?
+                        .ok_or_else(|| eyre::eyre!("missing styled help for {command:?}"))?;
+                    assert!(
+                        styled.contains("\x1b["),
+                        "expected ANSI-styled Figue help for {command:?}:\n{styled}"
+                    );
+                    let plain = output
+                        .render(Some(OutputFormat::Text), false, &scope)?
+                        .ok_or_else(|| eyre::eyre!("missing plain help for {command:?}"))?;
+                    assert!(
+                        !plain.contains('\x1b'),
+                        "plain help leaked ANSI for {command:?}:\n{plain}"
+                    );
+                    for marker in expected_markers {
+                        assert!(
+                            plain.contains(marker),
+                            "expected {marker:?} in {command:?} output:\n{plain}"
+                        );
+                    }
+                }
+
+                // Subsequent execution of a simple help cell should be well under 1 second.
+                let started = std::time::Instant::now();
+                let fast: CloudTerrastodonShellExpression = "ollama --help".parse()?;
+                let _ = fast
+                    .prepare_notebook(&executor)
+                    .await?
+                    .invoke(&executor)
+                    .await?
+                    .render_styled_preview(OutputFormat::Text, &scope)?;
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(1),
+                    "cached ollama --help took {:?}",
+                    started.elapsed()
+                );
+                eyre::Ok(())
+            })
+            .await
     }
 }

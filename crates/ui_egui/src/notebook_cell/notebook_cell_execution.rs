@@ -16,16 +16,27 @@ pub(super) struct NotebookCellExecution {
 }
 
 impl NotebookCellExecution {
+    #[cfg(test)]
     pub fn new(
         origin: ExecutionOrigin,
         completion: oneshot::Receiver<Result<NotebookCellRun>>,
         cancellation: CancellationToken,
         automatic: bool,
     ) -> Self {
+        Self::with_started_at(origin, completion, cancellation, automatic, Instant::now())
+    }
+
+    pub fn with_started_at(
+        origin: ExecutionOrigin,
+        completion: oneshot::Receiver<Result<NotebookCellRun>>,
+        cancellation: CancellationToken,
+        automatic: bool,
+        started_at: Instant,
+    ) -> Self {
         Self {
             origin,
             completion,
-            started_at: Instant::now(),
+            started_at,
             cancellation,
             automatic,
         }

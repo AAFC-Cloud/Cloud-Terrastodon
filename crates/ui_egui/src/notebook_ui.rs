@@ -490,15 +490,16 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
         }
         let mut completions = Vec::new();
         for cell in &mut workspace.cells {
-            if !cell.has_task() {
-                continue;
-            }
-            if let Some(completion) = cell.poll_run(&mut workspace.variables) {
-                completions.push((cell.cell_uuid, completion));
-            }
-            cell.sync_result(workspace.id, &workspace.variables);
-            cell.poll_logs(&app.log_capture, app.log_toast_cursor);
             if cell.has_task() {
+                if let Some(completion) = cell.poll_run(&mut workspace.variables) {
+                    completions.push((cell.cell_uuid, completion));
+                }
+                cell.sync_result(workspace.id, &workspace.variables);
+            }
+            if cell.is_running() || cell.has_pending_logs() {
+                cell.poll_logs(&app.log_capture, app.log_toast_cursor);
+            }
+            if cell.is_running() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }

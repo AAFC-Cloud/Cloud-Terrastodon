@@ -4,6 +4,8 @@ use crate::Catalogue;
 use crate::Change;
 use crate::Origin;
 use crate::Snapshot;
+use crate::cached_snapshot::CachedSnapshot;
+use crate::cached_snapshot::VerifiedFiles;
 use cloud_terrastodon_pathing::AppDir;
 use eyre::Context;
 use eyre::Result;
@@ -15,6 +17,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -22,8 +25,11 @@ use tempfile::NamedTempFile;
 use tokio::sync::watch;
 
 type BuiltinCommands = dyn Fn(&str, &str) -> Vec<String> + Send + Sync;
-type VerifiedFiles = Vec<(PathBuf, u64, SystemTime)>;
-type VerifiedMod = (cloud_terrastodon_ctmp::Manifest, VerifiedFiles);
+type VerifiedMod = (
+    cloud_terrastodon_ctmp::Manifest,
+    VerifiedFiles,
+    std::result::Result<(), String>,
+);
 type VerifiedMods = BTreeMap<String, VerifiedMod>;
 
 /// A single profile. The stable lock file survives atomic catalogue replacement.
@@ -31,9 +37,11 @@ pub struct Store {
     directory: PathBuf,
     host: Build,
     builtin_commands: Box<BuiltinCommands>,
-    // Positive observations only. Admission always rehashes the selected
-    // executable and DLLs independent of these discovery hints.
+    // Discovery observations keyed by file metadata stamps so unchanged stale
+    // builds do not rehash large runtime bundles on every snapshot. Admission
+    // and permission edits still call `Build::verify` directly.
     verified: Mutex<VerifiedMods>,
+    cached_snapshot: Mutex<Option<CachedSnapshot>>,
 }
 
 static GENERATION: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
@@ -64,6 +72,7 @@ impl Store {
             host,
             builtin_commands: Box::new(|_, _| Vec::new()),
             verified: Mutex::default(),
+            cached_snapshot: Mutex::default(),
         })
     }
 
@@ -88,6 +97,13 @@ impl Store {
     }
 
     fn transaction(&self, edit: impl FnOnce(&mut Catalogue) -> Result<()>) -> Result<Snapshot> {
+        Ok((*self.transaction_arc(edit)?).clone())
+    }
+
+    fn transaction_arc(
+        &self,
+        edit: impl FnOnce(&mut Catalogue) -> Result<()>,
+    ) -> Result<Arc<Snapshot>> {
         fs::create_dir_all(&self.directory)?;
         let lock = fs::File::options()
             .read(true)
@@ -97,7 +113,15 @@ impl Store {
             .open(self.directory.join("catalogue.lock"))?;
         lock.lock()?;
         let path = self.directory.join("catalogue.json");
-        let mut catalogue = self.read_catalogue()?;
+        let existing_bytes = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let mut catalogue = match existing_bytes.as_deref() {
+            Some(bytes) => facet_json::from_slice(bytes).wrap_err("invalid mod catalogue")?,
+            None => Catalogue::default(),
+        };
         let before = catalogue.clone();
         catalogue.prune_unregistered();
         catalogue.remember(self.host.clone());
@@ -108,14 +132,41 @@ impl Store {
             .retain(|key, _| catalogue.builds.contains_key(key));
         let changed = catalogue != before;
         let snapshot = self.observe(catalogue)?;
-        if changed {
+        let catalogue_bytes = if changed {
+            let encoded = facet_json::to_string(&snapshot.catalogue)?.into_bytes();
             let mut file = NamedTempFile::new_in(&self.directory)?;
-            file.write_all(facet_json::to_string(&snapshot.catalogue)?.as_bytes())?;
+            file.write_all(&encoded)?;
             file.as_file().sync_all()?;
             file.persist(path).map_err(|e| e.error)?;
             GENERATION.send_modify(|generation| *generation += 1);
+            Some(encoded)
+        } else {
+            existing_bytes
+        };
+        let snapshot = Arc::new(snapshot);
+        if let Some(catalogue_bytes) = catalogue_bytes {
+            let external_stamps = Self::external_stamps(&snapshot.catalogue);
+            let mut cache = self
+                .cached_snapshot
+                .lock()
+                .map_err(|error| eyre!("snapshot cache unavailable: {error}"))?;
+            *cache = Some(CachedSnapshot {
+                generation: Self::generation(),
+                catalogue_bytes,
+                external_stamps,
+                snapshot: Arc::clone(&snapshot),
+            });
         }
         Ok(snapshot)
+    }
+
+    fn external_stamps(catalogue: &Catalogue) -> Vec<(String, Option<VerifiedFiles>)> {
+        catalogue
+            .builds
+            .values()
+            .filter(|build| build.origin.executable().is_some())
+            .map(|build| (build.digest.clone(), Self::stamps(build).ok().flatten()))
+            .collect()
     }
 
     fn stamps(build: &Build) -> Result<Option<VerifiedFiles>> {
@@ -151,14 +202,26 @@ impl Store {
                 .verified
                 .lock()
                 .map_err(|error| eyre!("inventory cache unavailable: {error}"))?;
-            if !cache
-                .get(&build.digest)
-                .is_some_and(|(manifest, files)| manifest == &build.manifest && files == &stamps)
+            if let Some((manifest, files, outcome)) = cache.get(&build.digest)
+                && manifest == &build.manifest
+                && files == &stamps
             {
-                build.verify(&self.host.digest)?;
-                cache.insert(build.digest.clone(), (build.manifest.clone(), stamps));
+                return match outcome {
+                    Ok(()) => Ok(()),
+                    Err(message) => Err(eyre!("{message}")),
+                };
             }
-            Ok(())
+            let outcome = build
+                .verify(&self.host.digest)
+                .map_err(|error| format!("{error:#}"));
+            cache.insert(
+                build.digest.clone(),
+                (build.manifest.clone(), stamps, outcome.clone()),
+            );
+            match outcome {
+                Ok(()) => Ok(()),
+                Err(message) => Err(eyre!("{message}")),
+            }
         })
     }
 
@@ -169,8 +232,38 @@ impl Store {
         Ok((file.len(), file.modified()?, file.created().ok()))
     }
 
+    /// Return a shared snapshot, reusing the last observed snapshot when
+    /// `catalogue.json` and every registered external build's file stamps are
+    /// unchanged.
+    pub fn snapshot_arc(&self) -> Result<Arc<Snapshot>> {
+        if let Ok(catalogue_bytes) = fs::read(self.directory.join("catalogue.json")) {
+            let generation = Self::generation();
+            let cache = self
+                .cached_snapshot
+                .lock()
+                .map_err(|error| eyre!("snapshot cache unavailable: {error}"))?;
+            if let Some(cached) = cache.as_ref()
+                && cached.generation == generation
+                && cached.catalogue_bytes == catalogue_bytes
+            {
+                let stamps_match = cached.external_stamps.iter().all(|(digest, expected)| {
+                    cached
+                        .snapshot
+                        .catalogue
+                        .builds
+                        .get(digest)
+                        .is_some_and(|build| Self::stamps(build).ok().flatten() == *expected)
+                });
+                if stamps_match {
+                    return Ok(Arc::clone(&cached.snapshot));
+                }
+            }
+        }
+        self.transaction_arc(|_| Ok(()))
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot> {
-        self.transaction(|_| Ok(()))
+        self.snapshot_arc().map(|snapshot| (*snapshot).clone())
     }
 
     /// Inspect before displaying an authorization prompt. The same digest
@@ -207,7 +300,10 @@ impl Store {
             self.verified
                 .lock()
                 .map_err(|error| eyre!("inventory cache unavailable: {error}"))?
-                .insert(build.digest.clone(), (build.manifest.clone(), stamps));
+                .insert(
+                    build.digest.clone(),
+                    (build.manifest.clone(), stamps, Ok(())),
+                );
             report(&AddProgress::new("Updating catalogue"));
             catalogue.remember(build);
             Ok(())
@@ -347,7 +443,10 @@ impl Store {
                 .map_err(|error| eyre!("inventory cache unavailable: {error}"))?;
             for (build, stamps) in inspected {
                 if !catalogue.builds.contains_key(&build.digest) {
-                    cache.insert(build.digest.clone(), (build.manifest.clone(), stamps));
+                    cache.insert(
+                        build.digest.clone(),
+                        (build.manifest.clone(), stamps, Ok(())),
+                    );
                     catalogue.remember(build);
                 }
             }

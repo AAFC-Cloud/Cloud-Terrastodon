@@ -104,7 +104,7 @@ impl NotebookCellPermissions {
             profile_id: Some(human_profile.id.clone()),
             stages: Vec::new(),
         };
-        let agent_profile = Self::load_agent_profile(approval_store, agent_profile_id);
+        let mut agent_profile: Option<Option<CommandProfile>> = None;
 
         for stage in stages
             .into_iter()
@@ -132,7 +132,10 @@ impl NotebookCellPermissions {
                     authorized_executor.scope_context().clone(),
                 );
                 request.caller = Some(stage_caller);
-                if let Some(agent_profile) = &agent_profile {
+                let agent_profile = agent_profile.get_or_insert_with(|| {
+                    Self::load_agent_profile(approval_store, agent_profile_id)
+                });
+                if let Some(agent_profile) = agent_profile.as_ref() {
                     let (result, contributions) =
                         ShellRuleEngine::explain(agent_profile.evaluate_at(
                             &request,
@@ -230,7 +233,7 @@ impl NotebookCellPermissions {
         let mut asking_stages = Vec::new();
         let mut ask_reason = None;
         let mut denial_error = None;
-        let agent_profile = Self::load_agent_profile(approval_store, agent_profile_id);
+        let mut agent_profile: Option<Option<CommandProfile>> = None;
 
         for stage in stages
             .into_iter()
@@ -258,7 +261,10 @@ impl NotebookCellPermissions {
                     authorized_executor.scope_context().clone(),
                 );
                 request.caller = Some(stage_caller);
-                if let Some(agent_profile) = &agent_profile {
+                let agent_profile = agent_profile.get_or_insert_with(|| {
+                    Self::load_agent_profile(approval_store, agent_profile_id)
+                });
+                if let Some(agent_profile) = agent_profile.as_ref() {
                     match agent_profile.evaluate_sync_explained(
                         &request,
                         &[],

@@ -41,9 +41,7 @@ pub(crate) fn live_catalogue() -> Result<Option<std::sync::Arc<Snapshot>>> {
         return Ok(snapshot);
     }
 
-    HOST.get()
-        .map(|()| mod_store()?.snapshot().map(std::sync::Arc::new))
-        .transpose()
+    HOST.get().map(|()| mod_store()?.snapshot_arc()).transpose()
 }
 
 pub fn mod_store() -> Result<&'static Store> {

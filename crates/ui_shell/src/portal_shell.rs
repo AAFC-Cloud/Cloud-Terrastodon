@@ -39,7 +39,9 @@ use crate::shell_theme_resource::ShellThemeResource;
 use crate::shell_workspace::navigation_drop;
 use crate::shell_workspace::paint_workspace_drop_preview;
 use crate::shell_workspace::track_alt_tab_drag;
-use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
+use crate::sidebar_collapse_all_strip::SidebarCollapseAllStrip;
+use crate::sidebar_expansion_toggle::show_vertical_expand_controls;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_all_button;
 use crate::sidebar_state::SidebarState;
 use crate::status_bar_presentation::StatusBarPresentation;
 use crate::ui_element_visibility::UiElementVisibility;
@@ -342,6 +344,20 @@ impl PortalShell {
         let Some(initial_tab) = host.tabs().pane_active(id) else {
             return;
         };
+        let initial_target = host.tabs().tab(initial_tab).map(|tab| tab.target().clone());
+        let initial_has_resource_nav = initial_target
+            .as_ref()
+            .is_some_and(|route| host.has_resource_nav(route));
+        let initial_visible_rails =
+            usize::from(!host.tabs().pane_tabs_rail(id).collapsed_vertically)
+                + usize::from(!Self::main_nav_state(host, id).collapsed_vertically)
+                + usize::from(
+                    initial_has_resource_nav
+                        && !host
+                            .tabs()
+                            .pane_resource_navigation(id)
+                            .collapsed_vertically,
+                );
         let mut pane = ui.new_child(
             UiBuilder::new()
                 .id_salt(("portal-pane", id))
@@ -353,11 +369,14 @@ impl PortalShell {
         if host.tabs().navigation.toolbar_per_pane && !host.tabs().navigation_bars_hidden(id) {
             Self::pane_omnibar(host, &mut pane, window_id, initial_tab);
         }
+        SidebarCollapseAllStrip::begin(pane.ctx(), initial_visible_rails >= 2);
         Self::show_tabs_bar(host, &mut pane, id);
         let Some(tab) = host.tabs().pane_active(id) else {
+            let _ = SidebarCollapseAllStrip::finish(pane.ctx());
             return;
         };
         let Some(target) = host.tabs().tab(tab).map(|tab| tab.target().clone()) else {
+            let _ = SidebarCollapseAllStrip::finish(pane.ctx());
             return;
         };
         let (pressed, middle) = pane.input(|input| {
@@ -389,6 +408,9 @@ impl PortalShell {
             && host.tabs().navigation.status_bar_per_pane
         {
             host.show_status_bar(&mut pane, window_id, Some(id));
+            // Per-pane status bar lifts the resource rail's bottom above the
+            // tabs/main rails; avoid reserving an unaligned strip inside it.
+            SidebarCollapseAllStrip::set_active(pane.ctx(), false);
         }
         let content_bounds = pane.available_rect_before_wrap();
         if let Some(window) = host.tabs_mut().window_mut(window_id) {
@@ -412,6 +434,22 @@ impl PortalShell {
             );
             content.shrink_clip_rect(content_bounds);
             host.show_pane_content(&mut content, window_id, id, tab, &target);
+        }
+        if let Some(strip_rect) = SidebarCollapseAllStrip::finish(pane.ctx())
+            && sidebar_vertical_collapse_all_button(&mut pane, strip_rect)
+        {
+            let mut tabs_rail = host.tabs().pane_tabs_rail(id);
+            tabs_rail.collapsed_vertically = true;
+            host.tabs_mut().set_pane_tabs_rail(id, tabs_rail);
+            let mut main = Self::main_nav_state(host, id);
+            main.collapsed_vertically = true;
+            Self::set_main_nav_state(host, id, main);
+            if host.has_resource_nav(&target) {
+                let mut resource = host.tabs().pane_resource_navigation(id);
+                resource.collapsed_vertically = true;
+                host.tabs_mut().set_pane_resource_navigation(id, resource);
+            }
+            pane.ctx().request_repaint();
         }
         pane.ctx().data_mut(|data| {
             data.remove::<PortalTabId>(ShellNavigationDrag::<R>::rendering_tab_id());
@@ -2233,37 +2271,23 @@ impl PortalShell {
         };
 
         if tabs_collapsed || main.collapsed_vertically || resource_collapsed {
+            let mut tabs_rail = host.tabs().pane_tabs_rail(pane);
+            let mut resource_rail =
+                has_resource_nav.then(|| host.tabs().pane_resource_navigation(pane));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.add_space(6.0);
-                if tabs_collapsed {
-                    let mut sidebar = host.tabs().pane_tabs_rail(pane);
-                    sidebar_vertical_expand_button(
-                        ui,
-                        &mut sidebar.collapsed_vertically,
-                        "browser tabs",
-                        true,
-                    );
-                    host.tabs_mut().set_pane_tabs_rail(pane, sidebar);
-                }
-                if main.collapsed_vertically {
-                    sidebar_vertical_expand_button(
-                        ui,
-                        &mut main.collapsed_vertically,
-                        "main navigation",
-                        false,
-                    );
+                if show_vertical_expand_controls(
+                    ui,
+                    &mut tabs_rail,
+                    &mut main,
+                    resource_rail.as_mut(),
+                ) {
+                    host.tabs_mut().set_pane_tabs_rail(pane, tabs_rail);
                     Self::set_main_nav_state(host, pane, main);
-                }
-                if resource_collapsed {
-                    let mut sidebar = host.tabs().pane_resource_navigation(pane);
-                    sidebar_vertical_expand_button(
-                        ui,
-                        &mut sidebar.collapsed_vertically,
-                        "section navigation",
-                        false,
-                    );
-                    host.tabs_mut().set_pane_resource_navigation(pane, sidebar);
+                    if let Some(resource) = resource_rail {
+                        host.tabs_mut().set_pane_resource_navigation(pane, resource);
+                    }
                 }
                 ui.vertical(|ui| {
                     navigated = show_breadcrumbs(host, ui);
@@ -3370,5 +3394,156 @@ mod tests {
         assert_eq!(app.tabs.windows().len(), before_windows);
         assert!(app.retained_custom_drag.is_none());
         assert!(app.custom_drag_clears >= 1);
+    }
+
+    #[test]
+    fn collapse_all_and_expand_all_buttons_toggle_all_nav_rails_in_one_click() {
+        use eframe::egui::accesskit::Action;
+        use eframe::egui::accesskit::ActionRequest;
+        use eframe::egui::accesskit::TreeId;
+
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 640.0));
+        let mut app = MockApp::default();
+        app.tabs.open(MockRoute::Detail {
+            id: 7,
+            section: "Overview",
+        });
+        let pane = app.tabs.active_pane();
+        // Mix horizontal states to ensure vertical Collapse All / Expand All preserve them.
+        app.tabs
+            .set_pane_tabs_rail(pane, SidebarState::icons_only());
+        PortalShell::set_main_nav_state(&mut app, pane, SidebarState::expanded());
+        app.tabs
+            .set_pane_resource_navigation(pane, SidebarState::icons_only());
+
+        let draw = |app: &mut MockApp, events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    PortalShell::draw(app, ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        // 1. All 3 rails visible -> wide Collapse All button appears beneath the individual collapse buttons.
+        let frame = draw(&mut app, Vec::new());
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        let (collapse_all_id, collapse_all_node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Collapse all navigation rails vertically"))
+            .expect("Collapse All button should be visible when multiple rails are expanded");
+        let (_, tabs_collapse_node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Collapse browser tabs vertically"))
+            .expect("individual tabs collapse toggle should be visible");
+        let (_, resource_collapse_node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Collapse resource navigation vertically"))
+            .expect("individual resource collapse toggle should be visible");
+        let all_bounds = collapse_all_node.bounds().expect("collapse-all bounds");
+        let tabs_bounds = tabs_collapse_node.bounds().expect("tabs collapse bounds");
+        let res_bounds = resource_collapse_node
+            .bounds()
+            .expect("resource collapse bounds");
+        assert!(
+            all_bounds.y0 >= tabs_bounds.y1 - 1.0,
+            "Collapse All should rest beneath the individual vertical collapse toggles: all={all_bounds:?}, tabs={tabs_bounds:?}"
+        );
+        assert!(
+            all_bounds.x1 - all_bounds.x0 >= (res_bounds.x1 - tabs_bounds.x0) - 4.0,
+            "Collapse All should span across all visible navigation rails: all={all_bounds:?}, tabs={tabs_bounds:?}, res={res_bounds:?}"
+        );
+
+        // 2. One click collapses all 3 rails vertically while preserving each rail's horizontal choice.
+        draw(
+            &mut app,
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *collapse_all_id,
+                data: None,
+            })],
+        );
+        assert_eq!(
+            app.tabs.pane_tabs_rail(pane),
+            SidebarState::icons_only().collapsed_vertically()
+        );
+        assert_eq!(
+            PortalShell::main_nav_state(&app, pane),
+            SidebarState::expanded().collapsed_vertically()
+        );
+        assert_eq!(
+            app.tabs.pane_resource_navigation(pane),
+            SidebarState::icons_only().collapsed_vertically()
+        );
+
+        // 3. All 3 rails collapsed -> Collapse All disappears and wide Expand All sits above the 3 Show buttons.
+        let collapsed_frame = draw(&mut app, Vec::new());
+        let tree = collapsed_frame.platform_output.accesskit_update.unwrap();
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Collapse all navigation rails vertically")),
+            "Collapse All must hide when no rails are expanded"
+        );
+        let (expand_all_id, expand_all_node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Expand all navigation rails"))
+            .expect("Expand All button should be visible at top when multiple rails are collapsed");
+        let (_, show_tabs_node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Show browser tabs"))
+            .expect("Show browser tabs button should be visible");
+        let (_, show_resource_node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Show section navigation"))
+            .expect("Show section navigation button should be visible");
+        let exp_all_bounds = expand_all_node.bounds().expect("expand-all bounds");
+        let show_tabs_bounds = show_tabs_node.bounds().expect("show tabs bounds");
+        let show_res_bounds = show_resource_node.bounds().expect("show resource bounds");
+        assert!(
+            exp_all_bounds.y1 <= show_tabs_bounds.y0 + 1.0,
+            "Expand All should sit above the individual expand buttons: all={exp_all_bounds:?}, tabs={show_tabs_bounds:?}"
+        );
+        assert!(
+            exp_all_bounds.x1 - exp_all_bounds.x0
+                >= (show_res_bounds.x1 - show_tabs_bounds.x0) - 2.0,
+            "Expand All should span across the collapsed rail expand buttons: all={exp_all_bounds:?}"
+        );
+
+        // 4. One click expands all 3 rails back while preserving horizontal states.
+        draw(
+            &mut app,
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *expand_all_id,
+                data: None,
+            })],
+        );
+        assert_eq!(app.tabs.pane_tabs_rail(pane), SidebarState::icons_only());
+        assert_eq!(
+            PortalShell::main_nav_state(&app, pane),
+            SidebarState::expanded()
+        );
+        assert_eq!(
+            app.tabs.pane_resource_navigation(pane),
+            SidebarState::icons_only()
+        );
     }
 }

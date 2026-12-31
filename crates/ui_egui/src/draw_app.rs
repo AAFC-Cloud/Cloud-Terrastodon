@@ -37,7 +37,7 @@ use crate::scope_detail::scope_detail_ui;
 use crate::scope_tags_browser::refresh_tagged_inventories;
 use crate::shell_command_details::ShellCommandDetails;
 use crate::shell_navigation::show_shell_navigation;
-use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
+use crate::sidebar_expansion_toggle::show_vertical_expand_controls;
 use crate::sidebar_state::SidebarState;
 use crate::storage_explorer_ui::storage_container_ui;
 use crate::windows::azure_devops_organizations_window::azure_devops_organizations_ui;
@@ -259,6 +259,10 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         target_body_margin(route)
     }
 
+    fn has_resource_nav(&self, route: &PortalTabTarget) -> bool {
+        target_has_resource_navigation(route)
+    }
+
     fn show_pane_content(
         &mut self,
         ui: &mut Ui,
@@ -438,9 +442,10 @@ impl MyApp {
             PortalTabTarget::AuthorizationRequest { .. } | PortalTabTarget::RuleHistory(None)
         ) && target.page() != PortalPage::Home
             && show_account_in_tab_header(&target);
+        let has_resource_nav = target_has_resource_navigation(&target);
         let tabs_collapsed = self.tabs.pane_tabs_rail(pane).collapsed_vertically;
         let mut main = self.main_navigation_state(pane);
-        let resource_collapsed = target_has_resource_navigation(&target)
+        let resource_collapsed = has_resource_nav
             && self
                 .tabs
                 .pane_resource_navigation(pane)
@@ -461,37 +466,23 @@ impl MyApp {
         };
         let navigated = if tabs_collapsed || main.collapsed_vertically || resource_collapsed {
             let mut navigated = false;
+            let mut tabs_rail = self.tabs.pane_tabs_rail(pane);
+            let mut resource_rail =
+                has_resource_nav.then(|| self.tabs.pane_resource_navigation(pane));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.add_space(6.0);
-                if tabs_collapsed {
-                    let mut sidebar = self.tabs.pane_tabs_rail(pane);
-                    sidebar_vertical_expand_button(
-                        ui,
-                        &mut sidebar.collapsed_vertically,
-                        "browser tabs",
-                        true,
-                    );
-                    self.tabs.set_pane_tabs_rail(pane, sidebar);
-                }
-                if main.collapsed_vertically {
-                    sidebar_vertical_expand_button(
-                        ui,
-                        &mut main.collapsed_vertically,
-                        "main navigation",
-                        false,
-                    );
+                if show_vertical_expand_controls(
+                    ui,
+                    &mut tabs_rail,
+                    &mut main,
+                    resource_rail.as_mut(),
+                ) {
+                    self.tabs.set_pane_tabs_rail(pane, tabs_rail);
                     self.set_main_navigation_state(pane, main);
-                }
-                if resource_collapsed {
-                    let mut sidebar = self.tabs.pane_resource_navigation(pane);
-                    sidebar_vertical_expand_button(
-                        ui,
-                        &mut sidebar.collapsed_vertically,
-                        "section navigation",
-                        false,
-                    );
-                    self.tabs.set_pane_resource_navigation(pane, sidebar);
+                    if let Some(resource) = resource_rail {
+                        self.tabs.set_pane_resource_navigation(pane, resource);
+                    }
                 }
                 navigated = ui.vertical(|ui| show_breadcrumbs(self, ui)).inner;
             });

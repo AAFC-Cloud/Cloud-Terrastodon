@@ -362,6 +362,14 @@ impl HelpCommand {
         }
         if !tree.path.is_empty() && self.command.first().map(String::as_str) != Some("list") {
             let leaves = tree.leaves();
+            let all_builtin = !leaves.is_empty()
+                && leaves.iter().all(|leaf| {
+                    AgentShellCommand::resolve(&leaf.path)
+                        .is_ok_and(|command| snapshot.has_builtin(command.mod_id()))
+                });
+            if all_builtin && let Some(help) = self.render_native_help_styled(&tree.path, styled) {
+                return help;
+            }
             if !leaves.is_empty() {
                 return leaves
                     .into_iter()
@@ -399,7 +407,7 @@ impl HelpCommand {
                 },
             ));
         }
-        let prefer_text = self.wants_leaf_text(&tree);
+        let prefer_text = self.wants_command_text(&tree);
         let help = self.clone();
         let snapshot = snapshot.clone();
         let output = CliOutput::facet_with_text(tree, move |tree, writer, _| {

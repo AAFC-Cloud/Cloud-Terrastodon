@@ -146,7 +146,7 @@ impl NotebookCell {
         let mut controls = ui.new_child(UiBuilder::new().id_salt("cell-play").max_rect(target));
         let (icon, hint) = if self.detached {
             ("↩", "Reattach to background run")
-        } else if self.has_task() {
+        } else if self.is_running() {
             ("■", "Cancel execution")
         } else if self.markdown && !self.editing {
             ("✎", "Edit Markdown")
@@ -173,7 +173,7 @@ impl NotebookCell {
             .frame_when_inactive(false);
         let play = controls
             .add_enabled(
-                self.has_task()
+                self.is_running()
                     || self.markdown
                     || self.can_retry_approval()
                     || (!self.needs_response() && !self.source.trim().is_empty()),
@@ -185,8 +185,9 @@ impl NotebookCell {
                 self.detached = false;
             } else if self.is_automatic() {
                 self.stop_automatic_run("shell cell cancelled");
-            } else if self.has_task() {
+            } else if self.is_running() {
                 self.cancel_execution("shell cell cancelled");
+                ui.ctx().request_repaint();
             } else if self.markdown && !self.editing {
                 self.editing = true;
                 ui.memory_mut(|memory| memory.request_focus(editor));
@@ -246,7 +247,7 @@ impl NotebookCell {
                 .tooltip_above("Run all code cells above this cell").clicked() {
                 action = Some(NotebookCellAction::RunAbove);
             }
-            let playable = self.pending.is_none()
+            let playable = !self.is_running()
                 && (self.can_retry_approval()
                     || (!self.needs_response() && !self.source.trim().is_empty()));
             if ui
@@ -325,7 +326,7 @@ impl NotebookCell {
             });
             if Self::delete_button(
                 ui,
-                !cell_active_in_run && !self.has_task() && !self.needs_response(),
+                !cell_active_in_run && !self.is_running() && !self.needs_response(),
             ) {
                 action = Some(NotebookCellAction::Remove);
             }
@@ -336,7 +337,7 @@ impl NotebookCell {
     pub(super) fn show_status(&self, ui: &mut Ui) {
         if self.name.is_none()
             && !self.auto_needs_review
-            && !self.has_task()
+            && !self.is_running()
             && !self.needs_review()
             && !self.disclosure.allows_agent_read()
             && !self.trace_enabled
@@ -367,19 +368,21 @@ impl NotebookCell {
                 ui.weak("Waiting for approval");
             } else if self.detached {
                 ui.weak("Running in background");
-            } else if let Some(job) = &self.pending {
+            } else if self.is_running() {
                 ui.spinner();
-                if job.cancellation.is_cancelled() {
+                if self.is_cancelling() {
                     ui.weak("Cancelling");
-                } else if job.automatic {
+                } else if self.is_automatic() {
                     ui.weak("Auto-evaluating");
                 }
-                ui.monospace(crate::portal_background_work::format_elapsed_duration(
-                    job.started_at.elapsed(),
-                ))
-                .tooltip_above(
-                    "Total time since the cell started, including setup and final processing",
-                );
+                if let Some(started_at) = self.active_started_at() {
+                    ui.monospace(crate::portal_background_work::format_elapsed_duration(
+                        started_at.elapsed(),
+                    ))
+                    .tooltip_above(
+                        "Total time since the cell started, including setup and final processing",
+                    );
+                }
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
         });

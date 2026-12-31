@@ -180,7 +180,6 @@ impl ShellRowPipeline {
 
     fn parse_command(name: &str, arguments: &[ShellToken]) -> Result<ShellRowCommand> {
         let embedded = ShellCliSource::embedded_schema()?;
-        let app_schema;
         let mut level = embedded.args();
         let mut words = vec![name];
         let mut splats = Vec::new();
@@ -246,8 +245,7 @@ impl ShellRowPipeline {
             level = command.args();
         }
         if path.is_empty() {
-            app_schema = ShellCliSource::get()?.schema()?;
-            level = app_schema.args();
+            level = ShellCliSource::get()?.schema()?.args();
             for (index, word) in words.iter().enumerate() {
                 let word = if index == 0 {
                     ShellCommand::normalize_symbol(word)

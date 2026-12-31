@@ -68,7 +68,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use teamy_cancellation::CancellationScope;
-#[cfg(test)]
 use teamy_cancellation::CancellationToken;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::capture::LogBuffer;
@@ -92,6 +91,7 @@ mod notebook_cell_output;
 mod notebook_cell_permission_outcome;
 mod notebook_cell_permission_stage;
 mod notebook_cell_permissions;
+mod notebook_cell_preflight;
 mod notebook_cell_preflight_outcome;
 mod notebook_cell_preview;
 mod notebook_cell_run;
@@ -117,6 +117,7 @@ use notebook_cell_execution::NotebookCellExecution;
 use notebook_cell_logs::NotebookCellLogs;
 pub(crate) use notebook_cell_output::NotebookCellOutput;
 use notebook_cell_permissions::NotebookCellPermissions;
+use notebook_cell_preflight::NotebookCellPreflight;
 use notebook_cell_run::NotebookCellRun;
 pub(crate) use notebook_cell_trust::NotebookCellTrust;
 pub(crate) use notebook_output_action::NotebookOutputAction;
@@ -145,8 +146,7 @@ pub(crate) struct NotebookCell {
     pub review: Option<Vec<String>>,
     advance_after_review: bool,
     pub(crate) pending_approval: Option<NotebookCellApproval>,
-    checking:
-        Option<std::sync::mpsc::Receiver<Result<(NotebookCellApproval, String, CallerPrincipal)>>>,
+    checking: Option<NotebookCellPreflight>,
     granting: Option<std::sync::mpsc::Receiver<Result<(NotebookCellApproval, String)>>>,
     runtime_grant: Option<std::sync::mpsc::Receiver<Result<()>>>,
     runtime_approvals: Option<mpsc::UnboundedReceiver<ApprovalPrompt>>,
@@ -583,9 +583,13 @@ impl NotebookCell {
         self.cancel_runtime_approvals();
     }
 
-    fn cancel_execution(&mut self, reason: &'static str) {
+    pub(crate) fn cancel_execution(&mut self, reason: &'static str) {
         self.solicitation = None;
         self.picker = None;
+        if let Some(check) = self.checking.take() {
+            check.cancellation.request_cancel(reason);
+        }
+        self.granting = None;
         if let Some(job) = &self.pending {
             job.cancellation.request_cancel(reason);
         }
@@ -704,7 +708,32 @@ impl NotebookCell {
         self.pending.is_some()
     }
 
-    fn is_automatic(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
+        self.pending.is_some() || self.checking.is_some() || self.granting.is_some()
+    }
+
+    pub(crate) fn has_pending_logs(&self) -> bool {
+        self.logs.as_ref().is_some_and(|logs| !logs.is_complete())
+    }
+
+    pub(crate) fn active_started_at(&self) -> Option<Instant> {
+        self.pending
+            .as_ref()
+            .map(|job| job.started_at)
+            .or_else(|| self.checking.as_ref().map(|check| check.started_at))
+    }
+
+    pub(crate) fn is_cancelling(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|job| job.cancellation.is_cancelled())
+            || self
+                .checking
+                .as_ref()
+                .is_some_and(|check| check.cancellation.is_cancelled())
+    }
+
+    pub(crate) fn is_automatic(&self) -> bool {
         self.pending.as_ref().is_some_and(|job| job.automatic)
     }
 
@@ -745,8 +774,6 @@ impl NotebookCell {
         self.solicitation.is_some()
             || self.picker.is_some()
             || self.pause.is_some()
-            || self.checking.is_some()
-            || self.granting.is_some()
             || self.pending_approval.is_some()
             || self.review.is_some()
             || self.runtime_approval.is_some()
@@ -765,7 +792,9 @@ impl NotebookCell {
         } else if self.output_revision + 1 == revision {
             self.pending_approval = None;
             self.granting = None;
-            self.checking = None;
+            if let Some(check) = self.checking.take() {
+                check.cancellation.request_cancel("Run all stopped");
+            }
             self.review_caller = None;
             self.review = None;
             self.advance_after_review = false;
@@ -777,7 +806,9 @@ impl NotebookCell {
         revision: u64,
     ) -> crate::notebook_run_progress::NotebookRunProgress {
         use crate::notebook_run_progress::NotebookRunProgress;
-        if self.output_revision + 1 == revision && self.needs_response() {
+        if self.output_revision + 1 == revision
+            && (self.checking.is_some() || self.granting.is_some() || self.needs_response())
+        {
             return NotebookRunProgress::Waiting;
         }
         if revision != self.output_revision {
@@ -802,7 +833,7 @@ impl NotebookCell {
     ) -> Result<(u64, bool)> {
         self.auto_run_due = None;
         self.stop_automatic_run("Run all started");
-        if self.pending.is_some() || self.needs_response() {
+        if self.is_running() || self.needs_response() {
             bail!("Cell is already running or awaiting review");
         }
         self.clear_result();
@@ -815,8 +846,9 @@ impl NotebookCell {
 
     pub fn poll_logs(&mut self, capture: &LogBuffer, tail_cursor: usize) {
         self.last_log_cursor = tail_cursor;
+        let complete = !self.is_running();
         if let Some(logs) = &mut self.logs {
-            logs.poll(capture, self.pending.is_none());
+            logs.poll(capture, complete);
         }
     }
 
@@ -902,7 +934,7 @@ impl NotebookCell {
                 self.advance_after_review = false;
                 self.last_layout = None;
             }
-            if run && self.pending.is_none() && !self.needs_response() && !remove {
+            if run && !self.is_running() && !self.needs_response() && !remove {
                 if self.markdown {
                     self.editing = false;
                     ui.memory_mut(|memory| memory.request_focus(editor_id));
@@ -1001,8 +1033,13 @@ impl NotebookCell {
                     self.cancel_execution("Selection cancelled");
                 }
             }
-            if let Some(result) = crate::background_load::receive(&mut self.checking) {
-                let started = result.and_then(|(mut approval, source, caller)| {
+            let checked = self.checking.as_mut().and_then(|preflight| {
+                let result = crate::background_load::receive(&mut preflight.receiver)?;
+                Some((result, preflight.started_at))
+            });
+            if let Some((result, started_at)) = checked {
+                self.checking = None;
+                let started = result.and_then(|(mut approval, source, caller, ready_expression)| {
                     eyre::ensure!(source == self.source, "Cell changed during authorization");
                     self.permissions = Some(std::mem::take(&mut approval.permissions));
                     self.last_layout = None;
@@ -1015,9 +1052,16 @@ impl NotebookCell {
                         return Ok(false);
                     }
                     let authorized = executor.with_scope_context(approval.scope_context).with_caller(caller);
-                    self.start_expression(
-                        source.parse()?, ui.ctx(), variables, &authorized, cache, tracker,
+                    let expression = match ready_expression {
+                        Some(expression) => expression,
+                        None => source.parse()?,
+                    };
+                    let logs = self.logs.take();
+                    self.start_expression_with(
+                        expression, ui.ctx(), variables, &authorized, cache, tracker,
                         NotebookAdmission::Manual(human_profile.clone(), decision_log.clone()),
+                        started_at,
+                        logs,
                     )?;
                     Ok(approval.advance_after_approval)
                 });
@@ -1137,7 +1181,7 @@ impl NotebookCell {
                         });
                     });
                 }
-                if self.pending.is_some() {
+                if self.is_running() {
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 }
             }
@@ -1333,7 +1377,9 @@ impl NotebookCell {
         // An inactive TextEdit surrenders keyboard focus. A borrowed str keeps
         // selection and Ctrl+Enter active without allowing changes during a run.
         let mut locked;
-        let read_only = self.pending.as_ref().is_some_and(|job| !job.automatic);
+        let read_only = self.pending.as_ref().is_some_and(|job| !job.automatic)
+            || self.checking.is_some()
+            || self.granting.is_some();
         let source: &mut dyn eframe::egui::TextBuffer = if read_only {
             locked = self.source.as_str();
             &mut locked
@@ -1426,7 +1472,7 @@ impl NotebookCell {
             return;
         }
         self.auto_run_due = None;
-        if self.pending.is_some() || self.needs_response() {
+        if self.is_running() || self.needs_response() {
             return;
         }
         // Check the plan before scheduling work. Parsing failures while editing
@@ -1580,41 +1626,74 @@ impl NotebookCell {
         );
         let history = approval_store.history();
         let decision_log = decision_log.clone();
+        let started_at = Instant::now();
+        let cancellation = CancellationToken::new();
+        let preflight_cancellation = cancellation.clone();
+        let logs = NotebookCellLogs::new(self.last_log_cursor);
+        let span = logs.span(self.id);
         self.auto_run_due = None;
         self.clear_result();
         self.permissions = None;
-        self.checking = Some(crate::background_load::launch_context(ctx, move || {
-            let expression = source.parse::<CloudTerrastodonShellExpression>()?;
-            // Agent review happens during preparation, after canonicalization but
-            // before account resolution. Asking here would review raw aliases.
-            let stages = expression
-                .review_notebook_with_variables(&variables)?
-                .unwrap_or_default();
-            let now = Timestamp::now();
-            let preflight = NotebookCellPermissions::evaluate_preflight(
-                stages,
-                &caller,
-                &authorized_executor,
-                &human_profile,
-                agent_profile_id.as_ref(),
-                &approval_store,
-                &decision_log,
-                &history,
-                now,
-                false,
-            )?;
-            let mut approval = NotebookCellApproval::new(
-                preflight.asking_stages,
-                &caller,
-                advance,
-                preflight.ask_reason,
-                scope_context,
-                false,
-            );
-            approval.permissions = preflight.permissions;
-            approval.denied = preflight.denial_error;
-            Ok((approval, source, caller))
-        }));
+        self.logs = Some(logs);
+        let receiver = crate::background_load::launch_context(ctx, move || {
+            preflight_cancellation.with_scope(|preflight_scope| {
+                span.in_scope(|| {
+                    let preflight_started = Instant::now();
+                    let expression = source.parse::<CloudTerrastodonShellExpression>()?;
+                    // Agent review happens during preparation, after canonicalization but
+                    // before account resolution. Asking here would review raw aliases.
+                    let stages = expression
+                        .review_notebook_with_variables(&variables)?
+                        .unwrap_or_default();
+                    preflight_scope.bail_if_cancelled()?;
+                    let stage_count = stages.len();
+                    let now = Timestamp::now();
+                    let preflight = NotebookCellPermissions::evaluate_preflight(
+                        stages,
+                        &caller,
+                        &authorized_executor,
+                        &human_profile,
+                        agent_profile_id.as_ref(),
+                        &approval_store,
+                        &decision_log,
+                        &history,
+                        now,
+                        false,
+                    )?;
+                    preflight_scope.bail_if_cancelled()?;
+                    let ready_expression =
+                        if preflight.asking_stages.is_empty() && preflight.denial_error.is_none() {
+                            Some(source.parse::<CloudTerrastodonShellExpression>()?)
+                        } else {
+                            None
+                        };
+                    tracing::debug!(
+                        stage_count,
+                        asking = preflight.asking_stages.len(),
+                        denied = preflight.denial_error.is_some(),
+                        elapsed_ms = preflight_started.elapsed().as_millis() as u64,
+                        "Notebook cell preflight completed"
+                    );
+                    let mut approval = NotebookCellApproval::new(
+                        preflight.asking_stages,
+                        &caller,
+                        advance,
+                        preflight.ask_reason,
+                        scope_context,
+                        false,
+                    );
+                    approval.permissions = preflight.permissions;
+                    approval.denied = preflight.denial_error;
+                    Ok((approval, source, caller, ready_expression))
+                })
+            })
+        });
+        self.checking = Some(NotebookCellPreflight::new(
+            receiver,
+            started_at,
+            cancellation,
+        ));
+        ctx.request_repaint();
         Ok(false)
     }
 
@@ -1708,6 +1787,35 @@ impl NotebookCell {
         tracker: &AppWorkTracker,
         admission: NotebookAdmission,
     ) -> Result<()> {
+        self.start_expression_with(
+            expression,
+            ctx,
+            variables,
+            executor,
+            cache,
+            tracker,
+            admission,
+            Instant::now(),
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Pass the expression, evaluation mode, workspace, timing, logs, and job handles directly"
+    )]
+    fn start_expression_with(
+        &mut self,
+        expression: CloudTerrastodonShellExpression,
+        ctx: &Context,
+        variables: &ShellVariables,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+        admission: NotebookAdmission,
+        started_at: Instant,
+        existing_logs: Option<NotebookCellLogs>,
+    ) -> Result<()> {
         let (send, pending) = oneshot::channel();
         let (events, event_receiver) = mpsc::unbounded_channel();
         let automatic = matches!(admission, NotebookAdmission::Automatic(..));
@@ -1717,20 +1825,23 @@ impl NotebookCell {
         let job_executor = executor.clone();
         let cache = cache.clone();
         let mut variables = variables.clone();
-        let ctx = ctx.clone();
+        let job_ctx = ctx.clone();
         let command = self.source.clone();
         let store = AuthorizationSession::observe(
-            &ctx,
+            ctx,
             AgentApprovalStore::for_demo_scope(executor.account_scope().map(|s| s.account_id())),
         );
-        let logs = NotebookCellLogs::new(self.last_log_cursor);
+        let logs = existing_logs.unwrap_or_else(|| NotebookCellLogs::new(self.last_log_cursor));
         let span = logs.span(self.id);
         let cancellation = tracker.spawn_cooperative(
             executor.cancellation(),
             &Handle::current(),
             "Run shell cell".to_owned(),
             async move |scope| {
+                let ctx = job_ctx;
                 let result = async {
+                    let run_started = Instant::now();
+                    tracing::debug!(automatic, "Starting notebook cell execution");
                     let executor = job_executor.with_cancellation_scope(scope);
                     let agent_profile_for_preflight = agent_profile_id.clone();
                     let agent = if !executor.caller().is_human()
@@ -1836,6 +1947,10 @@ impl NotebookCell {
                     let prepared = expression
                         .prepare_notebook_with_variables(&job_executor, Some(&variables), automatic)
                         .await?;
+                    tracing::debug!(
+                        elapsed_ms = run_started.elapsed().as_millis() as u64,
+                        "Prepared notebook cell"
+                    );
                     variables.retain_stream_inputs(&prepared);
                     let names = prepared
                         .assigned_variable_names()
@@ -1925,6 +2040,10 @@ impl NotebookCell {
                     };
                     job_executor.cancellation().bail_if_cancelled()?;
                     let output = NotebookCellOutput::new(output, job_executor.cancellation())?;
+                    tracing::debug!(
+                        elapsed_ms = run_started.elapsed().as_millis() as u64,
+                        "Completed notebook cell execution"
+                    );
                     let assignments = names
                         .into_iter()
                         // Background bindings are published as soon as the handle
@@ -1959,11 +2078,12 @@ impl NotebookCell {
         self.runtime_approvals = Some(receiver);
         self.events = Some(event_receiver);
         self.last_execution_summary = None;
-        self.pending = Some(NotebookCellExecution::new(
+        self.pending = Some(NotebookCellExecution::with_started_at(
             executor.origin(),
             pending,
             cancellation,
             automatic,
+            started_at,
         ));
         self.auto_run_due = None;
         self.review_caller = None;
@@ -1972,6 +2092,7 @@ impl NotebookCell {
         self.pending_approval = None;
         self.clear_result();
         self.output_revision += 1;
+        ctx.request_repaint();
         Ok(())
     }
 }
@@ -3005,7 +3126,7 @@ mod tests {
                     false
                 )?);
                 assert!(!cell.auto_needs_review);
-                let (review, _, _) = cell.checking.take().unwrap().recv()??;
+                let (review, _, _, _) = cell.checking.take().unwrap().recv()??;
                 assert_eq!(review.stages.len(), 1);
                 assert_eq!(review.stages[0].0.origin, ExecutionOrigin::User);
                 tracker.finish(executor.cancellation()).await
@@ -3347,7 +3468,7 @@ mod tests {
                 )?;
                 assert!(!advanced);
                 assert!(cell.pending.is_none());
-                let (checked, _, _) = cell.checking.take().unwrap().recv()??;
+                let (checked, _, _, _) = cell.checking.take().unwrap().recv()??;
                 cell.pending_approval = Some(checked);
                 let approval = cell
                     .pending_approval
@@ -3442,7 +3563,7 @@ mod tests {
                     &decision_log,
                     false,
                 )?);
-                let (checked, _, _) = cell.checking.take().unwrap().recv()??;
+                let (checked, _, _, _) = cell.checking.take().unwrap().recv()??;
                 cell.pending_approval = Some(checked);
                 assert!(cell.can_retry_approval());
                 assert!(cell.needs_response());
@@ -3551,7 +3672,7 @@ mod tests {
                     cell.checking.is_some(),
                     "Play click while awaiting approval should restart cell authorization"
                 );
-                let (rechecked, _, _) = cell.checking.take().unwrap().recv()??;
+                let (rechecked, _, _, _) = cell.checking.take().unwrap().recv()??;
                 assert_eq!(rechecked.stages.len(), 1);
                 tracker.finish(executor.cancellation()).await?;
                 eyre::Ok(())
@@ -3686,7 +3807,7 @@ mod tests {
                     &decision_log,
                     false,
                 )?;
-                let (checked, _, _) = mapped_cell.checking.take().unwrap().recv()??;
+                let (checked, _, _, _) = mapped_cell.checking.take().unwrap().recv()??;
                 assert!(checked.denied.is_none());
                 assert!(checked.stages.is_empty());
                 assert!(
@@ -3734,7 +3855,7 @@ mod tests {
                     &decision_log,
                     false,
                 )?;
-                let (checked_write, _, _) = write_cell.checking.take().unwrap().recv()??;
+                let (checked_write, _, _, _) = write_cell.checking.take().unwrap().recv()??;
                 assert_eq!(checked_write.permissions.stages.len(), 1);
                 let stage = &checked_write.permissions.stages[0];
                 assert_eq!(stage.command, "agent prompt set");
@@ -3751,7 +3872,7 @@ mod tests {
                     &decision_log,
                     false,
                 )?;
-                let (after_grant, _, _) = write_cell.checking.take().unwrap().recv()??;
+                let (after_grant, _, _, _) = write_cell.checking.take().unwrap().recv()??;
                 let granted_stage = &after_grant.permissions.stages[0];
                 assert_eq!(granted_stage.outcome, NotebookCellPermissionOutcome::Permit);
                 assert!(
@@ -3786,7 +3907,7 @@ mod tests {
                     &decision_log,
                     false,
                 )?;
-                let (checked_denied, _, _) = denied_cell.checking.take().unwrap().recv()??;
+                let (checked_denied, _, _, _) = denied_cell.checking.take().unwrap().recv()??;
                 assert!(checked_denied.denied.is_some());
                 let denied_stage = &checked_denied.permissions.stages[0];
                 assert_eq!(denied_stage.outcome, NotebookCellPermissionOutcome::Deny);
@@ -3801,5 +3922,344 @@ mod tests {
                 eyre::Ok(())
             })
             .await
+    }
+
+    #[tokio::test]
+    async fn play_button_switches_immediately_to_stop_during_preflight_and_cancels() -> Result<()> {
+        use eframe::egui::PointerButton;
+        use eframe::egui::Pos2;
+        use eframe::egui::Rect;
+        use eframe::egui::Shape;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+                let tracker = AppWorkTracker::new();
+                let mut variables = ShellVariables::default();
+                let decision_log = OperationAuthorizationDecisionLog::in_memory();
+                let human_profile = test_read_profile()?;
+                let notebook_id = "nb-play-preflight-test";
+
+                let mut cell = NotebookCell::new(
+                    1,
+                    false,
+                    "echo immediate".to_owned(),
+                    NotebookCellTrust::Trusted,
+                );
+
+                // Starting preflight immediately marks the cell running and NOT waiting for response.
+                let advanced = cell.authorize_and_start(
+                    &Context::default(),
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    notebook_id,
+                    &human_profile,
+                    &decision_log,
+                    false,
+                )?;
+                assert!(!advanced);
+                assert!(cell.checking.is_some());
+                assert!(cell.is_running());
+                assert!(!cell.needs_response());
+
+                // Hold preflight open deterministically so we can inspect the Play/Stop button
+                // and status row before preflight completes.
+                let preflight_cancel = CancellationToken::new();
+                let (_hold_tx, hold_rx) = std::sync::mpsc::channel();
+                cell.checking = Some(NotebookCellPreflight::new(
+                    hold_rx,
+                    Instant::now(),
+                    preflight_cancel.clone(),
+                ));
+
+                let ctx = Context::default();
+                let render_cell = |cell: &mut NotebookCell,
+                                   variables: &mut ShellVariables,
+                                   events: Vec<Event>| {
+                    let mut output = ctx.run_ui(
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            cell.show(
+                                ui,
+                                variables,
+                                &executor,
+                                &GuiWorkCache::CallerOwned,
+                                &tracker,
+                                notebook_id,
+                                &human_profile,
+                                &decision_log,
+                                false,
+                                false,
+                                0,
+                                false,
+                                false,
+                                false,
+                                |_, _| {},
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                    output.shapes
+                };
+
+                let shapes = render_cell(&mut cell, &mut variables, vec![]);
+                let stop_pos = shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        Shape::Text(text) if text.galley.text() == "■" => {
+                            Some(text.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .expect("expected immediate Stop (■) icon while preflight is in progress");
+                assert!(
+                    !shapes.iter().any(|shape| matches!(
+                        &shape.shape,
+                        Shape::Text(text) if text.galley.text() == "Waiting for approval"
+                    )),
+                    "preflight must not misreport 'Waiting for approval'"
+                );
+
+                // Clicking ■ cancels preflight cleanly without waiting for it to finish.
+                render_cell(
+                    &mut cell,
+                    &mut variables,
+                    vec![Event::PointerMoved(stop_pos)],
+                );
+                render_cell(
+                    &mut cell,
+                    &mut variables,
+                    vec![
+                        Event::PointerMoved(stop_pos),
+                        Event::PointerButton {
+                            pos: stop_pos,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+                render_cell(
+                    &mut cell,
+                    &mut variables,
+                    vec![
+                        Event::PointerMoved(stop_pos),
+                        Event::PointerButton {
+                            pos: stop_pos,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+                assert!(preflight_cancel.is_cancelled());
+                assert!(cell.checking.is_none());
+                assert!(!cell.is_running());
+
+                tracker.finish(executor.cancellation()).await?;
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[test]
+    fn cell_captures_and_displays_logs_after_global_log_buffer_clear_and_rerun() -> Result<()> {
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+        use eframe::egui::PointerButton;
+        use eframe::egui::Pos2;
+        use eframe::egui::Rect;
+        use eframe::egui::Shape;
+        use std::path::Path;
+        use teamy_tracing::capture::LogBuffer;
+        use tracing::Level;
+
+        // `init_tracing` installs CT's real process-global subscriber (with
+        // CaptureLayer + DEBUG history filter across preflight OS threads and
+        // tokio tasks). Run in an isolated child test process so callsite
+        // interest caches cannot race with unrelated parallel unit tests.
+        const CHILD: &str = "CT_CELL_LOGS_AFTER_CLEAR_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "notebook_cell::tests::cell_captures_and_displays_logs_after_global_log_buffer_clear_and_rerun",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .status()?;
+            assert!(status.success(), "isolated cell-logs test child failed");
+            return Ok(());
+        }
+
+        let capture = LogBuffer::new();
+        cloud_terrastodon_tracing::init_tracing(
+            Level::INFO,
+            None::<Level>,
+            None::<&Path>,
+            Some(capture.clone()),
+        )?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+
+        // Emit historical logs and simulate clicking Clear in the Logs page.
+        tracing::info!("historical log before clear");
+        let mut end = 0;
+        assert!(!capture.records_since(&mut end).is_empty());
+        capture.acknowledge_through(end);
+        assert!(capture.records_since(&mut 0).is_empty());
+
+        runtime.block_on(CancellationToken::new().with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope.clone(),
+            );
+            let tracker = AppWorkTracker::new();
+            let ctx = Context::default();
+            let mut variables = ShellVariables::default();
+            let decision_log = OperationAuthorizationDecisionLog::in_memory();
+            let human_profile = test_read_profile()?;
+            let notebook_id = "nb-logs-after-clear";
+
+            let mut cell = NotebookCell::new(
+                1,
+                false,
+                "echo logged".to_owned(),
+                NotebookCellTrust::Trusted,
+            );
+            // Sync the cell's cursor before running (mirrors poll_notebook_runs).
+            cell.poll_logs(&capture, end);
+            cell.authorize_and_start(
+                &ctx,
+                &variables,
+                &executor,
+                &GuiWorkCache::CallerOwned,
+                &tracker,
+                notebook_id,
+                &human_profile,
+                &decision_log,
+                false,
+            )?;
+            let (_approval, source, caller, ready_expression) =
+                cell.checking.take().unwrap().recv()??;
+            let authorized = executor.clone().with_caller(caller);
+            let expression = match ready_expression {
+                Some(expression) => expression,
+                None => source.parse()?,
+            };
+            let logs = cell.logs.take();
+            cell.start_expression_with(
+                expression,
+                &ctx,
+                &variables,
+                &authorized,
+                &GuiWorkCache::CallerOwned,
+                &tracker,
+                NotebookAdmission::Manual(human_profile.clone(), decision_log.clone()),
+                Instant::now(),
+                logs,
+            )?;
+
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while cell.is_running() {
+                    tokio::task::yield_now().await;
+                    cell.poll_run(&mut variables);
+                    cell.poll_logs(&capture, end);
+                }
+            })
+            .await?;
+            cell.poll_logs(&capture, end);
+            assert!(cell.error.is_none(), "{:?}", cell.error);
+
+            // Render NotebookCellLogs: must show "Logs" (not "No logs emitted") and
+            // display captured DEBUG lifecycle records immediately when expanded.
+            let show_args = NotebookCellOutputShowArgs {
+                pid: None,
+                notebook: Some(NotebookId::new()),
+                cell: cell.cell_uuid,
+            };
+            let ui_ctx = Context::default();
+            ui_ctx.global_style_mut(|style| style.animation_time = 0.0);
+            let draw_logs = |cell: &mut NotebookCell, events: Vec<Event>| {
+                let mut frame = ui_ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 500.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| NotebookCellLogs::show(cell.logs.as_mut(), ui, show_args.clone()),
+                );
+                frame.textures_delta.clear();
+                frame.shapes
+            };
+            let collapsed = draw_logs(&mut cell, vec![]);
+            assert!(
+                !collapsed.iter().any(|shape| matches!(
+                    &shape.shape,
+                    Shape::Text(text) if text.galley.text() == "No logs emitted for this cell"
+                )),
+                "cell run after clearing logs must not say 'No logs emitted for this cell'; captured={:?}",
+                capture.records_since(&mut 0)
+            );
+            let logs_pos = collapsed
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == "Logs" => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("expected expandable Logs header for cell run");
+            draw_logs(
+                &mut cell,
+                vec![
+                    Event::PointerMoved(logs_pos),
+                    Event::PointerButton {
+                        pos: logs_pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+            draw_logs(
+                &mut cell,
+                vec![
+                    Event::PointerMoved(logs_pos),
+                    Event::PointerButton {
+                        pos: logs_pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+            let expanded = draw_logs(&mut cell, vec![]);
+            assert!(
+                expanded.iter().any(|shape| matches!(
+                    &shape.shape,
+                    Shape::Text(text)
+                        if text.galley.text().contains("Notebook cell preflight completed")
+                            || text.galley.text().contains("Starting notebook cell execution")
+                            || text.galley.text().contains("Completed notebook cell execution")
+                )),
+                "expanding cell Logs must immediately display captured cell lifecycle records"
+            );
+
+            tracker.finish(executor.cancellation()).await?;
+            eyre::Ok(())
+        }))
     }
 }

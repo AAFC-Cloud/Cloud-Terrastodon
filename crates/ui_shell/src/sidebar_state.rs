@@ -1,4 +1,6 @@
+use crate::sidebar_collapse_all_strip::SidebarCollapseAllStrip;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_all_slot;
 use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use eframe::egui::Frame;
 use eframe::egui::Id;
@@ -64,6 +66,9 @@ impl SidebarState {
         let compact_width = 44.0_f32.min(ui.available_width());
         let max_width = (ui.available_width() * 0.62).clamp(compact_width, 320.0);
         let mut toggle = false;
+        let collapse_all_active = SidebarCollapseAllStrip::is_active(ui.ctx());
+        let inner_slot_height =
+            (SidebarCollapseAllStrip::HEIGHT - f32::from(frame.inner_margin.bottom)).max(0.0);
         let result = Panel::show_switched(
             ui,
             &mut self.expanded,
@@ -80,10 +85,24 @@ impl SidebarState {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
                 toggle = sidebar_expansion_toggle(ui, expanded, label);
+                if collapse_all_active && inner_slot_height > 0.0 {
+                    sidebar_vertical_collapse_all_slot(ui, inner_slot_height);
+                }
                 sidebar_vertical_collapse_toggle(ui, &mut self.collapsed_vertically, label);
                 contents(ui, expanded)
             },
         );
+        if collapse_all_active {
+            let outer = result.response.rect;
+            let strip = eframe::egui::Rect::from_min_max(
+                eframe::egui::Pos2::new(
+                    outer.left(),
+                    (outer.bottom() - SidebarCollapseAllStrip::HEIGHT).max(outer.top()),
+                ),
+                outer.right_bottom(),
+            );
+            SidebarCollapseAllStrip::record(ui.ctx(), strip);
+        }
         if toggle {
             self.expanded = !self.expanded;
             ui.ctx().request_repaint();

@@ -750,6 +750,26 @@ impl CloudTerrastodonShellExpression {
                     return Self::parse_command(help, position);
                 }
                 if let Some(depth) = ShapeCommand::parse_shape_flag(&args[path_len..])? {
+                    let app_group = if path_len == 0 {
+                        let mut app_level = ShellCliSource::get()?.schema()?.args();
+                        let mut app_len = 0;
+                        for token in args.iter() {
+                            let Some(command) = app_level.find_subcommand(token) else {
+                                break;
+                            };
+                            app_len += 1;
+                            app_level = command.args();
+                        }
+                        (app_len > 0 && app_level.has_subcommands())
+                            .then(|| args[..app_len].join(" "))
+                    } else {
+                        None
+                    };
+                    if let Some(group) = app_group {
+                        bail!(
+                            "`{group}` is a command group and does not declare an output shape. Run `help list {group} --short` to see available subcommands"
+                        );
+                    }
                     if is_command_group {
                         bail!(
                             "`{command_path}` is a command group and does not declare an output shape. Run `help list {command_path} --short` to see available subcommands"

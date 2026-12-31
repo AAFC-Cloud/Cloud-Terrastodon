@@ -1,6 +1,7 @@
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_column_preference::ReflectedTableColumnPreference;
+use crate::reflected_table_column_widths::ReflectedTableColumnWidths;
 use crate::reflected_value_kind::ReflectedValueKind;
 use crate::reflected_value_presentation::ReflectedValuePresentation;
 use crate::reflected_value_presentation_descriptor::ReflectedValuePresentationDescriptor;
@@ -144,6 +145,33 @@ impl ReflectedTableColumnsState {
         resolved
     }
 
+    /// Move the column identified by `source_key` immediately before or after
+    /// `target_key`, preserving hidden columns and presentations. Returns `true`
+    /// when the ordering changed.
+    pub fn reorder_column(
+        prefs: &mut Vec<ReflectedTableColumnPreference>,
+        source_key: &str,
+        target_key: &str,
+        before: bool,
+    ) -> bool {
+        if source_key == target_key {
+            return false;
+        }
+        let Some(from) = prefs.iter().position(|pref| pref.key == source_key) else {
+            return false;
+        };
+        let original = prefs.clone();
+        let item = prefs.remove(from);
+        if let Some(target_idx) = prefs.iter().position(|pref| pref.key == target_key) {
+            let insert_at = (target_idx + usize::from(!before)).min(prefs.len());
+            prefs.insert(insert_at, item);
+            *prefs != original
+        } else {
+            prefs.insert(from.min(prefs.len()), item);
+            false
+        }
+    }
+
     /// Return ordered `(source_column_index, resolved_preference)` entries for visible columns.
     #[must_use]
     pub fn visible_entries<O>(
@@ -186,10 +214,11 @@ impl ReflectedTableColumnsState {
     ) -> (Vec<ReflectedTableColumnPreference>, bool) {
         let saved = Self::load(ui.ctx(), table_id);
         let mut prefs = saved.reconcile(columns);
+        let mut widths = ReflectedTableColumnWidths::load(ui.ctx(), table_id);
         let defaults = Self::defaults_for(columns);
         let visible_count = prefs.iter().filter(|pref| pref.visible).count();
         let total = prefs.len();
-        let customized = prefs != defaults;
+        let customized = prefs != defaults || widths.has_overrides();
         let chip_label = if visible_count == total {
             if customized {
                 "Columns · Custom".to_owned()
@@ -201,6 +230,7 @@ impl ReflectedTableColumnsState {
         };
 
         let mut changed = false;
+        let mut widths_changed = false;
         let mut reset_requested = false;
         ui.push_id(table_id.with("manage-columns"), |ui| {
             portal_filter_chip(ui, chip_label, |ui| {
@@ -210,7 +240,7 @@ impl ReflectedTableColumnsState {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled(customized, eframe::egui::Button::new("Reset").small())
-                            .tooltip_above("Restore default order, visibility, and formats")
+                            .tooltip_above("Restore default order, visibility, widths, and formats")
                             .clicked()
                         {
                             reset_requested = true;
@@ -228,7 +258,7 @@ impl ReflectedTableColumnsState {
                         }
                     });
                 });
-                ui.weak("Toggle visibility, drag or use arrows to reorder, and pick a format.");
+                ui.weak("Toggle visibility, drag headers or arrows to reorder, and pick a format.");
                 ui.separator();
 
                 let mut move_action: Option<(usize, usize)> = None;
@@ -239,8 +269,10 @@ impl ReflectedTableColumnsState {
                     sample_kinds,
                     custom_presentations,
                     &mut prefs,
+                    &mut widths,
                     visible_count,
                     &mut changed,
+                    &mut widths_changed,
                     &mut move_action,
                 );
                 if let Some((from, to)) = move_action
@@ -251,23 +283,19 @@ impl ReflectedTableColumnsState {
                     prefs.swap(from, to);
                     changed = true;
                 }
-                if let Some((source_key, target_key, before)) = drag_reorder
-                    && let Some(from) = prefs.iter().position(|pref| pref.key == source_key)
-                {
-                    let item = prefs.remove(from);
-                    if let Some(target_idx) = prefs.iter().position(|pref| pref.key == target_key) {
-                        prefs.insert(target_idx + usize::from(!before), item);
-                        changed = true;
-                    } else {
-                        prefs.insert(from.min(prefs.len()), item);
-                    }
+                if let Some((source_key, target_key, before)) = drag_reorder {
+                    changed |= Self::reorder_column(&mut prefs, &source_key, &target_key, before);
                 }
             });
         });
 
         if reset_requested {
             Self::reset(ui.ctx(), table_id);
+            ReflectedTableColumnWidths::reset(ui.ctx(), table_id);
             return (defaults, true);
+        }
+        if widths_changed {
+            ReflectedTableColumnWidths::save(ui.ctx(), table_id, &widths);
         }
         if changed {
             Self::save(
@@ -278,7 +306,7 @@ impl ReflectedTableColumnsState {
                 },
             );
         }
-        (prefs, changed)
+        (prefs, changed || widths_changed)
     }
 }
 
@@ -293,8 +321,10 @@ fn show_column_rows<O>(
     sample_kinds: &[ReflectedValueKind],
     custom_presentations: &[Vec<ReflectedValuePresentationDescriptor>],
     prefs: &mut [ReflectedTableColumnPreference],
+    widths: &mut ReflectedTableColumnWidths,
     visible_count: usize,
     changed: &mut bool,
+    widths_changed: &mut bool,
     move_action: &mut Option<(usize, usize)>,
 ) -> Option<(String, String, bool)> {
     let mut drag_reorder = None;
@@ -376,6 +406,15 @@ fn show_column_rows<O>(
                             if check.changed() {
                                 pref.visible = visible;
                                 *changed = true;
+                            }
+                            if pref.visible
+                                && widths.is_key_collapsed(&key)
+                                && ui
+                                    .small_button("Expand")
+                                    .tooltip_above("Restore this column from 0 width")
+                                    .clicked()
+                            {
+                                *widths_changed |= widths.restore_key(&key);
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

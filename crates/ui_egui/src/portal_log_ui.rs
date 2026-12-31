@@ -8,14 +8,20 @@ use crate::portal_search::portal_search;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::response_tooltip::ResponseTooltip;
 use crate::table_row_background::TableRowBackground;
+use cloud_terrastodon_ui_shell::reflected_table_column_widths::ReflectedTableColumnWidths;
 use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
+use cloud_terrastodon_ui_shell::table_column_layout::TableColumnLayout;
+use cloud_terrastodon_ui_shell::table_column_order::TableColumnOrder;
+use cloud_terrastodon_ui_shell::table_column_spec::TableColumnSpec;
 use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::Color32;
 use eframe::egui::ComboBox;
 use eframe::egui::Frame;
+use eframe::egui::Id;
 use eframe::egui::Label;
 use eframe::egui::Panel;
+use eframe::egui::Rangef;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::TextWrapMode;
@@ -33,6 +39,14 @@ use teamy_tracing::gui::LogView;
 use teamy_tracing::gui::escape_display;
 
 const LOG_SORT_ID: &str = "log-record-order";
+const PORTAL_LOG_COLUMNS_ID: &str = "portal-log-columns";
+const PORTAL_LOG_COLUMN_DEFS: [(&str, &str, f32, bool); 5] = [
+    ("time", "Time", 96.0, false),
+    ("level", "Level", 56.0, false),
+    ("target", "Target", 156.0, false),
+    ("scopes", "Scopes", 146.0, false),
+    ("message", "Message", 110.0, true),
+];
 
 impl MyApp {
     pub(crate) fn show_portal_logs(&mut self, ui: &mut Ui) {
@@ -118,6 +132,24 @@ impl MyApp {
                 ui.ctx().copy_text(selected_log_text(&records, start, &checked));
             }
             clear = ui.button("Clear").clicked();
+            let columns_id = Id::new(PORTAL_LOG_COLUMNS_ID);
+            let default_order: Vec<String> = PORTAL_LOG_COLUMN_DEFS
+                .iter()
+                .map(|(key, _, _, _)| (*key).to_owned())
+                .collect();
+            let order = TableColumnOrder::load(ui.ctx(), columns_id).reconcile(
+                &PORTAL_LOG_COLUMN_DEFS.map(|(key, _, _, _)| key),
+            );
+            let widths = ReflectedTableColumnWidths::load(ui.ctx(), columns_id);
+            if (order != default_order || widths.has_overrides())
+                && ui
+                    .button("Reset columns")
+                    .tooltip_above("Restore default Logs column order and widths")
+                    .clicked()
+            {
+                TableColumnOrder::reset(ui.ctx(), columns_id);
+                ReflectedTableColumnWidths::reset(ui.ctx(), columns_id);
+            }
         });
         if clear {
             self.log_capture.acknowledge_through(end);
@@ -257,25 +289,72 @@ fn show_log_records(
         .map(|row| ((row as f32 + 0.5) * row_pitch - height * 0.5).clamp(0.0, max_offset))
         .or_else(|| jump_to_tail.then_some(max_offset));
 
+    let columns_id = Id::new(PORTAL_LOG_COLUMNS_ID);
+    let default_keys = PORTAL_LOG_COLUMN_DEFS.map(|(key, _, _, _)| key);
+    let mut ordered_keys = TableColumnOrder::load(ui.ctx(), columns_id).reconcile(&default_keys);
+    let mut saved_widths = ReflectedTableColumnWidths::load(ui.ctx(), columns_id);
+    let ordered_columns: Vec<usize> = ordered_keys
+        .iter()
+        .filter_map(|key| {
+            PORTAL_LOG_COLUMN_DEFS
+                .iter()
+                .position(|(def_key, _, _, _)| *def_key == key.as_str())
+        })
+        .collect();
+    let specs: Vec<TableColumnSpec<'_>> = ordered_columns
+        .iter()
+        .map(|&source_idx| {
+            let (key, label, width, remainder) = PORTAL_LOG_COLUMN_DEFS[source_idx];
+            let spec = TableColumnSpec::new(key, label, width);
+            if remainder {
+                spec.fill_remainder()
+            } else {
+                spec
+            }
+        })
+        .collect();
+    let item_spacing_x = ui.spacing().item_spacing.x;
+    let column_layout = TableColumnLayout::compute(
+        &specs,
+        &saved_widths,
+        ui.available_width(),
+        32.0,
+        item_spacing_x,
+    );
+    let mut header_reorder = None;
+
     ui.push_id("log-table", |ui| {
+        let mut header_rects = Vec::with_capacity(column_layout.visible_indices().len());
+        let mut all_collapsed_rect = None;
+        let table_top = ui.next_widget_position().y;
+        let mut table_bottom = table_top + HEADER_HEIGHT;
         show_inventory_table(ui, |table| {
-            let table = table
+            let mut table = table
                 .id_salt("log-records")
+                .resizable(false)
                 .stick_to_bottom(*follow_latest)
                 .max_scroll_height(height)
-                .column(Column::exact(32.0).resizable(false))
-                .column(Column::initial(96.0).at_least(80.0).clip(true))
-                .column(Column::initial(56.0).at_least(48.0).clip(true))
-                .column(Column::initial(156.0).at_least(80.0).clip(true))
-                .column(Column::initial(146.0).at_least(60.0).clip(true))
-                .column(Column::remainder().at_least(60.0).clip(true));
+                .column(Column::exact(32.0).resizable(false));
+            if column_layout.visible_indices().is_empty() {
+                table = table.column(
+                    Column::exact(TableColumnLayout::ALL_COLLAPSED_ANCHOR_WIDTH).resizable(false),
+                );
+            } else {
+                for &col_idx in column_layout.visible_indices() {
+                    table = table.column(
+                        Column::exact(column_layout.width_at(col_idx))
+                            .resizable(false)
+                            .clip(true),
+                    );
+                }
+            }
             let table = if let Some(offset) = scroll_offset {
                 // Establish the offset before the table chooses which rows to draw.
                 table.vertical_scroll_offset(offset)
             } else {
                 table
             };
-            table
+            let table_response = table
                 .header(HEADER_HEIGHT, |mut header| {
                     header.col(|ui| {
                         let count = visible
@@ -302,13 +381,33 @@ fn show_log_records(
                             ui.ctx().request_repaint();
                         }
                     });
-                    for (column, title) in ["Time", "Level", "Target", "Scopes", "Message"]
-                        .into_iter()
-                        .enumerate()
-                    {
+                    if column_layout.visible_indices().is_empty() {
                         header.col(|ui| {
-                            sort.show_column_header(ui, title, column, sort_id);
+                            all_collapsed_rect = Some(column_layout.show_all_collapsed_header(ui));
                         });
+                    } else {
+                        for (visible_pos, &col_idx) in
+                            column_layout.visible_indices().iter().enumerate()
+                        {
+                            let source_idx = ordered_columns[col_idx];
+                            let spec = specs[col_idx];
+                            header.col(|ui| {
+                                let (rect, dropped) = column_layout.show_header_cell(
+                                    ui,
+                                    columns_id,
+                                    visible_pos,
+                                    spec,
+                                    source_idx,
+                                    &mut sort,
+                                    sort_id,
+                                    None,
+                                );
+                                header_rects.push(rect);
+                                if let Some(dropped) = dropped {
+                                    header_reorder = Some(dropped);
+                                }
+                            });
+                        }
                     }
                 })
                 .body(|mut body| {
@@ -331,38 +430,73 @@ fn show_log_records(
                             }
                             is_checked
                         });
-                        row.col(|ui| {
-                            ui.add(Label::new(log_time_text(record)).truncate());
-                        });
-                        row.col(|ui| {
-                            ui.label(level_label(ui, record.level));
-                        });
-                        row.col(|ui| {
-                            let target = escape_display(&record.target);
-                            ui.add(Label::new(&target).truncate()).tooltip_above(target);
-                        });
-                        row.col(|ui| {
-                            let scopes = log_scopes(record);
-                            ui.add(Label::new(&scopes).truncate()).tooltip_above(scopes);
-                        });
-                        row.col(|ui| {
-                            let message = escape_display(&record.message);
-                            ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-                            let label = RichText::new(&message);
-                            let label = if *selected == Some(identity) {
-                                label.strong()
-                            } else {
-                                label
-                            };
-                            if ui.link(label).tooltip_above(message).clicked() {
-                                *selected = (*selected != Some(identity)).then_some(identity);
-                                ui.ctx().request_repaint();
+                        if column_layout.visible_indices().is_empty() {
+                            row.col(|_| {});
+                        } else {
+                            for &col_idx in column_layout.visible_indices() {
+                                let source_idx = ordered_columns[col_idx];
+                                row.col(|ui| match source_idx {
+                                    0 => {
+                                        ui.add(Label::new(log_time_text(record)).truncate());
+                                    }
+                                    1 => {
+                                        ui.label(level_label(ui, record.level));
+                                    }
+                                    2 => {
+                                        let target = escape_display(&record.target);
+                                        ui.add(Label::new(&target).truncate())
+                                            .tooltip_above(target);
+                                    }
+                                    3 => {
+                                        let scopes = log_scopes(record);
+                                        ui.add(Label::new(&scopes).truncate())
+                                            .tooltip_above(scopes);
+                                    }
+                                    _ => {
+                                        let message = escape_display(&record.message);
+                                        ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+                                        let label = RichText::new(&message);
+                                        let label = if *selected == Some(identity) {
+                                            label.strong()
+                                        } else {
+                                            label
+                                        };
+                                        if ui.link(label).tooltip_above(message).clicked() {
+                                            *selected =
+                                                (*selected != Some(identity)).then_some(identity);
+                                            ui.ctx().request_repaint();
+                                        }
+                                    }
+                                });
                             }
-                        });
+                        }
                     });
                 });
+            table_bottom = table_response
+                .inner_rect
+                .bottom()
+                .max(table_top + HEADER_HEIGHT);
         });
+        let _ = column_layout.finish_resize_overlay(
+            ui,
+            columns_id,
+            &specs,
+            &header_rects,
+            all_collapsed_rect,
+            Rangef::new(table_top, table_bottom),
+            item_spacing_x,
+            &mut saved_widths,
+        );
     });
+    if let Some((source_key, target_key, before)) = header_reorder
+        && TableColumnOrder::reorder_key(&mut ordered_keys, &source_key, &target_key, before)
+    {
+        TableColumnOrder::save(
+            ui.ctx(),
+            columns_id,
+            &TableColumnOrder { keys: ordered_keys },
+        );
+    }
     if sort != initial_sort {
         *follow_latest = sort == ReflectedTableSort::INITIAL;
     }
@@ -727,5 +861,93 @@ mod tests {
             .fields
             .push(("network_request".into(), LogValue::Text("true".into())));
         assert!(PortalLogToast::from_record(1, &record, now).is_none());
+    }
+
+    #[test]
+    fn portal_logs_columns_support_header_drag_reordering_and_cascade_collapse() {
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+        use eframe::egui::PointerButton;
+
+        let context = Context::default();
+        let records = [synthetic_log("hello logs")];
+        let draw = |events: Vec<Event>| {
+            let mut rows: Vec<_> = records.iter().enumerate().collect();
+            let mut follow = false;
+            let mut selected = None;
+            let mut checked = HashSet::new();
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 260.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show_log_records(
+                        ui,
+                        &mut rows,
+                        &mut follow,
+                        None,
+                        &mut selected,
+                        &mut checked,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let header_rect = |frame: &eframe::egui::FullOutput, prefix: &str| -> Rect {
+            frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text().starts_with(prefix) => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing header {prefix:?}"))
+        };
+
+        let initial = draw(vec![]);
+        let message_center = header_rect(&initial, "Message").center();
+        let time_left = Pos2::new(
+            header_rect(&initial, "Time").left() + 4.0,
+            header_rect(&initial, "Time").center().y,
+        );
+
+        // Drag Message header before Time header.
+        draw(vec![
+            Event::PointerMoved(message_center),
+            Event::PointerButton {
+                pos: message_center,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        draw(vec![Event::PointerMoved(time_left)]);
+        draw(vec![
+            Event::PointerMoved(time_left),
+            Event::PointerButton {
+                pos: time_left,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+
+        let columns_id = Id::new(PORTAL_LOG_COLUMNS_ID);
+        let default_keys = PORTAL_LOG_COLUMN_DEFS.map(|(key, _, _, _)| key);
+        assert_eq!(
+            TableColumnOrder::load(&context, columns_id).reconcile(&default_keys),
+            ["message", "time", "level", "target", "scopes"]
+        );
+
+        let reordered = draw(vec![]);
+        assert!(
+            header_rect(&reordered, "Message").left() < header_rect(&reordered, "Time").left(),
+            "Message column should render left of Time after header drag"
+        );
     }
 }

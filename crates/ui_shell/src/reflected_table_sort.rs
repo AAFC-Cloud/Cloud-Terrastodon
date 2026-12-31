@@ -71,14 +71,15 @@ impl ReflectedTableSort {
         }
     }
 
-    fn select(&mut self, column: usize, from_right: bool) {
+    pub fn select(&mut self, column: usize, from_right: bool) {
         self.descending =
             self.column == column && self.from_right == from_right && !self.descending;
         self.column = column;
         self.from_right = from_right;
     }
 
-    fn indicator(self, column: usize) -> &'static str {
+    #[must_use]
+    pub fn indicator(self, column: usize) -> &'static str {
         if self.column != column {
             return "↕";
         }

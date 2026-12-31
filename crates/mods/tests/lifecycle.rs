@@ -367,3 +367,44 @@ fn attention_tracks_external_updates_and_prune_removes_only_unselected_absent_bu
     pruned.require_active(&weather_v2)?;
     Ok(())
 }
+
+#[test]
+fn snapshot_arc_caches_clean_and_stale_external_builds_until_files_or_catalogue_change()
+-> Result<()> {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let store = host(root, "A")?;
+    let file = root.join("station.exe");
+    let build_v1 = provider(&file, "station")?;
+    let key = build_v1.key("weather");
+    let original_bytes = fs::read(&file)?;
+    store.add(&file, true, None)?;
+
+    let first = store.snapshot_arc()?;
+    let second = store.snapshot_arc()?;
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(first.row(&key)?.present);
+
+    // Rebuild the external executable in place without running discover.
+    let _build_v2 = provider(&file, "forecast")?;
+    let rebuilt_first = store.snapshot_arc()?;
+    let rebuilt_second = store.snapshot_arc()?;
+    assert!(!rebuilt_first.row(&key)?.present);
+    assert!(!Arc::ptr_eq(&first, &rebuilt_first));
+    assert!(Arc::ptr_eq(&rebuilt_first, &rebuilt_second));
+
+    // Restoring the original executable invalidates the cached observation immediately.
+    fs::write(&file, &original_bytes)?;
+    let restored = store.snapshot_arc()?;
+    assert!(restored.row(&key)?.present);
+    assert!(!Arc::ptr_eq(&rebuilt_first, &restored));
+
+    // An out-of-band catalogue update through another Store handle invalidates the cache.
+    host(root, "A")?.change(&[Change::Permit(key.clone())])?;
+    let after_external_write = store.snapshot_arc()?;
+    assert!(after_external_write.row(&key)?.permitted);
+    assert!(!Arc::ptr_eq(&restored, &after_external_write));
+    Ok(())
+}

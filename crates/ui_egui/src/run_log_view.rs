@@ -7,11 +7,17 @@ use crate::portal_log_ui::log_time_text;
 use crate::portal_log_ui::show_record;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::response_tooltip::ResponseTooltip;
+use cloud_terrastodon_ui_shell::reflected_table_column_widths::ReflectedTableColumnWidths;
 use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
+use cloud_terrastodon_ui_shell::table_column_layout::TableColumnLayout;
+use cloud_terrastodon_ui_shell::table_column_order::TableColumnOrder;
+use cloud_terrastodon_ui_shell::table_column_spec::TableColumnSpec;
 use eframe::egui::Button;
 use eframe::egui::ComboBox;
 use eframe::egui::Frame;
+use eframe::egui::Id;
 use eframe::egui::Panel;
+use eframe::egui::Rangef;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use egui_extras::Column;
@@ -20,6 +26,14 @@ use teamy_tracing::capture::LogLevel;
 use teamy_tracing::capture::LogRecord;
 use teamy_tracing::gui::LogView;
 use teamy_tracing::gui::escape_display;
+
+const RUN_LOG_COLUMNS_ID: &str = "run-log-columns";
+const RUN_LOG_COLUMN_DEFS: [(&str, &str, f32, bool); 4] = [
+    ("time", "Time", 98.0, false),
+    ("level", "Level", 60.0, false),
+    ("scopes", "Scopes", 146.0, false),
+    ("message", "Message", 110.0, true),
+];
 
 /// A per-run log window. Sequence numbers survive eviction and filtering.
 /// Layout only visits the visible rows. Full reports are rendered on demand.
@@ -56,6 +70,16 @@ impl Default for RunLogView {
 
 impl RunLogView {
     const CAPACITY: usize = 2048;
+
+    pub(crate) fn with_minimum_level(minimum_level: LogLevel) -> Self {
+        Self {
+            filters: LogView {
+                minimum_level,
+                ..Default::default()
+            },
+            ..Self::default()
+        }
+    }
 
     pub(crate) fn push(&mut self, record: LogRecord) {
         if self.records.len() == Self::CAPACITY {
@@ -214,6 +238,12 @@ impl RunLogView {
         if self.first > 0 {
             count.push_str(&format!(" · {} earlier records evicted", self.first));
         }
+        let columns_id = Id::new(RUN_LOG_COLUMNS_ID);
+        let default_keys = RUN_LOG_COLUMN_DEFS.map(|(key, _, _, _)| key);
+        let mut ordered_keys =
+            TableColumnOrder::load(ui.ctx(), columns_id).reconcile(&default_keys);
+        let mut saved_widths = ReflectedTableColumnWidths::load(ui.ctx(), columns_id);
+        let default_order: Vec<String> = default_keys.iter().map(|key| (*key).to_owned()).collect();
         ui.horizontal_wrapped(|ui| {
             ui.weak(count);
             if ui
@@ -222,6 +252,17 @@ impl RunLogView {
                 .clicked()
             {
                 ui.ctx().copy_text(self.filtered_text());
+            }
+            if (ordered_keys != default_order || saved_widths.has_overrides())
+                && ui
+                    .small_button("Reset columns")
+                    .tooltip_above("Restore default log column order and widths")
+                    .clicked()
+            {
+                TableColumnOrder::reset(ui.ctx(), columns_id);
+                ReflectedTableColumnWidths::reset(ui.ctx(), columns_id);
+                ordered_keys = default_order;
+                saved_widths = ReflectedTableColumnWidths::default();
             }
         });
         let sort_id = ui.make_persistent_id("run-log-sort");
@@ -256,31 +297,96 @@ impl RunLogView {
         {
             self.drawn = 0;
         }
+        let ordered_columns: Vec<usize> = ordered_keys
+            .iter()
+            .filter_map(|key| {
+                RUN_LOG_COLUMN_DEFS
+                    .iter()
+                    .position(|(def_key, _, _, _)| *def_key == key.as_str())
+            })
+            .collect();
+        let specs: Vec<TableColumnSpec<'_>> = ordered_columns
+            .iter()
+            .map(|&source_idx| {
+                let (key, label, width, remainder) = RUN_LOG_COLUMN_DEFS[source_idx];
+                let spec = TableColumnSpec::new(key, label, width);
+                if remainder {
+                    spec.fill_remainder()
+                } else {
+                    spec
+                }
+            })
+            .collect();
+        let item_spacing_x = ui.spacing().item_spacing.x;
+        let column_layout = TableColumnLayout::compute(
+            &specs,
+            &saved_widths,
+            ui.available_width(),
+            56.0,
+            item_spacing_x,
+        );
+        let mut header_rects = Vec::with_capacity(column_layout.visible_indices().len());
+        let mut all_collapsed_rect = None;
+        let mut header_reorder = None;
+        let table_top = ui.next_widget_position().y;
+        let mut table_bottom = table_top + HEADER_HEIGHT;
         show_inventory_table(ui, |table| {
             let mut table = table
                 .id_salt("log-rows")
+                .resizable(false)
                 .stick_to_bottom(self.filters.follow_tail)
                 .min_scrolled_height(body_height)
                 .max_scroll_height(body_height)
-                .column(Column::initial(56.0).at_least(44.0).clip(true))
-                .column(Column::initial(98.0).at_least(65.0).clip(true))
-                .column(Column::initial(60.0).at_least(48.0).clip(true))
-                .column(Column::initial(146.0).at_least(60.0).clip(true))
-                .column(Column::remainder().at_least(50.0).clip(true));
+                .column(Column::exact(56.0).resizable(false).clip(true));
+            if column_layout.visible_indices().is_empty() {
+                table = table.column(
+                    Column::exact(TableColumnLayout::ALL_COLLAPSED_ANCHOR_WIDTH).resizable(false),
+                );
+            } else {
+                for &col_idx in column_layout.visible_indices() {
+                    table = table.column(
+                        Column::exact(column_layout.width_at(col_idx))
+                            .resizable(false)
+                            .clip(true),
+                    );
+                }
+            }
             if jump {
                 // Set the viewport before virtualized rows are selected. A scroll-to-row
                 // animation would keep chasing the tail during high-volume logging.
                 let content = (ROW_HEIGHT + spacing) * self.visible.len() as f32 - spacing;
                 table = table.vertical_scroll_offset((content - body_height).max(0.0));
             }
-            table
+            let table_response = table
                 .header(HEADER_HEIGHT, |mut header| {
                     header.col(|_| {});
-                    for (column, label) in ["Time", "Level", "Scopes", "Message"]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        header.col(|ui| self.sort.show_column_header(ui, label, column, sort_id));
+                    if column_layout.visible_indices().is_empty() {
+                        header.col(|ui| {
+                            all_collapsed_rect = Some(column_layout.show_all_collapsed_header(ui));
+                        });
+                    } else {
+                        for (visible_pos, &col_idx) in
+                            column_layout.visible_indices().iter().enumerate()
+                        {
+                            let source_idx = ordered_columns[col_idx];
+                            let spec = specs[col_idx];
+                            header.col(|ui| {
+                                let (rect, dropped) = column_layout.show_header_cell(
+                                    ui,
+                                    columns_id,
+                                    visible_pos,
+                                    spec,
+                                    source_idx,
+                                    &mut self.sort,
+                                    sort_id,
+                                    None,
+                                );
+                                header_rects.push(rect);
+                                if let Some(dropped) = dropped {
+                                    header_reorder = Some(dropped);
+                                }
+                            });
+                        }
                     }
                 })
                 .body(|body| {
@@ -302,34 +408,69 @@ impl RunLogView {
                                 ui.ctx().copy_text(log_record_text(record));
                             }
                         });
-                        row.col(|ui| {
-                            ui.add(eframe::egui::Label::new(log_time_text(record)).truncate());
-                        });
-                        row.col(|ui| {
-                            ui.label(level_label(ui, record.level));
-                        });
-                        row.col(|ui| {
-                            let scopes = log_scopes(record);
-                            ui.add(eframe::egui::Label::new(&scopes).truncate())
-                                .tooltip_above(format!(
-                                    "{scopes}\n{}",
-                                    escape_display(&record.target)
-                                ));
-                        });
-                        row.col(|ui| {
-                            let message =
-                                escape_display(&record.message).replace(['\r', '\n'], " ");
-                            if ui
-                                .add(Button::selectable(active, message).truncate())
-                                .tooltip_above("Show log details")
-                                .clicked()
-                            {
-                                self.selected = (!active).then_some(id);
+                        if column_layout.visible_indices().is_empty() {
+                            row.col(|_| {});
+                        } else {
+                            for &col_idx in column_layout.visible_indices() {
+                                let source_idx = ordered_columns[col_idx];
+                                row.col(|ui| match source_idx {
+                                    0 => {
+                                        ui.add(
+                                            eframe::egui::Label::new(log_time_text(record))
+                                                .truncate(),
+                                        );
+                                    }
+                                    1 => {
+                                        ui.label(level_label(ui, record.level));
+                                    }
+                                    2 => {
+                                        let scopes = log_scopes(record);
+                                        ui.add(eframe::egui::Label::new(&scopes).truncate())
+                                            .tooltip_above(format!(
+                                                "{scopes}\n{}",
+                                                escape_display(&record.target)
+                                            ));
+                                    }
+                                    _ => {
+                                        let message = escape_display(&record.message)
+                                            .replace(['\r', '\n'], " ");
+                                        if ui
+                                            .add(Button::selectable(active, message).truncate())
+                                            .tooltip_above("Show log details")
+                                            .clicked()
+                                        {
+                                            self.selected = (!active).then_some(id);
+                                        }
+                                    }
+                                });
                             }
-                        });
+                        }
                     });
                 });
+            table_bottom = table_response
+                .inner_rect
+                .bottom()
+                .max(table_top + HEADER_HEIGHT);
         });
+        let _ = column_layout.finish_resize_overlay(
+            ui,
+            columns_id,
+            &specs,
+            &header_rects,
+            all_collapsed_rect,
+            Rangef::new(table_top, table_bottom),
+            item_spacing_x,
+            &mut saved_widths,
+        );
+        if let Some((source_key, target_key, before)) = header_reorder
+            && TableColumnOrder::reorder_key(&mut ordered_keys, &source_key, &target_key, before)
+        {
+            TableColumnOrder::save(
+                ui.ctx(),
+                columns_id,
+                &TableColumnOrder { keys: ordered_keys },
+            );
+        }
         if previous != self.sort {
             self.dirty = true;
             self.filters.follow_tail = self.sort == ReflectedTableSort::INITIAL;

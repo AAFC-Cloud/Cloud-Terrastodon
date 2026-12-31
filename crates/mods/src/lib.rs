@@ -2,6 +2,7 @@
 mod add_progress;
 pub use add_progress::AddProgress;
 mod build;
+mod cached_snapshot;
 mod catalogue;
 mod change;
 mod command_claim;

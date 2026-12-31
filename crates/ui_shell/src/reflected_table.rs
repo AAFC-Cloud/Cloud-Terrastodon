@@ -6,6 +6,7 @@ use crate::reflected_object_format::ReflectedObjectFormat;
 use crate::reflected_object_inspector::ReflectedObjectInspector;
 use crate::reflected_table_cell_renderer::ReflectedTableCellRenderer;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::reflected_table_column_widths::ReflectedTableColumnWidths;
 use crate::reflected_table_columns_state::ReflectedTableColumnsState;
 use crate::reflected_table_group::ReflectedTableGroup;
 use crate::reflected_table_group_heading::ReflectedTableGroupHeading;
@@ -28,6 +29,8 @@ use crate::reflected_value_presentation_descriptor::ReflectedValuePresentationDe
 use crate::response_tooltip::ResponseTooltip;
 use crate::shell_checkbox::ShellCheckbox;
 use crate::shell_icon::ShellIcon;
+use crate::table_column_layout::TableColumnLayout;
+use crate::table_column_spec::TableColumnSpec;
 use crate::table_filter::TableFilter;
 use crate::table_row_background::TableRowBackground;
 use eframe::egui::Align;
@@ -39,6 +42,7 @@ use eframe::egui::Image;
 use eframe::egui::ImageSource;
 use eframe::egui::Label;
 use eframe::egui::Layout;
+use eframe::egui::Rangef;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
@@ -1299,10 +1303,24 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         let sort_id = table_id.with("sort");
         let anchor_id = table_id.with("anchor");
         let mut sort = self.sort(ui);
-        let column_prefs =
+        let mut column_prefs =
             ReflectedTableColumnsState::load(ui.ctx(), self.id).reconcile(self.columns);
         let visible_columns =
             ReflectedTableColumnsState::visible_entries(&column_prefs, self.columns);
+        let mut saved_widths = ReflectedTableColumnWidths::load(ui.ctx(), self.id);
+        let column_specs: Vec<TableColumnSpec<'_>> = visible_columns
+            .iter()
+            .map(|(source_index, pref)| {
+                let column = &self.columns[*source_index];
+                let spec = TableColumnSpec::new(&pref.key, &column.label, column.initial_width());
+                if column.has_explicit_width() {
+                    spec
+                } else {
+                    spec.fill_remainder()
+                }
+            })
+            .collect();
+        let item_spacing_x = ui.spacing().item_spacing.x;
         let tree_visible_index = tree.as_ref().map(|(_, tree_field, _, _)| {
             visible_columns
                 .iter()
@@ -1356,12 +1374,20 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 }
             }
         }
-        let min_width = if self.selection_enabled { 40.0 } else { 0.0 }
-            + if expandable { 32.0 } else { 0.0 }
-            + visible_columns
-                .iter()
-                .map(|(source_index, _)| self.columns[*source_index].initial_width())
-                .sum::<f32>();
+        let fixed_prefix_width = match (self.selection_enabled, expandable) {
+            (true, true) => 32.0 + item_spacing_x + 28.0,
+            (true, false) => 32.0,
+            (false, true) => 28.0,
+            (false, false) => 0.0,
+        };
+        let column_layout = TableColumnLayout::compute(
+            &column_specs,
+            &saved_widths,
+            ui.available_width(),
+            fixed_prefix_width,
+            item_spacing_x,
+        );
+        let min_width = column_layout.total_width(fixed_prefix_width, item_spacing_x);
         let height = self.inline_height.unwrap_or_else(|| ui.available_height());
         let body_height = (height - 16.0).max(0.0);
         let row_height = self.row_height.unwrap_or_else(|| {
@@ -1382,6 +1408,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         let mut expansion_changed = false;
         let mut toggled_tree_key: Option<String> = None;
         let mut visible_row_rects: Vec<(usize, Rect)> = Vec::new();
+        let mut header_reorder: Option<(String, String, bool)> = None;
         let tree_nodes = tree.as_ref().map(|(nodes, _, _, _)| *nodes);
         let is_context_at = |index: usize| {
             tree_nodes
@@ -1391,8 +1418,15 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         let pick_row = self.inline_height.is_some() && activate.is_some();
         ScrollArea::horizontal().id_salt(self.id).show(ui, |ui| {
             ui.set_min_width(min_width);
+            let mut header_rects = Vec::with_capacity(column_layout.visible_indices().len());
+            let mut all_collapsed_rect = None;
+            let table_top = ui.next_widget_position().y;
+            let mut table_bottom = table_top + 28.0;
             show_inventory_table(ui, |table| {
-                let mut table = table.id_salt(self.id).max_scroll_height(body_height);
+                let mut table = table
+                    .id_salt(self.id)
+                    .resizable(false)
+                    .max_scroll_height(body_height);
                 if let Some(index) = self.reveal_row {
                     table = table
                         .animate_scrolling(false)
@@ -1410,10 +1444,21 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                 if expandable {
                     table = table.column(Column::exact(28.0).resizable(false));
                 }
-                for (source_index, _) in &visible_columns {
-                    table = table.column(self.columns[*source_index].layout());
+                if column_layout.visible_indices().is_empty() {
+                    table = table.column(
+                        Column::exact(TableColumnLayout::ALL_COLLAPSED_ANCHOR_WIDTH)
+                            .resizable(false),
+                    );
+                } else {
+                    for &col_idx in column_layout.visible_indices() {
+                        table = table.column(
+                            Column::exact(column_layout.width_at(col_idx))
+                                .resizable(false)
+                                .clip(true),
+                        );
+                    }
                 }
-                table
+                let table_response = table
                     .header(28.0, |mut header| {
                         if self.selection_enabled {
                             header.col(|ui| {
@@ -1453,17 +1498,35 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                         if expandable {
                             header.col(|_| {});
                         }
-                        for (source_index, _) in &visible_columns {
-                            let column = &self.columns[*source_index];
+                        if column_layout.visible_indices().is_empty() {
                             header.col(|ui| {
-                                sort.show_column_header_with_hint(
-                                    ui,
-                                    &column.label,
-                                    *source_index,
-                                    sort_id,
-                                    column.header_hint,
-                                );
+                                all_collapsed_rect =
+                                    Some(column_layout.show_all_collapsed_header(ui));
                             });
+                        } else {
+                            for (visible_pos, &col_idx) in
+                                column_layout.visible_indices().iter().enumerate()
+                            {
+                                let (source_index, _) = &visible_columns[col_idx];
+                                let column = &self.columns[*source_index];
+                                let spec = column_specs[col_idx];
+                                header.col(|ui| {
+                                    let (rect, dropped) = column_layout.show_header_cell(
+                                        ui,
+                                        self.id,
+                                        visible_pos,
+                                        spec,
+                                        *source_index,
+                                        &mut sort,
+                                        sort_id,
+                                        column.header_hint,
+                                    );
+                                    header_rects.push(rect);
+                                    if let Some(dropped) = dropped {
+                                        header_reorder = Some(dropped);
+                                    }
+                                });
+                            }
                         }
                     })
                     .body(|mut body| {
@@ -1635,9 +1698,17 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                     });
                                 }
                             }
-                            for (visible_index, (source_index, pref)) in
-                                visible_columns.iter().enumerate()
+                            if column_layout.visible_indices().is_empty() {
+                                if !self.selection_enabled && !expandable {
+                                    row_hovered |= background.first_cell(&mut row, |_| checked);
+                                } else {
+                                    row.col(|_| {});
+                                }
+                            }
+                            for (rendered_pos, &visible_index) in
+                                column_layout.visible_indices().iter().enumerate()
                             {
+                                let (source_index, pref) = &visible_columns[visible_index];
                                 let column = &self.columns[*source_index];
                                 let presentation = &pref.presentation;
                                 let resolved_presentation =
@@ -1878,7 +1949,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                                         response.tooltip_above(text);
                                     }
                                 };
-                                if visible_index == 0 && !self.selection_enabled && !expandable {
+                                if rendered_pos == 0 && !self.selection_enabled && !expandable {
                                     row_hovered |= background.first_cell(&mut row, |ui| {
                                         show_cell(ui);
                                         checked
@@ -1908,8 +1979,35 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
                             body.heterogeneous_rows(heights, draw);
                         }
                     });
+                table_bottom = table_response.inner_rect.bottom().max(table_top + 28.0);
             });
+            let _ = column_layout.finish_resize_overlay(
+                ui,
+                self.id,
+                &column_specs,
+                &header_rects,
+                all_collapsed_rect,
+                Rangef::new(table_top, table_bottom),
+                item_spacing_x,
+                &mut saved_widths,
+            );
         });
+        if let Some((source_key, target_key, before)) = header_reorder
+            && ReflectedTableColumnsState::reorder_column(
+                &mut column_prefs,
+                &source_key,
+                &target_key,
+                before,
+            )
+        {
+            ReflectedTableColumnsState::save(
+                ui.ctx(),
+                self.id,
+                &ReflectedTableColumnsState {
+                    columns: column_prefs,
+                },
+            );
+        }
 
         for (index, row_rect) in visible_row_rects {
             let (id, Some(value)) = row_at(index) else {
@@ -3507,6 +3605,261 @@ mod tests {
         assert!(
             !texts.iter().any(|t| t.contains("never-leak-secret")),
             "sensitive nested field must stay redacted: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn header_drag_reorders_reflected_table_columns_and_preserves_hidden_columns() {
+        #[derive(Facet)]
+        struct Row {
+            a: String,
+            hidden: String,
+            b: String,
+            c: String,
+        }
+
+        let rows = [Row {
+            a: "alpha".to_owned(),
+            hidden: "secret".to_owned(),
+            b: "beta".to_owned(),
+            c: "gamma".to_owned(),
+        }];
+        let columns = [
+            ReflectedTableColumn::<()>::new("First", "a").with_width(120.0),
+            ReflectedTableColumn::new("Hidden", "hidden")
+                .with_width(100.0)
+                .hidden_by_default(),
+            ReflectedTableColumn::new("Second", "b").with_width(120.0),
+            ReflectedTableColumn::new("Third", "c").with_width(120.0),
+        ];
+        const TABLE_KEY: &str = "header-drag-reorder-test";
+        let table_id = Id::new(TABLE_KEY);
+        let context = Context::default();
+        let draw = |events: Vec<Event>| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 260.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ReflectedTable::new(TABLE_KEY, &columns)
+                        .without_selection()
+                        .show_explorable(ui, &rows, |row| Id::new(&row.a), &mut HashMap::new());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let header_rect = |frame: &eframe::egui::FullOutput, prefix: &str| -> Rect {
+            frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text().starts_with(prefix) => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing header starting with {prefix:?}"))
+        };
+
+        let initial = draw(vec![]);
+        let third_center = header_rect(&initial, "Third").center();
+        let first_left = Pos2::new(
+            header_rect(&initial, "First").left() + 4.0,
+            header_rect(&initial, "First").center().y,
+        );
+
+        // Drag "Third" header left of "First" header and release.
+        draw(vec![
+            Event::PointerMoved(third_center),
+            Event::PointerButton {
+                pos: third_center,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        draw(vec![Event::PointerMoved(first_left)]);
+        draw(vec![
+            Event::PointerMoved(first_left),
+            Event::PointerButton {
+                pos: first_left,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+
+        let saved = ReflectedTableColumnsState::load(&context, table_id).reconcile(&columns);
+        let keys: Vec<&str> = saved.iter().map(|pref| pref.key.as_str()).collect();
+        assert_eq!(keys, ["c", "a", "hidden", "b"]);
+        assert!(
+            !saved[2].visible,
+            "hidden column visibility must be preserved"
+        );
+
+        let reordered = draw(vec![]);
+        assert!(
+            header_rect(&reordered, "Third").left() < header_rect(&reordered, "First").left(),
+            "Third column header should now render left of First"
+        );
+    }
+
+    #[test]
+    fn column_resize_cascades_leftward_to_zero_and_double_click_expands_back() {
+        #[derive(Facet)]
+        struct Row {
+            a: String,
+            b: String,
+            c: String,
+            d: String,
+        }
+
+        let rows = [Row {
+            a: "one".to_owned(),
+            b: "two".to_owned(),
+            c: "three".to_owned(),
+            d: "four".to_owned(),
+        }];
+        let columns = [
+            ReflectedTableColumn::<()>::new("ColA", "a").with_width(100.0),
+            ReflectedTableColumn::new("ColB", "b").with_width(100.0),
+            ReflectedTableColumn::new("ColC", "c").with_width(100.0),
+            ReflectedTableColumn::new("ColD", "d").with_width(140.0),
+        ];
+        const TABLE_KEY: &str = "cascade-collapse-test";
+        let table_id = Id::new(TABLE_KEY);
+        let context = Context::default();
+        context.enable_accesskit();
+        let draw = |events: Vec<Event>| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 260.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ReflectedTable::new(TABLE_KEY, &columns)
+                        .without_selection()
+                        .show_explorable(ui, &rows, |row| Id::new(&row.a), &mut HashMap::new());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let initial = draw(vec![]);
+        let col_c_rect = initial
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text().starts_with("ColC") => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("ColC header should render");
+        let col_d_rect = initial
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text().starts_with("ColD") => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("ColD header should render");
+        // Grab the right boundary of ColC (between ColC and ColD).
+        let boundary_start = Pos2::new(col_d_rect.left() - 5.0, col_c_rect.center().y);
+        // Drag 340px leftward to collapse ColC, ColB, and ColA in one continuous gesture.
+        let drag_end = Pos2::new((boundary_start.x - 340.0).max(0.0), boundary_start.y);
+        draw(vec![
+            Event::PointerMoved(boundary_start),
+            Event::PointerButton {
+                pos: boundary_start,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        draw(vec![Event::PointerMoved(
+            boundary_start - Vec2::new(15.0, 0.0),
+        )]);
+        draw(vec![Event::PointerMoved(drag_end)]);
+        draw(vec![
+            Event::PointerMoved(drag_end),
+            Event::PointerButton {
+                pos: drag_end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+
+        let collapsed_widths = ReflectedTableColumnWidths::load(&context, table_id);
+        assert!(
+            collapsed_widths.is_key_collapsed("c"),
+            "ColC should collapse to 0.0: {collapsed_widths:?}"
+        );
+        assert!(
+            collapsed_widths.is_key_collapsed("b"),
+            "ColB should cascade-collapse to 0.0: {collapsed_widths:?}"
+        );
+        assert!(
+            collapsed_widths.is_key_collapsed("a"),
+            "ColA should cascade-collapse to 0.0: {collapsed_widths:?}"
+        );
+
+        // Collapsed frame renders without panicking and exposes the Excel expand-collapsed handle.
+        let collapsed_frame = draw(vec![]);
+        let tree = collapsed_frame.platform_output.accesskit_update.unwrap();
+        let (_, expand_node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("Expand collapsed columns:"))
+            })
+            .expect("collapsed columns should expose an accessible double-divider cue");
+        let cue_bounds = expand_node.bounds().expect("double-divider cue bounds");
+        let cue_center = Pos2::new(
+            ((cue_bounds.x0 + cue_bounds.x1) * 0.5) as f32,
+            ((cue_bounds.y0 + cue_bounds.y1) * 0.5) as f32,
+        );
+
+        // Dragging rightward from the double-divider cue expands ColC smoothly from 0.0.
+        let expand_end = Pos2::new(cue_center.x + 85.0, cue_center.y);
+        draw(vec![
+            Event::PointerMoved(cue_center),
+            Event::PointerButton {
+                pos: cue_center,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        draw(vec![Event::PointerMoved(cue_center + Vec2::new(15.0, 0.0))]);
+        draw(vec![Event::PointerMoved(expand_end)]);
+        draw(vec![
+            Event::PointerMoved(expand_end),
+            Event::PointerButton {
+                pos: expand_end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        let expanded_widths = ReflectedTableColumnWidths::load(&context, table_id);
+        assert!(
+            !expanded_widths.is_key_collapsed("c"),
+            "ColC should expand back from 0.0: {expanded_widths:?}"
+        );
+        assert!(
+            expanded_widths.widths.get("c").copied().unwrap_or(0.0) >= 60.0,
+            "ColC width should reflect rightward drag distance: {expanded_widths:?}"
         );
     }
 }

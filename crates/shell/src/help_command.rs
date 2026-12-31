@@ -43,15 +43,21 @@ impl HelpCommand {
             return Ok(None);
         }
 
-        let schema = ShellCliSource::embedded_schema()?;
-        let mut level = schema.args();
-        let mut path = Vec::new();
-        for arg in args {
-            let Some(subcommand) = level.find_subcommand(arg) else {
-                break;
-            };
-            path.push(subcommand.cli_name().to_owned());
-            level = subcommand.args();
+        let walk = |schema: &'static figue::Schema| {
+            let mut level = schema.args();
+            let mut path = Vec::new();
+            for arg in args {
+                let Some(subcommand) = level.find_subcommand(arg) else {
+                    break;
+                };
+                path.push(subcommand.cli_name().to_owned());
+                level = subcommand.args();
+            }
+            (path, level)
+        };
+        let (mut path, mut level) = walk(ShellCliSource::embedded_schema()?);
+        if path.is_empty() {
+            (path, level) = walk(ShellCliSource::get()?.schema()?);
         }
         let rest = &args[path.len()..];
         let mut help = vec!["help".to_owned()];
@@ -145,7 +151,7 @@ impl HelpCommand {
             self.command_scope()?.clone()
         };
         let owned_context = context.cloned();
-        let prefer_text = self.wants_leaf_text(&scope_tree);
+        let prefer_text = self.wants_command_text(&scope_tree);
         let output = CliOutput::facet_with_text(scope_tree, move |_, writer, scope| {
             let styled = styled_preview_active() || stdout_supports_ansi_colors();
             writer.write_all(
@@ -161,9 +167,9 @@ impl HelpCommand {
         })
     }
 
-    pub(crate) fn wants_leaf_text(&self, tree: &ShellHelpCommand) -> bool {
+    pub(crate) fn wants_command_text(&self, tree: &ShellHelpCommand) -> bool {
         !self.short
-            && tree.subcommands.is_empty()
+            && !tree.path.is_empty()
             && self.command.first().is_some_and(|name| name != "list")
     }
 
@@ -173,22 +179,28 @@ impl HelpCommand {
         self.text_in_context_styled(None, scope, true)
     }
 
-    fn render_native_help(&self, path: &str) -> Option<String> {
+    pub(crate) fn render_native_help_styled(&self, path: &str, styled: bool) -> Option<String> {
         if self.command.is_empty() || self.command[0] == "list" {
             return None;
         }
         let render = ShellCliSource::get().ok()?.native_help?;
-        render(path)
+        let text = with_styled_ansi_colors(|| render(path))?;
+        let help = if styled {
+            text
+        } else {
+            strip_ansi_escapes::strip_str(text)
+        };
+        Some(help.trim_end().to_owned())
     }
 
     /// Render a built-in or mounted command through Figue. Native application
     /// CLI leaves use the mounted host CLI so inherited flags and repository
     /// links appear; shell built-ins render directly from their Facet shape.
     pub(crate) fn render_command_help(&self, command: &AgentShellCommand, styled: bool) -> String {
+        if let Some(help) = self.render_native_help_styled(&command.name, styled) {
+            return help;
+        }
         let render = || {
-            if let Some(help) = self.render_native_help(&command.name) {
-                return help;
-            }
             let description = (command.registration.shape.doc.is_empty()
                 && !command.description.is_empty())
             .then(|| command.description.clone());
@@ -281,6 +293,14 @@ impl HelpCommand {
             return Ok(format!(
                 "Shell commands\n\n{entries}\n\nStage options (accepted by any shell stage)\n\n{stage_options}\n\nRun help <command> for arguments or help list --short for command paths."
             ));
+        }
+        if !self.command.is_empty()
+            && self.command[0] != "list"
+            && let Ok(scope_tree) = self.command_scope()
+            && !scope_tree.subcommands.is_empty()
+            && let Some(help) = self.render_native_help_styled(&scope_tree.path, styled)
+        {
+            return Ok(help);
         }
         Ok(commands
             .into_iter()

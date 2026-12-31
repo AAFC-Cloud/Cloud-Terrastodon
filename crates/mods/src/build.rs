@@ -64,12 +64,37 @@ impl Build {
         report: &mut dyn FnMut(&AddProgress),
     ) -> Result<()> {
         if let Some(path) = self.origin.executable() {
-            let observed = Self::inspect_with_progress(path, "Verifying installed files", report)?;
+            let mut progress = AddProgress::new("Verifying installed files");
+            report(&progress);
+            let canonical = path.canonicalize()?;
+            let observed_manifest = Manifest::inspect_file(&canonical)?;
             ensure!(
-                observed.digest == self.digest && observed.manifest == self.manifest,
+                observed_manifest == self.manifest,
                 "changed executable or registration {}",
                 path.display()
             );
+            let parent = canonical.parent().ok_or_else(|| eyre!("missing parent"))?;
+            progress.include(&canonical)?;
+            for name in self.manifest.dependencies.keys() {
+                progress.include(&parent.join(name))?;
+            }
+            let observed_digest = file_digest(&canonical)?;
+            progress.update(
+                &canonical.file_name().unwrap_or_default().to_string_lossy(),
+                fs::metadata(&canonical)?.len(),
+                true,
+            );
+            report(&progress);
+            ensure!(
+                observed_digest == self.digest,
+                "changed executable or registration {}",
+                path.display()
+            );
+            self.manifest
+                .verify_dependencies_with_progress(parent, |file, bytes, complete| {
+                    progress.update(file, bytes, complete);
+                    report(&progress);
+                })?;
         } else {
             ensure!(
                 current_host == self.digest,

@@ -76,10 +76,13 @@ impl ShellCliSource {
         }
     }
 
-    pub(crate) fn embedded_schema() -> Result<Schema> {
-        let mut config = figue::builder::<ShellCommandArgs>()?.build();
-        RegisteredCliFamily::mount(&mut config.schema)?;
-        Ok(config.schema)
+    pub(crate) fn embedded_schema() -> Result<&'static Schema> {
+        static EMBEDDED: std::sync::LazyLock<Result<Schema>> = std::sync::LazyLock::new(|| {
+            let mut config = figue::builder::<ShellCommandArgs>()?.build();
+            RegisteredCliFamily::mount(&mut config.schema)?;
+            Ok(config.schema)
+        });
+        EMBEDDED.as_ref().map_err(|error| eyre!("{error:#}"))
     }
 
     pub(crate) fn commands(&self) -> Result<Vec<AgentShellCommand>> {
@@ -90,8 +93,12 @@ impl ShellCliSource {
         (self.help)()
     }
 
-    pub(crate) fn schema(&self) -> Result<Schema> {
-        (self.schema)()
+    pub(crate) fn schema(&self) -> Result<&'static Schema> {
+        static APPLICATION: std::sync::LazyLock<Result<Schema>> = std::sync::LazyLock::new(|| {
+            let source = ShellCliSource::get()?;
+            (source.schema)()
+        });
+        APPLICATION.as_ref().map_err(|error| eyre!("{error:#}"))
     }
 
     pub(crate) fn parse(

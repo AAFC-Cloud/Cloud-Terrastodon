@@ -40,7 +40,7 @@ impl NotebookCellLogs {
             run_id: NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed),
             cursor,
             complete: false,
-            view: RunLogView::default(),
+            view: RunLogView::with_minimum_level(LogLevel::Debug),
             counts: [
                 LogLevel::Trace,
                 LogLevel::Debug,
@@ -50,6 +50,10 @@ impl NotebookCellLogs {
             ]
             .map(|level| (level, 0)),
         }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.complete
     }
 
     pub fn span(&self, cell_id: u64) -> Span {

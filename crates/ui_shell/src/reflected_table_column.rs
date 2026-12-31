@@ -233,8 +233,12 @@ impl<O> ReflectedTableColumn<O> {
     pub fn layout(&self) -> Column {
         self.width
             .map_or_else(Column::remainder, Column::initial)
-            .at_least(96.0)
             .clip(true)
+    }
+
+    #[must_use]
+    pub const fn has_explicit_width(&self) -> bool {
+        self.width.is_some()
     }
 
     #[must_use]
