@@ -1,7 +1,8 @@
 use super::notebook_cell_permission_outcome::NotebookCellPermissionOutcome;
 use super::notebook_cell_permission_stage::NotebookCellPermissionStage;
 use super::notebook_cell_preflight_outcome::NotebookCellPreflightOutcome;
-use crate::response_tooltip::ResponseTooltip;
+use super::notebook_cell_preview::show_cell_preview;
+use crate::notebook_cell_permission_row::NotebookCellPermissionRow;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -14,14 +15,12 @@ use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::RuleHistory;
 use cloud_terrastodon_shell::ShellRuleEngine;
 use cloud_terrastodon_shell::ShellRunAs;
-use eframe::egui::Color32;
-use eframe::egui::Grid;
 use eframe::egui::Label;
 use eframe::egui::RichText;
-use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
 use eframe::egui::Ui;
 use eframe::egui::collapsing_header::CollapsingState;
+use eframe::egui::vec2;
 use eyre::Result;
 use jiff::Timestamp;
 use tracing::warn;
@@ -394,6 +393,7 @@ impl NotebookCellPermissions {
         };
         let (permitted, asking, denied, pending) = permissions.counts();
         let total = permissions.stages.len();
+        let resize_id = ui.make_persistent_id("permissions-height");
         let mut clicked = false;
         let mut response = CollapsingState::load_with_default_open(
             ui.ctx(),
@@ -477,65 +477,25 @@ impl NotebookCellPermissions {
             response.toggle();
         }
         response.body(|ui| {
-            ScrollArea::both()
-                .id_salt("cell-permissions-scroll")
-                .max_height(240.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    Grid::new(ui.make_persistent_id("cell-permissions-grid"))
-                        .striped(true)
-                        .spacing([12.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.strong("Stage");
-                            ui.strong("Operation");
-                            ui.strong("Effects");
-                            ui.strong("Outcome");
-                            ui.strong("Reason");
-                            ui.end_row();
-                            for stage in &permissions.stages {
-                                ui.horizontal(|ui| {
-                                    ui.monospace(&stage.command);
-                                    if stage.principal == ExecutionOrigin::Agent {
-                                        ui.label(
-                                            RichText::new("Agent")
-                                                .small()
-                                                .strong()
-                                                .color(Color32::from_rgb(107, 63, 160)),
-                                        );
-                                    }
-                                    if stage.runtime_calls > 1 {
-                                        ui.weak(format!("×{}", stage.runtime_calls));
-                                    }
-                                });
-                                ui.add(
-                                    Label::new(RichText::new(&stage.operation).monospace().small())
-                                        .truncate(),
-                                )
-                                .tooltip_above(&stage.operation);
-                                let effect_color = if stage.is_write() {
-                                    Color32::from_rgb(164, 38, 44)
-                                } else if stage.effects.is_empty() {
-                                    ui.visuals().weak_text_color()
-                                } else {
-                                    Color32::from_rgb(16, 124, 16)
-                                };
-                                ui.label(
-                                    RichText::new(stage.effects_label())
-                                        .small()
-                                        .strong()
-                                        .color(effect_color),
-                                );
-                                ui.label(
-                                    RichText::new(stage.outcome.label())
-                                        .small()
-                                        .strong()
-                                        .color(stage.outcome.color(ui)),
-                                );
-                                ui.add(Label::new(RichText::new(&stage.reason).small()).wrap());
-                                ui.end_row();
-                            }
-                        });
-                });
+            let rows: Vec<NotebookCellPermissionRow> = permissions
+                .stages
+                .iter()
+                .enumerate()
+                .map(|(index, stage)| stage.to_table_row(index + 1))
+                .collect();
+            show_cell_preview(
+                ui,
+                resize_id,
+                "permissions-grip",
+                220.0,
+                "Resize permissions",
+                |ui, height| {
+                    ui.allocate_ui(vec2(ui.available_width(), height), |ui| {
+                        ui.set_min_height(height);
+                        NotebookCellPermissionRow::show_table(ui, &rows);
+                    });
+                },
+            );
         });
     }
 }
@@ -552,9 +512,14 @@ mod tests {
     use cloud_terrastodon_registry::Effect;
     use cloud_terrastodon_shell::CommandProfileId;
     use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::Id;
+    use eframe::egui::ScrollArea;
+    use eframe::egui::Shape;
+    use eframe::egui::vec2;
 
     #[test]
-    fn permissions_section_shows_badge_counts_and_expands_flattened_stages() {
+    fn permissions_section_shows_badge_counts_and_expands_resizable_reflected_table() {
         let permissions = NotebookCellPermissions {
             profile_id: Some(CommandProfileId::default()),
             stages: vec![
@@ -572,7 +537,7 @@ mod tests {
                     operation: "cloud_terrastodon_ollama_cli::ollama_run_cli::OllamaRunArgs"
                         .to_owned(),
                     effects: vec![Effect::Read],
-                    principal: ExecutionOrigin::User,
+                    principal: ExecutionOrigin::Agent,
                     outcome: NotebookCellPermissionOutcome::Permit,
                     reason: "Human approval granted (scope: cell, max uses: 1)".to_owned(),
                     runtime_calls: 3,
@@ -582,26 +547,76 @@ mod tests {
         let ctx = Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.0);
 
-        let closed = draw(&ctx, vec![], |ui| {
-            NotebookCellPermissions::show(Some(&permissions), ui);
-        });
+        let frame = |events| {
+            let mut grip = Id::NULL;
+            let output = draw(&ctx, events, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        grip = ui
+                            .make_persistent_id("permissions-height")
+                            .with("permissions-grip");
+                        NotebookCellPermissions::show(Some(&permissions), ui);
+                    });
+            });
+            (output, ctx.read_response(grip).map(|r| r.rect.center()))
+        };
+
+        let (closed, grip) = frame(vec![]);
+        assert!(grip.is_none());
         let header_pos = find(&closed, "Permissions");
         find(&closed, "2 stages");
         find(&closed, "Permit 2");
 
         // Expand the Permissions section.
-        draw(&ctx, button(header_pos, true), |ui| {
-            NotebookCellPermissions::show(Some(&permissions), ui);
-        });
-        draw(&ctx, button(header_pos, false), |ui| {
-            NotebookCellPermissions::show(Some(&permissions), ui);
-        });
-        let open = draw(&ctx, vec![], |ui| {
-            NotebookCellPermissions::show(Some(&permissions), ui);
-        });
-        find(&open, "ollama run");
-        find(&open, "Read");
-        find(&open, "×3");
-        find(&open, "Human approval granted (scope: cell, max uses: 1)");
+        frame(button(header_pos, true));
+        frame(button(header_pos, false));
+        let (open, grip) = frame(vec![]);
+
+        for expected in [
+            "Stage ↕",
+            "Principal ↕",
+            "Effects ↕",
+            "Outcome ↕",
+            "Operation ↕",
+            "Reason ↕",
+            "map",
+            "ollama run",
+            "Human",
+            "Agent",
+            "Pure",
+            "Read",
+            "Permit",
+            "×3",
+            "Human approval granted (scope: cell, max uses: 1)",
+            "Showing 2 of 2 entries",
+        ] {
+            let rect = open
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == expected => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing rendered text {expected:?}"));
+            assert!(
+                rect.width() > 0.0 && rect.height() > 0.0,
+                "Expected non-zero bounding rect for {expected:?}, got {rect:?}"
+            );
+        }
+
+        // Drag the resize grip down and verify the preview grows accordingly.
+        let start = grip.expect("Expected resize grip while permissions table is expanded");
+        let end = start + vec2(0.0, 60.0);
+        frame(button(start, true));
+        frame(vec![Event::PointerMoved(end)]);
+        frame(button(end, false));
+        let (_, resized_grip) = frame(vec![]);
+        assert!(
+            (resized_grip.unwrap().y - end.y).abs() <= 1.5,
+            "Expected grip to track drag from {start:?} to {end:?}, got {resized_grip:?}"
+        );
     }
 }

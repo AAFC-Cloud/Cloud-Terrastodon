@@ -6,6 +6,7 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest as Reques
 use cloud_terrastodon_execution::OperationAuthorizationScope as Scope;
 use cloud_terrastodon_execution::OutputDisclosureChoice as Output;
 use cloud_terrastodon_execution::PermitResponseDraft;
+use cloud_terrastodon_execution::PipelineInputMatch;
 use cloud_terrastodon_execution::ReviewResponseDraft as Draft;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
@@ -47,6 +48,8 @@ pub(crate) struct ReviewResponseDraftEditor {
     reviewed_fields: Option<Vec<String>>,
     permit_fields_locked: bool,
     reviewed_arguments: CanonicalOperationArguments,
+    reviewed_pipeline_match: Option<PipelineInputMatch>,
+    pin_pipeline_input: bool,
     reviewed_operation: String,
     reviewed_argument_shapes: Vec<String>,
     all_commands: bool,
@@ -57,6 +60,8 @@ impl ReviewResponseDraftEditor {
         let Draft::Permit(permit) = Draft::allow_once(request)? else {
             bail!("Missing single-use permit");
         };
+        let reviewed_pipeline_match = permit.pipeline_match.clone();
+        let pin_pipeline_input = request.pipeline_input.is_some();
         let reviewed_fields = Self::visible_permit_fields(request)?
             .map(|fields| fields.into_keys().collect::<Vec<_>>());
         let reviewed_arguments = request
@@ -88,6 +93,8 @@ impl ReviewResponseDraftEditor {
             permit_fields_locked: reviewed_fields.is_none(),
             reviewed_fields,
             reviewed_arguments,
+            reviewed_pipeline_match,
+            pin_pipeline_input,
             reviewed_operation: request.operation.clone(),
             reviewed_argument_shapes: request.argument_shapes.clone(),
             all_commands: false,
@@ -441,6 +448,109 @@ impl ReviewResponseDraftEditor {
         }
     }
 
+    fn short_id(id: &str) -> String {
+        let mut chars = id.chars();
+        let prefix: String = chars.by_ref().take(12).collect();
+        if chars.next().is_some() {
+            format!("{prefix}…")
+        } else {
+            id.to_owned()
+        }
+    }
+
+    fn pipeline_match_checkbox_description(matcher: &PipelineInputMatch) -> String {
+        match matcher {
+            PipelineInputMatch::AnyInput => "Any input".to_owned(),
+            PipelineInputMatch::ExactShape(shape) => format!("Exact {shape} shape"),
+            PipelineInputMatch::ExactValueDigest { shape, .. } => format!("Exact {shape} digest"),
+            PipelineInputMatch::ResourceIdentity { kind, id } => {
+                format!("{kind:?} {}", Self::short_id(id))
+            }
+        }
+    }
+
+    fn pipeline_match_preview_description(matcher: Option<&PipelineInputMatch>) -> String {
+        match matcher {
+            None => "None (any pipeline input)".to_owned(),
+            Some(PipelineInputMatch::AnyInput) => "Any input".to_owned(),
+            Some(PipelineInputMatch::ExactShape(shape)) => format!("Exact shape ({shape})"),
+            Some(PipelineInputMatch::ExactValueDigest { shape, .. }) => {
+                format!("Exact value digest ({shape})")
+            }
+            Some(PipelineInputMatch::ResourceIdentity { kind, id }) => {
+                format!("Resource identity ({kind:?} {id})")
+            }
+        }
+    }
+
+    fn show_pipeline_input(
+        &mut self,
+        ui: &mut Ui,
+        request: &Request,
+        fields: Option<&BTreeMap<String, String>>,
+    ) {
+        let (Some(pipeline_input), Some(reviewed_match)) =
+            (&request.pipeline_input, &self.reviewed_pipeline_match)
+        else {
+            return;
+        };
+        if self.single()
+            || request.has_hidden_inputs()
+            || self.permit_fields_locked
+            || fields.is_none()
+        {
+            self.permit.pipeline_match = Some(reviewed_match.clone());
+            if !self.single() && request.has_hidden_inputs() {
+                ui.weak("Pipeline input pinned (protected input).");
+            }
+            return;
+        }
+        if let Some(bound_field) = pipeline_input
+            .bound_field
+            .as_deref()
+            .filter(|field| fields.is_some_and(|map| map.contains_key(*field)))
+        {
+            if self.permit_fields.iter().any(|field| field == bound_field) {
+                self.permit.pipeline_match = Some(reviewed_match.clone());
+                ui.weak(format!(
+                    "Pipeline input bound to `{bound_field}` (pinned while `{bound_field}` is checked)."
+                ));
+            } else {
+                self.permit.pipeline_match = None;
+            }
+        } else {
+            let description = Self::pipeline_match_checkbox_description(reviewed_match);
+            ui.add(ShellCheckbox::new(
+                &mut self.pin_pipeline_input,
+                format!("Pin pipeline input ({description})"),
+            ));
+            self.permit.pipeline_match = self.pin_pipeline_input.then(|| reviewed_match.clone());
+        }
+    }
+
+    fn show_unowned_resource_warning(&self, ui: &mut Ui, request: &Request) {
+        if self.single() {
+            return;
+        }
+        let mut unowned = Vec::new();
+        for resource in request.unowned_resources() {
+            let entry = format!("{:?} {}", resource.kind, Self::short_id(&resource.id));
+            if !unowned.contains(&entry) {
+                unowned.push(entry);
+            }
+        }
+        if unowned.is_empty() {
+            return;
+        }
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "This permit also grants access to the reviewed resource(s): {}. Other resources or streams will still require authorization.",
+                unowned.join(", ")
+            ),
+        );
+    }
+
     fn show_arguments(&mut self, ui: &mut Ui, request: &Request) -> Result<()> {
         // Fail closed even for a caller inspecting draft() while Submit is
         // disabled: never leave an earlier unrestricted matcher in the draft.
@@ -450,39 +560,46 @@ impl ReviewResponseDraftEditor {
                 .clone()
                 .unwrap_or_else(|| self.reviewed_arguments.clone()),
         );
+        self.permit.pipeline_match = self.reviewed_pipeline_match.clone();
         let fields = self.editable_permit_fields(request)?;
         if fields.is_none() {
             // Once field visibility is lost, reopening is required before a
             // previously selected wildcard or partial match can be used again.
             self.permit_fields_locked = true;
         }
-        if let Some(fields) = fields.filter(|fields| !fields.is_empty()) {
+        if let Some(fields) = fields.as_ref().filter(|fields| !fields.is_empty()) {
             if self.single() {
                 ui.label("Exact arguments (one call)");
                 ui.add_enabled_ui(false, |ui| {
                     let mut all = fields.keys().cloned().collect();
-                    Self::select_fields(ui, fields, &mut all);
+                    Self::select_fields(ui, fields.clone(), &mut all);
                 });
             } else {
                 ui.label("Match checked arguments (all checked = exact, none = any)");
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Match all (exact)").clicked() {
                         self.permit_fields = fields.keys().cloned().collect();
+                        self.pin_pipeline_input = self.reviewed_pipeline_match.is_some();
                     }
                     if ui.button("Clear all (any)").clicked() {
                         self.permit_fields.clear();
+                        self.pin_pipeline_input = false;
                     }
                 });
-                Self::select_fields(ui, fields, &mut self.permit_fields);
+                Self::select_fields(ui, fields.clone(), &mut self.permit_fields);
             }
         } else {
             ui.label("Exact reviewed arguments (hidden, unavailable, or no selectable arguments)");
         }
         self.permit.argument_match = self.effective_argument_match(request)?;
         if matches!(self.permit.argument_match, Arguments::AnyArguments) {
-            ui.colored_label(ui.visuals().warn_fg_color,
-                "Any arguments for this command — future matching calls can use different arguments.");
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Any arguments for this command — future matching calls can use different arguments.",
+            );
         }
+        self.show_pipeline_input(ui, request, fields.as_ref());
+        self.show_unowned_resource_warning(ui, request);
         Ok(())
     }
 
@@ -712,7 +829,10 @@ impl ReviewResponseDraftEditor {
                     Output::KeepHiddenFromModel => "Keep hidden from model",
                 };
                 ui.label(format!("Output disclosure: {disclosure}"));
-                ui.label(format!("Pipeline input constraint: {}", if permit.pipeline_match.is_some() { "Reviewed input pinned" } else { "None" }));
+                ui.label(format!(
+                    "Pipeline input constraint: {}",
+                    Self::pipeline_match_preview_description(permit.pipeline_match.as_ref())
+                ));
                 ui.label(format!("Reviewed resource grants: {}", permit.resource_grants.len()));
                 ui.label(format!("Note: {}", permit.note.as_deref().unwrap_or("(none)")));
                 if self.defer_promotion {
@@ -883,6 +1003,10 @@ mod tests {
                 .review_notebook_with_variables(&Default::default())?
                 .unwrap()[0]
                 .to_decision_request(ExecutionOrigin::Agent, context);
+            Self::from_request(request)
+        }
+
+        fn from_request(request: Request) -> Result<Self> {
             let ctx = Context::default();
             ctx.enable_accesskit();
             Ok(Self {
@@ -1355,6 +1479,249 @@ mod tests {
             }
         ));
         submission.submit(&Log::in_memory(), None)?;
+        Ok(())
+    }
+
+    fn sample_piped_request(
+        origin: ExecutionOrigin,
+        scope_context: ScopeContext,
+        arguments_json: &str,
+        pipeline_input: cloud_terrastodon_execution::PipelineInputAuthorization,
+    ) -> Result<Request> {
+        use cloud_terrastodon_registry::Effect;
+        use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+        let operation = "example::Speak".to_owned();
+        Ok(Request {
+            caller: None,
+            argument_provenance: BTreeMap::new(),
+            pipeline_input: Some(pipeline_input),
+            resources: Vec::new(),
+            subspace_snapshot: Some(TransitiveActionSubspaceSnapshot {
+                operation: operation.clone(),
+                subspace: "default".to_owned(),
+                direct_effects: vec![Effect::Write],
+                children: Vec::new(),
+            }),
+            operation,
+            argument_shapes: Vec::new(),
+            canonical_arguments: Some(CanonicalOperationArguments::from_json_str(arguments_json)?),
+            presented_arguments: None,
+            origin,
+            scope_context,
+            parent_permit: None,
+        })
+    }
+
+    #[test]
+    fn piped_bound_field_clears_pipeline_match_on_clear_all_and_authorizes_next_value() -> Result<()>
+    {
+        use cloud_terrastodon_execution::PipelineInputAuthorization;
+        use facet_value::Value;
+        let context = ScopeContext::default()
+            .with_notebook_id("nb-1")
+            .with_cell_id("cell-1")
+            .with_new_cell_run("digest".into());
+        let request = sample_piped_request(
+            ExecutionOrigin::User,
+            context,
+            r#"{"text":"first"}"#,
+            PipelineInputAuthorization {
+                shape: "String".to_owned(),
+                canonical_value: Some(Value::from("first")),
+                value_digest: None,
+                bound_field: Some("text".to_owned()),
+                resource: None,
+                provenance: ValueProvenance::new(),
+            },
+        )?;
+        let mut form = Form::from_request(request)?;
+        form.frame(vec![]);
+        assert!(matches!(
+            form.editor.permit.pipeline_match,
+            Some(PipelineInputMatch::ExactValueDigest { .. })
+        ));
+        form.click("Review decision preview");
+        assert!(form.shows("Pipeline input constraint: Exact value digest (String)"));
+
+        form.click("Global (this origin)");
+        assert!(matches!(
+            form.editor.permit.pipeline_match,
+            Some(PipelineInputMatch::ExactValueDigest { .. })
+        ));
+        form.click("Clear all (any)");
+        assert_eq!(form.editor.permit.argument_match, Arguments::AnyArguments);
+        assert_eq!(form.editor.permit.pipeline_match, None);
+        assert!(form.shows("Pipeline input constraint: None (any pipeline input)"));
+
+        // Switching back to One call fails closed to exact arguments and pinned pipeline input.
+        form.click("One call");
+        assert!(matches!(
+            form.editor.permit.pipeline_match,
+            Some(PipelineInputMatch::ExactValueDigest { .. })
+        ));
+        form.click("Global (this origin)");
+        assert_eq!(form.editor.permit.argument_match, Arguments::AnyArguments);
+        assert_eq!(form.editor.permit.pipeline_match, None);
+
+        let log = Log::in_memory();
+        form.submit()?.submit(&log, None)?;
+
+        let mut second = form.request.clone();
+        second.canonical_arguments = Some(CanonicalOperationArguments::from_json_str(
+            r#"{"text":"completely different sentence"}"#,
+        )?);
+        second.pipeline_input = Some(PipelineInputAuthorization {
+            shape: "String".to_owned(),
+            canonical_value: Some(Value::from("completely different sentence")),
+            value_digest: None,
+            bound_field: Some("text".to_owned()),
+            resource: None,
+            provenance: ValueProvenance::new(),
+        });
+        assert!(matches!(
+            log.inspect_at(&second, Timestamp::now())?,
+            Decision::Permit(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn unbound_pipeline_input_checkbox_toggles_pin_and_warns_about_unowned_resources() -> Result<()>
+    {
+        use cloud_terrastodon_execution::CallerPrincipal;
+        use cloud_terrastodon_execution::PipelineInputAuthorization;
+        use cloud_terrastodon_execution::ResourceCapabilityRight;
+        use cloud_terrastodon_execution::ResourceDescriptor;
+        use cloud_terrastodon_execution::ResourceKind;
+        let context = ScopeContext::default()
+            .with_notebook_id("nb-1")
+            .with_cell_id("cell-2")
+            .with_new_cell_run("digest".into());
+        let mut request = sample_piped_request(
+            ExecutionOrigin::User,
+            context,
+            r#"{"text":"hello"}"#,
+            PipelineInputAuthorization {
+                shape: "LiveStreamHandle".to_owned(),
+                canonical_value: None,
+                value_digest: None,
+                bound_field: None,
+                resource: Some(ResourceDescriptor {
+                    kind: ResourceKind::LiveStreamHandle,
+                    id: "stream-1".to_owned(),
+                    owner: CallerPrincipal::NotebookCell {
+                        notebook_id: "nb-1".to_owned(),
+                        cell_id: "cell-1".to_owned(),
+                        origin: ExecutionOrigin::User,
+                        chat_id: None,
+                    },
+                    live_handle_id: None,
+                    generation: 0,
+                    rights: vec![ResourceCapabilityRight::Read],
+                    required_rights: vec![ResourceCapabilityRight::Read],
+                    revoked: false,
+                    label: None,
+                }),
+                provenance: ValueProvenance::new(),
+            },
+        )?;
+        request.caller = Some(CallerPrincipal::NotebookCell {
+            notebook_id: "nb-1".to_owned(),
+            cell_id: "cell-2".to_owned(),
+            origin: ExecutionOrigin::User,
+            chat_id: None,
+        });
+        let mut form = Form::from_request(request)?;
+        form.frame(vec![]);
+        form.click("This notebook");
+
+        let checkbox = "Pin pipeline input (LiveStreamHandle stream-1)";
+        assert!(form.shows(checkbox));
+        assert!(form.shows(
+            "This permit also grants access to the reviewed resource(s): LiveStreamHandle stream-1. Other resources or streams will still require authorization."
+        ));
+        assert!(matches!(
+            form.editor.permit.pipeline_match,
+            Some(PipelineInputMatch::ResourceIdentity {
+                kind: ResourceKind::LiveStreamHandle,
+                ..
+            })
+        ));
+
+        form.click(checkbox);
+        assert_eq!(form.editor.permit.pipeline_match, None);
+        form.click(checkbox);
+        assert!(matches!(
+            form.editor.permit.pipeline_match,
+            Some(PipelineInputMatch::ResourceIdentity { .. })
+        ));
+        form.click("Clear all (any)");
+        assert_eq!(form.editor.permit.pipeline_match, None);
+        form.click("Match all (exact)");
+        assert!(matches!(
+            form.editor.permit.pipeline_match,
+            Some(PipelineInputMatch::ResourceIdentity { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_pipeline_input_never_clears_pipeline_match() -> Result<()> {
+        use cloud_terrastodon_execution::PipelineInputAuthorization;
+        use facet_value::Value;
+        let hidden_request = sample_piped_request(
+            ExecutionOrigin::Agent,
+            chat(),
+            r#"{"text":"secret"}"#,
+            PipelineInputAuthorization {
+                shape: "String".to_owned(),
+                canonical_value: Some(Value::from("secret")),
+                value_digest: None,
+                bound_field: Some("text".to_owned()),
+                resource: None,
+                provenance: ValueProvenance::new().mark_hidden(),
+            },
+        )?;
+        let mut form = Form::from_request(hidden_request)?;
+        form.frame(vec![]);
+        form.click("This chat");
+        assert!(!form.shows("Clear all (any)"));
+        assert!(matches!(
+            form.editor.permit.pipeline_match,
+            Some(PipelineInputMatch::ExactValueDigest { .. })
+        ));
+        // Even if a request begins visible, is cleared, and later gains hidden provenance,
+        // pipeline_match must fail closed immediately.
+        let visible_first = sample_piped_request(
+            ExecutionOrigin::Agent,
+            chat(),
+            r#"{"text":"visible-first"}"#,
+            PipelineInputAuthorization {
+                shape: "String".to_owned(),
+                canonical_value: Some(Value::from("visible-first")),
+                value_digest: None,
+                bound_field: None,
+                resource: None,
+                provenance: ValueProvenance::new(),
+            },
+        )?;
+        let mut late_hidden = Form::from_request(visible_first)?;
+        late_hidden.frame(vec![]);
+        late_hidden.click("This chat");
+        late_hidden.click("Clear all (any)");
+        assert_eq!(late_hidden.editor.permit.pipeline_match, None);
+        late_hidden
+            .request
+            .pipeline_input
+            .as_mut()
+            .unwrap()
+            .provenance = ValueProvenance::new().mark_hidden();
+        late_hidden.frame(vec![]);
+        assert!(matches!(
+            late_hidden.editor.permit.pipeline_match,
+            Some(PipelineInputMatch::ExactValueDigest { .. })
+        ));
+        assert!(!late_hidden.shows("Pin pipeline input (Exact String digest)"));
         Ok(())
     }
 }

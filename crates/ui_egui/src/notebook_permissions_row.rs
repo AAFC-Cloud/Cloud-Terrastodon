@@ -12,6 +12,8 @@ use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_execution::PermitResponseDraft;
+use cloud_terrastodon_execution::PipelineInputMatch;
+use cloud_terrastodon_execution::ResourceKind;
 use cloud_terrastodon_execution::ReviewResponseDraft;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::RegisteredOperation;
@@ -57,14 +59,38 @@ fn grant_source(permit: &OperationAuthorizationPermitDetails) -> String {
         Arguments::CallerRelative { .. } => "Caller-relative arguments",
         Arguments::Redacted { .. } => "Protected arguments",
     };
-    let scope = permit.scope.tier_label();
-    match &permit.scope {
-        OperationAuthorizationScope::Cell { cell_id, .. }
-        | OperationAuthorizationScope::CellRun { cell_id, .. } => {
-            format!("Grant · {scope} · {constraint} · {cell_id}")
-        }
-        _ => format!("Grant · {scope} · {constraint}"),
+    let mut parts = vec![
+        "Grant".to_owned(),
+        permit.scope.tier_label().to_owned(),
+        constraint.to_owned(),
+    ];
+    if let Some(pipeline_match) = &permit.pipeline_match {
+        let label = match pipeline_match {
+            PipelineInputMatch::AnyInput => "Any pipeline input".to_owned(),
+            PipelineInputMatch::ExactShape(shape) => format!("Pinned shape ({shape})"),
+            PipelineInputMatch::ExactValueDigest { shape, .. } => {
+                format!("Pinned input ({shape})")
+            }
+            PipelineInputMatch::ResourceIdentity { kind, .. } => match kind {
+                ResourceKind::LiveStreamHandle => "Pinned stream".to_owned(),
+                ResourceKind::LiveFileHandle => "Pinned file".to_owned(),
+                ResourceKind::LivePlaybackHandle => "Pinned playback".to_owned(),
+                other => format!("Pinned {other:?}"),
+            },
+        };
+        parts.push(label);
     }
+    match permit.resource_grants.len() {
+        0 => {}
+        1 => parts.push("1 resource".to_owned()),
+        count => parts.push(format!("{count} resources")),
+    }
+    if let OperationAuthorizationScope::Cell { cell_id, .. }
+    | OperationAuthorizationScope::CellRun { cell_id, .. } = &permit.scope
+    {
+        parts.push(cell_id.clone());
+    }
+    parts.join(" · ")
 }
 
 impl NotebookPermissionsRow {
@@ -540,5 +566,81 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[test]
+    fn grant_source_surfaces_pipeline_match_and_resource_grants() {
+        use super::grant_source;
+        use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
+        use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
+        use cloud_terrastodon_execution::OperationAuthorizationScope;
+        use cloud_terrastodon_execution::PipelineInputMatch;
+        use cloud_terrastodon_execution::ResourceCapabilityGrant;
+        use cloud_terrastodon_execution::ResourceCapabilityRight;
+        use cloud_terrastodon_execution::ResourceKind;
+        use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+
+        let base_permit =
+            |pipeline_match, resource_grants, scope| OperationAuthorizationPermitDetails {
+                pipeline_match,
+                resource_grants,
+                granted_by: None,
+                review_tx_id: None,
+                delegatable: false,
+                permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                operation: "example::Speak".to_owned(),
+                granted_at: Timestamp::now(),
+                grant_timespan: None,
+                execution_timeout: None,
+                max_uses: None,
+                scope,
+                argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+                approved_subspace_snapshot: TransitiveActionSubspaceSnapshot {
+                    operation: "example::Speak".to_owned(),
+                    subspace: "default".to_owned(),
+                    direct_effects: Vec::new(),
+                    children: Vec::new(),
+                },
+                rule_id: None,
+                note: None,
+            };
+
+        let digest_permit = base_permit(
+            Some(PipelineInputMatch::ExactValueDigest {
+                shape: "String".to_owned(),
+                value_digest: "sha256:abc".to_owned(),
+            }),
+            Vec::new(),
+            OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User),
+        );
+        assert_eq!(
+            grant_source(&digest_permit),
+            "Grant · Global · Any arguments · Pinned input (String)"
+        );
+
+        let stream_permit = base_permit(
+            Some(PipelineInputMatch::ResourceIdentity {
+                kind: ResourceKind::LiveStreamHandle,
+                id: "stream-1".to_owned(),
+            }),
+            vec![ResourceCapabilityGrant {
+                kind: ResourceKind::LiveStreamHandle,
+                id: Some("stream-1".to_owned()),
+                allowed_rights: vec![ResourceCapabilityRight::Read],
+                live_handle_id: None,
+                generation: Some(0),
+                delegatable: false,
+            }],
+            OperationAuthorizationScope::Cell {
+                notebook_id: "nb-1".to_owned(),
+                cell_id: "cell-2".to_owned(),
+                expression_digest: None,
+                origin: ExecutionOrigin::User,
+            },
+        );
+        assert_eq!(
+            grant_source(&stream_permit),
+            "Grant · This cell · Any arguments · Pinned stream · 1 resource · cell-2"
+        );
     }
 }

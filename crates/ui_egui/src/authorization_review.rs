@@ -10,6 +10,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
 use crate::rule_history_view::RuleHistoryView;
 use crate::rule_match_row::RuleMatchRow;
+use crate::saved_grant_row::SavedGrantRow;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::AuthorizationDecisionRequest;
 use cloud_terrastodon_execution::CallerPrincipal;
@@ -30,6 +31,7 @@ pub(crate) enum AuthorizationReview {
     Draft,
     Recorded,
     Rules,
+    SavedGrants,
 }
 
 impl AuthorizationReview {
@@ -110,6 +112,10 @@ impl AuthorizationReview {
         // The tab controls keep their geometry and widget IDs while a background
         // preview appears, disappears, or gains a matching proposal.
         let inline = live.is_some();
+        let is_execution = matches!(
+            snapshot.request.as_deref(),
+            Some(AuthorizationDecisionRequest::Execution(_))
+        );
         let id = ui.make_persistent_id(("review-tab", snapshot.id, inline));
         let mut view = ui.data(|data| data.get_temp(id)).unwrap_or(if inline {
             Self::Summary
@@ -118,6 +124,9 @@ impl AuthorizationReview {
         } else {
             Self::Recorded
         });
+        if view == Self::SavedGrants && (!inline || !is_execution) {
+            view = if inline { Self::Summary } else { Self::Request };
+        }
         ui.horizontal_wrapped(|ui| {
             if inline {
                 ui.selectable_value(&mut view, Self::Summary, "Summary");
@@ -133,6 +142,9 @@ impl AuthorizationReview {
             }
             if inline {
                 ui.selectable_value(&mut view, Self::Rules, "Rules");
+                if is_execution {
+                    ui.selectable_value(&mut view, Self::SavedGrants, "Saved grants");
+                }
             }
         });
         ui.data_mut(|data| data.insert_temp(id, view));
@@ -195,6 +207,34 @@ impl AuthorizationReview {
                         RuleMatchRow::table(ui, &rows)
                     })
                     .inner;
+            }
+            Self::SavedGrants => {
+                let store = live?;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Refresh grants").clicked() {
+                        SavedGrantRow::refresh(ui, store, snapshot);
+                    }
+                    ui.weak(
+                        "Saved grants live in decision-log.ndjson and can also be managed in Notebook -> Permissions -> Saved grants; Rules only shows approvals.json shell rules.",
+                    );
+                });
+                SavedGrantRow::show_revoke_status(ui, store, snapshot);
+                let rows = SavedGrantRow::load(ui, store, snapshot)?;
+                if rows.is_empty() {
+                    ui.weak("No saved grants recorded for this operation.");
+                    return None;
+                }
+                let mut revoke = None;
+                let revoking = SavedGrantRow::is_revoking(ui, store, snapshot);
+                let open = ui
+                    .allocate_ui(vec2(ui.available_width(), height), |ui| {
+                        SavedGrantRow::table(ui, &rows, revoking, &mut revoke)
+                    })
+                    .inner;
+                if let Some(permit_id) = revoke {
+                    SavedGrantRow::revoke(ui, store, snapshot, permit_id);
+                }
+                return open;
             }
         };
         let presentation = id.with(("presentation", view));
@@ -469,5 +509,305 @@ mod tests {
             joined.contains("Missing authorization for LiveStreamHandle stream-1"),
             "{joined}"
         );
+    }
+
+    #[test]
+    fn saved_grants_classify_matching_and_exact_mismatch_reasons() -> eyre::Result<()> {
+        use cloud_terrastodon_execution::CanonicalOperationArguments;
+        use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
+        use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+        use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
+        use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
+        use cloud_terrastodon_execution::OperationAuthorizationScope;
+        use cloud_terrastodon_execution::PipelineInputAuthorization;
+        use cloud_terrastodon_execution::PipelineInputMatch;
+        use cloud_terrastodon_registry::Effect;
+        use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+        use facet_value::Value;
+        use jiff::Span;
+        use jiff::Timestamp;
+
+        let now: Timestamp = "2026-06-01T12:00:00Z".parse()?;
+        let earlier: Timestamp = "2026-06-01T10:00:00Z".parse()?;
+        let op = "example::Speak";
+        let snapshot = TransitiveActionSubspaceSnapshot {
+            operation: op.to_owned(),
+            subspace: "default".to_owned(),
+            direct_effects: vec![Effect::Write],
+            children: Vec::new(),
+        };
+        let mut request = OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: BTreeMap::new(),
+            pipeline_input: Some(PipelineInputAuthorization {
+                shape: "String".to_owned(),
+                canonical_value: Some(Value::from("second sentence")),
+                value_digest: None,
+                bound_field: Some("text".to_owned()),
+                resource: None,
+                provenance: Default::default(),
+            }),
+            resources: Vec::new(),
+            operation: op.to_owned(),
+            argument_shapes: Vec::new(),
+            canonical_arguments: Some(CanonicalOperationArguments::from_json_str(
+                r#"{"text":"second sentence"}"#,
+            )?),
+            presented_arguments: None,
+            subspace_snapshot: Some(snapshot.clone()),
+            origin: ExecutionOrigin::User,
+            scope_context: OperationAuthorizationScopeContext::default().with_notebook_id("nb-1"),
+            parent_permit: None,
+        };
+
+        let make_permit = |note: &str| OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
+            delegatable: false,
+            permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+            operation: op.to_owned(),
+            granted_at: earlier,
+            grant_timespan: None,
+            execution_timeout: None,
+            max_uses: None,
+            scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User),
+            argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+            approved_subspace_snapshot: snapshot.clone(),
+            rule_id: None,
+            note: Some(note.to_owned()),
+        };
+
+        let log = OperationAuthorizationDecisionLog::in_memory();
+
+        let matching = make_permit("matching");
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(matching))?;
+
+        let mut scope_mismatch = make_permit("scope");
+        scope_mismatch.scope = OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::Agent);
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            scope_mismatch,
+        ))?;
+
+        let mut arg_mismatch = make_permit("arg");
+        arg_mismatch.argument_match = OperationAuthorizationArgumentMatch::StructurallyEquivalent(
+            CanonicalOperationArguments::from_json_str(r#"{"text":"first sentence"}"#)?,
+        );
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(arg_mismatch))?;
+
+        let mut pipe_mismatch = make_permit("pipe");
+        pipe_mismatch.pipeline_match = Some(PipelineInputMatch::ExactValueDigest {
+            shape: "String".to_owned(),
+            value_digest: PipelineInputAuthorization::compute_value_digest(&Value::from(
+                "first sentence",
+            )),
+        });
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            pipe_mismatch,
+        ))?;
+
+        let mut drift = make_permit("drift");
+        drift.approved_subspace_snapshot = TransitiveActionSubspaceSnapshot {
+            operation: op.to_owned(),
+            subspace: "default".to_owned(),
+            direct_effects: vec![Effect::Read],
+            children: Vec::new(),
+        };
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(drift))?;
+
+        let revoked = make_permit("revoked");
+        let revoked_id = revoked.permit_id;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(revoked))?;
+        log.revoke_permit(revoked_id, now, None)?;
+
+        let mut expired = make_permit("expired");
+        expired.grant_timespan = Some(Span::new().hours(1));
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(expired))?;
+
+        let mut exhausted = make_permit("exhausted");
+        exhausted.max_uses = Some(1);
+        let exhausted_id = exhausted.permit_id;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(exhausted))?;
+        log.record_use(exhausted_id, op, earlier)?;
+
+        let rows = SavedGrantRow::collect(&log, &request, now)?;
+        let by_note = |note: &str| {
+            rows.iter()
+                .find(|row| row.note.as_deref() == Some(note))
+                .unwrap_or_else(|| panic!("missing row for {note}"))
+        };
+        assert_eq!(by_note("matching").match_status, "Matches");
+        assert_eq!(by_note("matching").scope, "Global (Human)");
+        assert_eq!(by_note("matching").arguments, "Any arguments");
+        assert_eq!(by_note("matching").input, "Any");
+        assert_eq!(by_note("scope").match_status, "Scope mismatch");
+        assert_eq!(by_note("arg").match_status, "Argument mismatch");
+        assert_eq!(by_note("pipe").match_status, "Pipeline input mismatch");
+        assert_eq!(by_note("pipe").input, "Pinned digest (String)");
+        assert_eq!(by_note("drift").match_status, "Snapshot drift");
+        assert_eq!(by_note("revoked").match_status, "Revoked");
+        assert_eq!(by_note("expired").match_status, "Expired");
+        assert_eq!(by_note("exhausted").match_status, "Exhausted");
+        assert_eq!(by_note("exhausted").uses, "1 / 1");
+
+        // Adding an unowned resource turns the previously matching permit into Missing resource grant.
+        request.resources.push(ResourceDescriptor {
+            kind: ResourceKind::LiveStreamHandle,
+            id: "stream-9".to_owned(),
+            owner: CallerPrincipal::AgentChat {
+                chat_id: "other".to_owned(),
+            },
+            live_handle_id: None,
+            generation: 0,
+            rights: vec![ResourceCapabilityRight::Read],
+            required_rights: vec![ResourceCapabilityRight::Read],
+            revoked: false,
+            label: None,
+        });
+        let rows_with_resource = SavedGrantRow::collect(&log, &request, now)?;
+        let matching_row = rows_with_resource
+            .iter()
+            .find(|row| row.note.as_deref() == Some("matching"))
+            .unwrap();
+        assert_eq!(matching_row.match_status, "Missing resource grant");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saved_grants_tab_renders_and_revokes_saved_permit() -> eyre::Result<()> {
+        use crate::authorization_draft::AuthorizationDraft;
+        use crate::registry_view::tests::hit;
+        use cloud_terrastodon_execution::CanonicalOperationArguments;
+        use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
+        use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+        use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
+        use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
+        use cloud_terrastodon_execution::OperationAuthorizationScope;
+        use cloud_terrastodon_execution::PipelineInputAuthorization;
+        use cloud_terrastodon_execution::PipelineInputMatch;
+        use cloud_terrastodon_execution::ReviewResponseDraft;
+        use cloud_terrastodon_registry::Effect;
+        use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+        use eframe::egui::PointerButton;
+        use facet_value::Value;
+        use jiff::Timestamp;
+        use teamy_cancellation::CancellationToken;
+
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let log = OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?;
+        let op = "example::Speak";
+        let snapshot = TransitiveActionSubspaceSnapshot {
+            operation: op.to_owned(),
+            subspace: "default".to_owned(),
+            direct_effects: vec![Effect::Write],
+            children: Vec::new(),
+        };
+        let request = OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: BTreeMap::new(),
+            pipeline_input: Some(PipelineInputAuthorization {
+                shape: "String".to_owned(),
+                canonical_value: Some(Value::from("second sentence")),
+                value_digest: None,
+                bound_field: Some("text".to_owned()),
+                resource: None,
+                provenance: Default::default(),
+            }),
+            resources: Vec::new(),
+            operation: op.to_owned(),
+            argument_shapes: Vec::new(),
+            canonical_arguments: Some(CanonicalOperationArguments::from_json_str(
+                r#"{"text":"second sentence"}"#,
+            )?),
+            presented_arguments: None,
+            subspace_snapshot: Some(snapshot.clone()),
+            origin: ExecutionOrigin::User,
+            scope_context: OperationAuthorizationScopeContext::default()
+                .with_notebook_id("nb-1")
+                .with_cell_id("cell-1")
+                .with_new_cell_run("digest".into()),
+            parent_permit: None,
+        };
+        let permit = OperationAuthorizationPermitDetails {
+            pipeline_match: Some(PipelineInputMatch::ExactValueDigest {
+                shape: "String".to_owned(),
+                value_digest: PipelineInputAuthorization::compute_value_digest(&Value::from(
+                    "first sentence",
+                )),
+            }),
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
+            delegatable: false,
+            permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+            operation: op.to_owned(),
+            granted_at: Timestamp::now(),
+            grant_timespan: None,
+            execution_timeout: None,
+            max_uses: None,
+            scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User),
+            argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+            approved_subspace_snapshot: snapshot,
+            rule_id: None,
+            note: Some("pinned-old-sentence".to_owned()),
+        };
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+
+        let draft = ReviewResponseDraft::allow_once(&request)?;
+        let tagged = AuthorizationDecisionRequest::execution(request);
+        let profile = CommandProfileId::default();
+        let ctx = Context::default();
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let draw = |ui: &mut Ui| {
+                    AuthorizationReview::inline(
+                        ui,
+                        &store,
+                        &profile,
+                        &tagged,
+                        AuthorizationDraft::Execution(Box::new(draft.clone())),
+                        &scope,
+                    )
+                };
+                let _ = hit(&ctx, "Saved grants", PointerButton::Primary, draw);
+                let wait_for = async |needle: &str| {
+                    for _ in 0..100 {
+                        let mut frame = ctx.run_ui(
+                            RawInput {
+                                screen_rect: Some(eframe::egui::Rect::from_min_size(
+                                    eframe::egui::Pos2::ZERO,
+                                    vec2(1024.0, 600.0),
+                                )),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                draw(ui);
+                            },
+                        );
+                        frame.textures_delta.clear();
+                        if rendered_texts(&frame)
+                            .iter()
+                            .any(|text| text.contains(needle))
+                        {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    panic!("Saved grants tab did not display {needle:?}");
+                };
+                wait_for("decision-log.ndjson").await;
+                wait_for("Pipeline input mismatch").await;
+                wait_for("Pinned digest (String)").await;
+                wait_for("pinned-old-sentence").await;
+
+                // Clicking Revoke transitions the grant to Revoked.
+                let _ = hit(&ctx, "Revoke", PointerButton::Primary, draw);
+                wait_for("Revoked").await;
+                eyre::Ok(())
+            })
+            .await
     }
 }

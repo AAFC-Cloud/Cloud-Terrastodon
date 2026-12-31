@@ -1,4 +1,5 @@
 use super::notebook_cell_permission_outcome::NotebookCellPermissionOutcome;
+use crate::notebook_cell_permission_row::NotebookCellPermissionRow;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
@@ -102,8 +103,21 @@ impl NotebookCellPermissionStage {
             .join(", ")
     }
 
-    pub(crate) fn is_write(&self) -> bool {
-        self.effects.contains(&Effect::Write)
+    pub(crate) fn to_table_row(&self, stage_number: usize) -> NotebookCellPermissionRow {
+        let stage = if self.runtime_calls > 1 {
+            format!("{} ×{}", self.command, self.runtime_calls)
+        } else {
+            self.command.clone()
+        };
+        NotebookCellPermissionRow {
+            stage_number,
+            stage,
+            principal: self.principal.label(),
+            effects: self.effects_label(),
+            outcome: self.outcome.label(),
+            operation: self.operation.clone(),
+            reason: self.reason.clone(),
+        }
     }
 
     fn describe_decision(
