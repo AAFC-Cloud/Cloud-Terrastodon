@@ -279,6 +279,29 @@ impl NotebookCell {
                         ui.close();
                     }
                 } else {
+                    let (count, mut enabled, mixed) = self.save_selection.unwrap_or((1, self.save_results, false));
+                    let label = if count > 1 {
+                        format!("Save execution results ({count} selected)")
+                    } else {
+                        "Save execution results".to_string()
+                    };
+                    if ui.add(eframe::egui::Checkbox::new(&mut enabled, label).indeterminate(mixed))
+                        .on_hover_text("Store results and assigned variables locally. They may contain sensitive data.")
+                        .changed() {
+                        action = Some(NotebookCellAction::SaveResults(enabled));
+                        ui.close();
+                    }
+                    if count == 1 {
+                        for (name, writer) in &variables.writers {
+                            if *writer == self.cell_uuid {
+                                ui.weak(format!("Includes {name}"));
+                            }
+                        }
+                    }
+                    if ui.button("Clear saved result").clicked() {
+                        action = Some(NotebookCellAction::ClearSaved);
+                        ui.close();
+                    }
                     if ui.add(ShellCheckbox::new(&mut self.auto_evaluate, "Auto-evaluate"))
                         .tooltip_above("Evaluate read-only edits after a short pause. Review pasted or imported code first.")
                         .changed() {

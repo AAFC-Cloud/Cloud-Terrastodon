@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 /// Materialized state of one Notebook cell at a specific [`crate::NotebookRevision`].
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
 pub struct NotebookCellState {
+    #[facet(default)]
+    pub save_results: bool,
     pub id: NotebookCellId,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub name: Option<NotebookCellName>,
@@ -42,6 +44,7 @@ impl NotebookCellState {
         let (produces_variables, consumes_variables) =
             Self::extract_variable_dependencies(kind, &source);
         Self {
+            save_results: false,
             id,
             name,
             kind,

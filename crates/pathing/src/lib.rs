@@ -32,6 +32,23 @@ fn profile_path(name: &str, default: &Path) -> PathBuf {
         None => default.to_owned(),
     }
 }
+/// Persistent user content under the roaming profile.
+pub fn roaming_data_directory() -> &'static Path {
+    &DATA_DIR
+}
+
+/// Durable machine-local notebook data, independent of the execution cache.
+pub fn local_notebook_directory() -> PathBuf {
+    #[cfg(windows)]
+    let root = PROJECT_DIRS
+        .data_local_dir()
+        .parent()
+        .unwrap_or_else(|| PROJECT_DIRS.data_local_dir());
+    #[cfg(not(windows))]
+    let root = PROJECT_DIRS.data_local_dir();
+    profile_path("local", root).join("notebooks")
+}
+
 static CACHE_DIR: LazyLock<PathBuf> =
     LazyLock::new(|| profile_path("cache", PROJECT_DIRS.cache_dir()));
 static DATA_DIR: LazyLock<PathBuf> =
@@ -80,11 +97,13 @@ impl AppDir {
         buf.join(path)
     }
     pub fn ok_to_clean() -> Vec<AppDir> {
-        Self::variants()
-            .iter()
-            .filter(|x| !matches!(x, Self::Config | Self::Tenants))
-            .cloned()
-            .collect()
+        vec![
+            Self::Commands,
+            Self::Imports,
+            Self::Processed,
+            Self::Temp,
+            Self::WorkItems,
+        ]
     }
     pub fn variants() -> &'static [AppDir] {
         const VARIANTS: &[AppDir] = &[

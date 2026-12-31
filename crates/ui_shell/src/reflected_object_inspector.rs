@@ -222,9 +222,27 @@ impl ReflectedObjectInspector {
 
 fn formatted_row(value: ReflectedValue<'_>, format: ReflectedObjectFormat) -> String {
     if format == ReflectedObjectFormat::FacetPretty {
-        PrettyPrinter::new()
+        let mut pretty = PrettyPrinter::new()
             .with_colors(ColorMode::Never)
-            .format_peek(value.peek())
+            .format_peek(value.peek());
+        if value.has_field_shapes() {
+            let fields = ReflectedObjectInspectorNode::collect_visible_rows(
+                value,
+                &HashSet::new(),
+                "",
+                Default::default(),
+            )
+            .into_iter()
+            .filter_map(|row| {
+                let ty = value.field_shape(&row.name)?.display()?;
+                Some(format!("{}: {ty}", row.name))
+            })
+            .collect::<Vec<_>>();
+            if !fields.is_empty() {
+                pretty.insert_str(0, &format!("{{ {} }}\n", fields.join(", ")));
+            }
+        }
+        pretty
     } else {
         value.redacted_json_pretty()
     }

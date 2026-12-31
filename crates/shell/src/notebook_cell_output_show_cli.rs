@@ -83,6 +83,22 @@ impl NotebookCellOutputShowArgs {
                 );
                 return outcome.view(executor.cancellation());
             }
+            if !agent && variables.is_some_and(|vars| vars.standalone) {
+                let snapshot = store.snapshot(id, None)?;
+                if let Some(cell) = snapshot
+                    .cells
+                    .iter()
+                    .find(|cell| cell.id == self.cell && cell.save_results)
+                    && let Some(result) = store.restore_values(&snapshot)?.notebook_outputs.get(
+                        id,
+                        self.cell,
+                        None,
+                        Some(&cell.source),
+                    )
+                {
+                    return result.view(executor.cancellation());
+                }
+            }
             // A missing result inside its own notebook must never resolve to
             // an older copy in another window.
             ensure!(

@@ -136,6 +136,10 @@ pub(crate) struct NotebookCell {
     pub disclosure: NotebookCellDisclosure,
     pub last_execution_summary: Option<NotebookCellExecutionSummary>,
     trust: NotebookCellTrust,
+    pub save_results: bool,
+    pub save_selection: Option<(usize, bool, bool)>,
+    pub automatic_save: Option<Vec<String>>,
+    restored_at: Option<Timestamp>,
     auto_evaluate: bool,
     trace_enabled: bool,
     trace: Option<ShellPipelineTrace>,
@@ -212,6 +216,7 @@ impl NotebookCell {
         Self {
             id,
             cell_uuid: state.id,
+            save_results: state.save_results,
             name: state.name.clone(),
             markdown,
             editing: !markdown || state.source.trim().is_empty(),
@@ -222,6 +227,21 @@ impl NotebookCell {
             trust: NotebookCellTrust::Trusted,
             auto_evaluate: true,
             ..Self::default()
+        }
+    }
+
+    pub fn restore_result(&mut self, notebook: NotebookId, variables: &ShellVariables) {
+        if let Some(result) =
+            variables
+                .notebook_outputs
+                .get(notebook, self.cell_uuid, None, Some(&self.source))
+            && let NotebookCellResult::Success(value) = result.as_ref()
+        {
+            self.output = Some(NotebookCellOutput::preview(value.clone_receipt(), false));
+            self.completed_revision = Some(self.output_revision);
+            self.published_revision = Some(self.output_revision);
+            self.restored_at = variables.restored.get(&self.cell_uuid).copied();
+            self.auto_run_due = None;
         }
     }
 
@@ -250,6 +270,7 @@ impl NotebookCell {
         self.auto_needs_review = false;
         self.trace = None;
         self.output = None;
+        self.restored_at = None;
         self.error = None;
         self.error_output = None;
         self.last_layout = None;
@@ -405,10 +426,11 @@ impl NotebookCell {
         match result {
             Ok(mut run) => {
                 run.output.result_items = result_items;
+                let mut assigned_variables = Vec::with_capacity(run.assignments.len());
                 for name in run.removals {
+                    assigned_variables.push(name.clone());
                     variables.remove(&name);
                 }
-                let mut assigned_variables = Vec::with_capacity(run.assignments.len());
                 if let Some(name) = &published {
                     assigned_variables.push(name.clone());
                 }
@@ -444,9 +466,16 @@ impl NotebookCell {
                     .filter(|_| !run.output.value.provenance().has_hidden_content())
                     .and_then(|peek| peek.as_str())
                     .map(NotebookCellExecutionSummary::bounded_preview);
+                for name in &assigned_variables {
+                    if variables.get(name).is_some() {
+                        variables.writers.insert(name.clone(), self.cell_uuid);
+                    }
+                }
+                self.restored_at = None;
                 self.output = Some(run.output);
                 self.completed_revision = Some(self.output_revision);
                 if was_automatic {
+                    self.automatic_save = Some(assigned_variables);
                     return None;
                 }
                 let (_, referenced_variables) =
@@ -480,6 +509,7 @@ impl NotebookCell {
                 let is_cancellation = error.is_cancellation();
                 self.error = Some(capture_gui_failure(error, "Shell cell failed"));
                 if was_automatic {
+                    self.automatic_save = Some(Vec::new());
                     return None;
                 }
                 let (assigned_variables, referenced_variables) =
@@ -1228,6 +1258,9 @@ impl NotebookCell {
         if !self.has_result() {
             return None;
         }
+        if let Some(at) = self.restored_at {
+            ui.weak(format!("Saved snapshot · {at}"));
+        }
         let action = CollapsingHeader::new("Result")
             .default_open(true)
             .open(expanded)
@@ -1625,7 +1658,10 @@ impl NotebookCell {
             .with_scope_context(scope_context.clone())
             .with_caller(caller.clone());
         let source = self.source.clone();
-        let variables = variables.clone();
+        let mut variables = variables.clone();
+        if !authorized_executor.caller().is_human() {
+            variables.restrict_for_agent();
+        }
         let human_profile = human_profile.clone();
         let agent_profile_id = self.agent_profile_id.clone();
         let approval_store = AuthorizationSession::observe(
@@ -1833,6 +1869,9 @@ impl NotebookCell {
         let job_executor = executor.clone();
         let cache = cache.clone();
         let mut variables = variables.clone();
+        if !job_executor.caller().is_human() {
+            variables.restrict_for_agent();
+        }
         let job_ctx = ctx.clone();
         let command = self.source.clone();
         let store = AuthorizationSession::observe(
@@ -1960,6 +1999,7 @@ impl NotebookCell {
                         "Prepared notebook cell"
                     );
                     variables.retain_stream_inputs(&prepared);
+                    variables.begin_tracking_assignments();
                     let names = prepared
                         .assigned_variable_names()
                         .map(str::to_owned)
@@ -2055,21 +2095,16 @@ impl NotebookCell {
                         elapsed_ms = run_started.elapsed().as_millis() as u64,
                         "Completed notebook cell execution"
                     );
-                    let assignments = names
-                        .into_iter()
-                        // Background bindings are published as soon as the handle
-                        // arrives. Cancellation can skip the final assignment.
-                        .filter(|name| {
-                            !background
-                                && (variables.get(name).is_some() || !removals.contains(name))
-                        })
-                        .map(|name| {
-                            let value = variables.get(&name).ok_or_else(|| {
-                                eyre!("Could not find the assigned variable {name:?}")
-                            })?;
-                            Ok((name, value.clone_value()))
-                        })
-                        .collect::<Result<_>>()?;
+                    let mut assignments = Vec::new();
+                    let mut removals = Vec::new();
+                    for name in variables.changed_bindings() {
+                        match variables.get(name) {
+                            Some(value) if !background => assignments.push((name.clone(), value.clone_value())),
+                            // Background producers publish their handles separately.
+                            Some(_) => {}
+                            None => removals.push(name.clone()),
+                        }
+                    }
                     Ok(NotebookCellRun {
                         command,
                         output,

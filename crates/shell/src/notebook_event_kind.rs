@@ -60,7 +60,21 @@ pub enum NotebookEventKind {
         cell_id: NotebookCellId,
         summary: NotebookCellExecutionSummary,
     },
+    SaveResults {
+        cells: Vec<NotebookCellId>,
+        enabled: bool,
+    },
+    SavedVariableRenamed {
+        from: String,
+        to: String,
+    },
+    SaveVariable {
+        name: String,
+        enabled: bool,
+    },
     RevisionRestored {
+        #[facet(default)]
+        saved_variables: Vec<String>,
         from_revision: NotebookRevision,
         cells: Vec<NotebookCellState>,
     },
@@ -102,6 +116,13 @@ impl NotebookEventKind {
                 };
                 format!("Executed cell ({status}): {}", summary.command)
             }
+            Self::SaveResults { cells, enabled } => {
+                format!("Save results for {} cells = {enabled}", cells.len())
+            }
+            Self::SavedVariableRenamed { from, to } => {
+                format!("Renamed saved variable {from} to {to}")
+            }
+            Self::SaveVariable { name, enabled } => format!("Save variable {name} = {enabled}"),
             Self::RevisionRestored { from_revision, .. } => {
                 format!("Restored revision r{from_revision}")
             }

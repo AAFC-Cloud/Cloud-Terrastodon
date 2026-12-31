@@ -13,7 +13,7 @@ pub enum ReflectedFieldShape {
 }
 
 impl ReflectedFieldShape {
-    pub(crate) fn display(self) -> Option<String> {
+    pub fn display(self) -> Option<String> {
         match self {
             Self::Value(shape) if matches!(shape.def, Def::DynamicValue(_)) => None,
             Self::Value(shape) => Some(ReflectedValue::shape_type_name(shape)),
@@ -21,7 +21,7 @@ impl ReflectedFieldShape {
         }
     }
 
-    pub(crate) fn child(self, name: &str) -> Option<Self> {
+    pub fn child(self, name: &str) -> Option<Self> {
         let mut shape = match self {
             Self::List(item) => return Some(Self::Value(item)),
             Self::Value(shape) => shape,

@@ -57,6 +57,18 @@ impl NotebookCellSelection {
         }
     }
 
+    pub fn saving(&self, workspace: &NotebookWorkspace) -> Option<(usize, bool, bool)> {
+        let mut count = 0;
+        let mut saved = 0;
+        for cell in &workspace.cells {
+            if !cell.markdown && self.ids.contains(&cell.cell_uuid) {
+                count += 1;
+                saved += usize::from(cell.save_results);
+            }
+        }
+        (count > 0).then_some((count, saved == count, saved > 0 && saved < count))
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.dragging.is_some()
     }
@@ -146,6 +158,7 @@ impl NotebookCellSelection {
         let mut down = false;
         let mut paste = None;
         let mut clear = false;
+        let mut select_all = false;
         if self
             .gutter_focus
             .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)))
@@ -160,6 +173,7 @@ impl NotebookCellSelection {
                     }
                     false
                 });
+                select_all = input.consume_key(Modifiers::COMMAND, Key::A);
                 delete = can_remove && input.consume_key(Modifiers::NONE, Key::Delete);
                 up = input.consume_key(Modifiers::ALT, Key::ArrowUp);
                 down = input.consume_key(Modifiers::ALT, Key::ArrowDown);
@@ -175,6 +189,15 @@ impl NotebookCellSelection {
             ui.weak("Click the gutter to select or drag cells");
             ui.weak("Ctrl-click to toggle · Shift-click for a range");
             ui.separator();
+            select_all |= ui.button("Select all · Ctrl+A").clicked();
+            if let Some((count, mut enabled, mixed)) = self.saving(workspace)
+                && ui.add(eframe::egui::Checkbox::new(&mut enabled,
+                    format!("Save execution results ({count} selected)"))
+                    .indeterminate(mixed)).changed()
+            {
+                workspace.save_cells(store, &self.ids, enabled);
+                ui.close();
+            }
             copy |= ui.add_enabled(any, Button::new("Copy cells").shortcut_text("Ctrl+C")).clicked();
             cut |= ui.add_enabled(can_remove, Button::new("Cut cells").shortcut_text("Ctrl+X")).clicked();
             if ui.add_enabled(idle && clipboard.is_some(), Button::new("Paste cells").shortcut_text("Ctrl+V"))
@@ -187,11 +210,13 @@ impl NotebookCellSelection {
             down |= ui.add_enabled(idle && any, Button::new("Move down").shortcut_text("Alt+Down")).clicked();
             delete |= ui.add_enabled(can_remove, Button::new("Delete cells").shortcut_text("Delete")).clicked();
             clear |= ui.add_enabled(any, Button::new("Deselect").shortcut_text("Esc")).clicked();
-            if copy || cut || delete || paste.is_some() || up || down || clear {
+            if select_all || copy || cut || delete || paste.is_some() || up || down || clear {
                 ui.close();
             }
         }).response;
-        if clear {
+        if select_all {
+            self.ids = workspace.cells.iter().map(|c| c.cell_uuid).collect();
+        } else if clear {
             *self = Self::default();
         } else if copy || cut || delete {
             if copy || cut {

@@ -300,7 +300,30 @@ impl NotebookCellOutput {
         format: OutputFormat,
         scope: &CancellationScope,
     ) -> Result<Option<String>> {
-        value.render_styled_preview(format, scope)
+        let mut rendered = value.render_styled_preview(format, scope)?;
+        if format == OutputFormat::FacetPretty
+            && let Some(text) = rendered.as_mut()
+            && let Some(entries) = value
+                .peek_facet()
+                .and_then(|peek| peek.get::<Vec<ShellMappedEntry>>().ok())
+        {
+            let mut schemas = std::collections::BTreeSet::new();
+            for entry in entries {
+                scope.bail_if_cancelled()?;
+                let fields = ["key", "value"]
+                    .into_iter()
+                    .filter_map(|name| {
+                        let ty = NotebookMappedTable::entry_field(entry, name)?.display()?;
+                        Some(format!("{name}: {ty}"))
+                    })
+                    .collect::<Vec<_>>();
+                if !fields.is_empty() {
+                    schemas.insert(format!("ShellMappedEntry {{ {} }}\n", fields.join(", ")));
+                }
+            }
+            text.insert_str(0, &schemas.into_iter().collect::<String>());
+        }
+        Ok(rendered)
     }
 
     fn show_text(&self, ui: &mut Ui, height: f32, format: OutputFormat, scope: &CancellationScope) {
@@ -1103,6 +1126,26 @@ mod tests {
             let row = NotebookMappedTable { demo_mode: false }
                 .inspectable_value(ReflectedValue::new(&entries[0])).unwrap();
             let ctx = Context::default();
+            let pretty = NotebookCellOutput::render_text(
+                &output, OutputFormat::FacetPretty, executor.cancellation(),
+            )?.unwrap();
+            assert!(pretty.contains("key: EntraGroup, value: Vec<EntraDirectoryObjectUser>"));
+            let resolve = NotebookMappedTable::item_fields(entries[0].value_shape.as_ref());
+            let member = ReflectedValue::from_peek(
+                row.field("value").unwrap().dynamic().unwrap().array_get(0).unwrap(),
+            ).with_field_shapes(&resolve);
+            let mut nested = ctx.run_ui(RawInput::default(), |ui| {
+                ReflectedObjectInspector::show_body(
+                    ui, Id::new("nested-member"), member, ReflectedObjectFormat::Rich, 2000.0,
+                );
+            });
+            nested.textures_delta.clear();
+            let nested_labels = nested.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text()), _ => None,
+            }).collect::<Vec<_>>();
+            for ty in ["EntraUserId", "Option<UserPrincipalName>"] {
+                assert!(nested_labels.contains(&ty), "{nested_labels:?}");
+            }
             let id = Id::new("mapped-inspector");
             ctx.data_mut(|data| data.insert_temp(ReflectedObjectInspector::expanded_paths_id(id),
                 HashSet::from(["key".to_owned(), "value".to_owned(), "value[0]".to_owned()])));

@@ -880,6 +880,20 @@ impl App for MyApp {
         });
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        for ws in self.notebooks.open.values_mut() {
+            while let Some(rx) = ws.writes.pop_front() {
+                match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => tracing::error!(%error,"Notebook write failed on exit"),
+                    Err(error) => {
+                        tracing::error!(%error,"Notebook writer did not drain");
+                        break;
+                    }
+                }
+            }
+        }
         info!("Gracefully exiting");
         self.window_placement.flush_on_exit();
         if let Err(error) = self

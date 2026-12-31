@@ -17,6 +17,7 @@ use cloud_terrastodon_shell::ShellPipelineShape;
 use cloud_terrastodon_ui_shell::reflected_field_shape::ReflectedFieldShape;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
+use facet_reflect::Peek;
 use facet_reflect::PeekListLike;
 
 /// Display source keys as rows and each mapped value beneath its source row.
@@ -25,6 +26,31 @@ pub(super) struct NotebookMappedTable {
 }
 
 impl NotebookMappedTable {
+    pub(super) fn item_fields(
+        shape: Option<&ShellPipelineShape>,
+    ) -> impl Fn(Peek<'_, 'static>, &str) -> Option<ReflectedFieldShape> + '_ {
+        move |_, name| match shape? {
+            ShellPipelineShape::Projection { fields, .. } => fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, ty)| ReflectedFieldShape::Value(ty)),
+            shape => ReflectedFieldShape::Value(shape.static_row_shape()?).child(name),
+        }
+    }
+
+    pub(super) fn entry_field(entry: &ShellMappedEntry, name: &str) -> Option<ReflectedFieldShape> {
+        match name {
+            "key" => entry.key_shape.map(ReflectedFieldShape::Value),
+            "value" => match entry.value_shape.as_ref()? {
+                ShellPipelineShape::List(item) => Some(ReflectedFieldShape::List(item)),
+                ShellPipelineShape::Reflected { value, .. }
+                | ShellPipelineShape::Serialized(value) => Some(ReflectedFieldShape::Value(value)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(super) fn directory_columns(
         row: ReflectedValue<'_>,
         demo_mode: bool,
@@ -279,6 +305,10 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable
         let account = row
             .get::<ShellMappedEntry>()
             .and_then(|entry| entry.key_account);
+        let resolve = Self::item_fields(
+            row.get::<ShellMappedEntry>()
+                .and_then(|entry| entry.value_shape.as_ref()),
+        );
         let id = ui.make_persistent_id(("mapped-value-entries", self.demo_mode));
         ReflectedTable::new(id, &columns)
             .scope_links(&|link| link.with_directory_account(account))
@@ -293,7 +323,11 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable
                 ui,
                 height - 54.0,
                 count,
-                |index| array.array_get(index).map(ReflectedValue::from_peek),
+                |index| {
+                    array
+                        .array_get(index)
+                        .map(|peek| ReflectedValue::from_peek(peek).with_field_shapes(&resolve))
+                },
                 None,
             )
     }
@@ -303,19 +337,7 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable
             return None;
         }
         Some(row.with_field_shapes(&|peek, name| {
-            let entry = peek.get::<ShellMappedEntry>().ok()?;
-            match name {
-                "key" => entry.key_shape.map(ReflectedFieldShape::Value),
-                "value" => match entry.value_shape.as_ref()? {
-                    ShellPipelineShape::List(item) => Some(ReflectedFieldShape::List(item)),
-                    ShellPipelineShape::Reflected { value, .. }
-                    | ShellPipelineShape::Serialized(value) => {
-                        Some(ReflectedFieldShape::Value(value))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            }
+            Self::entry_field(peek.get::<ShellMappedEntry>().ok()?, name)
         }))
     }
 }

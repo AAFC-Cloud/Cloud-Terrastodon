@@ -11,6 +11,7 @@ use eyre::ensure;
 use eyre::eyre;
 use facet_reflect::Peek;
 use facet_value::Value;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
@@ -19,6 +20,8 @@ use teamy_cancellation::CancellationScope;
 /// private so typed access cannot reveal discarded fields or filtered rows.
 pub(crate) struct ShellProjection {
     source: CliOutput,
+    // Restored records own only the typed fields that survived projection.
+    detached: Option<Arc<Vec<BTreeMap<String, CliOutput>>>>,
     visible: CliOutput,
     pub shape: ShellPipelineShape,
     // A single selected column has list items instead of named record fields.
@@ -28,6 +31,21 @@ pub(crate) struct ShellProjection {
 }
 
 impl ShellProjection {
+    pub fn detached(
+        visible: CliOutput,
+        shape: ShellPipelineShape,
+        rows: Vec<BTreeMap<String, CliOutput>>,
+    ) -> CliOutput {
+        CliOutput::new(Self {
+            source: visible.clone_value(),
+            visible,
+            shape,
+            detached: Some(Arc::new(rows)),
+            column: None,
+            positions: None,
+        })
+    }
+
     pub fn project(
         input: CliOutput,
         value: Value,
@@ -45,8 +63,10 @@ impl ShellProjection {
             None => (input.clone_value(), None),
         };
         let column = (fields.len() == 1).then(|| fields[0].clone());
+        let detached = input.renderer::<Self>().and_then(|p| p.detached.clone());
         input.project_facet_output(CliOutput::new(Self {
             source,
+            detached,
             visible,
             shape,
             column,
@@ -85,6 +105,7 @@ impl ShellProjection {
         }
         Ok(CliOutput::new(Self {
             source: self.source.clone_value(),
+            detached: self.detached.clone(),
             visible: CliOutput::facet(rows),
             shape: self.shape.clone(),
             column: self.column.clone(),
@@ -106,6 +127,24 @@ impl ShellProjection {
     }
 
     pub fn row(&self, index: usize) -> Result<CliOutput> {
+        let mut detached = None;
+        if let Some(rows) = &self.detached {
+            let row = self
+                .position(index)
+                .and_then(|i| rows.get(i))
+                .ok_or_else(|| eyre!("invalid detached row"))?;
+            if let Some(column) = &self.column {
+                return row
+                    .get(column)
+                    .map(CliOutput::clone_value)
+                    .ok_or_else(|| eyre!("missing column"));
+            }
+            detached = Some(Arc::new(vec![
+                row.iter()
+                    .map(|(k, v)| (k.clone(), v.clone_value()))
+                    .collect(),
+            ]));
+        }
         let source = self.source_row(index)?;
         if let Some(column) = self.column.clone() {
             return source
@@ -113,6 +152,7 @@ impl ShellProjection {
         }
         Ok(CliOutput::new(Self {
             source,
+            detached,
             visible: self
                 .visible
                 .clone_value()
@@ -137,6 +177,12 @@ impl ShellProjection {
         {
             return None;
         }
+        if let Some(rows) = &self.detached {
+            return rows
+                .get(self.position(index.unwrap_or(0))?)?
+                .get(name)?
+                .peek_facet();
+        }
         let source = match index {
             Some(index) => {
                 let position = self.position(index)?;
@@ -154,6 +200,13 @@ impl ShellProjection {
     pub fn view_field(&self, index: Option<usize>, name: &str) -> Result<Option<CliOutput>> {
         if self.field(index, name).is_none() {
             return Ok(None);
+        }
+        if let Some(rows) = &self.detached {
+            return Ok(self
+                .position(index.unwrap_or(0))
+                .and_then(|i| rows.get(i))
+                .and_then(|row| row.get(name))
+                .map(CliOutput::clone_value));
         }
         let source = match index {
             Some(index) => self.source_row(index)?,

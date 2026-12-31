@@ -24,6 +24,8 @@ use crate::reflected_table_column::ReflectedTableColumn;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_shell::NotebookDataChange;
+use cloud_terrastodon_shell::NotebookEventKind;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookRevision;
 use cloud_terrastodon_shell::PortalTabUiState;
@@ -421,6 +423,11 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                 ui.ctx().request_repaint();
             }
 
+            if let Some(ws) = app.notebooks.open.get(&id) {
+                for error in &ws.variables.restore_errors {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            }
             match view {
                 NotebookView::Editor => show_notebook_editor(app, ui, id),
                 NotebookView::Permissions => show_notebook_permissions(app, ui, id),
@@ -438,11 +445,14 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                                 }) {
                                     NotebookVariableDetails::reveal(ui, name);
                                 }
-                                NotebookVariableDetails::show_variables(
+                                workspace.variable_controls(ui, &store);
+                                let mut edit = None;
+                                let action = NotebookVariableDetails::show_variables(
                                     ui,
                                     &mut workspace.variables,
                                     app.egui_config.demo_mode,
                                     app.executor.cancellation(),
+                                    |name, to| edit = Some((name, to)),
                                     |ui, selection| {
                                         app.account_picker.show_account_summary(
                                             ui,
@@ -451,7 +461,30 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                                             app.egui_config.demo_mode,
                                         )
                                     },
-                                )
+                                );
+                                if let Some((from, to)) = edit {
+                                    if let Some(to) = to {
+                                        let event =
+                                            workspace.saved_variables.contains(&from).then(|| {
+                                                NotebookEventKind::SavedVariableRenamed {
+                                                    from: from.clone(),
+                                                    to: to.clone(),
+                                                }
+                                            });
+                                        workspace.enqueue(
+                                            &store,
+                                            event,
+                                            vec![NotebookDataChange::Rename { from, to }],
+                                        );
+                                    } else {
+                                        workspace.enqueue(
+                                            &store,
+                                            None,
+                                            vec![NotebookDataChange::ClearVariable(from)],
+                                        );
+                                    }
+                                }
+                                action
                             })
                             .inner
                     {
@@ -488,6 +521,7 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
                 }
             }
         }
+        let mut automatic = Vec::new();
         let mut completions = Vec::new();
         for cell in &mut workspace.cells {
             if cell.has_task() {
@@ -495,6 +529,15 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
                     completions.push((cell.cell_uuid, completion));
                 }
                 cell.sync_result(workspace.id, &workspace.variables);
+                if let Some(assigned) = cell.automatic_save.take() {
+                    automatic.push(NotebookDataChange::cell(
+                        workspace.id,
+                        cell.cell_uuid,
+                        &cell.source,
+                        &workspace.variables,
+                        &assigned,
+                    ));
+                }
             }
             if cell.is_running() || cell.has_pending_logs() {
                 cell.poll_logs(&app.log_capture, app.log_toast_cursor);
@@ -502,6 +545,9 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
             if cell.is_running() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
+        }
+        if !automatic.is_empty() {
+            workspace.enqueue(&store, None, automatic);
         }
         for (cell_id, completion) in completions {
             workspace.record_cell_execution(&store, cell_id, completion);
@@ -830,8 +876,11 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         let total = workspace.cells.len();
         let mut rects = Vec::with_capacity(total);
         let batch_running = workspace.run_all.running();
+        let save_selection = selection.saving(workspace);
         let run_all = &workspace.run_all;
         for (index, cell) in workspace.cells.iter_mut().enumerate() {
+            cell.save_selection =
+                save_selection.filter(|_| selection.ids.contains(&cell.cell_uuid));
             cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
             if let Some(markdown) = ui
                 .push_id(("insert-above", cell.id), |ui| {
@@ -963,6 +1012,22 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 mutated_store = true;
                 workspace.remove_cell_persisted(&store, index)
             }),
+            NotebookCellAction::SaveResults(enabled) => {
+                if let Some(ws) = app.notebooks.open.get_mut(&id) {
+                    if selection.ids.contains(&cell_id) {
+                        ws.save_cells(&store, &selection.ids, enabled);
+                    } else {
+                        ws.save_cells(&store, &[cell_id].into_iter().collect(), enabled);
+                    }
+                }
+                None
+            }
+            NotebookCellAction::ClearSaved => {
+                if let Some(ws) = app.notebooks.open.get_mut(&id) {
+                    ws.enqueue(&store, None, vec![NotebookDataChange::ClearCell(cell_id)]);
+                }
+                None
+            }
             NotebookCellAction::DisclosureChanged(disclosure) => {
                 if let Some(workspace) = app.notebooks.open.get_mut(&id)
                     && let Some(index) = workspace.index_of_cell(cell_id)

@@ -4,8 +4,8 @@ use jiff::Timestamp;
 
 /// Lightweight persisted metadata for one Notebook cell execution.
 ///
-/// Full typed Facet outputs stay strictly in memory per session inside
-/// [`crate::NotebookSessionOutputs`] so NDJSON event logs stay compact and fast.
+/// Typed outputs live in [`crate::NotebookSessionOutputs`] and optionally in
+/// local notebook data. The roaming journal never receives new output previews.
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
 pub struct NotebookCellExecutionSummary {
     pub executed_at: Timestamp,

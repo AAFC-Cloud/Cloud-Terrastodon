@@ -801,13 +801,48 @@ notebook cell output show <cell-id> --notebook <notebook-id> | match Err | selec
 Use `try` to work with the successful value. An error opens in **Text** with
 the original diagnostic. Expand **Result** and switch to **Rich**, **Tree**,
 **JSON** or **Facet Pretty** to inspect `message`, `causes`, `spans` and
-`report`. Full results stay in memory. A reopened notebook retains execution
-summaries and needs a fresh run for live values. Another shell or agent chat can
+`report`. Full results stay in memory by default. Another shell or agent chat can
 read the result through the open window when the cell is **Shared with agent**.
 Add `--pid <window-pid>` to select a specific window. Window reads carry the
 structured value or diagnostic across processes. Hidden outputs and private
 cells remain unavailable through this interface. `notebook cell list` includes
 `output_type` when the shell can infer it or has a matching successful run.
+
+#### Save notebook results and variables
+
+Choose **Save execution results** from the cell's **…** menu to keep its
+latest result and named assignments. To remember just your selections, select
+the cells that prompt you and use the same control in the selection toolbar.
+Choose **Cells → Select all** to include every current code cell. In Variables,
+use **Saved variables** to save a name independently of its producing cell.
+Removing a variable clears the stored value. Its save preference applies again
+on the next assignment. To stop saving it, turn off **Save variable**.
+
+The standalone CLI supports these operations. Replace the placeholders with
+the notebook and cell UUIDs. CLI preferences apply to subsequent runs.
+
+```text
+ct notebook persistence <notebook-id>
+ct notebook persistence <notebook-id> --cell <cell-id> --save
+ct notebook persistence <notebook-id> --variable checked-groups --save
+ct notebook persistence <notebook-id> --variable checked-groups --forget
+ct notebook persistence <notebook-id> --cell <cell-id> --clear
+ct notebook persistence <notebook-id> --clear
+```
+
+On Windows, notebook expressions, history and save preferences roam in
+`%APPDATA%/cloud_terrastodon/data/notebooks/<id>.ctnb`. Chat history lives
+in `%APPDATA%/cloud_terrastodon/data/agent-chat/chats`. Approval settings
+stay under `config`. The app only reads the new paths and format. Values stay in
+`%LOCALAPPDATA%/cloud_terrastodon/notebooks/<id>.ctnb.data`. Demo accounts
+use `demo/<account-id>/` below each notebook directory.
+
+Saved data uses native JSON values in a local payload dictionary and may contain sensitive information. **Clear all
+saved notebook data** removes stored values while keeping preferences and
+current live results. Cache cleanup leaves saved data intact. Reopening loads
+available snapshots without running the cells. A snapshot can be stale.
+Rerun the cell to refresh it. Unsupported types and live streams may require
+a fresh run. Custom Text renderers fall back to Facet Pretty after restart.
 
 Each notebook code cell has **Auto-evaluate** enabled by default. It runs
 permitted read-only expressions after a short pause in typing. An Ask returns

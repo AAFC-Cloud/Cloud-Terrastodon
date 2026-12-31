@@ -1,8 +1,10 @@
+use crate::NotebookCellId;
 use crate::NotebookSessionOutputs;
 use crate::ShellVariableFrame;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use eyre::ensure;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -15,6 +17,13 @@ pub struct ShellVariables {
     pub rule_profile: crate::CommandProfileId,
     /// Cell results belong to the session, including its nested read-only scopes.
     pub notebook_outputs: Arc<NotebookSessionOutputs>,
+    pub writers: BTreeMap<String, NotebookCellId>,
+    pub restored: BTreeMap<NotebookCellId, Timestamp>,
+    pub restore_errors: Vec<String>,
+    pub(crate) restored_bindings: std::collections::BTreeSet<String>,
+    temporary_names: std::collections::BTreeSet<String>,
+    pub(crate) changed_names: std::collections::BTreeSet<String>,
+    pub(crate) standalone: bool,
     frames: Vec<ShellVariableFrame>,
     next_temporary: u64,
     bindings_revision: u64,
@@ -26,6 +35,13 @@ impl Default for ShellVariables {
         Self {
             rule_profile: Default::default(),
             notebook_outputs: Arc::default(),
+            writers: Default::default(),
+            restored: Default::default(),
+            restore_errors: Vec::new(),
+            restored_bindings: Default::default(),
+            temporary_names: Default::default(),
+            changed_names: Default::default(),
+            standalone: false,
             frames: vec![ShellVariableFrame::default()],
             next_temporary: 0,
             bindings_revision: 0,
@@ -139,6 +155,12 @@ impl ShellVariables {
     /// Assign or replace one workspace binding while preserving its typed value.
     pub fn set(&mut self, name: &str, value: CliOutput) -> Result<()> {
         let name = Self::validate_name(name)?;
+        if self.depth() == 0 {
+            self.restored_bindings.remove(name);
+            self.temporary_names.remove(name);
+            self.changed_names.insert(name.to_owned());
+            self.writers.remove(name);
+        }
         self.top().values.insert(name.to_owned(), value);
         Ok(())
     }
@@ -148,10 +170,39 @@ impl ShellVariables {
             self.next_temporary += 1;
             let name = format!("temp{}", self.next_temporary);
             if self.get(&name).is_none() {
+                if self.depth() == 0 {
+                    self.temporary_names.insert(name.clone());
+                }
                 self.top().values.insert(name.clone(), value);
                 return name;
             }
         }
+    }
+
+    /// Saved human bindings do not grant read access to a nested agent.
+    pub fn restrict_for_agent(&mut self) {
+        for frame in &mut self.frames {
+            frame.values.retain(|name, value| {
+                !self.restored_bindings.contains(name) && !value.provenance().has_hidden_content()
+            });
+        }
+        self.writers.clear();
+        self.restore_errors.clear();
+        self.restored_bindings.clear();
+        self.bindings_changed();
+    }
+
+    pub fn begin_tracking_assignments(&mut self) {
+        self.changed_names.clear();
+    }
+    pub fn changed_bindings(&self) -> impl Iterator<Item = &String> {
+        self.changed_names.iter()
+    }
+    pub fn promote_variable(&mut self, name: &str) {
+        self.temporary_names.remove(name);
+    }
+    pub fn is_temporary(&self, name: &str) -> bool {
+        self.temporary_names.contains(name)
     }
 
     pub fn rename(&mut self, old_name: &str, name: &str) -> Result<()> {
@@ -171,15 +222,27 @@ impl ShellVariables {
         else {
             eyre::bail!("Variable {old_name:?} does not exist");
         };
+        if self.restored_bindings.remove(old_name) {
+            self.restored_bindings.insert(name.to_owned());
+        }
+        self.temporary_names.remove(old_name);
+        if let Some(id) = self.writers.remove(old_name) {
+            self.writers.insert(name.to_owned(), id);
+        }
         self.top().values.insert(name.to_owned(), value);
         Ok(())
     }
 
     pub fn unset(&mut self, name: &str) -> bool {
+        if self.depth() == 0 {
+            self.changed_names.insert(name.trim().to_owned());
+            self.writers.remove(name.trim());
+        }
         self.top().values.remove(name.trim()).is_some()
     }
 
     pub fn remove(&mut self, name: &str) {
+        self.writers.remove(name.trim());
         self.bindings_changed();
         self.frames
             .iter_mut()

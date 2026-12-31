@@ -41,7 +41,9 @@ impl NotebookShowArgs {
 
     pub(crate) fn redact_for_origin(snapshot: &mut NotebookSnapshot, origin: ExecutionOrigin) {
         if origin == ExecutionOrigin::Agent {
+            snapshot.saved_variables.clear();
             for cell in &mut snapshot.cells {
+                cell.save_results = false;
                 if cell.disclosure == NotebookCellDisclosure::Private {
                     cell.update_source(String::new());
                     cell.last_execution = None;

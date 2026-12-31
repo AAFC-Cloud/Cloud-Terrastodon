@@ -3,17 +3,16 @@ use crate::CloudTerrastodonShellExpression;
 use crate::NotebookCellExecutionSummary;
 use crate::NotebookCellKind;
 use crate::NotebookCellResult;
+use crate::NotebookDataChange;
 use crate::NotebookEventKind;
 use crate::NotebookId;
 use crate::NotebookShowArgs;
 use crate::NotebookStore;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
-use crate::ShellVariables;
 use crate::shell_scope_guard::ShellScopeGuard;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -78,19 +77,25 @@ impl NotebookCellRunArgs {
             };
             // A read-only invocation cannot change the caller's session. Give
             // it a view with the target notebook's selected profile instead.
-            let mut local;
-            let workspace = match workspace {
-                ShellVariableAccess::Writable(vars) => ShellVariableAccess::Writable(vars),
-                access => {
-                    local = access
-                        .read()
-                        .cloned()
-                        .unwrap_or_else(ShellVariables::default);
-                    local.rule_profile = profile.clone();
-                    ShellVariableAccess::ReadOnly(&local)
-                }
+            let standalone = executor.origin() == ExecutionOrigin::User
+                && workspace.read().is_some_and(|vars| vars.standalone);
+            let mut local = if standalone {
+                store.restore_values(&snapshot)?
+            } else {
+                workspace.read().cloned().unwrap_or_default()
             };
-            let mut nested = ShellScopeGuard::new(workspace).with_profile(profile);
+            if executor.origin() == ExecutionOrigin::Agent {
+                local.restrict_for_agent();
+            }
+            local.standalone = false;
+            local.changed_names.clear();
+            let access = if matches!(workspace, ShellVariableAccess::Writable(_)) {
+                ShellVariableAccess::Writable(&mut local)
+            } else {
+                local.rule_profile = profile.clone();
+                ShellVariableAccess::ReadOnly(&local)
+            };
+            let mut nested = ShellScopeGuard::new(access).with_profile(profile);
             let run_result = async {
                 let expression: CloudTerrastodonShellExpression = source.parse()?;
                 let prepared = expression
@@ -113,24 +118,10 @@ impl NotebookCellRunArgs {
             }
             .await;
 
+            drop(nested);
             match run_result {
                 Ok(output) => {
-                    let preview = if output.provenance().has_hidden_content() {
-                        None
-                    } else {
-                        match output.render(
-                            Some(OutputFormat::Text),
-                            false,
-                            cell_executor.cancellation(),
-                        ) {
-                            Ok(text) => text
-                                .map(|text| NotebookCellExecutionSummary::bounded_preview(&text)),
-                            Err(error) => {
-                                warn!(%id, %cell_id, error = %error, "Failed to render notebook execution preview");
-                                None
-                            }
-                        }
-                    };
+                    let assigned = local.changed_names.iter().cloned().collect::<Vec<_>>();
                     let output_shape = output.peek_facet().map(|peek| peek.shape().to_string());
                     let summary = NotebookCellExecutionSummary {
                         executed_at: Timestamp::now(),
@@ -139,35 +130,65 @@ impl NotebookCellRunArgs {
                         succeeded: !output.is_failure(),
                         output_shape,
                         row_count: None,
-                        preview,
+                        preview: None,
                         error_summary: None,
-                        assigned_variables: produces,
+                        assigned_variables: assigned.clone(),
                         referenced_variables: consumes,
                     };
-                    let event = store.append_event(
+                    let result = match output.failure() {
+                        Some(error) => {
+                            NotebookCellResult::failure(error, output.provenance().clone())
+                        }
+                        None => NotebookCellResult::Success(output.clone_receipt()),
+                    };
+                    let changes = if standalone {
+                        local
+                            .notebook_outputs
+                            .record(id, cell_id, None, &cell.source, result);
+                        vec![NotebookDataChange::cell(
+                            id,
+                            cell_id,
+                            &cell.source,
+                            &local,
+                            &assigned,
+                        )]
+                    } else {
+                        Vec::new()
+                    };
+                    let event = store.append_with_values(
                         id,
                         cell_executor.origin(),
                         NotebookEventKind::CellExecuted { cell_id, summary },
+                        &changes,
                     )?;
-                    if let Some(variables) = nested.access.read() {
-                        let result = match output.failure() {
-                            Some(error) => {
-                                NotebookCellResult::failure(error, output.provenance().clone())
-                            }
-                            None => NotebookCellResult::Success(output.clone_receipt()),
-                        };
-                        variables.notebook_outputs.record(
-                            id,
-                            cell_id,
-                            Some(event.revision),
-                            &cell.source,
-                            result,
-                        );
+                    let result = match output.failure() {
+                        Some(error) => {
+                            NotebookCellResult::failure(error, output.provenance().clone())
+                        }
+                        None => NotebookCellResult::Success(output.clone_receipt()),
+                    };
+                    local.notebook_outputs.record(
+                        id,
+                        cell_id,
+                        Some(event.revision),
+                        &cell.source,
+                        result,
+                    );
+                    if !output.is_failure()
+                        && executor.origin() == ExecutionOrigin::User
+                        && let ShellVariableAccess::Writable(target) = workspace
+                    {
+                        if !standalone {
+                            local
+                                .changed_names
+                                .extend(target.changed_names.iter().cloned());
+                        }
+                        *target = local;
                     }
                     Ok(output)
                 }
                 Err(error) => {
-                    if let Some(variables) = nested.access.read() {
+                    if let Some(variables) = workspace.read() {
                         variables.notebook_outputs.record(
                             id,
                             cell_id,
@@ -218,12 +239,121 @@ crate::register_shell_command_context!(
 );
 
 #[tokio::test]
+async fn notebook_persistence_standalone_run_hydrates_and_writes_back() -> eyre::Result<()> {
+    use crate::NotebookCellDisclosure;
+    use crate::NotebookCellId;
+    use crate::ShellVariables;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::ExecutionOrigin::User;
+    use std::sync::Arc;
+    use teamy_cancellation::CancellationToken;
+
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().to_owned());
+    let store = rules.notebook_store();
+    let id = store.create("Offline", User)?.id;
+    let cell = NotebookCellId::new();
+    store.append_event(
+        id,
+        User,
+        NotebookEventKind::CellInserted {
+            cell_id: cell,
+            index: 0,
+            name: None,
+            kind: NotebookCellKind::Code,
+            source: "var show input | var set output".into(),
+            disclosure: NotebookCellDisclosure::Private,
+        },
+    )?;
+    let mut seed = ShellVariables::default();
+    seed.set("input", CliOutput::facet(42_u64))?;
+    store.append_with_values(
+        id,
+        User,
+        NotebookEventKind::SaveVariable {
+            name: "input".into(),
+            enabled: true,
+        },
+        &[NotebookDataChange::variable("input".into(), &seed)],
+    )?;
+    store.append_event(
+        id,
+        User,
+        NotebookEventKind::SaveResults {
+            cells: vec![cell],
+            enabled: true,
+        },
+    )?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let run = NotebookCellRunArgs {
+                notebook: Some(id),
+                selector: "0".into(),
+            };
+            let mut standalone = ShellVariables::default();
+            standalone.standalone = true;
+            run.clone()
+                .invoke(
+                    &store,
+                    &executor,
+                    &rules,
+                    ShellVariableAccess::Writable(&mut standalone),
+                )
+                .await?
+                .into_result()?;
+            let restored = store.restore_values(&store.snapshot(id, None)?)?;
+            assert_eq!(
+                *restored
+                    .get("output")
+                    .unwrap()
+                    .peek_facet()
+                    .unwrap()
+                    .get::<u64>()?,
+                42
+            );
+            assert!(
+                restored
+                    .notebook_outputs
+                    .get(id, cell, None, None)
+                    .is_some()
+            );
+            let mut nested = ShellVariables::default();
+            assert!(
+                run.invoke(
+                    &store,
+                    &executor,
+                    &rules,
+                    ShellVariableAccess::Writable(&mut nested)
+                )
+                .await
+                .is_err()
+            );
+            assert!(nested.get("input").is_none());
+            assert!(
+                store
+                    .restore_values(&store.snapshot(id, None)?)?
+                    .get("output")
+                    .is_none()
+            );
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn nested_notebook_tests_use_the_saved_selection_and_restore_the_caller() -> eyre::Result<()>
 {
     use crate::CommandProfileId;
     use crate::NotebookCellDisclosure;
     use crate::NotebookCellId;
     use crate::RuleTestResult;
+    use crate::ShellVariables;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
     use cloud_terrastodon_execution::ExecutionOrigin::User;

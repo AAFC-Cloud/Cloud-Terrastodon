@@ -30,6 +30,8 @@ use tempfile::NamedTempFile;
 #[derive(Debug, Clone)]
 pub struct AgentApprovalStore {
     directory: PathBuf,
+    chat_directory: PathBuf,
+    notebooks: NotebookStore,
     pub(crate) history_observer: Option<Arc<dyn RuleHistoryObserver>>,
 }
 
@@ -58,25 +60,31 @@ impl AgentApprovalStore {
     }
 
     pub fn app_home() -> Self {
-        Self::new(AppDir::Config.join("agent-chat"))
+        Self::for_demo_scope(None)
     }
 
     /// Select local Agent Chat settings for an unrestricted or demo account scope.
     pub fn for_demo_scope(account: Option<CloudTerrastodonAccountId>) -> Self {
-        match account {
-            Some(account) => Self::new(
-                AppDir::Config
-                    .join("agent-chat")
-                    .join("demo")
-                    .join(account.to_string()),
-            ),
-            None => Self::app_home(),
+        let mut chat_directory =
+            cloud_terrastodon_pathing::roaming_data_directory().join("agent-chat");
+        let mut directory = AppDir::Config.join("agent-chat");
+        if let Some(id) = &account {
+            chat_directory = chat_directory.join("demo").join(id.to_string());
+            directory = directory.join("demo").join(id.to_string());
+        }
+        Self {
+            directory,
+            chat_directory: chat_directory.join("chats"),
+            notebooks: NotebookStore::for_demo_scope(account),
+            history_observer: None,
         }
     }
 
     /// Use a separate app-home directory for an embedded application or tests.
     pub fn new(directory: PathBuf) -> Self {
         Self {
+            chat_directory: directory.join("chats"),
+            notebooks: NotebookStore::new(directory.join("notebooks")),
             directory,
             history_observer: None,
         }
@@ -89,7 +97,7 @@ impl AgentApprovalStore {
     }
 
     pub fn chats(&self) -> crate::agent_chat::ChatStore {
-        crate::agent_chat::ChatStore::new(self.directory.join("chats"))
+        crate::agent_chat::ChatStore::new(self.chat_directory.clone())
     }
 
     pub fn repos(&self) -> crate::RepoStore {
@@ -106,7 +114,7 @@ impl AgentApprovalStore {
 
     /// Derive the event-sourced Notebook store from the same local or demo configuration scope.
     pub fn notebook_store(&self) -> NotebookStore {
-        NotebookStore::new(self.directory.join("notebooks"))
+        self.notebooks.clone()
     }
 
     /// Backing path for the event-sourced authorization decision log in this configuration scope.

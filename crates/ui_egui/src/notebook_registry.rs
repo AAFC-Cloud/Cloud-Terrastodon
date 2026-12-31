@@ -22,6 +22,7 @@ use cloud_terrastodon_shell::NotebookSnapshot;
 use cloud_terrastodon_shell::NotebookStore;
 use cloud_terrastodon_shell::NotebookSummary;
 use cloud_terrastodon_shell::ShellNotebookCell;
+use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Button;
 use eframe::egui::Context;
 use eframe::egui::Id;
@@ -29,6 +30,7 @@ use eframe::egui::Ui;
 use eyre::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
@@ -36,6 +38,13 @@ use std::time::SystemTime;
 use teamy_tracing::DiagnosticReport;
 
 type PendingVariable = (Id, Receiver<Result<(NotebookSnapshot, CliOutput)>>);
+// The metadata cache outlives the initial handoff. Move restored values into
+// the workspace so clearing a result also releases its backing allocation.
+type LoadedNotebook = (
+    (u64, SystemTime),
+    NotebookSnapshot,
+    Mutex<Option<ShellVariables>>,
+);
 
 /// Multi-notebook manager owned by one GUI window, backed by [`NotebookStore`].
 pub(crate) struct NotebookRegistry {
@@ -104,7 +113,7 @@ impl NotebookRegistry {
                 self.active_variable_notebook = None;
             }
             let key = Id::new(("notebook", self.store.notebook_path(id)));
-            crate::background_load::forget::<((u64, SystemTime), NotebookSnapshot)>(ctx, key);
+            crate::background_load::forget::<LoadedNotebook>(ctx, key);
         }
     }
 
@@ -221,12 +230,16 @@ impl NotebookRegistry {
         let interval = Duration::from_millis(750);
         // User input, focus changes and active runs already wake egui. Only
         // check the file on those frames, never on an idle repaint timer.
-        let result = crate::background_load::load::<((u64, SystemTime), NotebookSnapshot)>(
+        let opening = !self.open.contains_key(&id);
+        let result = crate::background_load::load::<LoadedNotebook>(
             ui,
             key,
             self.generation,
             interval,
             move |previous| {
+                if !path.try_exists()? {
+                    store.load_events(id)?;
+                }
                 let metadata = path.metadata()?;
                 let stamp = (metadata.len(), metadata.modified()?);
                 if let Some(previous) = previous
@@ -234,7 +247,16 @@ impl NotebookRegistry {
                 {
                     return Ok(previous);
                 }
-                Ok(Arc::new((stamp, store.snapshot(id, None)?)))
+                let snapshot = store.snapshot(id, None)?;
+                let values = opening.then(|| {
+                    store.restore_values(&snapshot).unwrap_or_else(|error| {
+                        let mut vars = ShellVariables::default();
+                        vars.restore_errors
+                            .push(format!("Could not restore notebook data: {error:#}"));
+                        vars
+                    })
+                });
+                Ok(Arc::new((stamp, snapshot, Mutex::new(values))))
             },
         );
         match result {
@@ -244,7 +266,18 @@ impl NotebookRegistry {
                     .get(&id)
                     .is_none_or(|ws| ws.revision < snapshot.1.revision)
                 {
+                    let fresh = !self.open.contains_key(&id);
                     self.accept(ui.ctx(), snapshot.1.clone());
+                    if fresh
+                        && let Some(values) =
+                            snapshot.2.lock().unwrap_or_else(|e| e.into_inner()).take()
+                        && let Some(ws) = self.open.get_mut(&id)
+                    {
+                        ws.variables = values;
+                        for cell in &mut ws.cells {
+                            cell.restore_result(id, &ws.variables);
+                        }
+                    }
                 }
                 self.active_variable_notebook = Some(id);
             }
@@ -402,6 +435,108 @@ mod tests {
     use eyre::Result;
     use std::fs;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn notebook_persistence_reopens_only_selected_outputs_and_bindings() -> Result<()> {
+        use crate::reflected_value::tests::selected_entra_group_fixture;
+        use cloud_terrastodon_app::CliOutput;
+        use cloud_terrastodon_shell::NotebookCellResult;
+        use cloud_terrastodon_shell::NotebookDataChange;
+        use cloud_terrastodon_shell::ShellEntraGroupSelection;
+        use cloud_terrastodon_shell::ShellEntraGroupSummary;
+        let dir = tempfile::tempdir()?;
+        let store = NotebookStore::new(dir.path().join("notebooks"));
+        let snapshot = NotebookRegistry::create(
+            &store,
+            "Offline".into(),
+            (0..3)
+                .map(|i| ShellNotebookCell::Code(format!("echo {i}")))
+                .collect(),
+        )?;
+        let id = snapshot.id;
+        let mut registry = NotebookRegistry::with_store(store.clone());
+        registry.accept(&Context::default(), snapshot);
+        let ws = registry.open.get_mut(&id).unwrap();
+        let (account, group) = selected_entra_group_fixture()?;
+        for (index, cell) in ws.cells.iter().enumerate() {
+            let selection = ShellEntraGroupSelection::new(account, vec![group.clone()]);
+            let output = if index == 1 {
+                CliOutput::facet(selection.into_demo_selection())
+            } else {
+                CliOutput::facet(selection)
+            };
+            ws.variables.notebook_outputs.record(
+                id,
+                cell.cell_uuid,
+                None,
+                &cell.source,
+                NotebookCellResult::Success(output),
+            );
+        }
+        ws.save_cells(
+            &store,
+            &ws.cells.iter().take(2).map(|c| c.cell_uuid).collect(),
+            true,
+        );
+        ws.variables.set("sample", CliOutput::facet(91_u64))?;
+        ws.enqueue(
+            &store,
+            Some(NotebookEventKind::SaveVariable {
+                name: "sample".into(),
+                enabled: true,
+            }),
+            vec![NotebookDataChange::variable("sample".into(), &ws.variables)],
+        );
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ws.writes.is_empty() {
+                ws.poll_writes();
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert!(ws.last_error.is_none());
+        drop(registry);
+        let ctx = Context::default();
+        let mut reopened = NotebookRegistry::with_store(store);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !reopened.open.contains_key(&id) {
+                let mut frame = ctx.run_ui(Default::default(), |ui| reopened.refresh_open(ui, id));
+                frame.textures_delta.clear();
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        let ws = &reopened.open[&id];
+        let result = ws
+            .variables
+            .notebook_outputs
+            .get(id, ws.cells[1].cell_uuid, None, None)
+            .unwrap();
+        let NotebookCellResult::Success(value) = result.as_ref() else {
+            panic!()
+        };
+        assert_eq!(
+            value
+                .peek_facet()
+                .unwrap()
+                .get::<ShellEntraGroupSelection<ShellEntraGroupSummary>>()?
+                .account(),
+            account
+        );
+        assert!(ws.cells[0].has_result() && ws.cells[1].has_result());
+        assert!(!ws.cells[2].has_result());
+        assert!(ws.cells.iter().all(|cell| !cell.has_task()));
+        assert_eq!(
+            *ws.variables
+                .get("sample")
+                .unwrap()
+                .peek_facet()
+                .unwrap()
+                .get::<u64>()?,
+            91
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn notebook_frames_reuse_snapshot_then_refresh_agent_edits() -> Result<()> {

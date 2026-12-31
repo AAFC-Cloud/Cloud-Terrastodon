@@ -11,6 +11,7 @@ use cloud_terrastodon_shell::NotebookCellDisclosure;
 use cloud_terrastodon_shell::NotebookCellExecutionSummary;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
+use cloud_terrastodon_shell::NotebookDataChange;
 use cloud_terrastodon_shell::NotebookEventKind;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookRevision;
@@ -19,6 +20,7 @@ use cloud_terrastodon_shell::NotebookStore;
 use cloud_terrastodon_shell::ShellNotebookCell;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Context;
+use eframe::egui::Ui;
 use eyre::Result;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -26,7 +28,8 @@ use std::sync::Arc;
 use teamy_tracing::DiagnosticReport;
 
 type NotebookWrite = (
-    NotebookEventKind,
+    Option<NotebookEventKind>,
+    Arc<Vec<NotebookDataChange>>,
     std::sync::mpsc::Sender<Result<NotebookSnapshot>>,
 );
 /// Live editing, variable, and execution state for one persisted Notebook.
@@ -39,6 +42,7 @@ pub(crate) struct NotebookWorkspace {
     pub human_profile_id: CommandProfileId,
     pub agent_profile_id: CommandProfileId,
     pub variables: ShellVariables,
+    pub saved_variables: Vec<String>,
     pub cells: Vec<NotebookCell>,
     pub run_all: NotebookRunAll,
     pub finished_runs: HashMap<
@@ -72,6 +76,7 @@ impl Default for NotebookWorkspace {
             human_profile_id: CommandProfileId::default(),
             agent_profile_id: CommandProfileId::default(),
             variables: ShellVariables::default(),
+            saved_variables: Vec::new(),
             cells: Vec::new(),
             run_all: NotebookRunAll::default(),
             finished_runs: Default::default(),
@@ -129,6 +134,7 @@ impl NotebookWorkspace {
             id: snapshot.id,
             title_draft: snapshot.title.clone(),
             title: snapshot.title,
+            saved_variables: snapshot.saved_variables,
             revision: snapshot.revision,
             human_profile_id: snapshot.human_profile_id,
             agent_profile_id: snapshot.agent_profile_id,
@@ -165,6 +171,7 @@ impl NotebookWorkspace {
         if self.title_draft == self.title {
             self.title_draft = snapshot.title.clone();
         }
+        self.saved_variables = snapshot.saved_variables;
         self.title = snapshot.title;
         self.revision = snapshot.revision;
         self.human_profile_id = snapshot.human_profile_id;
@@ -178,6 +185,7 @@ impl NotebookWorkspace {
         for state in &snapshot.cells {
             if let Some(mut cell) = existing_by_uuid.remove(&state.id) {
                 cell.name = state.name.clone();
+                cell.save_results = state.save_results;
                 if cell.disclosure != state.disclosure {
                     self.variables.notebook_outputs.set_disclosure(
                         self.id,
@@ -375,7 +383,21 @@ impl NotebookWorkspace {
         cell_id: NotebookCellId,
         summary: NotebookCellExecutionSummary,
     ) {
-        self.persist_event(store, NotebookEventKind::CellExecuted { cell_id, summary });
+        let Some(cell) = self.cells.iter().find(|cell| cell.cell_uuid == cell_id) else {
+            return;
+        };
+        let change = NotebookDataChange::cell(
+            self.id,
+            cell_id,
+            &cell.source,
+            &self.variables,
+            &summary.assigned_variables,
+        );
+        self.enqueue(
+            store,
+            Some(NotebookEventKind::CellExecuted { cell_id, summary }),
+            vec![change],
+        );
     }
 
     pub fn next_cell_or_append_persisted(&mut self, store: &NotebookStore, index: usize) -> u64 {
@@ -526,11 +548,145 @@ impl NotebookWorkspace {
     }
 
     fn persist_event(&mut self, store: &NotebookStore, kind: NotebookEventKind) -> bool {
+        self.enqueue(store, Some(kind), Vec::new())
+    }
+
+    pub fn save_cells(
+        &mut self,
+        store: &NotebookStore,
+        ids: &HashSet<NotebookCellId>,
+        enabled: bool,
+    ) {
+        let mut changes = Vec::new();
+        let mut cells = Vec::new();
+        for cell in &mut self.cells {
+            if cell.markdown || !ids.contains(&cell.cell_uuid) || cell.save_results == enabled {
+                continue;
+            }
+            cell.save_results = enabled;
+            cells.push(cell.cell_uuid);
+            if enabled {
+                let assigned = self
+                    .variables
+                    .writers
+                    .iter()
+                    .filter(|(_, id)| **id == cell.cell_uuid)
+                    .map(|(n, _)| n.clone())
+                    .collect::<Vec<_>>();
+                changes.push(NotebookDataChange::cell(
+                    self.id,
+                    cell.cell_uuid,
+                    &cell.source,
+                    &self.variables,
+                    &assigned,
+                ));
+            }
+        }
+        if !cells.is_empty() {
+            self.enqueue(
+                store,
+                Some(NotebookEventKind::SaveResults { cells, enabled }),
+                changes,
+            );
+        }
+    }
+
+    pub fn variable_controls(&mut self, ui: &mut Ui, store: &NotebookStore) {
+        ui.menu_button("Saved variables", |ui| {
+            ui.weak("Values are saved locally and may contain sensitive information.");
+            let path = store.data_path(self.id);
+            let key = ui.make_persistent_id(("saved-size", &path));
+            match crate::background_load::load(
+                ui,
+                key,
+                self.revision.as_u64(),
+                std::time::Duration::from_secs(1),
+                move |_| {
+                    let bytes = if path.try_exists()? {
+                        path.metadata()?.len()
+                    } else {
+                        0
+                    };
+                    Ok(Arc::new(bytes))
+                },
+            ) {
+                Ok(Some(bytes)) => {
+                    ui.weak(format!("{bytes} bytes on disk"));
+                }
+                Err(error) => {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
+                }
+                Ok(None) => {}
+            }
+            let names = self
+                .saved_variables
+                .iter()
+                .cloned()
+                .chain(self.variables.iter().map(|(n, _)| n.to_owned()))
+                .collect::<std::collections::BTreeSet<_>>();
+            for name in names {
+                let mut saved = self.saved_variables.contains(&name);
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut saved, format!("Save variable · {name}"))
+                        .changed()
+                    {
+                        self.saved_variables.retain(|n| n != &name);
+                        if saved {
+                            self.variables.promote_variable(&name);
+                            self.saved_variables.push(name.clone());
+                        }
+                        let changes = if saved {
+                            vec![NotebookDataChange::variable(name.clone(), &self.variables)]
+                        } else {
+                            vec![]
+                        };
+                        self.enqueue(
+                            store,
+                            Some(NotebookEventKind::SaveVariable {
+                                name: name.clone(),
+                                enabled: saved,
+                            }),
+                            changes,
+                        );
+                    }
+                    if self.variables.get(&name).is_none() {
+                        ui.weak("No local value");
+                    }
+                    if self.variables.writers.get(&name).is_some_and(|id| {
+                        self.cells
+                            .iter()
+                            .any(|c| c.cell_uuid == *id && c.save_results)
+                    }) {
+                        ui.weak("Also saved by cell");
+                    }
+                    if ui.small_button("Clear saved value").clicked() {
+                        self.enqueue(
+                            store,
+                            None,
+                            vec![NotebookDataChange::ClearVariable(name.clone())],
+                        );
+                    }
+                });
+            }
+            if ui.button("Clear all saved notebook data").clicked() {
+                self.enqueue(store, None, vec![NotebookDataChange::Clear]);
+                ui.close();
+            }
+        });
+    }
+
+    pub fn enqueue(
+        &mut self,
+        store: &NotebookStore,
+        kind: Option<NotebookEventKind>,
+        changes: Vec<NotebookDataChange>,
+    ) -> bool {
         let (tx, rx) = std::sync::mpsc::channel();
         self.writes.push_back(rx);
         let queue = self.pending_events.clone();
         let mut pending = queue.lock().unwrap_or_else(|e| e.into_inner());
-        pending.push_back((kind, tx));
+        pending.push_back((kind, Arc::new(changes), tx));
         if pending.len() > 1 {
             return true;
         }
@@ -542,7 +698,7 @@ impl NotebookWorkspace {
             loop {
                 // Keep the head queued until the append finishes. Only the first
                 // producer for an empty queue starts a writer.
-                let Some((kind, tx)) = queue
+                let Some((kind, changes, tx)) = queue
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .front()
@@ -550,9 +706,12 @@ impl NotebookWorkspace {
                 else {
                     break;
                 };
-                let result = store
-                    .append_event(id, ExecutionOrigin::User, kind)
-                    .and_then(|_| store.snapshot(id, None));
+                let result = match kind {
+                    Some(kind) => store
+                        .append_with_values(id, ExecutionOrigin::User, kind, &changes)
+                        .and_then(|_| store.snapshot(id, None)),
+                    None => store.save_changes(id, &changes),
+                };
                 let _ = tx.send(result);
                 ctx.request_repaint();
                 let mut pending = queue.lock().unwrap_or_else(|e| e.into_inner());

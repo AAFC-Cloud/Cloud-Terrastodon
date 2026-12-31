@@ -43,6 +43,7 @@ impl NotebookVariableDetails<'_> {
         variables: &mut ShellVariables,
         demo_mode: bool,
         scope: &CancellationScope,
+        mut edited: impl FnMut(String, Option<String>),
         mut show_account: impl FnMut(&mut Ui, AzureBearerAuthenticationSelection),
     ) -> Option<NotebookOutputAction> {
         ui.heading("Variables");
@@ -112,9 +113,12 @@ impl NotebookVariableDetails<'_> {
             .map(NotebookOutputAction::Open)
             .or(details.action);
         let result = if let Some((old, name)) = details.rename {
-            variables.rename(&old, &name)
+            variables
+                .rename(&old, &name)
+                .inspect(|_| edited(old, Some(name)))
         } else if let Some(name) = details.remove {
             variables.remove(&name);
+            edited(name, None);
             Ok(())
         } else {
             return navigation;

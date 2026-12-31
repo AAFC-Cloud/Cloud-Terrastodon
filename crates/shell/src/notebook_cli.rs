@@ -9,6 +9,7 @@ use crate::NotebookEventArgs;
 use crate::NotebookId;
 use crate::NotebookListArgs;
 use crate::NotebookPauseArgs;
+use crate::NotebookPersistenceArgs;
 use crate::NotebookProfileArgs;
 use crate::NotebookRunAllArgs;
 use crate::NotebookShowArgs;
@@ -46,6 +47,8 @@ pub enum NotebookCommand {
     Delete(NotebookDeleteArgs),
     /// Change the rule profile used by this notebook.
     Profile(NotebookProfileArgs),
+    /// Inspect, configure or clear local notebook snapshots.
+    Persistence(NotebookPersistenceArgs),
     /// Start or attach to the live Notebook host session in a running window.
     Start(NotebookStartArgs),
     /// Show host session state and per-cell run progress.
@@ -75,6 +78,7 @@ impl NotebookArgs {
             executor.account_scope().map(|scope| scope.account_id()),
         );
         let mut variables = ShellVariables::default();
+        variables.standalone = true;
         self.invoke_with_store(
             executor,
             &rule_store,
@@ -89,6 +93,9 @@ impl NotebookArgs {
             NotebookCommand::Show(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Create(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Delete(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Persistence(_) => {
+                eyre::bail!("Manage saved data in the standalone CLI");
+            }
             NotebookCommand::Profile(_) => {
                 eyre::bail!(
                     "Set the notebook profile on the Permissions page or in the standalone CLI"
@@ -115,6 +122,7 @@ impl NotebookArgs {
             NotebookCommand::Show(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }
+            NotebookCommand::Persistence(_) => None,
             NotebookCommand::Profile(_) => {
                 Some(ShellPipelineShape::reflected(NotebookSummary::SHAPE))
             }
@@ -166,6 +174,13 @@ impl NotebookArgs {
                 NotebookCommand::Show(args) => args.invoke(&store, executor),
                 NotebookCommand::Create(args) => args.invoke(&store, rule_store, executor),
                 NotebookCommand::Delete(args) => args.invoke(&store, executor.cancellation()),
+                NotebookCommand::Persistence(args) => {
+                    eyre::ensure!(
+                        workspace.read().is_some_and(|vars| vars.standalone),
+                        "Use the standalone CLI"
+                    );
+                    args.invoke(&store, executor)
+                }
                 NotebookCommand::Profile(args) => args.invoke(&store, rule_store, executor),
                 NotebookCommand::Start(args) => args.invoke(executor).await,
                 NotebookCommand::Status(args) => args.invoke(executor).await,
@@ -256,6 +271,12 @@ mod tests {
                     .expect_err("agent must not run a private cell");
                 assert!(format!("{denied:#}").contains("Private (human-only)"));
                 assert_eq!(store.snapshot(id, None)?.revision, inserted.revision);
+                store.append_event(id,ExecutionOrigin::User,NotebookEventKind::SaveVariable{name:"private-name".into(),enabled:true})?;
+                store.append_event(id,ExecutionOrigin::User,NotebookEventKind::SaveResults{cells:vec![cell_id],enabled:true})?;
+                let mut snapshot=store.snapshot(id,None)?;
+                crate::NotebookShowArgs::redact_for_origin(&mut snapshot,ExecutionOrigin::Agent);
+                assert!(snapshot.saved_variables.is_empty());
+                assert!(!snapshot.cells[0].save_results);
 
                 vars.set(
                     "secret",
@@ -289,14 +310,14 @@ mod tests {
                 assert!(matches!(projected[0].kind, NotebookEventKind::Created { .. }));
                 assert!(matches!(
                     &projected[1].kind,
-                    NotebookEventKind::RevisionRestored { cells, .. } if cells.is_empty()
+                    NotebookEventKind::RevisionRestored { cells, saved_variables, .. } if cells.is_empty() && saved_variables.is_empty()
                 ));
                 let human = watch.invoke(&store, &user).await?;
                 let history = human.peek_facet().unwrap().get::<Vec<NotebookEvent>>()?;
                 assert!(history.iter().any(|event| matches!(
                     &event.kind,
                     NotebookEventKind::CellExecuted { summary, .. }
-                        if summary.preview.as_deref().is_some_and(|text| text.contains("private-edited"))
+                        if summary.command == "echo private-edited" && summary.preview.is_none()
                 )));
 
                 store.append_event(

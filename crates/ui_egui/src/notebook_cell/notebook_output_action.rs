@@ -24,6 +24,20 @@ impl NotebookOutputAction {
     pub(crate) fn apply(self, app: &mut MyApp, ui: &mut Ui) {
         match self {
             Self::Open(open) => {
+                if let PortalTabOpen::DirectoryLink { account, .. } = &open
+                    && (!app.demo_allows_account(account.account_id)
+                        || !app.demo_allows_tenant(account.tenant_id)
+                        || !app
+                            .account_picker
+                            .catalogue
+                            .as_ref()
+                            .is_ok_and(|catalogue| catalogue.by_id(account.account_id).is_ok()))
+                {
+                    tracing::warn!(
+                        "The notebook's directory account is unavailable. Choose an available account and rerun the selection."
+                    );
+                    return;
+                }
                 open.apply(app);
             }
             Self::OpenMods(open, owner) => {

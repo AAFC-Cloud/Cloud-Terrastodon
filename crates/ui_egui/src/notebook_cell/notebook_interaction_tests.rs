@@ -551,7 +551,14 @@ fn notebook_variable_table_opens_the_value_and_shape_with_independent_tabs() -> 
         variables.set("items", CliOutput::facet(vec![1, 2, 3]))?;
         let render = |variables: &mut ShellVariables, events| {
             draw(&ctx, events, |ui| {
-                NotebookVariableDetails::show_variables(ui, variables, false, &scope, |_, _| {});
+                NotebookVariableDetails::show_variables(
+                    ui,
+                    variables,
+                    false,
+                    &scope,
+                    |_, _| {},
+                    |_, _| {},
+                );
             })
         };
         let click = |variables: &mut ShellVariables, frame: &FullOutput, name| {

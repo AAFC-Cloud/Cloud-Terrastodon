@@ -1,13 +1,17 @@
 use crate::CommandProfileId;
+use crate::NotebookDataChange;
 use crate::NotebookEvent;
 use crate::NotebookEventKind;
 use crate::NotebookId;
 use crate::NotebookRevision;
 use crate::NotebookSnapshot;
 use crate::NotebookSummary;
+use crate::ShellVariables;
+use crate::notebook_local_data::NotebookLocalData;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_pathing::AppDir;
+use cloud_terrastodon_pathing::local_notebook_directory;
+use cloud_terrastodon_pathing::roaming_data_directory;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
@@ -31,35 +35,76 @@ use tracing::warn;
 
 /// Append-only NDJSON event-sourced store for Cloud Terrastodon Notebooks.
 ///
-/// Each Notebook persists as `<dir>/<notebook-id>.ndjson` containing commands,
-/// edits, metadata, and lightweight execution summaries. Full typed Facet outputs
-/// and `ShellVariables` remain strictly in memory per session.
+/// Each .ctnb journal is independent of its optional machine-local data.
 #[derive(Debug, Clone)]
 pub struct NotebookStore {
     directory: PathBuf,
+    local: PathBuf,
 }
 
 impl NotebookStore {
     pub fn app_home() -> Self {
-        Self::new(AppDir::Config.join("agent-chat").join("notebooks"))
+        Self::for_demo_scope(None)
     }
 
-    /// Isolate persisted Notebooks under demo-mode account scopes alongside approval stores.
     pub fn for_demo_scope(account: Option<CloudTerrastodonAccountId>) -> Self {
-        match account {
-            Some(account) => Self::new(
-                AppDir::Config
-                    .join("agent-chat")
-                    .join("demo")
-                    .join(account.to_string())
-                    .join("notebooks"),
-            ),
-            None => Self::app_home(),
+        Self::scoped(
+            roaming_data_directory().to_owned(),
+            local_notebook_directory(),
+            account,
+        )
+    }
+
+    fn scoped(
+        data: PathBuf,
+        mut local: PathBuf,
+        account: Option<CloudTerrastodonAccountId>,
+    ) -> Self {
+        let mut directory = data.join("notebooks");
+        if let Some(account) = account {
+            let suffix = Path::new("demo").join(account.to_string());
+            directory.push(&suffix);
+            local.push(&suffix);
+        }
+        Self { directory, local }
+    }
+
+    /// Embedded stores keep both roots within the caller's isolated directory.
+    pub fn new(directory: PathBuf) -> Self {
+        Self {
+            local: directory.join("local"),
+            directory,
         }
     }
 
-    pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+    pub fn data_path(&self, id: NotebookId) -> PathBuf {
+        self.local.join(format!("{id}.ctnb.data"))
+    }
+
+    // Hold a separate lock across journal and local data deletion, even when the journal
+    // itself must be closed on Windows.
+    fn coordinate(&self, id: NotebookId) -> Result<File> {
+        fs::create_dir_all(&self.directory)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.directory.join(format!("{id}.lock")))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    fn retry_sharing(mut operation: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+        for delay in [10, 25, 50, 100, 200] {
+            match operation() {
+                Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay))
+                }
+                result => return result,
+            }
+        }
+        operation()
     }
 
     pub fn directory(&self) -> &PathBuf {
@@ -67,7 +112,88 @@ impl NotebookStore {
     }
 
     pub fn notebook_path(&self, id: NotebookId) -> PathBuf {
-        self.directory.join(format!("{id}.ndjson"))
+        self.directory.join(format!("{id}.ctnb"))
+    }
+
+    fn read_data(&self, snapshot: &NotebookSnapshot) -> Result<NotebookLocalData> {
+        let path = self.data_path(snapshot.id);
+        if !path.try_exists()? {
+            return Ok(NotebookLocalData::empty(snapshot.id));
+        }
+        let data: NotebookLocalData =
+            facet_json::from_slice(&fs::read(&path)?).wrap_err("Reading saved notebook data")?;
+        ensure!(
+            data.notebook == snapshot.id && data.format_version == 2,
+            "Wrong notebook or unsupported local data version"
+        );
+        Ok(data)
+    }
+
+    pub fn restore_values(&self, snapshot: &NotebookSnapshot) -> Result<ShellVariables> {
+        let mut data = {
+            let _lock = self.coordinate(snapshot.id)?;
+            let current = self.load_locked(snapshot.id)?;
+            ensure!(
+                current
+                    .last()
+                    .is_some_and(|e| e.revision == snapshot.revision),
+                "Notebook changed during restore"
+            );
+            self.read_data(snapshot)?
+        };
+        data.retain_current(snapshot);
+        data.restore(snapshot)
+    }
+
+    pub fn save_changes(
+        &self,
+        id: NotebookId,
+        changes: &[NotebookDataChange],
+    ) -> Result<NotebookSnapshot> {
+        let _lock = self.coordinate(id)?;
+        let snapshot = NotebookSnapshot::replay(id, &self.load_locked(id)?, None)?;
+        self.write_data(&snapshot, changes)?;
+        Ok(snapshot)
+    }
+
+    fn write_data(
+        &self,
+        snapshot: &NotebookSnapshot,
+        changes: &[NotebookDataChange],
+    ) -> Result<()> {
+        let path = self.data_path(snapshot.id);
+        if !path.try_exists()?
+            && snapshot.saved_variables.is_empty()
+            && !snapshot.cells.iter().any(|cell| cell.save_results)
+        {
+            return Ok(());
+        }
+        let mut data = self.read_data(snapshot)?;
+        data.generation = data
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| eyre!("Notebook generation exhausted"))?;
+        let mut errors = Vec::new();
+        for change in changes {
+            if let Err(error) = data.apply(snapshot, change) {
+                errors.push(format!("{error:#}"));
+            }
+        }
+        data.retain_current(snapshot);
+        if !data.payloads.is_empty() || path.try_exists()? {
+            fs::create_dir_all(&self.local)?;
+            let mut temp = tempfile::NamedTempFile::new_in(&self.local)?;
+            temp.write_all(facet_json::to_string(&data)?.as_bytes())?;
+            temp.as_file().sync_all()?;
+            temp.persist(path)
+                .wrap_err("Replacing local notebook data")?;
+        }
+        ensure!(
+            errors.is_empty(),
+            "Could not persist notebook values: {}",
+            errors.join(", ")
+        );
+        Ok(())
     }
 
     /// Create a new persisted Notebook with an initial `Created` event at revision 0.
@@ -104,6 +230,7 @@ impl NotebookStore {
         let title = title.into();
         let trimmed = title.trim();
         ensure!(!trimmed.is_empty(), "notebook title cannot be blank");
+        let _lock = self.coordinate(id)?;
         let path = self.notebook_path(id);
         ensure!(
             !path.exists(),
@@ -138,6 +265,30 @@ impl NotebookStore {
         actor: ExecutionOrigin,
         kind: NotebookEventKind,
     ) -> Result<NotebookEvent> {
+        self.append_with_values(id, actor, kind, &[])
+    }
+
+    pub fn append_with_values(
+        &self,
+        id: NotebookId,
+        actor: ExecutionOrigin,
+        mut kind: NotebookEventKind,
+        changes: &[NotebookDataChange],
+    ) -> Result<NotebookEvent> {
+        if let NotebookEventKind::CellExecuted { summary, .. } = &mut kind {
+            summary.preview = None;
+        }
+        ensure!(
+            actor == ExecutionOrigin::User
+                || !matches!(
+                    kind,
+                    NotebookEventKind::SavedVariableRenamed { .. }
+                        | NotebookEventKind::SaveResults { .. }
+                        | NotebookEventKind::SaveVariable { .. }
+                ),
+            "Only users can set notebook persistence"
+        );
+        let _lock = self.coordinate(id)?;
         let path = self.notebook_path(id);
         // Append and delete serialize on the same journal. An editor holding
         // an obsolete snapshot must never recreate a deleted notebook.
@@ -168,6 +319,27 @@ impl NotebookStore {
         };
         file.seek(SeekFrom::End(0))?;
         Self::write_event(&path, &mut file, &event)?;
+        if !changes.is_empty()
+            || (matches!(
+                event.kind,
+                NotebookEventKind::CellUpdated { .. }
+                    | NotebookEventKind::CellRemoved { .. }
+                    | NotebookEventKind::CellExecuted { .. }
+                    | NotebookEventKind::RevisionRestored { .. }
+                    | NotebookEventKind::SaveResults { .. }
+                    | NotebookEventKind::SaveVariable { .. }
+            ) && self.data_path(id).try_exists()?)
+        {
+            let mut snapshot = NotebookSnapshot::replay(id, &events, None)?;
+            snapshot.apply(&event);
+            if let NotebookEventKind::CellExecuted { cell_id, .. } = &event.kind
+                && changes.is_empty()
+            {
+                self.write_data(&snapshot, &[NotebookDataChange::ClearCell(*cell_id)])?;
+            } else {
+                self.write_data(&snapshot, changes)?;
+            }
+        }
         Ok(event)
     }
 
@@ -177,6 +349,11 @@ impl NotebookStore {
     /// by recovering all preceding complete events and logging a warning. Corruption
     /// in any non-final line fails fast with line-number context.
     pub fn load_events(&self, id: NotebookId) -> Result<Vec<NotebookEvent>> {
+        let _lock = self.coordinate(id)?;
+        self.load_locked(id)
+    }
+
+    fn load_locked(&self, id: NotebookId) -> Result<Vec<NotebookEvent>> {
         let path = self.notebook_path(id);
         let file = match File::open(&path) {
             Ok(file) => file,
@@ -195,6 +372,7 @@ impl NotebookStore {
     /// Permanently remove the notebook journal only if it is still at the
     /// reviewed revision. Independent audit logs and other notebooks are retained.
     pub fn delete(&self, id: NotebookId, expected: NotebookRevision) -> Result<()> {
+        let _lock = self.coordinate(id)?;
         let path = self.notebook_path(id);
         let file = OpenOptions::new()
             .read(true)
@@ -211,7 +389,13 @@ impl NotebookStore {
                 .is_some_and(|event| event.revision == expected),
             "Notebook {id} changed since revision {expected}. Refresh and review it before deleting"
         );
-        fs::remove_file(&path).wrap_err_with(|| format!("permanently deleting notebook {id}"))
+        drop(file);
+        let data = self.data_path(id);
+        if data.try_exists()? {
+            Self::retry_sharing(|| fs::remove_file(&data))?;
+        }
+        Self::retry_sharing(|| fs::remove_file(&path))
+            .wrap_err_with(|| format!("permanently deleting notebook {id}"))
     }
 
     fn read_events(
@@ -363,7 +547,18 @@ impl NotebookStore {
             | NotebookEventKind::CellExecuted { cell_id, .. } => {
                 shared_then.contains(cell_id) && shared_now.contains(cell_id)
             }
-            NotebookEventKind::RevisionRestored { cells, .. } => {
+            NotebookEventKind::SavedVariableRenamed { .. }
+            | NotebookEventKind::SaveResults { .. }
+            | NotebookEventKind::SaveVariable { .. } => false,
+            NotebookEventKind::RevisionRestored {
+                cells,
+                saved_variables,
+                ..
+            } => {
+                saved_variables.clear();
+                for cell in cells.iter_mut() {
+                    cell.save_results = false;
+                }
                 shared_then = cells
                     .iter()
                     .filter(|cell| cell.disclosure.allows_agent_read())
@@ -405,6 +600,7 @@ impl NotebookStore {
             actor,
             NotebookEventKind::RevisionRestored {
                 from_revision: target_revision,
+                saved_variables: historical.saved_variables,
                 cells: historical.cells,
             },
         )?;
@@ -422,12 +618,13 @@ impl NotebookStore {
         let source = self.snapshot(source_id, revision)?;
         let created =
             self.create_with_profile(NotebookId::new(), new_title, actor, source.human_profile_id)?;
-        if !source.cells.is_empty() {
+        if !source.cells.is_empty() || !source.saved_variables.is_empty() {
             self.append_event(
                 created.id,
                 actor,
                 NotebookEventKind::RevisionRestored {
                     from_revision: source.revision,
+                    saved_variables: source.saved_variables,
                     cells: source.cells,
                 },
             )?;
@@ -437,28 +634,20 @@ impl NotebookStore {
 
     /// List all persisted Notebooks in this store, newest updated first.
     pub fn list(&self) -> Result<Vec<NotebookSummary>> {
-        let entries = match fs::read_dir(&self.directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => {
-                return Err(error).wrap_err_with(|| {
-                    format!("listing notebooks directory `{}`", self.directory.display())
-                });
+        let mut ids = HashSet::new();
+        if self.directory.try_exists()? {
+            for entry in fs::read_dir(&self.directory)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|ext| ext == "ctnb")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    && let Ok(id) = stem.parse::<NotebookId>()
+                {
+                    ids.insert(id);
+                }
             }
-        };
+        }
         let mut summaries = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("ndjson") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            let Ok(id) = stem.parse::<NotebookId>() else {
-                continue;
-            };
+        for id in ids {
             match self.snapshot(id, None) {
                 Ok(snapshot) => summaries.push(NotebookSummary::from(&snapshot)),
                 Err(error) => {
@@ -490,9 +679,11 @@ mod tests {
     use crate::NotebookCellId;
     use crate::NotebookCellKind;
     use crate::NotebookCellResult;
+    use crate::NotebookDataChange;
     use crate::NotebookEventKind;
     use crate::NotebookRevision;
     use crate::NotebookSessionOutputs;
+    use crate::ShellVariables;
     use cloud_terrastodon_app::CliOutput;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use eyre::Result;
@@ -500,6 +691,182 @@ mod tests {
     use std::fs::OpenOptions;
     use std::io::Write;
     use tempfile::tempdir;
+
+    #[test]
+    fn notebook_persistence_reopens_typed_bindings_and_clears_independently() -> Result<()> {
+        let dir = tempdir()?;
+        let store = NotebookStore::new(dir.path().join("notebooks"));
+        let actor = ExecutionOrigin::User;
+        let id = store.create("Offline", actor)?.id;
+        let cell = NotebookCellId::new();
+        let source = "var set sample";
+        store.append_event(
+            id,
+            actor,
+            NotebookEventKind::CellInserted {
+                cell_id: cell,
+                index: 0,
+                kind: NotebookCellKind::Code,
+                name: None,
+                source: source.into(),
+                disclosure: NotebookCellDisclosure::Private,
+            },
+        )?;
+        assert!(!store.data_path(id).exists());
+        let mut vars = ShellVariables::default();
+        vars.set(
+            "sample",
+            CliOutput::facet("local-sentinel".to_string())
+                .with_max_share_tokens(17)
+                .with_provenance(cloud_terrastodon_execution::ValueProvenance::new().mark_hidden()),
+        )?;
+        vars.notebook_outputs.record(
+            id,
+            cell,
+            None,
+            source,
+            NotebookCellResult::Success(CliOutput::facet(vec![1u64, 2])),
+        );
+        store.append_with_values(
+            id,
+            actor,
+            NotebookEventKind::SaveResults {
+                cells: vec![cell],
+                enabled: true,
+            },
+            &[NotebookDataChange::cell(
+                id,
+                cell,
+                source,
+                &vars,
+                &["sample".into()],
+            )],
+        )?;
+        assert!(!std::fs::read_to_string(store.notebook_path(id))?.contains("local-sentinel"));
+        let data = store.read_data(&store.snapshot(id, None)?)?;
+        assert_eq!(data.payloads.len(), 2);
+        assert!(
+            data.payloads
+                .values()
+                .all(|raw| raw.as_ref().starts_with('{'))
+        );
+        assert!(
+            data.payloads
+                .values()
+                .any(|raw| raw.as_ref().contains("\"json\":[1,2]"))
+        );
+        let reload = || store.restore_values(&store.snapshot(id, None)?);
+        let restored = reload()?;
+        assert!(restored.restore_errors.is_empty());
+        assert!(
+            restored
+                .get("sample")
+                .unwrap()
+                .provenance()
+                .has_hidden_content()
+        );
+        assert_eq!(restored.get("sample").unwrap().max_share_tokens(), Some(17));
+        let output = restored
+            .notebook_outputs
+            .get(id, cell, None, Some(source))
+            .unwrap();
+        let NotebookCellResult::Success(value) = output.as_ref() else {
+            panic!()
+        };
+        assert_eq!(value.peek_facet().unwrap().get::<Vec<u64>>()?, &[1, 2]);
+        store.append_event(
+            id,
+            actor,
+            NotebookEventKind::SaveVariable {
+                name: "sample".into(),
+                enabled: true,
+            },
+        )?;
+        store.save_changes(id, &[NotebookDataChange::ClearCell(cell)])?;
+        assert!(reload()?.get("sample").is_some());
+        assert!(
+            reload()?
+                .notebook_outputs
+                .get(id, cell, None, None)
+                .is_none()
+        );
+        let mut agent = reload()?;
+        agent.restrict_for_agent();
+        assert!(agent.get("sample").is_none());
+        let stale = NotebookDataChange::variable("sample".into(), &vars);
+        store.save_changes(id, &[NotebookDataChange::ClearVariable("sample".into())])?;
+        assert!(store.save_changes(id, &[stale]).is_err());
+        assert!(reload()?.get("sample").is_none());
+        assert_eq!(store.snapshot(id, None)?.saved_variables, vec!["sample"]);
+        assert!(!std::fs::read_to_string(store.data_path(id))?.contains("local-sentinel"));
+        Ok(())
+    }
+
+    #[test]
+    fn notebook_persistence_isolates_demo_roots_and_preserves_corrupt_files() -> Result<()> {
+        let dir = tempdir()?;
+        let data = dir.path().join("data");
+        let local = dir.path().join("local/notebooks");
+        let account = "30000000-0000-4000-8000-000000000003".parse()?;
+        let normal = NotebookStore::scoped(data.clone(), local.clone(), None);
+        let demo = NotebookStore::scoped(data.clone(), local.clone(), Some(account));
+        let original = demo.create("Generated demo", ExecutionOrigin::User)?;
+        let id = original.id;
+        let suffix = std::path::Path::new("demo").join(account.to_string());
+        assert_eq!(demo.directory, data.join("notebooks").join(&suffix));
+        assert_eq!(demo.local, local.join(&suffix));
+        demo.append_event(
+            id,
+            ExecutionOrigin::User,
+            NotebookEventKind::SaveVariable {
+                name: "before".into(),
+                enabled: true,
+            },
+        )?;
+        assert!(normal.list()?.is_empty());
+        let mut values = ShellVariables::default();
+        values.set("before", CliOutput::facet(1_u64))?;
+        demo.save_changes(
+            id,
+            &[NotebookDataChange::variable("before".into(), &values)],
+        )?;
+        demo.append_with_values(
+            id,
+            ExecutionOrigin::User,
+            NotebookEventKind::SavedVariableRenamed {
+                from: "before".into(),
+                to: "after".into(),
+            },
+            &[NotebookDataChange::Rename {
+                from: "before".into(),
+                to: "after".into(),
+            }],
+        )?;
+        let current = demo.snapshot(id, None)?;
+        let restored = demo.restore_values(&current)?;
+        assert!(restored.get("before").is_none() && restored.get("after").is_some());
+        let fork = demo.fork(id, None, "Copy", ExecutionOrigin::User)?;
+        assert_eq!(fork.saved_variables, current.saved_variables);
+        assert!(!demo.data_path(fork.id).exists());
+        std::fs::write(demo.data_path(id), b"interrupted")?;
+        assert!(demo.restore_values(&current).is_err());
+        assert!(demo.save_changes(id, &[NotebookDataChange::Clear]).is_err());
+        assert_eq!(std::fs::read(demo.data_path(id))?, b"interrupted");
+        assert!(demo.snapshot(id, None).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_removes_saved_data() -> Result<()> {
+        let dir = tempdir()?;
+        let store = NotebookStore::new(dir.path().join("notebooks"));
+        let other = store.create("Other", ExecutionOrigin::User)?;
+        std::fs::create_dir_all(&store.local)?;
+        std::fs::write(store.data_path(other.id), b"saved")?;
+        store.delete(other.id, other.revision)?;
+        assert!(!store.data_path(other.id).exists());
+        Ok(())
+    }
 
     #[test]
     fn deletion_checks_the_reviewed_notebook_and_never_resurrects_a_stale_editor() -> Result<()> {

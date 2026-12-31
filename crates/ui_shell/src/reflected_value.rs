@@ -38,6 +38,10 @@ impl<'a> ReflectedValue<'a> {
         Self::from_peek(Peek::new(value))
     }
 
+    pub(crate) fn has_field_shapes(self) -> bool {
+        self.2.is_some()
+    }
+
     #[must_use]
     pub fn from_peek(value: Peek<'a, 'static>) -> Self {
         Self(value, None, None)

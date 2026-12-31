@@ -7,6 +7,8 @@ use eframe::egui::Modifiers;
 pub(crate) enum NotebookCellAction {
     Select(Modifiers, Id),
     BeginDrag(Id),
+    SaveResults(bool),
+    ClearSaved,
     RunAbove,
     RunFromHere,
     Advance,

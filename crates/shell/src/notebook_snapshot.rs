@@ -22,6 +22,8 @@ pub struct NotebookSnapshot {
     pub updated_at: Timestamp,
     pub human_profile_id: CommandProfileId,
     pub agent_profile_id: CommandProfileId,
+    #[facet(default)]
+    pub saved_variables: Vec<String>,
     pub cells: Vec<NotebookCellState>,
 }
 
@@ -54,6 +56,7 @@ impl NotebookSnapshot {
             human_profile_id: human_profile_id.clone(),
             agent_profile_id: agent_profile_id.clone(),
             cells: Vec::new(),
+            saved_variables: Vec::new(),
         };
 
         if let Some(target) = target_revision {
@@ -165,7 +168,30 @@ impl NotebookSnapshot {
                     cell.last_execution = Some(summary.clone());
                 }
             }
-            NotebookEventKind::RevisionRestored { cells, .. } => {
+            NotebookEventKind::SaveResults { cells, enabled } => {
+                for cell in &mut self.cells {
+                    if cells.contains(&cell.id) {
+                        cell.save_results = *enabled;
+                    }
+                }
+            }
+            NotebookEventKind::SavedVariableRenamed { from, to } => {
+                if let Some(name) = self.saved_variables.iter_mut().find(|n| *n == from) {
+                    name.clone_from(to);
+                }
+            }
+            NotebookEventKind::SaveVariable { name, enabled } => {
+                self.saved_variables.retain(|n| n != name);
+                if *enabled {
+                    self.saved_variables.push(name.clone());
+                }
+            }
+            NotebookEventKind::RevisionRestored {
+                cells,
+                saved_variables,
+                ..
+            } => {
+                self.saved_variables.clone_from(saved_variables);
                 self.cells = cells.clone();
             }
         }
