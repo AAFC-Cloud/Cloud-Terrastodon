@@ -137,6 +137,7 @@ pub(crate) struct NotebookCell {
     pub last_execution_summary: Option<NotebookCellExecutionSummary>,
     trust: NotebookCellTrust,
     pub save_results: bool,
+    pub has_saved_result: bool,
     pub save_selection: Option<(usize, bool, bool)>,
     pub automatic_save: Option<Vec<String>>,
     restored_at: Option<Timestamp>,
@@ -1259,7 +1260,7 @@ impl NotebookCell {
             return None;
         }
         if let Some(at) = self.restored_at {
-            ui.weak(format!("Saved snapshot · {at}"));
+            ui.weak(format!("Saved snapshot · {}", crate::format_timestamp(at)));
         }
         let action = CollapsingHeader::new("Result")
             .default_open(true)

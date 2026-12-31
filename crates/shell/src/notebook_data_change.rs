@@ -4,26 +4,24 @@ use crate::NotebookId;
 use crate::ShellVariables;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_ctmp::digest;
-use jiff::Timestamp;
 use std::sync::Arc;
 
 /// A local edit retains the exact completed value while the background writer waits.
 pub enum NotebookDataChange {
     Cell {
-        queued: Timestamp,
         id: NotebookCellId,
         source_digest: String,
         result: Option<Arc<NotebookCellResult>>,
         bindings: Vec<(String, Option<CliOutput>)>,
     },
     Variable {
-        queued: Timestamp,
         name: String,
         value: Option<Box<CliOutput>>,
     },
     Rename {
         from: String,
         to: String,
+        value: Box<CliOutput>,
     },
     ClearCell(NotebookCellId),
     ClearVariable(String),
@@ -52,7 +50,6 @@ impl NotebookDataChange {
             })
             .collect();
         Self::Cell {
-            queued: Timestamp::now(),
             id,
             source_digest: digest(source.as_bytes()),
             result,
@@ -61,7 +58,6 @@ impl NotebookDataChange {
     }
     pub fn variable(name: String, variables: &ShellVariables) -> Self {
         Self::Variable {
-            queued: Timestamp::now(),
             value: variables
                 .get(&name)
                 .map(CliOutput::clone_value)

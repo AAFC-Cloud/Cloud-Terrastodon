@@ -25,7 +25,6 @@ use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::NotebookDataChange;
-use cloud_terrastodon_shell::NotebookEventKind;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookRevision;
 use cloud_terrastodon_shell::PortalTabUiState;
@@ -416,6 +415,9 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                     ui.collapsing("Notebook persistence error", |ui| {
                         show_diagnostic(ui, error)
                     });
+                    if ui.small_button("Dismiss error").clicked() {
+                        workspace.last_error = None;
+                    }
                 }
             }
             if refresh {
@@ -423,7 +425,22 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                 ui.ctx().request_repaint();
             }
 
-            if let Some(ws) = app.notebooks.open.get(&id) {
+            if let Some(ws) = app.notebooks.open.get_mut(&id)
+                && let Some(message) = ws.navigation_error
+            {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().warn_fg_color, message);
+                    if ui.small_button("Dismiss").clicked() {
+                        ws.navigation_error = None;
+                    }
+                });
+            }
+            if let Some(ws) = app.notebooks.open.get_mut(&id)
+                && !ws.variables.restore_errors.is_empty()
+            {
+                if ui.small_button("Dismiss restore errors").clicked() {
+                    ws.variables.restore_errors.clear();
+                }
                 for error in &ws.variables.restore_errors {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -464,18 +481,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                                 );
                                 if let Some((from, to)) = edit {
                                     if let Some(to) = to {
-                                        let event =
-                                            workspace.saved_variables.contains(&from).then(|| {
-                                                NotebookEventKind::SavedVariableRenamed {
-                                                    from: from.clone(),
-                                                    to: to.clone(),
-                                                }
-                                            });
-                                        workspace.enqueue(
-                                            &store,
-                                            event,
-                                            vec![NotebookDataChange::Rename { from, to }],
-                                        );
+                                        workspace.record_variable_rename(&store, from, &to);
                                     } else {
                                         workspace.enqueue(
                                             &store,
@@ -488,7 +494,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                             })
                             .inner
                     {
-                        action.apply(app, ui);
+                        action.apply(app, ui, id);
                     }
                 }
             }
@@ -879,6 +885,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         let save_selection = selection.saving(workspace);
         let run_all = &workspace.run_all;
         for (index, cell) in workspace.cells.iter_mut().enumerate() {
+            cell.has_saved_result = workspace.data_status.cells.contains(&cell.cell_uuid);
             cell.save_selection =
                 save_selection.filter(|_| selection.ids.contains(&cell.cell_uuid));
             cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
@@ -1047,7 +1054,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 None
             }
             NotebookCellAction::Output(action) => {
-                action.apply(app, ui);
+                action.apply(app, ui, id);
                 None
             }
         }

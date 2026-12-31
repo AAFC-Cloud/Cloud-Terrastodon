@@ -266,15 +266,34 @@ mod tests {
                 };
                 let denied = run
                     .clone()
-                    .invoke(&store, &agent, &rules, ShellVariableAccess::Writable(&mut vars))
+                    .invoke(
+                        &store,
+                        &agent,
+                        &rules,
+                        ShellVariableAccess::Writable(&mut vars),
+                    )
                     .await
                     .expect_err("agent must not run a private cell");
                 assert!(format!("{denied:#}").contains("Private (human-only)"));
                 assert_eq!(store.snapshot(id, None)?.revision, inserted.revision);
-                store.append_event(id,ExecutionOrigin::User,NotebookEventKind::SaveVariable{name:"private-name".into(),enabled:true})?;
-                store.append_event(id,ExecutionOrigin::User,NotebookEventKind::SaveResults{cells:vec![cell_id],enabled:true})?;
-                let mut snapshot=store.snapshot(id,None)?;
-                crate::NotebookShowArgs::redact_for_origin(&mut snapshot,ExecutionOrigin::Agent);
+                store.append_event(
+                    id,
+                    ExecutionOrigin::User,
+                    NotebookEventKind::SaveVariable {
+                        name: "private-name".into(),
+                        enabled: true,
+                    },
+                )?;
+                store.append_event(
+                    id,
+                    ExecutionOrigin::User,
+                    NotebookEventKind::SaveResults {
+                        cells: vec![cell_id],
+                        enabled: true,
+                    },
+                )?;
+                let mut snapshot = store.snapshot(id, None)?;
+                crate::NotebookShowArgs::redact_for_origin(&mut snapshot, ExecutionOrigin::Agent);
                 assert!(snapshot.saved_variables.is_empty());
                 assert!(!snapshot.cells[0].save_results);
 
@@ -296,21 +315,34 @@ mod tests {
                 };
                 update("echo private-edited")?;
                 run.clone()
-                    .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
+                    .invoke(
+                        &store,
+                        &user,
+                        &rules,
+                        ShellVariableAccess::Writable(&mut vars),
+                    )
                     .await?;
                 let restored = store.restore_revision(
                     id,
                     store.snapshot(id, None)?.revision,
                     ExecutionOrigin::User,
                 )?;
-                let watch = NotebookEventWatchArgs { notebook: id, after: None };
+                let watch = NotebookEventWatchArgs {
+                    notebook: id,
+                    after: None,
+                };
                 let private = watch.clone().invoke(&store, &agent).await?;
                 let projected = private.peek_facet().unwrap().get::<Vec<NotebookEvent>>()?;
                 assert_eq!(projected.len(), 2);
-                assert!(matches!(projected[0].kind, NotebookEventKind::Created { .. }));
+                assert!(matches!(
+                    projected[0].kind,
+                    NotebookEventKind::Created { .. }
+                ));
                 assert!(matches!(
                     &projected[1].kind,
-                    NotebookEventKind::RevisionRestored { cells, saved_variables, .. } if cells.is_empty() && saved_variables.is_empty()
+                    NotebookEventKind::RevisionRestored {
+                        cells, saved_variables, ..
+                    } if cells.is_empty() && saved_variables.is_empty()
                 ));
                 let human = watch.invoke(&store, &user).await?;
                 let history = human.peek_facet().unwrap().get::<Vec<NotebookEvent>>()?;
@@ -329,40 +361,109 @@ mod tests {
                     },
                 )?;
                 update("$secret")?;
-                let hidden = run.clone()
-                    .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
+                let hidden = run
+                    .clone()
+                    .invoke(
+                        &store,
+                        &user,
+                        &rules,
+                        ShellVariableAccess::Writable(&mut vars),
+                    )
                     .await?;
                 assert!(hidden.provenance().has_hidden_content());
-                let show = NotebookCellOutputShowArgs { notebook: Some(id), cell: cell_id, pid: None };
-                assert!(show.clone().invoke(&store, &agent, Some(&vars)).await.is_err());
-                assert!(show.clone().invoke(&store, &user, Some(&vars)).await?.provenance().has_hidden_content());
+                let show = NotebookCellOutputShowArgs {
+                    notebook: Some(id),
+                    cell: cell_id,
+                    pid: None,
+                };
+                assert!(
+                    show.clone()
+                        .invoke(&store, &agent, Some(&vars))
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    show.clone()
+                        .invoke(&store, &user, Some(&vars))
+                        .await?
+                        .provenance()
+                        .has_hidden_content()
+                );
                 let snapshot = store.snapshot(id, None)?;
                 let success = snapshot.cells[0].last_execution.as_ref().unwrap();
-                assert!(success.succeeded && success.preview.is_none() && success.error_summary.is_none());
+                assert!(
+                    success.succeeded
+                        && success.preview.is_none()
+                        && success.error_summary.is_none()
+                );
 
                 // A stage can hide its output without a variable binding.
                 update("echo invalid | hide | from json")?;
-                let failure = run.clone()
-                    .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
-                    .await.expect_err("invalid input");
+                let failure = run
+                    .clone()
+                    .invoke(
+                        &store,
+                        &user,
+                        &rules,
+                        ShellVariableAccess::Writable(&mut vars),
+                    )
+                    .await
+                    .expect_err("invalid input");
                 assert!(format!("{failure:#}").contains("decoding JSON"));
-                assert!(show.clone().invoke(&store, &agent, Some(&vars)).await.is_err());
-                assert!(show.clone().invoke(&store, &user, Some(&vars)).await?.provenance().has_hidden_content());
+                assert!(
+                    show.clone()
+                        .invoke(&store, &agent, Some(&vars))
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    show.clone()
+                        .invoke(&store, &user, Some(&vars))
+                        .await?
+                        .provenance()
+                        .has_hidden_content()
+                );
 
                 update("$secret | from json")?;
                 let error = run
-                    .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
+                    .invoke(
+                        &store,
+                        &user,
+                        &rules,
+                        ShellVariableAccess::Writable(&mut vars),
+                    )
                     .await
                     .expect_err("hidden text is not JSON");
                 assert!(format!("{error:#}").contains("decoding JSON"), "{error:#}");
-                assert!(show.clone().invoke(&store, &agent, Some(&vars)).await.is_err());
-                assert!(show.clone().invoke(&store, &user, Some(&vars)).await?.provenance().has_hidden_content());
+                assert!(
+                    show.clone()
+                        .invoke(&store, &agent, Some(&vars))
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    show.clone()
+                        .invoke(&store, &user, Some(&vars))
+                        .await?
+                        .provenance()
+                        .has_hidden_content()
+                );
                 let cmd = show.command();
                 let failure = format!("{cmd} | match Err | select report")
                     .parse::<CloudTerrastodonShellExpression>()?
-                    .prepare_notebook(&user).await?
-                    .invoke_in(&user, &rules, ShellVariableAccess::ReadOnly(&vars), None, None).await?;
-                let text = failure.render(Some(OutputFormat::Json), false, user.cancellation())?.unwrap();
+                    .prepare_notebook(&user)
+                    .await?
+                    .invoke_in(
+                        &user,
+                        &rules,
+                        ShellVariableAccess::ReadOnly(&vars),
+                        None,
+                        None,
+                    )
+                    .await?;
+                let text = failure
+                    .render(Some(OutputFormat::Json), false, user.cancellation())?
+                    .unwrap();
                 assert!(text.contains("decoding JSON"), "{text}");
                 let log = std::fs::read_to_string(store.notebook_path(id))?;
                 assert!(!log.contains("hidden-payload"));
@@ -373,14 +474,19 @@ mod tests {
                 .invoke(&store, &agent)
                 .await?;
                 let events = shared.peek_facet().unwrap().get::<Vec<NotebookEvent>>()?;
-                let NotebookEventKind::CellExecuted { summary, .. } = &events.last().unwrap().kind else {
+                let NotebookEventKind::CellExecuted { summary, .. } = &events.last().unwrap().kind
+                else {
                     eyre::bail!("Missing shared execution failure");
                 };
                 assert!(!summary.succeeded);
                 assert!(summary.preview.is_none());
-                assert_eq!(summary.error_summary.as_deref(), Some("Cell execution failed"));
+                assert_eq!(
+                    summary.error_summary.as_deref(),
+                    Some("Cell execution failed")
+                );
                 eyre::Ok(())
-            }).await
+            })
+            .await
     }
 
     #[tokio::test]

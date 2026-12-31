@@ -86,7 +86,7 @@ pub(crate) fn load_inventory(
     app: &MyApp,
     store: ChatStore,
 ) -> Result<Option<Arc<ChatInventory>>> {
-    let key = egui::Id::new(("durable-chat-inventory", app.notebooks.store().directory()));
+    let key = egui::Id::new(("durable-chat-inventory", store.directory()));
     let inventory = load_with_activity(
         ui,
         key,

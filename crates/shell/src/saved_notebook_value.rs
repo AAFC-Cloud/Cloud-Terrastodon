@@ -38,6 +38,137 @@ mod notebook_persistence {
     }
 
     #[test]
+    fn domain_optionals_survive_record_and_column_projection() -> Result<()> {
+        use cloud_terrastodon_azure::UserPrincipalName;
+        #[derive(Facet)]
+        struct Row {
+            id: Option<EntraGroupId>,
+            #[facet(rename = "userPrincipalName")]
+            principal: Option<UserPrincipalName>,
+        }
+        CancellationToken::new().with_scope(|scope| {
+            let principal: UserPrincipalName = "reviewer@example.invalid".parse()?;
+            let id = EntraGroupId(uuid::Uuid::from_u128(123));
+            let input = CliOutput::facet(vec![
+                Row {
+                    id: Some(id),
+                    principal: None,
+                },
+                Row {
+                    id: None,
+                    principal: Some(principal.clone()),
+                },
+            ]);
+            let select = |fields: Vec<String>, input| {
+                SelectCommand {
+                    fields,
+                    each: None,
+                    parallel: true,
+                    throttle_limit: None,
+                }
+                .invoke(Some(input), &scope)
+            };
+            let rows = reopen(&select(
+                vec!["id,".into(), "userPrincipalName".into()],
+                input,
+            )?)?;
+            let projection = rows.renderer::<ShellProjection>().unwrap();
+            let first = projection.field(Some(0), "userPrincipalName").unwrap();
+            assert!(first.get::<Option<UserPrincipalName>>()?.is_none());
+            let second = projection.field(Some(1), "userPrincipalName").unwrap();
+            assert_eq!(
+                second.get::<Option<UserPrincipalName>>()?.as_ref(),
+                Some(&principal)
+            );
+            let ids = reopen(&select(vec!["id".into()], rows.clone_value())?)?;
+            assert_eq!(
+                ids.peek_facet()
+                    .unwrap()
+                    .get::<Vec<Option<EntraGroupId>>>()?,
+                &[Some(id), None]
+            );
+            let names = reopen(&select(vec!["userPrincipalName".into()], rows)?)?;
+            let decoded = names
+                .peek_facet()
+                .unwrap()
+                .get::<Vec<Option<UserPrincipalName>>>()?;
+            assert_eq!(decoded, &[None, Some(principal)]);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn timeline_keeps_its_pipeline_rows() -> Result<()> {
+        use crate::LimitCommand;
+        use cloud_terrastodon_azure_devops_types::AzureDevOpsBuildTimelineRecord;
+        use cloud_terrastodon_registry::ArbitraryBytes;
+        use cloud_terrastodon_registry::arbitrary_from_bytes;
+        use std::num::NonZeroUsize;
+
+        let mut first: AzureDevOpsBuildTimelineRecord =
+            arbitrary_from_bytes(&mut ArbitraryBytes::new(vec![0; 256]))?;
+        first.name = "Build".into();
+        let mut second = first.clone();
+        second.name = "discard-me".into();
+        second.id = "00000000-0000-0000-0000-000000000002".parse()?;
+        let timeline = Arc::new(AzureDevOpsBuildTimeline {
+            id: "00000000-0000-0000-0000-000000000021".parse()?,
+            change_id: Some(23),
+            last_changed_by: None,
+            last_changed_on: None,
+            records: vec![first.clone(), second],
+            url: None,
+        });
+        let input =
+            CliOutput::facet_with_pipeline_rows(Arc::clone(&timeline), |value| &value.records);
+        let json = facet_json::to_string(&SavedNotebookValue::capture(&input)?)?;
+        let output = facet_json::from_str::<SavedNotebookValue>(&json)?.restore()?;
+        let whole = output
+            .peek_facet()
+            .unwrap()
+            .get::<Arc<AzureDevOpsBuildTimeline>>()?;
+        assert_eq!(whole, &timeline);
+        let records = output
+            .peek_facet_rows()
+            .unwrap()
+            .get::<Vec<AzureDevOpsBuildTimelineRecord>>()?;
+        assert_eq!(records, &timeline.records);
+        CancellationToken::new().with_scope(|scope| {
+            let limited = LimitCommand {
+                count: NonZeroUsize::MIN,
+            }
+            .invoke(Some(output), &scope)?;
+            let visible = reopen(&limited)?;
+            let retained = visible
+                .peek_facet()
+                .unwrap()
+                .get::<Vec<AzureDevOpsBuildTimelineRecord>>()?;
+            assert_eq!(retained, &[first]);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn primitives_and_dynamic_values_have_registered_decoders() -> Result<()> {
+        fn check<T>(value: T) -> Result<()>
+        where
+            T: Facet<'static> + Send + Sync + std::fmt::Debug + PartialEq + Clone + 'static,
+        {
+            let decoded = reopen(&CliOutput::facet(value.clone()))?;
+            assert_eq!(decoded.peek_facet().unwrap().get::<T>()?, &value);
+            Ok(())
+        }
+        check(8u16)?;
+        check(vec![true, false])?;
+        check(Vec::<Option<bool>>::new())?;
+        check(Value::from("value"))?;
+        check(std::result::Result::<Value, String>::Ok(Value::from(
+            "value",
+        )))?;
+        check(std::result::Result::<Value, String>::Err("failed".into()))
+    }
+
+    #[test]
     fn selected_fields_survive_without_source() -> Result<()> {
         #[derive(Facet)]
         struct Row {
@@ -95,10 +226,14 @@ mod notebook_persistence {
 
     #[test]
     fn selected_rows_and_mapped_metadata_survive() -> Result<()> {
-        CancellationToken::new().with_scope(|scope|{
-            let rows=CliOutput::facet(vec!["kept".to_owned(),"discard-me".to_owned()]);
-            let filtered=ShellRowSelection::range(rows,|_|0..1,&scope)?;
-            assert_eq!(reopen(&filtered)?.peek_facet().unwrap().get::<Vec<String>>()?,&["kept"]);
+        CancellationToken::new().with_scope(|scope| {
+            let rows = CliOutput::facet(vec!["kept".to_owned(), "discard-me".to_owned()]);
+            let filtered = ShellRowSelection::range(rows, |_| 0..1, &scope)?;
+            let visible = reopen(&filtered)?;
+            assert_eq!(
+                visible.peek_facet().unwrap().get::<Vec<String>>()?,
+                &["kept"]
+            );
             let mapped = CliOutput::facet(vec![ShellMappedEntry {
                 key: Value::from("k"),
                 value: Value::from(facet_value::VArray::new()),
@@ -109,10 +244,17 @@ mod notebook_persistence {
                     list: true,
                 }),
             }]);
-            let output=reopen(&mapped)?;
-            let entry=&output.peek_facet().unwrap().get::<Vec<ShellMappedEntry>>()?[0];
-            assert_eq!(entry.key_shape,Some(String::SHAPE));
-            assert!(matches!(&entry.value_shape,Some(ShellPipelineShape::Projection{fields,list:true}) if fields[0].1==EntraGroupId::SHAPE));
+            let output = reopen(&mapped)?;
+            let entry = &output
+                .peek_facet()
+                .unwrap()
+                .get::<Vec<ShellMappedEntry>>()?[0];
+            assert_eq!(entry.key_shape, Some(String::SHAPE));
+            let Some(ShellPipelineShape::Projection { fields, list: true }) = &entry.value_shape
+            else {
+                eyre::bail!("Missing projected list shape");
+            };
+            assert_eq!(fields[0].1, EntraGroupId::SHAPE);
             Ok(())
         })
     }
@@ -137,6 +279,14 @@ pub enum SavedNotebookValue {
 }
 
 impl SavedNotebookValue {
+    fn decodable(shape: &'static Shape) -> Result<RegisteredShape> {
+        ensure!(
+            known_thing_for_shape(shape).is_some_and(|thing| thing.can_build_shared()),
+            "No registered notebook decoder for {shape}"
+        );
+        SavedPipelineShape::registered(shape)
+    }
+
     pub fn capture(output: &CliOutput) -> Result<Self> {
         ensure!(
             crate::shell_stream::handle(output).is_none(),
@@ -149,6 +299,9 @@ impl SavedNotebookValue {
         if let Some(projection) = output.renderer::<ShellProjection>() {
             match &projection.shape {
                 ShellPipelineShape::Projection { fields, list: many } => {
+                    for (_, field) in fields {
+                        Self::decodable(field)?;
+                    }
                     let count = if *many {
                         list.ok_or_else(|| eyre!("Missing projected list"))?.len()
                     } else {
@@ -184,7 +337,7 @@ impl SavedNotebookValue {
                 }
                 ShellPipelineShape::Serialized(item) => {
                     return Ok(Self::Typed {
-                        shape: RegisteredShape::from_shape(item),
+                        shape: Self::decodable(item)?,
                         json: ArbitraryJson::try_from_peek(peek)?,
                     });
                 }
@@ -219,7 +372,7 @@ impl SavedNotebookValue {
             return Self::mapped(list.ok_or_else(|| eyre!("Expected mapped rows"))?.iter());
         }
         Ok(Self::Typed {
-            shape: RegisteredShape::from_shape(peek.shape()),
+            shape: Self::decodable(peek.shape())?,
             json: ArbitraryJson::try_from_peek(peek)?,
         })
     }
@@ -242,28 +395,9 @@ impl SavedNotebookValue {
                     && thing.shape.type_identifier == "Vec"
             })
             .map(|thing| thing.shape)
-            .or_else(|| {
-                macro_rules! vectors {
-                    ($($ty:ty),*) => {
-                        $(if item == <$ty>::SHAPE { return Some(Vec::<$ty>::SHAPE); })*
-                    };
-                }
-                vectors!(
-                    bool,
-                    String,
-                    Value,
-                    u64,
-                    i64,
-                    u32,
-                    i32,
-                    Option<bool>,
-                    Option<String>
-                );
-                None
-            })
             .ok_or_else(|| eyre!("No registered vector for {item}"))?;
         Ok(Self::Typed {
-            shape: RegisteredShape::from_shape(shape),
+            shape: Self::decodable(shape)?,
             json: ArbitraryJson::try_from_facet(&rows)?,
         })
     }
@@ -281,18 +415,6 @@ impl SavedNotebookValue {
             })?;
             return Ok(CliOutput::new(ShellDecodedValue(value)));
         }
-        macro_rules! scalars {
-            ($($ty:ty),*) => {
-                $(if shape == <$ty>::SHAPE {
-                    return Ok(CliOutput::facet(facet_json::from_str::<$ty>(json)?));
-                })*
-            };
-        }
-        scalars!(
-            bool, String, Value, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64,
-            Option<bool>, Option<String>, Vec<bool>, Vec<String>, Vec<Value>, Vec<i64>,
-            Vec<u64>, Vec<i32>, Vec<u32>, Vec<Option<bool>>, Vec<Option<String>>, Result<Value,String>
-        );
         eyre::bail!("No registered notebook decoder for {shape}");
     }
 

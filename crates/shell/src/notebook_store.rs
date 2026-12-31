@@ -1,5 +1,7 @@
 use crate::CommandProfileId;
 use crate::NotebookDataChange;
+use crate::NotebookDataCursor;
+use crate::NotebookDataStatus;
 use crate::NotebookEvent;
 use crate::NotebookEventKind;
 use crate::NotebookId;
@@ -7,6 +9,7 @@ use crate::NotebookRevision;
 use crate::NotebookSnapshot;
 use crate::NotebookSummary;
 use crate::ShellVariables;
+use crate::notebook_data_write::NotebookDataWrite;
 use crate::notebook_local_data::NotebookLocalData;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -81,21 +84,28 @@ impl NotebookStore {
         self.local.join(format!("{id}.ctnb.data"))
     }
 
-    // Hold a separate lock across journal and local data deletion, even when the journal
-    // itself must be closed on Windows.
-    fn coordinate(&self, id: NotebookId) -> Result<File> {
-        fs::create_dir_all(&self.directory)?;
+    // A single machine-local deletion barrier closes the Windows gap between
+    // unlocking a journal and removing it. Writers share this barrier and take
+    // their own journal exclusively. Readers only need a shared journal lock.
+    fn coordinate(&self, deleting: bool) -> Result<File> {
+        fs::create_dir_all(&self.local)?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.directory.join(format!("{id}.lock")))?;
-        lock.lock()?;
+            .open(self.local.join("notebooks.lock"))?;
+        if deleting {
+            lock.lock()?;
+        } else {
+            lock.lock_shared()?;
+        }
         Ok(lock)
     }
 
-    fn retry_sharing(mut operation: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    pub(crate) fn retry_sharing(
+        mut operation: impl FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         for delay in [10, 25, 50, 100, 200] {
             match operation() {
                 Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
@@ -115,85 +125,120 @@ impl NotebookStore {
         self.directory.join(format!("{id}.ctnb"))
     }
 
-    fn read_data(&self, snapshot: &NotebookSnapshot) -> Result<NotebookLocalData> {
-        let path = self.data_path(snapshot.id);
+    fn read_data(&self, id: NotebookId) -> Result<(NotebookLocalData, u64)> {
+        let path = self.data_path(id);
         if !path.try_exists()? {
-            return Ok(NotebookLocalData::empty(snapshot.id));
+            return Ok((NotebookLocalData::empty(id), 0));
         }
+        let bytes = fs::read(path)?;
         let data: NotebookLocalData =
-            facet_json::from_slice(&fs::read(&path)?).wrap_err("Reading saved notebook data")?;
+            facet_json::from_slice(&bytes).wrap_err("Reading saved notebook data")?;
         ensure!(
-            data.notebook == snapshot.id && data.format_version == 2,
+            data.notebook == id && data.format_version == 2,
             "Wrong notebook or unsupported local data version"
         );
-        Ok(data)
+        Ok((data, bytes.len() as u64))
+    }
+
+    fn read_journal(&self, id: NotebookId) -> Result<File> {
+        let path = self.notebook_path(id);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(eyre!("notebook {id} was not found"));
+            }
+            Err(error) => {
+                return Err(error)
+                    .wrap_err_with(|| format!("opening notebook log `{}`", path.display()));
+            }
+        };
+        file.lock_shared()?;
+        Ok(file)
+    }
+
+    pub fn data_status(&self, id: NotebookId) -> Result<NotebookDataStatus> {
+        let _journal = self.read_journal(id)?;
+        let (data, bytes) = self.read_data(id)?;
+        Ok(NotebookDataStatus::read(&data, bytes))
     }
 
     pub fn restore_values(&self, snapshot: &NotebookSnapshot) -> Result<ShellVariables> {
-        let mut data = {
-            let _lock = self.coordinate(snapshot.id)?;
-            let current = self.load_locked(snapshot.id)?;
+        Ok(self.restore_with_status(snapshot)?.0)
+    }
+
+    pub fn restore_with_status(
+        &self,
+        snapshot: &NotebookSnapshot,
+    ) -> Result<(ShellVariables, NotebookDataStatus)> {
+        let (mut data, bytes) = {
+            let file = self.read_journal(snapshot.id)?;
+            let current =
+                Self::read_events(&file, snapshot.id, &self.notebook_path(snapshot.id))?.0;
             ensure!(
                 current
                     .last()
                     .is_some_and(|e| e.revision == snapshot.revision),
                 "Notebook changed during restore"
             );
-            self.read_data(snapshot)?
+            self.read_data(snapshot.id)?
         };
         data.retain_current(snapshot);
-        data.restore(snapshot)
+        Ok((
+            data.restore(snapshot)?,
+            NotebookDataStatus::read(&data, bytes),
+        ))
     }
 
     pub fn save_changes(
         &self,
         id: NotebookId,
         changes: &[NotebookDataChange],
+        cursor: &mut NotebookDataCursor,
     ) -> Result<NotebookSnapshot> {
-        let _lock = self.coordinate(id)?;
-        let snapshot = NotebookSnapshot::replay(id, &self.load_locked(id)?, None)?;
-        self.write_data(&snapshot, changes)?;
+        let _lock = self.coordinate(false)?;
+        let path = self.notebook_path(id);
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        file.lock()?;
+        let snapshot = NotebookSnapshot::replay(id, &Self::read_events(&file, id, &path)?.0, None)?;
+        if let Some(write) = self.prepare_data(&snapshot, changes, Some(cursor))? {
+            let (status, errors) = write.publish(&self.data_path(id))?;
+            cursor.committed(status);
+            ensure!(
+                errors.is_empty(),
+                "Could not persist notebook values: {}",
+                errors.join(", ")
+            );
+        }
         Ok(snapshot)
     }
 
-    fn write_data(
+    fn prepare_data(
         &self,
         snapshot: &NotebookSnapshot,
         changes: &[NotebookDataChange],
-    ) -> Result<()> {
-        let path = self.data_path(snapshot.id);
-        if !path.try_exists()?
+        cursor: Option<&NotebookDataCursor>,
+    ) -> Result<Option<NotebookDataWrite>> {
+        let exists = self.data_path(snapshot.id).try_exists()?;
+        if !exists
             && snapshot.saved_variables.is_empty()
             && !snapshot.cells.iter().any(|cell| cell.save_results)
         {
-            return Ok(());
+            return Ok(None);
         }
-        let mut data = self.read_data(snapshot)?;
-        data.generation = data
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| eyre!("Notebook generation exhausted"))?;
+        let (mut data, _) = self.read_data(snapshot.id)?;
+        if !data.begin_change(snapshot, cursor, changes)? {
+            return Ok(None);
+        }
         let mut errors = Vec::new();
         for change in changes {
-            if let Err(error) = data.apply(snapshot, change) {
-                errors.push(format!("{error:#}"));
-            }
+            data.apply(snapshot, change, &mut errors)?;
         }
         data.retain_current(snapshot);
-        if !data.payloads.is_empty() || path.try_exists()? {
-            fs::create_dir_all(&self.local)?;
-            let mut temp = tempfile::NamedTempFile::new_in(&self.local)?;
-            temp.write_all(facet_json::to_string(&data)?.as_bytes())?;
-            temp.as_file().sync_all()?;
-            temp.persist(path)
-                .wrap_err("Replacing local notebook data")?;
-        }
-        ensure!(
-            errors.is_empty(),
-            "Could not persist notebook values: {}",
-            errors.join(", ")
-        );
-        Ok(())
+        Ok(Some(NotebookDataWrite::prepare(
+            &self.local,
+            &data,
+            errors,
+        )?))
     }
 
     /// Create a new persisted Notebook with an initial `Created` event at revision 0.
@@ -230,7 +275,7 @@ impl NotebookStore {
         let title = title.into();
         let trimmed = title.trim();
         ensure!(!trimmed.is_empty(), "notebook title cannot be blank");
-        let _lock = self.coordinate(id)?;
+        let _lock = self.coordinate(false)?;
         let path = self.notebook_path(id);
         ensure!(
             !path.exists(),
@@ -265,16 +310,32 @@ impl NotebookStore {
         actor: ExecutionOrigin,
         kind: NotebookEventKind,
     ) -> Result<NotebookEvent> {
-        self.append_with_values(id, actor, kind, &[])
+        self.append(id, actor, kind, &[], None)
     }
 
     pub fn append_with_values(
         &self,
         id: NotebookId,
         actor: ExecutionOrigin,
+        kind: NotebookEventKind,
+        changes: &[NotebookDataChange],
+        cursor: &mut NotebookDataCursor,
+    ) -> Result<NotebookEvent> {
+        self.append(id, actor, kind, changes, Some(cursor))
+    }
+
+    fn append(
+        &self,
+        id: NotebookId,
+        actor: ExecutionOrigin,
         mut kind: NotebookEventKind,
         changes: &[NotebookDataChange],
+        cursor: Option<&mut NotebookDataCursor>,
     ) -> Result<NotebookEvent> {
+        ensure!(
+            changes.is_empty() || actor == ExecutionOrigin::User,
+            "Only users can save notebook values"
+        );
         if let NotebookEventKind::CellExecuted { summary, .. } = &mut kind {
             summary.preview = None;
         }
@@ -288,7 +349,7 @@ impl NotebookStore {
                 ),
             "Only users can set notebook persistence"
         );
-        let _lock = self.coordinate(id)?;
+        let _lock = self.coordinate(false)?;
         let path = self.notebook_path(id);
         // Append and delete serialize on the same journal. An editor holding
         // an obsolete snapshot must never recreate a deleted notebook.
@@ -317,62 +378,76 @@ impl NotebookStore {
             actor,
             kind,
         };
-        file.seek(SeekFrom::End(0))?;
-        Self::write_event(&path, &mut file, &event)?;
-        if !changes.is_empty()
+        let data = if !changes.is_empty()
             || (matches!(
                 event.kind,
                 NotebookEventKind::CellUpdated { .. }
                     | NotebookEventKind::CellRemoved { .. }
-                    | NotebookEventKind::CellExecuted { .. }
                     | NotebookEventKind::RevisionRestored { .. }
                     | NotebookEventKind::SaveResults { .. }
                     | NotebookEventKind::SaveVariable { .. }
+                    | NotebookEventKind::SavedVariableRenamed { .. }
             ) && self.data_path(id).try_exists()?)
         {
             let mut snapshot = NotebookSnapshot::replay(id, &events, None)?;
             snapshot.apply(&event);
-            if let NotebookEventKind::CellExecuted { cell_id, .. } = &event.kind
-                && changes.is_empty()
+            let write = self.prepare_data(&snapshot, changes, cursor.as_deref())?;
+            if let Some(write) = &write
+                && !matches!(event.kind, NotebookEventKind::CellExecuted { .. })
             {
-                self.write_data(&snapshot, &[NotebookDataChange::ClearCell(*cell_id)])?;
-            } else {
-                self.write_data(&snapshot, changes)?;
+                ensure!(
+                    write.errors.is_empty(),
+                    "Could not persist notebook values: {}",
+                    write.errors.join(", ")
+                );
+            }
+            write
+        } else {
+            None
+        };
+
+        // Readers hold a shared journal lock across both reads. Roll back the
+        // appended line before releasing our lock if local replacement fails.
+        let offset = file.seek(SeekFrom::End(0))?;
+        let commit = || -> Result<_> {
+            Self::write_event(&path, &mut file, &event)?;
+            data.map(|write| write.publish(&self.data_path(id)))
+                .transpose()
+        };
+        match commit() {
+            Ok(Some((status, errors))) => {
+                if let Some(cursor) = cursor {
+                    cursor.committed(status);
+                }
+                // A completed execution is still history when one value cannot
+                // be captured. Its stale prior snapshot has been invalidated.
+                ensure!(
+                    errors.is_empty(),
+                    "Could not persist notebook values: {}",
+                    errors.join(", ")
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                file.set_len(offset)
+                    .and_then(|_| file.sync_data())
+                    .wrap_err_with(|| format!("Rolling back notebook append after {error:#}"))?;
+                return Err(error);
             }
         }
         Ok(event)
     }
 
-    /// Load all valid append-only events for `id`.
-    ///
-    /// Tolerates a torn/truncated trailing line caused by an abrupt process crash
-    /// by recovering all preceding complete events and logging a warning. Corruption
-    /// in any non-final line fails fast with line-number context.
+    /// Readers share the journal lock and never create coordination files.
     pub fn load_events(&self, id: NotebookId) -> Result<Vec<NotebookEvent>> {
-        let _lock = self.coordinate(id)?;
-        self.load_locked(id)
-    }
-
-    fn load_locked(&self, id: NotebookId) -> Result<Vec<NotebookEvent>> {
-        let path = self.notebook_path(id);
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Err(eyre!("notebook {id} was not found"));
-            }
-            Err(error) => {
-                return Err(error)
-                    .wrap_err_with(|| format!("opening notebook log `{}`", path.display()));
-            }
-        };
-        file.lock_shared()?;
-        Ok(Self::read_events(&file, id, &path)?.0)
+        let file = self.read_journal(id)?;
+        Ok(Self::read_events(&file, id, &self.notebook_path(id))?.0)
     }
 
     /// Permanently remove the notebook journal only if it is still at the
     /// reviewed revision. Independent audit logs and other notebooks are retained.
     pub fn delete(&self, id: NotebookId, expected: NotebookRevision) -> Result<()> {
-        let _lock = self.coordinate(id)?;
+        let _lock = self.coordinate(true)?;
         let path = self.notebook_path(id);
         let file = OpenOptions::new()
             .read(true)
@@ -680,6 +755,7 @@ mod tests {
     use crate::NotebookCellKind;
     use crate::NotebookCellResult;
     use crate::NotebookDataChange;
+    use crate::NotebookDataCursor;
     use crate::NotebookEventKind;
     use crate::NotebookRevision;
     use crate::NotebookSessionOutputs;
@@ -741,9 +817,10 @@ mod tests {
                 &vars,
                 &["sample".into()],
             )],
+            &mut NotebookDataCursor::default(),
         )?;
         assert!(!std::fs::read_to_string(store.notebook_path(id))?.contains("local-sentinel"));
-        let data = store.read_data(&store.snapshot(id, None)?)?;
+        let (data, _) = store.read_data(id)?;
         assert_eq!(data.payloads.len(), 2);
         assert!(
             data.payloads
@@ -782,7 +859,8 @@ mod tests {
                 enabled: true,
             },
         )?;
-        store.save_changes(id, &[NotebookDataChange::ClearCell(cell)])?;
+        let mut cursor = NotebookDataCursor::new(store.data_status(id)?);
+        store.save_changes(id, &[NotebookDataChange::ClearCell(cell)], &mut cursor)?;
         assert!(reload()?.get("sample").is_some());
         assert!(
             reload()?
@@ -793,9 +871,14 @@ mod tests {
         let mut agent = reload()?;
         agent.restrict_for_agent();
         assert!(agent.get("sample").is_none());
+        let mut stale_cursor = NotebookDataCursor::new(store.data_status(id)?);
         let stale = NotebookDataChange::variable("sample".into(), &vars);
-        store.save_changes(id, &[NotebookDataChange::ClearVariable("sample".into())])?;
-        assert!(store.save_changes(id, &[stale]).is_err());
+        store.save_changes(
+            id,
+            &[NotebookDataChange::ClearVariable("sample".into())],
+            &mut cursor,
+        )?;
+        assert!(store.save_changes(id, &[stale], &mut stale_cursor).is_err());
         assert!(reload()?.get("sample").is_none());
         assert_eq!(store.snapshot(id, None)?.saved_variables, vec!["sample"]);
         assert!(!std::fs::read_to_string(store.data_path(id))?.contains("local-sentinel"));
@@ -826,9 +909,11 @@ mod tests {
         assert!(normal.list()?.is_empty());
         let mut values = ShellVariables::default();
         values.set("before", CliOutput::facet(1_u64))?;
+        let mut cursor = NotebookDataCursor::default();
         demo.save_changes(
             id,
             &[NotebookDataChange::variable("before".into(), &values)],
+            &mut cursor,
         )?;
         demo.append_with_values(
             id,
@@ -840,7 +925,9 @@ mod tests {
             &[NotebookDataChange::Rename {
                 from: "before".into(),
                 to: "after".into(),
+                value: Box::new(values.get("before").unwrap().clone_value()),
             }],
+            &mut cursor,
         )?;
         let current = demo.snapshot(id, None)?;
         let restored = demo.restore_values(&current)?;
@@ -850,7 +937,10 @@ mod tests {
         assert!(!demo.data_path(fork.id).exists());
         std::fs::write(demo.data_path(id), b"interrupted")?;
         assert!(demo.restore_values(&current).is_err());
-        assert!(demo.save_changes(id, &[NotebookDataChange::Clear]).is_err());
+        assert!(
+            demo.save_changes(id, &[NotebookDataChange::Clear], &mut cursor)
+                .is_err()
+        );
         assert_eq!(std::fs::read(demo.data_path(id))?, b"interrupted");
         assert!(demo.snapshot(id, None).is_ok());
         Ok(())

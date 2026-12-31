@@ -17,6 +17,8 @@ use vte::Perform;
 /// Only the visible lines are shaped into galleys for a large result.
 #[derive(Default)]
 pub(crate) struct RenderedCellText {
+    /// Extra type information shown outside the copyable formatter output.
+    pub schema: Option<String>,
     text: String,
     styles: Vec<(usize, TerminalTextStyle)>,
     current_style: TerminalTextStyle,

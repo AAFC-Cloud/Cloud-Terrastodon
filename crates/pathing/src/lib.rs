@@ -32,6 +32,25 @@ fn profile_path(name: &str, default: &Path) -> PathBuf {
         None => default.to_owned(),
     }
 }
+
+#[test]
+fn notebook_persistence_and_chat_are_outside_cleanup_targets() {
+    let durable = [
+        roaming_data_directory().join("notebooks"),
+        local_notebook_directory(),
+        roaming_data_directory().join("agent-chat"),
+        AppDir::Config.join("agent-chat"),
+    ];
+    for dir in AppDir::ok_to_clean() {
+        let target = dir.as_path_buf();
+        for path in &durable {
+            assert!(
+                !path.starts_with(&target) && !target.starts_with(path),
+                "Cleanup target {target:?} overlaps user data {path:?}"
+            );
+        }
+    }
+}
 /// Persistent user content under the roaming profile.
 pub fn roaming_data_directory() -> &'static Path {
     &DATA_DIR

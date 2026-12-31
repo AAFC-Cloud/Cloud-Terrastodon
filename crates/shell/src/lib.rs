@@ -403,6 +403,13 @@ mod notebook_stop_cli;
 mod notebook_store;
 pub use notebook_persistence_cli::NotebookPersistenceArgs;
 mod notebook_data_change;
+mod notebook_data_cursor;
+mod notebook_data_status;
+mod notebook_data_write;
+#[cfg(test)]
+mod notebook_persistence_tests;
+pub use notebook_data_cursor::NotebookDataCursor;
+pub use notebook_data_status::NotebookDataStatus;
 mod notebook_local_data;
 mod saved_notebook_binding;
 pub use notebook_data_change::NotebookDataChange;

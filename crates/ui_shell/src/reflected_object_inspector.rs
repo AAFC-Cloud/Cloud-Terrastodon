@@ -174,7 +174,10 @@ impl ReflectedObjectInspector {
         match format {
             ReflectedObjectFormat::Summary => MIN_INSPECTOR_HEIGHT,
             ReflectedObjectFormat::Json | ReflectedObjectFormat::FacetPretty => {
-                let lines = formatted_row(value, format).lines().count().clamp(4, 16);
+                let header = usize::from(
+                    format == ReflectedObjectFormat::FacetPretty && value.has_field_shapes(),
+                );
+                let lines = (formatted_row(value, format).lines().count() + header).clamp(4, 16);
                 let line_count = u16::try_from(lines).unwrap_or(16);
                 (28.0 + f32::from(line_count) * 16.5)
                     .clamp(MIN_INSPECTOR_HEIGHT, MAX_INSPECTOR_HEIGHT)
@@ -222,30 +225,31 @@ impl ReflectedObjectInspector {
 
 fn formatted_row(value: ReflectedValue<'_>, format: ReflectedObjectFormat) -> String {
     if format == ReflectedObjectFormat::FacetPretty {
-        let mut pretty = PrettyPrinter::new()
+        PrettyPrinter::new()
             .with_colors(ColorMode::Never)
-            .format_peek(value.peek());
-        if value.has_field_shapes() {
-            let fields = ReflectedObjectInspectorNode::collect_visible_rows(
-                value,
-                &HashSet::new(),
-                "",
-                Default::default(),
-            )
-            .into_iter()
-            .filter_map(|row| {
-                let ty = value.field_shape(&row.name)?.display()?;
-                Some(format!("{}: {ty}", row.name))
-            })
-            .collect::<Vec<_>>();
-            if !fields.is_empty() {
-                pretty.insert_str(0, &format!("{{ {} }}\n", fields.join(", ")));
-            }
-        }
-        pretty
+            .format_peek(value.peek())
     } else {
         value.redacted_json_pretty()
     }
+}
+
+fn row_schema(value: ReflectedValue<'_>) -> Option<String> {
+    if !value.has_field_shapes() {
+        return None;
+    }
+    let fields = ReflectedObjectInspectorNode::collect_visible_rows(
+        value,
+        &HashSet::new(),
+        "",
+        Default::default(),
+    )
+    .into_iter()
+    .filter_map(|row| {
+        let ty = value.field_shape(&row.name)?.display()?;
+        Some(format!("{}: {ty}", row.name))
+    })
+    .collect::<Vec<_>>();
+    (!fields.is_empty()).then(|| format!("{{ {} }}", fields.join(", ")))
 }
 
 fn show_text_view(
@@ -261,6 +265,11 @@ fn show_text_view(
         .max_height(max_height.max(48.0))
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            if format == ReflectedObjectFormat::FacetPretty
+                && let Some(schema) = row_schema(value)
+            {
+                ui.add(Label::new(RichText::new(schema).weak()).selectable(false));
+            }
             ui.add(
                 Label::new(RichText::new(&pretty).monospace())
                     .selectable(true)

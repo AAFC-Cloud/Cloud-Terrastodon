@@ -20,6 +20,7 @@ use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -48,6 +49,11 @@ pub struct ChatStore {
 }
 
 impl ChatStore {
+    /// Identity of this chat inventory for caches shared across workspaces.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn session(&self, id: AgentChatThreadId) -> Result<ShellToolResults> {
         let path = self.path(id);
         let mut sessions = SESSIONS

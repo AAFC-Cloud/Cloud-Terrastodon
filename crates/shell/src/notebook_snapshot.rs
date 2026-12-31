@@ -176,8 +176,10 @@ impl NotebookSnapshot {
                 }
             }
             NotebookEventKind::SavedVariableRenamed { from, to } => {
-                if let Some(name) = self.saved_variables.iter_mut().find(|n| *n == from) {
-                    name.clone_from(to);
+                if self.saved_variables.contains(from) {
+                    self.saved_variables
+                        .retain(|name| name != from && name != to);
+                    self.saved_variables.push(to.clone());
                 }
             }
             NotebookEventKind::SaveVariable { name, enabled } => {

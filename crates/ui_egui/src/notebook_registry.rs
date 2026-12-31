@@ -16,6 +16,7 @@ use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookCellDisclosure;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
+use cloud_terrastodon_shell::NotebookDataStatus;
 use cloud_terrastodon_shell::NotebookEventKind;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookSnapshot;
@@ -41,9 +42,10 @@ type PendingVariable = (Id, Receiver<Result<(NotebookSnapshot, CliOutput)>>);
 // The metadata cache outlives the initial handoff. Move restored values into
 // the workspace so clearing a result also releases its backing allocation.
 type LoadedNotebook = (
-    (u64, SystemTime),
+    ((u64, SystemTime), Option<(u64, SystemTime)>),
     NotebookSnapshot,
     Mutex<Option<ShellVariables>>,
+    Option<NotebookDataStatus>,
 );
 
 /// Multi-notebook manager owned by one GUI window, backed by [`NotebookStore`].
@@ -241,22 +243,36 @@ impl NotebookRegistry {
                     store.load_events(id)?;
                 }
                 let metadata = path.metadata()?;
-                let stamp = (metadata.len(), metadata.modified()?);
-                if let Some(previous) = previous
+                let data_stamp = match store.data_path(id).metadata() {
+                    Ok(data) => Some((data.len(), data.modified()?)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error.into()),
+                };
+                let stamp = ((metadata.len(), metadata.modified()?), data_stamp);
+                if let Some(previous) = &previous
                     && previous.0 == stamp
                 {
-                    return Ok(previous);
+                    return Ok(Arc::clone(previous));
                 }
                 let snapshot = store.snapshot(id, None)?;
-                let values = opening.then(|| {
-                    store.restore_values(&snapshot).unwrap_or_else(|error| {
-                        let mut vars = ShellVariables::default();
-                        vars.restore_errors
-                            .push(format!("Could not restore notebook data: {error:#}"));
-                        vars
-                    })
-                });
-                Ok(Arc::new((stamp, snapshot, Mutex::new(values))))
+                let (values, status) = if opening {
+                    match store.restore_with_status(&snapshot) {
+                        Ok((values, status)) => (Some(values), Some(status)),
+                        Err(error) => {
+                            let mut vars = ShellVariables::default();
+                            vars.restore_errors
+                                .push(format!("Could not restore notebook data: {error:#}"));
+                            (Some(vars), None)
+                        }
+                    }
+                } else if let Some(previous) = previous
+                    && previous.0.1 == data_stamp
+                {
+                    (None, previous.3.clone())
+                } else {
+                    (None, Some(store.data_status(id)?))
+                };
+                Ok(Arc::new((stamp, snapshot, Mutex::new(values), status)))
             },
         );
         match result {
@@ -278,6 +294,13 @@ impl NotebookRegistry {
                             cell.restore_result(id, &ws.variables);
                         }
                     }
+                }
+                if let Some(ws) = self.open.get_mut(&id)
+                    && ws.writes.is_empty()
+                    && let Some(status) = &snapshot.3
+                    && status.generation > ws.data_status.generation
+                {
+                    ws.data_status = status.clone();
                 }
                 self.active_variable_notebook = Some(id);
             }
@@ -436,6 +459,152 @@ mod tests {
     use std::fs;
     use std::time::Duration;
 
+    async fn drain(workspace: &mut super::NotebookWorkspace) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !workspace.writes.is_empty() {
+                workspace.poll_writes();
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notebook_persistence_renames_explicit_and_temporary_variables() -> Result<()> {
+        use cloud_terrastodon_app::CliOutput;
+        use cloud_terrastodon_shell::NotebookDataChange;
+
+        let dir = tempfile::tempdir()?;
+        let store = NotebookStore::new(dir.path().join("notebooks"));
+        let id = store.create("Rename", ExecutionOrigin::User)?.id;
+        for name in ["first", "saved"] {
+            store.append_event(
+                id,
+                ExecutionOrigin::User,
+                NotebookEventKind::SaveVariable {
+                    name: name.into(),
+                    enabled: true,
+                },
+            )?;
+        }
+        let mut ws =
+            super::NotebookWorkspace::from_snapshot(&Context::default(), store.snapshot(id, None)?);
+        ws.variables.set("first", CliOutput::facet(41_u64))?;
+        ws.variables.rename("first", "  saved  ")?;
+        ws.record_variable_rename(&store, "first".into(), "  saved  ");
+        assert_eq!(ws.saved_variables, ["saved"]);
+        // Rename again before acknowledging the first queued write.
+        ws.variables.rename("saved", "last")?;
+        ws.record_variable_rename(&store, "saved".into(), "last");
+        assert_eq!(ws.saved_variables, ["last"]);
+        drain(&mut ws).await?;
+        assert!(ws.last_error.is_none());
+        assert_eq!(store.snapshot(id, None)?.saved_variables, ["last"]);
+        assert!(ws.data_status.variables.contains("last"));
+        let before_clear = ws.data_status.generation;
+        let revision = ws.revision;
+        ws.variables.remove("last");
+        ws.enqueue(
+            &store,
+            None,
+            vec![NotebookDataChange::ClearVariable("last".into())],
+        );
+        drain(&mut ws).await?;
+        assert!(ws.data_status.is_empty());
+        assert!(ws.data_status.generation > before_clear);
+        assert_eq!(ws.data_status.bytes, store.data_path(id).metadata()?.len());
+        assert_eq!(ws.saved_variables, ["last"]);
+
+        let temporary = ws.variables.store(CliOutput::facet(42_u64));
+        ws.variables.rename(&temporary, "last")?;
+        ws.record_variable_rename(&store, temporary, "last");
+        drain(&mut ws).await?;
+        assert!(ws.last_error.is_none());
+        assert_eq!(ws.revision, revision);
+        assert!(ws.data_status.variables.contains("last"));
+        assert_eq!(ws.data_status.bytes, store.data_path(id).metadata()?.len());
+        let restored = store.restore_values(&store.snapshot(id, None)?)?;
+        let value = restored.get("last").unwrap().peek_facet().unwrap();
+        assert_eq!(*value.get::<u64>()?, 42);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notebook_persistence_reconciles_rejected_saves_and_keeps_previews_local() -> Result<()>
+    {
+        use cloud_terrastodon_app::CliOutput;
+        use cloud_terrastodon_shell::NotebookCellExecutionSummary;
+        use cloud_terrastodon_shell::NotebookCellResult;
+        use facet::Facet;
+        use jiff::Timestamp;
+
+        #[derive(Facet)]
+        struct Unregistered {
+            value: u64,
+        }
+        let dir = tempfile::tempdir()?;
+        let store = NotebookStore::new(dir.path().join("notebooks"));
+        let snapshot = NotebookRegistry::create(
+            &store,
+            "Preview".into(),
+            vec![ShellNotebookCell::Code("echo input".into())],
+        )?;
+        let id = snapshot.id;
+        let cell = snapshot.cells[0].id;
+        let revision = snapshot.revision;
+        let mut ws = super::NotebookWorkspace::from_snapshot(&Context::default(), snapshot);
+        ws.variables.notebook_outputs.record(
+            id,
+            cell,
+            None,
+            "echo input",
+            NotebookCellResult::Success(CliOutput::facet(Unregistered { value: 1 })),
+        );
+        ws.save_cells(&store, &[cell].into_iter().collect(), true);
+        assert!(ws.cells[0].save_results);
+        drain(&mut ws).await?;
+        assert!(ws.last_error.is_some());
+        assert_eq!(ws.revision, revision);
+        assert!(!ws.cells[0].save_results);
+        assert!(!store.data_path(id).exists());
+
+        ws.last_error = None;
+        let text = "session-only-output";
+        ws.variables.notebook_outputs.record(
+            id,
+            cell,
+            None,
+            "echo input",
+            NotebookCellResult::Success(CliOutput::facet(text.to_owned())),
+        );
+        ws.record_cell_execution(
+            &store,
+            cell,
+            NotebookCellExecutionSummary {
+                executed_at: Timestamp::now(),
+                actor: ExecutionOrigin::User,
+                command: "echo input".into(),
+                succeeded: true,
+                output_shape: Some("String".into()),
+                row_count: None,
+                preview: Some(NotebookCellExecutionSummary::bounded_preview(text)),
+                error_summary: None,
+                assigned_variables: Vec::new(),
+                referenced_variables: Vec::new(),
+            },
+        );
+        drain(&mut ws).await?;
+        assert!(ws.last_error.is_none());
+        assert_eq!(ws.history_previews()[&ws.revision], text);
+        assert!(!fs::read_to_string(store.notebook_path(id))?.contains(text));
+        assert!(!store.data_path(id).exists());
+        let reopened =
+            super::NotebookWorkspace::from_snapshot(&Context::default(), store.snapshot(id, None)?);
+        assert!(reopened.history_previews().is_empty());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn notebook_persistence_reopens_only_selected_outputs_and_bindings() -> Result<()> {
         use crate::reflected_value::tests::selected_entra_group_fixture;
@@ -487,14 +656,9 @@ mod tests {
             }),
             vec![NotebookDataChange::variable("sample".into(), &ws.variables)],
         );
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !ws.writes.is_empty() {
-                ws.poll_writes();
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        assert!(ws.last_error.is_none());
+        // Exit immediately, without letting a frame poll either pending edit.
+        ws.flush_on_exit(std::time::Instant::now() + Duration::from_secs(10))?;
+        assert!(ws.writes.is_empty());
         drop(registry);
         let ctx = Context::default();
         let mut reopened = NotebookRegistry::with_store(store);

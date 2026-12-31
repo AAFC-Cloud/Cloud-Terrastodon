@@ -279,7 +279,10 @@ impl MyApp {
         if let Some(deleted) = self.agent_chat.inventory.poll() {
             background_load::forget::<ChatInventory>(
                 ctx,
-                Id::new(("durable-chat-inventory", self.notebooks.store().directory())),
+                Id::new((
+                    "durable-chat-inventory",
+                    self.agent_chat.approval_store().chats().directory(),
+                )),
             );
             self.tabs.redirect_deleted(
                 |target| matches!(target, PortalTabTarget::Chat { id, .. } if deleted.contains(id)),

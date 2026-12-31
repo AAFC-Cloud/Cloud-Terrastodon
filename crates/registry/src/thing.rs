@@ -179,7 +179,7 @@ pub fn known_shapes() -> Vec<KnownShapeInfo> {
 /// Register a value and its ordinary collection forms.
 ///
 /// Every value supplies `Vec<T>`. Values supporting shared ownership also supply
-/// `Arc<T>`, `Vec<Arc<T>>`, `Arc<Vec<T>>`, and `Arc<Vec<Arc<T>>>`. Expansion is
+/// `Option<T>`, `Vec<Option<T>>`, `Arc<T>`, `Vec<Arc<T>>`, `Arc<Vec<T>>`, and `Arc<Vec<Arc<T>>>`. Expansion is
 /// finite: the companion forms do not recursively register more collections.
 /// Neither `Clone` nor `Sync` is required for the original owned value.
 ///

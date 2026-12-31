@@ -1,7 +1,9 @@
 use crate::app::MyApp;
 use crate::portal_tab_open::PortalTabOpen;
+use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_shell::NotebookId;
 use eframe::egui::Id;
 use eframe::egui::Ui;
 
@@ -21,23 +23,44 @@ pub(crate) enum NotebookOutputAction {
 }
 
 impl NotebookOutputAction {
-    pub(crate) fn apply(self, app: &mut MyApp, ui: &mut Ui) {
+    fn directory_link_error(
+        account: &AzureBearerAuthenticationSelection,
+        catalogue: Option<&CloudTerrastodonAccountCatalogue>,
+        allowed: bool,
+    ) -> Option<&'static str> {
+        if !allowed {
+            return Some(
+                "This directory link is outside the active demo scope. Rerun the selection with an available demo account.",
+            );
+        }
+        if !catalogue.is_some_and(|catalogue| catalogue.by_id(account.account_id).is_ok()) {
+            return Some(
+                "The account for this directory link is unavailable on this device. Sign in or rerun the selection with an available account.",
+            );
+        }
+        None
+    }
+
+    pub(crate) fn apply(self, app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
+        if let Self::Open(open) | Self::OpenMods(open, _) = &self
+            && let PortalTabOpen::DirectoryLink { account, .. } = open
+        {
+            let error = Self::directory_link_error(
+                account,
+                app.account_picker.catalogue.as_ref().ok(),
+                app.demo_allows_account(account.account_id)
+                    && app.demo_allows_tenant(account.tenant_id),
+            );
+            if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                workspace.navigation_error = error;
+            }
+            if error.is_some() {
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
         match self {
             Self::Open(open) => {
-                if let PortalTabOpen::DirectoryLink { account, .. } = &open
-                    && (!app.demo_allows_account(account.account_id)
-                        || !app.demo_allows_tenant(account.tenant_id)
-                        || !app
-                            .account_picker
-                            .catalogue
-                            .as_ref()
-                            .is_ok_and(|catalogue| catalogue.by_id(account.account_id).is_ok()))
-                {
-                    tracing::warn!(
-                        "The notebook's directory account is unavailable. Choose an available account and rerun the selection."
-                    );
-                    return;
-                }
                 open.apply(app);
             }
             Self::OpenMods(open, owner) => {
@@ -59,5 +82,34 @@ impl NotebookOutputAction {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+
+    #[test]
+    fn notebook_persistence_explains_unavailable_directory_links() -> eyre::Result<()> {
+        let account = AzureBearerAuthenticationSelection {
+            account_id: "22222222-2222-4222-8222-222222222222".parse()?,
+            tenant_id: "11111111-1111-4111-8111-111111111111".parse()?,
+            auth_source: AzureBearerAuthSource::AzureCli,
+        };
+        let empty = CloudTerrastodonAccountCatalogue::default();
+        let check = NotebookOutputAction::directory_link_error;
+        assert!(
+            check(&account, Some(&empty), true)
+                .unwrap()
+                .contains("unavailable")
+        );
+        assert!(check(&account, None, true).unwrap().contains("Sign in"));
+        assert!(
+            check(&account, Some(&empty), false)
+                .unwrap()
+                .contains("demo scope")
+        );
+        Ok(())
     }
 }

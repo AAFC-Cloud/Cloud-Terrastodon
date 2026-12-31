@@ -29,7 +29,7 @@ pub struct NotebookCellExecutionSummary {
 impl NotebookCellExecutionSummary {
     pub const MAX_PREVIEW_CHARS: usize = 240;
 
-    /// Truncate preview text to a bounded UTF-8 summary suitable for event-log storage.
+    /// Truncate preview text to a bounded UTF-8 summary for this session’s History view.
     pub fn bounded_preview(text: &str) -> String {
         let trimmed = text.trim();
         let mut chars = trimmed.chars();

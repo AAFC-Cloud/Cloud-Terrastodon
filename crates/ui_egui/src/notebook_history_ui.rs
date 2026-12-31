@@ -49,9 +49,22 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
         .open
         .get(&notebook_id)
         .map_or(0, |ws| ws.revision.as_u64());
+    let previews = app
+        .notebooks
+        .open
+        .get(&notebook_id)
+        .map(|ws| ws.history_previews())
+        .unwrap_or_default();
+    let version = Id::new((revision, previews.keys().next_back())).value();
     let key = ui.make_persistent_id(("events", store.notebook_path(notebook_id)));
-    let events = match load(ui, key, revision, Duration::MAX, move |_| {
-        store.load_events(notebook_id).map(Arc::new)
+    let events = match load(ui, key, version, Duration::MAX, move |_| {
+        let mut events = store.load_events(notebook_id)?;
+        for event in &mut events {
+            if let NotebookEventKind::CellExecuted { summary, .. } = &mut event.kind {
+                summary.preview = previews.get(&event.revision).cloned();
+            }
+        }
+        Ok(Arc::new(events))
     }) {
         Ok(Some(events)) => events,
         Ok(None) => {
@@ -233,7 +246,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
 
     // Use one replay slot for the slider. A different revision must never
     // appear under the current selection, even while the worker catches up.
-    let version = Id::new((latest_rev, selected)).value();
+    let version = Id::new((latest_rev, selected, version)).value();
     let history = Arc::clone(&events);
     let snapshot = match load(ui, key.with("preview"), version, Duration::MAX, move |_| {
         NotebookSnapshot::replay(notebook_id, &history, Some(selected)).map(Arc::new)
@@ -369,6 +382,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                             }
                             ui.label(RichText::new(meta).small().weak());
                             if let Some(preview) = &summary.preview {
+                                ui.weak("Session preview");
                                 ui.add(
                                     Label::new(RichText::new(preview).small().monospace()).wrap(),
                                 );

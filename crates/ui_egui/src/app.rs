@@ -882,16 +882,8 @@ impl App for MyApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         for ws in self.notebooks.open.values_mut() {
-            while let Some(rx) = ws.writes.pop_front() {
-                match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => tracing::error!(%error,"Notebook write failed on exit"),
-                    Err(error) => {
-                        tracing::error!(%error,"Notebook writer did not drain");
-                        break;
-                    }
-                }
+            if let Err(error) = ws.flush_on_exit(deadline) {
+                error!(notebook = %ws.id, %error, "Notebook write failed on exit");
             }
         }
         info!("Gracefully exiting");

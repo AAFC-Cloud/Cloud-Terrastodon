@@ -158,6 +158,7 @@ mod notebook_variable_row;
 pub mod notebook_view;
 mod notebook_workspace;
 mod notebook_write_grants;
+mod notebook_write_queue;
 mod operation_page;
 mod operation_review_card;
 mod path_executable;

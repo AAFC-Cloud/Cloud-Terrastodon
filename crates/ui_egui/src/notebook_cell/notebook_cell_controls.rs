@@ -285,7 +285,7 @@ impl NotebookCell {
                     } else {
                         "Save execution results".to_string()
                     };
-                    if ui.add(eframe::egui::Checkbox::new(&mut enabled, label).indeterminate(mixed))
+                    if ui.add(ShellCheckbox::new(&mut enabled, label).indeterminate(mixed))
                         .on_hover_text("Store results and assigned variables locally. They may contain sensitive data.")
                         .changed() {
                         action = Some(NotebookCellAction::SaveResults(enabled));
@@ -298,7 +298,10 @@ impl NotebookCell {
                             }
                         }
                     }
-                    if ui.button("Clear saved result").clicked() {
+                    if ui
+                        .add_enabled(self.has_saved_result, Button::new("Clear saved result"))
+                        .clicked()
+                    {
                         action = Some(NotebookCellAction::ClearSaved);
                         ui.close();
                     }

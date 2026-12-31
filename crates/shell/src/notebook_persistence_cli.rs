@@ -1,5 +1,6 @@
 use crate::NotebookCellId;
 use crate::NotebookDataChange;
+use crate::NotebookDataCursor;
 use crate::NotebookEventKind;
 use crate::NotebookId;
 use crate::NotebookStore;
@@ -54,6 +55,12 @@ impl NotebookPersistenceArgs {
                 <= 1,
             "Choose one persistence action"
         );
+        let variable = self
+            .variable
+            .as_deref()
+            .map(ShellVariables::validate_name)
+            .transpose()?
+            .map(str::to_owned);
         let id = self.notebook;
         let snapshot = store.snapshot(id, None)?;
         if let Some(cell) = self.cell {
@@ -61,9 +68,6 @@ impl NotebookPersistenceArgs {
                 snapshot.cells.iter().any(|c| c.id == cell),
                 "Unknown notebook cell"
             );
-        }
-        if let Some(name) = &self.variable {
-            ShellVariables::validate_name(name)?;
         }
         executor
             .cancellation()
@@ -76,8 +80,7 @@ impl NotebookPersistenceArgs {
                         }
                     } else {
                         NotebookEventKind::SaveVariable {
-                            name: self
-                                .variable
+                            name: variable
                                 .ok_or_else(|| eyre::eyre!("Specify --cell or --variable"))?,
                             enabled: self.save,
                         }
@@ -86,12 +89,13 @@ impl NotebookPersistenceArgs {
                 } else if self.clear {
                     let change = if let Some(cell) = self.cell {
                         NotebookDataChange::ClearCell(cell)
-                    } else if let Some(name) = self.variable {
+                    } else if let Some(name) = variable {
                         NotebookDataChange::ClearVariable(name)
                     } else {
                         NotebookDataChange::Clear
                     };
-                    store.save_changes(id, &[change])?;
+                    let mut cursor = NotebookDataCursor::new(store.data_status(id)?);
+                    store.save_changes(id, &[change], &mut cursor)?;
                 }
                 let snapshot = store.snapshot(id, None)?;
                 let values = store.restore_values(&snapshot)?;

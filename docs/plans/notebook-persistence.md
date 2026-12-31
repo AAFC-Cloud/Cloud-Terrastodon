@@ -1,6 +1,6 @@
 # Save notebook results and variables across restarts
 
-- **Status** — Implemented and verified with offline tests. Desktop process checks remain open.
+- **Status** — Offline storage and typed value checks passed. Cross-process and desktop checks remain open.
 - **Repository** — cloud-terrastodon
 - **Updated** — 2026-12-31
 
@@ -88,8 +88,13 @@ data on notebook deletion.
   them to separate `data/notebooks` and `local/notebooks` subdirectories.
   Make `AppDir::ok_to_clean()` an explicit allowlist of existing cleanup targets.
   Verify interactive and CLI cleanup cannot reach either notebook root.
-- Coordinate access with a per-notebook lock. Close handles before deletion
-  and bound retries for transient Windows sharing errors.
+- Share the journal lock among readers. Writers take that journal exclusively
+  and share one machine-local deletion lock. Deletion takes the local lock
+  exclusively so it can close the journal before removing it on Windows.
+  Bound sharing retries on deletion and atomic data replacement. Reading a
+  notebook creates no lock files in either root.
+- The durable chat inventory uses the chat store directory for its cache key.
+  A pathing test checks the cleanup allowlist against all durable roots.
 
 Run `cargo test -p cloud_terrastodon_shell --lib notebook_store::tests`.
 Verify revision replay, torn-tail handling, demo isolation, watch continuity,
@@ -100,8 +105,19 @@ data deletion and opening a definition with no local data.
 Implemented in `saved_notebook_value.rs`, `saved_pipeline_shape.rs`,
 `saved_mapped_entry.rs`, `saved_notebook_binding.rs` and `shell_projection.rs`.
 Offline round trips passed for filtered rows, mapped metadata, projected
-Entra IDs and optional booleans, including exclusion of discarded data. The
-headless egui test also restored generated normal and demo group selections.
+Entra IDs, optional principal names and booleans, including exclusion of
+discarded data. The registry supplies explicit scalar and dynamic decoders,
+plus optional values and vectors of optional values for shared registrations.
+Saving checks for a unique shape identifier and a shared constructor without
+decoding the payload a second time. The timeline adapter retains its typed
+record list. The headless egui test restored normal and demo group selections.
+
+The projection test drops the original workspace before running `where`,
+`sort`, `reverse`, `limit` and repeated `select` on a restored variable.
+The timeline test pipes two restored records through `limit 1` and checks the
+remaining record's type. A missing decoder produces an entry-specific error
+while an unrelated value still loads. Missing directory accounts and demo
+scope restrictions produce a dismissible explanation.
 
 Store each payload and its typed fields as native JSON. Decode payloads
 independently so an unavailable type does not prevent opening other entries.
@@ -167,7 +183,7 @@ Verify `| hide` and hidden variable inputs remain hidden from agents even for
 shared cells, and that token limits survive deduplication. Verify a restored
 timeline retains its full object view and pipes its records through `limit`.
 
-### [x] 3. Integrate policy, writes and restore
+### [ ] 3. Integrate policy, writes and restore
 
 Implemented in the shell journal, `notebook_local_data.rs`,
 `notebook_data_change.rs`, shell variables, cell execution and the egui
@@ -175,6 +191,15 @@ workspace and registry. A temporary-store test covers a typed result, a
 hidden binding, a share limit, clearing and keeping the explicit preference.
 Tests also passed for CLI hydration, nested isolation, private event filtering,
 stale writes after clearing, rename, fork and preserving an unreadable file.
+
+Additional tests cover reverse execution order, replacement by an unsaved cell,
+producer edits and deletion, separate notebooks using the same name, and
+generated versus explicitly named temporary variables. Concurrent writers
+can update distinct names. A stale clear, rename or save leaves the file
+unchanged. A Windows sharing violation during publication restores the
+original journal and data. The test releases the handle and retries the edit.
+These checks cover reported failures while the process is running. They do
+not simulate termination between writes to the two files.
 
 Extend notebook events and snapshot replay with default-off preferences.
 Use `shell_variables.rs` and `notebook_session_outputs.rs` to capture committed
@@ -202,6 +227,9 @@ never evidence of a new execution.
   `NotebookCellRunArgs`. Track the actual committed writes. After the run
   outcome commits, standalone CLI runs use the same save and invalidation
   hook as egui, including removal of stale successes after failures.
+  Nested and agent runs append execution metadata only. They never clear or
+  replace saved values. History displays bounded, non-hidden text previews
+  from this session by committed revision. The roaming journal omits them.
 - Load saved bindings for `ct notebook cell run` only into the fresh, empty
   workspace owned by standalone `NotebookArgs::invoke`. Never infer standalone
   mode from an empty caller workspace. Nested calls must neither overwrite live
@@ -217,12 +245,20 @@ atomically replace the data file and flush pending changes on close. Check the
 current policy, notebook identity and source before restore. Ignore incompatible
 entries with a visible warning. Preserve an unreadable file for recovery and
 report failed writes. Avoid restoring deleted data after undo or revision restore.
-Use a per-notebook sidecar lock around read, merge and atomic replacement.
-Check monotonic generations and per-entry changes to merge unrelated writes
-and reject stale replacements, including writes queued before a clear.
-Commit preference events before dependent data writes. On workspace close and
-`MyApp::on_exit`, drain both queues in order with a bounded wait and surface
-timeouts or failures.
+Each ordered writer remembers the generation observed before enqueueing and
+its own subsequent commits. Under the journal lock, check the last generation
+for each affected cell, binding and clear. Include bindings invalidated by
+their producer. Merge unrelated writes and reject conflicts before advancing
+either file. After a clear, a digest lets the writer detect a delayed save
+without retaining the variable name in the local data file. Timestamps
+describe capture time and do not order writes.
+
+Prepare and sync the local replacement before appending a dependent event.
+If publication fails, roll back the append under the same lock. A completed
+execution with an unsupported result still records its outcome and invalidates
+the old result. Reflect the actual revision, save flags, sizes and errors back
+to the workspace. On workspace close and `MyApp::on_exit`, drain pending writes
+in order with a bounded wait and surface timeouts or failures.
 
 Run `cargo test -p cloud_terrastodon_shell --lib notebook_persistence`.
 Exercise every row in the table, reverse execution order, delayed writes,
@@ -243,19 +279,59 @@ Controls live in the cell toolbar, selection menu and Variables pane.
 [CLI and egui parity](../cli-egui-parity.md#save-notebook-results-and-variables)
 for examples.
 
-**Verification** — `./check-all.ps1` passed with existing manifest warnings.
-The combined offline test run passed 19 shell and 5 egui tests. The restart
-test dropped the registry and reopened the notebook in a fresh egui context
-with no running tasks. Reproduce with a temporary profile and the following
-command from the checkout.
+**Offline verification**
+
+The focused offline run passed 55 tests across six crates. The shell suite
+passed 33, egui 10, the shared inspector 4, the registry 5, the entry point 2
+and pathing 1. `./check-all.ps1` passed with existing unused dependency
+warnings in the Azure types, HCL types and zombies manifests.
+
+The headless restart test queues a cell selection and an independent
+variable, calls the exit handler's write drain before another frame, drops
+the registry and reopens in a fresh egui context. Other tests cover immediate
+and consecutive renames, promoting a temporary binding, local sizes and clear
+state, rejected saves, session-only previews, unset and reassignment, and
+agent rejection of local policy commands. All use isolated stores and
+generated values. Run the checks from the checkout in a temporary PowerShell
+session.
 
 ```pwsh
-cargo test --offline -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui --lib --config profile.test.debug=0 -- notebook_store::tests notebook_persistence nested_notebook_tests_use_the_saved_selection select_command::tests shell_row_selection::tests notebook_cell_run_and_event_watch_protect_private_and_hidden_values notebook_frames_reuse_snapshot notebook_variable_table_opens_the_value notebook_selection_moves_cuts mapped_group_inspector_retains_group_and_variant_payload_types
+$env:CLOUD_TERRASTODON_PROFILE = Join-Path (Get-Location) 'target/isolated-notebook-tests'
+$env:CARGO_NET_OFFLINE = 'true'
+$env:TEMP = Join-Path (Get-Location) 'target/notebook-test-temp'
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+
+cargo test --offline `
+    -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui `
+    -p cloud_terrastodon_ui_shell -p cloud_terrastodon_pathing `
+    -p cloud_terrastodon_registry -p cloud_terrastodon_entrypoint `
+    --lib --config profile.test.debug=0 -- `
+    notebook_store::tests `
+    notebook_persistence `
+    nested_notebook_tests_use_the_saved_selection `
+    select_command::tests `
+    shell_row_selection::tests `
+    notebook_cell_run_and_event_watch_protect_private_and_hidden_values `
+    notebook_frames_reuse_snapshot `
+    notebook_variable_table_opens_the_value `
+    notebook_selection_moves_cuts `
+    mapped_group_inspector_retains_group_and_variant_payload_types `
+    reflected_object_inspector::tests `
+    selected_fields_stay_typed_in_saved_and_reordered_projections `
+    notebook_result_shape_keeps_projected_fields_across_presentations `
+    registered_shape_index::tests `
+    notebook_shell_commands_curate_address_revisions_and_enforce_private_disclosure `
+    catalog_exposes_nested_targets_without_requiring_each_child_to_register `
+    all_contract_registrations_resolve_a_registered_thing `
+    arbitrary_value_registrations_include_all_automatic_collection_forms
+./check-all.ps1
 ```
 
-**Remaining checks** — Use an isolated desktop profile to exercise a full
-process exit during pending writes, simultaneous CLI and window edits, and
-cache cleanup. No production journals or live accounts are needed.
+**Remaining checks** — Use an isolated desktop profile for a full process
+exit during pending writes, simultaneous CLI and window edits, and an
+interactive cleanup. The path allowlist test checks separation without
+running a cleanup command. No production journals or live accounts are needed.
 
 Update `notebook_cell/notebook_cell_controls.rs`, `notebook_cell_selection.rs`
 and `notebook_variable_details.rs` under `crates/ui_egui/src`. Support mixed

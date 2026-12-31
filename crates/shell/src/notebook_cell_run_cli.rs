@@ -4,6 +4,7 @@ use crate::NotebookCellExecutionSummary;
 use crate::NotebookCellKind;
 use crate::NotebookCellResult;
 use crate::NotebookDataChange;
+use crate::NotebookDataCursor;
 use crate::NotebookEventKind;
 use crate::NotebookId;
 use crate::NotebookShowArgs;
@@ -79,11 +80,15 @@ impl NotebookCellRunArgs {
             // it a view with the target notebook's selected profile instead.
             let standalone = executor.origin() == ExecutionOrigin::User
                 && workspace.read().is_some_and(|vars| vars.standalone);
-            let mut local = if standalone {
-                store.restore_values(&snapshot)?
+            let (mut local, status) = if standalone {
+                store.restore_with_status(&snapshot)?
             } else {
-                workspace.read().cloned().unwrap_or_default()
+                (
+                    workspace.read().cloned().unwrap_or_default(),
+                    Default::default(),
+                )
             };
+            let mut cursor = NotebookDataCursor::new(status);
             if executor.origin() == ExecutionOrigin::Agent {
                 local.restrict_for_agent();
             }
@@ -160,6 +165,7 @@ impl NotebookCellRunArgs {
                         cell_executor.origin(),
                         NotebookEventKind::CellExecuted { cell_id, summary },
                         &changes,
+                        &mut cursor,
                     )?;
                     let result = match output.failure() {
                         Some(error) => {
@@ -214,10 +220,19 @@ impl NotebookCellRunArgs {
                         assigned_variables: produces,
                         referenced_variables: consumes,
                     };
-                    if let Err(append_error) = store.append_event(
+                    // Nested and agent runs contribute history only. They
+                    // cannot replace or clear the human's saved data.
+                    let changes = if standalone {
+                        vec![NotebookDataChange::ClearCell(cell_id)]
+                    } else {
+                        Vec::new()
+                    };
+                    if let Err(append_error) = store.append_with_values(
                         id,
                         cell_executor.origin(),
                         NotebookEventKind::CellExecuted { cell_id, summary },
+                        &changes,
+                        &mut cursor,
                     ) {
                         warn!(%id, %cell_id, error = %append_error, "Failed to record notebook execution failure");
                     }
@@ -276,6 +291,7 @@ async fn notebook_persistence_standalone_run_hydrates_and_writes_back() -> eyre:
             enabled: true,
         },
         &[NotebookDataChange::variable("input".into(), &seed)],
+        &mut NotebookDataCursor::default(),
     )?;
     store.append_event(
         id,
@@ -323,18 +339,61 @@ async fn notebook_persistence_standalone_run_hydrates_and_writes_back() -> eyre:
                     .get(id, cell, None, None)
                     .is_some()
             );
+            let before = std::fs::read(store.data_path(id))?;
             let mut nested = ShellVariables::default();
+            assert!(
+                run.clone()
+                    .invoke(
+                        &store,
+                        &executor,
+                        &rules,
+                        ShellVariableAccess::Writable(&mut nested)
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(nested.get("input").is_none());
+            assert_eq!(std::fs::read(store.data_path(id))?, before);
+            nested.set("input", CliOutput::facet(73_u64))?;
+            run.clone()
+                .invoke(
+                    &store,
+                    &executor,
+                    &rules,
+                    ShellVariableAccess::Writable(&mut nested),
+                )
+                .await?
+                .into_result()?;
+            assert_eq!(
+                *nested
+                    .get("output")
+                    .unwrap()
+                    .peek_facet()
+                    .unwrap()
+                    .get::<u64>()?,
+                73
+            );
+            assert_eq!(std::fs::read(store.data_path(id))?, before);
+
+            // A real standalone failure invalidates the previous result.
+            let mut cursor = NotebookDataCursor::new(store.data_status(id)?);
+            store.save_changes(
+                id,
+                &[NotebookDataChange::ClearVariable("input".into())],
+                &mut cursor,
+            )?;
+            let mut standalone = ShellVariables::default();
+            standalone.standalone = true;
             assert!(
                 run.invoke(
                     &store,
                     &executor,
                     &rules,
-                    ShellVariableAccess::Writable(&mut nested)
+                    ShellVariableAccess::Writable(&mut standalone)
                 )
                 .await
                 .is_err()
             );
-            assert!(nested.get("input").is_none());
             assert!(
                 store
                     .restore_values(&store.snapshot(id, None)?)?

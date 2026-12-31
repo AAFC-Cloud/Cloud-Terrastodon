@@ -79,8 +79,7 @@ impl NotebookCellOutput {
         output.into_result()?;
         let rendered = match value.presentation() {
             Some(OutputPresentation::Terminal(format)) if format != OutputFormat::Auto => {
-                Self::render_text(&value, format, scope)?
-                    .map(|text| (format, Arc::new(RenderedCellText::new(text))))
+                Self::render_text(&value, format, scope)?.map(|text| (format, Arc::new(text)))
             }
             _ => None,
         };
@@ -299,8 +298,10 @@ impl NotebookCellOutput {
         value: &CliOutput,
         format: OutputFormat,
         scope: &CancellationScope,
-    ) -> Result<Option<String>> {
-        let mut rendered = value.render_styled_preview(format, scope)?;
+    ) -> Result<Option<RenderedCellText>> {
+        let mut rendered = value
+            .render_styled_preview(format, scope)?
+            .map(RenderedCellText::new);
         if format == OutputFormat::FacetPretty
             && let Some(text) = rendered.as_mut()
             && let Some(entries) = value
@@ -318,10 +319,12 @@ impl NotebookCellOutput {
                     })
                     .collect::<Vec<_>>();
                 if !fields.is_empty() {
-                    schemas.insert(format!("ShellMappedEntry {{ {} }}\n", fields.join(", ")));
+                    schemas.insert(format!("ShellMappedEntry {{ {} }}", fields.join(", ")));
                 }
             }
-            text.insert_str(0, &schemas.into_iter().collect::<String>());
+            if !schemas.is_empty() {
+                text.schema = Some(schemas.into_iter().collect::<Vec<_>>().join("\n"));
+            }
         }
         Ok(rendered)
     }
@@ -349,9 +352,7 @@ impl NotebookCellOutput {
             .map(|(_, rendered)| rendered);
         let preview = cached.unwrap_or_else(|| {
             let preview = Arc::new(
-                Self::render_text(&self.value, format, scope)
-                    .map(|text| text.map(RenderedCellText::new))
-                    .map_err(|error| format!("{error:#}")),
+                Self::render_text(&self.value, format, scope).map_err(|error| format!("{error:#}")),
             );
             if !scope.is_cancelled() {
                 ui.data_mut(|data| data.insert_temp(id, (row_count, Arc::clone(&preview))));
@@ -380,6 +381,9 @@ impl NotebookCellOutput {
             .clicked()
         {
             ui.ctx().copy_text(rendered.as_str().to_owned());
+        }
+        if let Some(schema) = &rendered.schema {
+            ui.weak(schema);
         }
         let remaining = (height - (ui.next_widget_position().y - top)).max(40.0);
         rendered.show(ui, Self::preview_scroll_area(label, remaining));
@@ -1129,7 +1133,9 @@ mod tests {
             let pretty = NotebookCellOutput::render_text(
                 &output, OutputFormat::FacetPretty, executor.cancellation(),
             )?.unwrap();
-            assert!(pretty.contains("key: EntraGroup, value: Vec<EntraDirectoryObjectUser>"));
+            let schema = pretty.schema.as_deref().unwrap();
+            assert!(schema.contains("key: EntraGroup, value: Vec<EntraDirectoryObjectUser>"));
+            assert!(!pretty.as_str().contains("key: EntraGroup"));
             let resolve = NotebookMappedTable::item_fields(entries[0].value_shape.as_ref());
             let member = ReflectedValue::from_peek(
                 row.field("value").unwrap().dynamic().unwrap().array_get(0).unwrap(),
@@ -1300,6 +1306,11 @@ mod tests {
     #[tokio::test]
     async fn selected_fields_stay_typed_in_saved_and_reordered_projections() -> Result<()> {
         use cloud_terrastodon_azure::EntraGroupId;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_shell::NotebookDataChange;
+        use cloud_terrastodon_shell::NotebookDataCursor;
+        use cloud_terrastodon_shell::NotebookEventKind;
+        use cloud_terrastodon_shell::NotebookStore;
         use cloud_terrastodon_shell::ShellShapeType;
 
         CancellationToken::new()
@@ -1328,6 +1339,20 @@ mod tests {
                     &mut variables,
                 )
                 .await?;
+                let dir = tempfile::tempdir()?;
+                let store = NotebookStore::new(dir.path().join("notebooks"));
+                let id = store.create("Projection", ExecutionOrigin::User)?.id;
+                store.append_with_values(
+                    id,
+                    ExecutionOrigin::User,
+                    NotebookEventKind::SaveVariable { name: "projected".into(), enabled: true },
+                    &[NotebookDataChange::variable("projected".into(), &variables)],
+                    &mut NotebookDataCursor::default(),
+                )?;
+                drop(variables);
+                let bytes = std::fs::read_to_string(store.data_path(id))?;
+                assert!(!bytes.contains("example-group@example.invalid"));
+                let mut variables = store.restore_values(&store.snapshot(id, None)?)?;
                 let schema = run("$projected | shape", &mut variables).await?;
                 let types = schema.peek_facet().unwrap().get::<Vec<ShellShapeType>>()?;
                 assert_eq!(
@@ -1339,7 +1364,10 @@ mod tests {
                     ["EntraGroupId", "EntraGroupDisplayName", "Option<bool>"]
                 );
                 run(
-                    "$projected | reverse | limit 1 | select displayName, id | var set subset",
+                    concat!(
+                        r#"$projected | where { $_.displayName == "Selected group" } | sort displayName"#,
+                        " | reverse | limit 1 | select displayName, id | var set subset",
+                    ),
                     &mut variables,
                 )
                 .await?;

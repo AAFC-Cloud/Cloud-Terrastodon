@@ -1,6 +1,7 @@
 use crate::NotebookCellId;
 use crate::NotebookCellResult;
 use crate::NotebookDataChange;
+use crate::NotebookDataCursor;
 use crate::NotebookId;
 use crate::NotebookSnapshot;
 use crate::ShellVariables;
@@ -10,12 +11,12 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_azure::ArbitraryJson;
 use cloud_terrastodon_ctmp::digest;
 use eyre::Result;
-use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 /// One machine's latest opted-in values. Payloads decode independently so a
 /// removed type does not prevent recovery of unrelated cells.
@@ -55,13 +56,7 @@ impl NotebookLocalData {
         let value = SavedNotebookValue::capture(output)?;
         let json = ArbitraryJson::try_from_facet(&value)?;
         let payload = digest(json.as_ref().as_bytes());
-        if !self.payloads.contains_key(&payload) {
-            let decoded: SavedNotebookValue = facet_json::from_str(json.as_ref())?;
-            decoded
-                .restore()
-                .wrap_err("Checking saved value can be reopened")?;
-            self.payloads.insert(payload.clone(), json);
-        }
+        self.payloads.entry(payload.clone()).or_insert(json);
         Ok(SavedNotebookBinding {
             payload,
             provenance: output.provenance().clone(),
@@ -136,20 +131,25 @@ impl NotebookLocalData {
         Ok(variables)
     }
 
+    fn current(
+        snapshot: &NotebookSnapshot,
+        id: NotebookCellId,
+        entry: &SavedNotebookBinding,
+    ) -> bool {
+        snapshot.cells.iter().any(|cell| {
+            cell.id == id
+                && cell.save_results
+                && entry.source_digest.as_ref() == Some(&digest(cell.source.as_bytes()))
+        })
+    }
+
     pub fn retain_current(&mut self, snapshot: &NotebookSnapshot) {
-        let current = |id: NotebookCellId, entry: &SavedNotebookBinding| {
-            snapshot.cells.iter().any(|cell| {
-                cell.id == id
-                    && cell.save_results
-                    && entry.source_digest.as_ref() == Some(&digest(cell.source.as_bytes()))
-            })
-        };
         self.cells.retain(|key, b| {
             b.writer
-                .is_some_and(|id| id.to_string() == *key && current(id, b))
+                .is_some_and(|id| id.to_string() == *key && Self::current(snapshot, id, b))
         });
         self.variables.retain(|name, b| {
-            if b.writer.is_some_and(|id| current(id, b)) {
+            if b.writer.is_some_and(|id| Self::current(snapshot, id, b)) {
                 return true;
             }
             b.writer = None;
@@ -161,55 +161,117 @@ impl NotebookLocalData {
             .values()
             .chain(self.variables.values())
             .map(|b| &b.payload)
-            .collect::<std::collections::HashSet<_>>();
+            .collect::<HashSet<_>>();
         self.payloads.retain(|key, _| used.contains(key));
+    }
+
+    // Keep tombstones for cleared entries so a delayed save cannot recreate
+    // them. A variable tombstone must not retain the cleared name in plain text.
+    fn variable_key(name: &str) -> String {
+        digest(name.as_bytes())
+    }
+
+    /// Version the whole write set, including bindings implicitly invalidated
+    /// when their producer is rerun, edited, deleted or no longer saved.
+    /// A rejected operation must leave both the generation and files untouched.
+    pub fn begin_change(
+        &mut self,
+        snapshot: &NotebookSnapshot,
+        cursor: Option<&NotebookDataCursor>,
+        changes: &[NotebookDataChange],
+    ) -> Result<bool> {
+        let mut keys = HashSet::new();
+        let mut producers = HashSet::new();
+        let mut clear = false;
+        for change in changes {
+            match change {
+                NotebookDataChange::Clear => clear = true,
+                NotebookDataChange::Cell { id, bindings, .. } => {
+                    producers.insert(*id);
+                    keys.extend(bindings.iter().map(|(name, _)| Self::variable_key(name)));
+                }
+                NotebookDataChange::Variable { name, .. }
+                | NotebookDataChange::ClearVariable(name) => {
+                    keys.insert(Self::variable_key(name));
+                }
+                NotebookDataChange::Rename { from, to, .. } => {
+                    keys.insert(Self::variable_key(from));
+                    keys.insert(Self::variable_key(to));
+                }
+                NotebookDataChange::ClearCell(id) => {
+                    producers.insert(*id);
+                }
+            }
+        }
+        for (id, binding) in &self.cells {
+            if !binding
+                .writer
+                .is_some_and(|writer| Self::current(snapshot, writer, binding))
+            {
+                keys.insert(format!("cell-{id}"));
+            }
+        }
+        for (name, binding) in &self.variables {
+            let affected = match binding.writer {
+                Some(id) => producers.contains(&id) || !Self::current(snapshot, id, binding),
+                None => !snapshot.saved_variables.contains(name),
+            };
+            if affected {
+                keys.insert(Self::variable_key(name));
+            }
+        }
+        keys.extend(producers.iter().map(|id| format!("cell-{id}")));
+        if !clear && keys.is_empty() {
+            return Ok(false);
+        }
+        if let Some(cursor) = cursor {
+            ensure!(
+                cursor.status().generation <= self.generation,
+                "Notebook data was replaced"
+            );
+            if clear {
+                ensure!(
+                    cursor.accepts(self.generation)
+                        && self
+                            .versions
+                            .values()
+                            .all(|(version, _)| cursor.accepts(*version)),
+                    "Notebook data changed before it could be cleared. Refresh and retry"
+                );
+            } else {
+                for key in keys.iter().map(String::as_str).chain(["clear"]) {
+                    ensure!(
+                        self.versions
+                            .get(key)
+                            .is_none_or(|(generation, _)| cursor.accepts(*generation)),
+                        "A newer notebook write superseded this change. Refresh and retry"
+                    );
+                }
+            }
+        }
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| eyre!("Notebook generation exhausted"))?;
+        let stamp = (self.generation, Timestamp::now());
+        if clear {
+            self.versions.clear();
+            self.versions.insert("clear".into(), stamp);
+            self.cleared = Some(stamp.1);
+        }
+        self.versions
+            .extend(keys.into_iter().map(|key| (key, stamp)));
+        Ok(true)
     }
 
     pub fn apply(
         &mut self,
         snapshot: &NotebookSnapshot,
         change: &NotebookDataChange,
+        errors: &mut Vec<String>,
     ) -> Result<()> {
-        let now = Timestamp::now();
-        let cell_key = |id: NotebookCellId| format!("cell-{id}");
-        let variable_key = |name: &str| digest(name.as_bytes());
-        let (queued, keys) = match change {
-            NotebookDataChange::Cell {
-                queued,
-                id,
-                bindings,
-                ..
-            } => {
-                let mut keys = vec![cell_key(*id)];
-                keys.extend(bindings.iter().map(|(name, _)| variable_key(name)));
-                (*queued, keys)
-            }
-            NotebookDataChange::Variable { queued, name, .. } => {
-                (*queued, vec![variable_key(name)])
-            }
-            NotebookDataChange::Rename { from, to } => {
-                (now, vec![variable_key(from), variable_key(to)])
-            }
-            NotebookDataChange::ClearCell(id) => (now, vec![cell_key(*id)]),
-            NotebookDataChange::ClearVariable(name) => (now, vec![variable_key(name)]),
-            NotebookDataChange::Clear => (now, vec![]),
-        };
-        ensure!(
-            self.cleared.is_none_or(|at| queued >= at)
-                && keys.iter().all(|key| {
-                    self.versions.get(key).is_none_or(|(generation, at)| {
-                        *generation <= self.generation && queued >= *at
-                    })
-                }),
-            "A newer notebook write superseded this save"
-        );
-        for key in keys {
-            self.versions.insert(key, (self.generation, queued));
-        }
         match change {
             NotebookDataChange::Clear => {
-                self.versions.clear();
-                self.cleared = Some(now);
                 self.cells.clear();
                 self.variables.clear();
             }
@@ -220,16 +282,21 @@ impl NotebookLocalData {
             NotebookDataChange::ClearVariable(name) => {
                 self.variables.remove(name);
             }
-            NotebookDataChange::Rename { from, to } => {
+            NotebookDataChange::Rename { from, to, value } => {
                 ensure!(
                     !self.variables.contains_key(to),
                     "Saved name already exists"
                 );
-                if let Some(binding) = self.variables.remove(from) {
+                let previous = self.variables.remove(from);
+                if snapshot.saved_variables.contains(to) {
+                    let writer = previous.and_then(|entry| entry.writer);
+                    let binding = self.capture(snapshot, value, writer)?;
+                    self.variables.insert(to.clone(), binding);
+                } else if let Some(binding) = previous {
                     self.variables.insert(to.clone(), binding);
                 }
             }
-            NotebookDataChange::Variable { name, value, .. } => {
+            NotebookDataChange::Variable { name, value } => {
                 if let Some(value) = value {
                     if snapshot.saved_variables.contains(name) {
                         let writer = self.variables.get(name).and_then(|b| b.writer);
@@ -263,7 +330,6 @@ impl NotebookLocalData {
                     for (name, _) in bindings {
                         self.variables.remove(name);
                     }
-                    let mut errors = Vec::new();
                     if cell.save_results {
                         match self.capture(snapshot, output, Some(*id)) {
                             Ok(saved) => {
@@ -284,7 +350,6 @@ impl NotebookLocalData {
                             }
                         }
                     }
-                    ensure!(errors.is_empty(), "{}", errors.join(", "));
                 }
             }
         }

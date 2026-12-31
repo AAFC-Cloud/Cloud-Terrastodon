@@ -5,13 +5,15 @@ use crate::notebook_permissions_cache::NotebookPermissionsCache;
 use crate::notebook_permissions_filter::NotebookPermissionsFilter;
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
 use crate::notebook_run_all::NotebookRunAll;
-use cloud_terrastodon_execution::ExecutionOrigin;
+use crate::notebook_write_queue::NotebookWriteQueue;
+use crate::notebook_write_queue::Receipt;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookCellDisclosure;
 use cloud_terrastodon_shell::NotebookCellExecutionSummary;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
 use cloud_terrastodon_shell::NotebookDataChange;
+use cloud_terrastodon_shell::NotebookDataStatus;
 use cloud_terrastodon_shell::NotebookEventKind;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookRevision;
@@ -19,19 +21,23 @@ use cloud_terrastodon_shell::NotebookSnapshot;
 use cloud_terrastodon_shell::NotebookStore;
 use cloud_terrastodon_shell::ShellNotebookCell;
 use cloud_terrastodon_shell::ShellVariables;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
+use eframe::egui::Button;
 use eframe::egui::Context;
 use eframe::egui::Ui;
 use eyre::Result;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::TryRecvError;
+use std::time::Instant;
 use teamy_tracing::DiagnosticReport;
 
-type NotebookWrite = (
-    Option<NotebookEventKind>,
-    Arc<Vec<NotebookDataChange>>,
-    std::sync::mpsc::Sender<Result<NotebookSnapshot>>,
-);
 /// Live editing, variable, and execution state for one persisted Notebook.
 pub(crate) struct NotebookWorkspace {
     ctx: Context,
@@ -43,6 +49,7 @@ pub(crate) struct NotebookWorkspace {
     pub agent_profile_id: CommandProfileId,
     pub variables: ShellVariables,
     pub saved_variables: Vec<String>,
+    pub data_status: NotebookDataStatus,
     pub cells: Vec<NotebookCell>,
     pub run_all: NotebookRunAll,
     pub finished_runs: HashMap<
@@ -58,10 +65,10 @@ pub(crate) struct NotebookWorkspace {
     pub permissions_cache: Option<Arc<NotebookPermissionsCache>>,
     pub permissions_generation: u64,
     pub import: Option<String>,
+    pub navigation_error: Option<&'static str>,
     pub last_error: Option<DiagnosticReport>,
-    pub(crate) writes:
-        std::collections::VecDeque<std::sync::mpsc::Receiver<Result<NotebookSnapshot>>>,
-    pending_events: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<NotebookWrite>>>,
+    pub(crate) writes: VecDeque<Receiver<Receipt>>,
+    pending_events: Arc<Mutex<NotebookWriteQueue>>,
     next_cell: u64,
 }
 
@@ -89,9 +96,11 @@ impl Default for NotebookWorkspace {
             permissions_cache: None,
             permissions_generation: 0,
             import: None,
+            navigation_error: None,
             last_error: None,
             writes: Default::default(),
             pending_events: Default::default(),
+            data_status: Default::default(),
             next_cell: 0,
         };
         workspace.add_cell(false);
@@ -151,9 +160,11 @@ impl NotebookWorkspace {
             permissions_cache: None,
             permissions_generation: 0,
             import: None,
+            navigation_error: None,
             last_error: None,
             writes: Default::default(),
             pending_events: Default::default(),
+            data_status: Default::default(),
             next_cell: 0,
         };
         for state in &snapshot.cells {
@@ -591,44 +602,61 @@ impl NotebookWorkspace {
         }
     }
 
+    /// The live rename already succeeded. Apply the preference immediately so a
+    /// second edit before the writer responds uses the new name.
+    pub(crate) fn record_variable_rename(&mut self, store: &NotebookStore, from: String, to: &str) {
+        let to = to.trim();
+        if from == to {
+            return;
+        }
+        let Some(value) = self.variables.get(to).map(|v| Box::new(v.clone_value())) else {
+            return;
+        };
+        let event = self.saved_variables.contains(&from).then(|| {
+            self.saved_variables
+                .retain(|name| name != &from && name != to);
+            self.saved_variables.push(to.to_owned());
+            NotebookEventKind::SavedVariableRenamed {
+                from: from.clone(),
+                to: to.to_owned(),
+            }
+        });
+        self.enqueue(
+            store,
+            event,
+            vec![NotebookDataChange::Rename {
+                from,
+                to: to.to_owned(),
+                value,
+            }],
+        );
+    }
+
     pub fn variable_controls(&mut self, ui: &mut Ui, store: &NotebookStore) {
         ui.menu_button("Saved variables", |ui| {
             ui.weak("Values are saved locally and may contain sensitive information.");
-            let path = store.data_path(self.id);
-            let key = ui.make_persistent_id(("saved-size", &path));
-            match crate::background_load::load(
-                ui,
-                key,
-                self.revision.as_u64(),
-                std::time::Duration::from_secs(1),
-                move |_| {
-                    let bytes = if path.try_exists()? {
-                        path.metadata()?.len()
-                    } else {
-                        0
-                    };
-                    Ok(Arc::new(bytes))
-                },
-            ) {
-                Ok(Some(bytes)) => {
-                    ui.weak(format!("{bytes} bytes on disk"));
-                }
-                Err(error) => {
-                    ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
-                }
-                Ok(None) => {}
-            }
+            let bytes = self.data_status.bytes;
+            let size = match bytes {
+                0..=1023 => format!("{bytes} B"),
+                1024..=1_048_575 => format!("{:.1} KiB", bytes as f64 / 1024.0),
+                _ => format!("{:.1} MiB", bytes as f64 / 1_048_576.0),
+            };
+            ui.weak(format!("{size} on disk"));
             let names = self
                 .saved_variables
                 .iter()
                 .cloned()
+                .chain(self.data_status.variables.iter().cloned())
                 .chain(self.variables.iter().map(|(n, _)| n.to_owned()))
                 .collect::<std::collections::BTreeSet<_>>();
             for name in names {
                 let mut saved = self.saved_variables.contains(&name);
                 ui.horizontal(|ui| {
                     if ui
-                        .checkbox(&mut saved, format!("Save variable · {name}"))
+                        .add(ShellCheckbox::new(
+                            &mut saved,
+                            format!("Save variable · {name}"),
+                        ))
                         .changed()
                     {
                         self.saved_variables.retain(|n| n != &name);
@@ -636,7 +664,7 @@ impl NotebookWorkspace {
                             self.variables.promote_variable(&name);
                             self.saved_variables.push(name.clone());
                         }
-                        let changes = if saved {
+                        let changes = if saved && self.variables.get(&name).is_some() {
                             vec![NotebookDataChange::variable(name.clone(), &self.variables)]
                         } else {
                             vec![]
@@ -650,8 +678,8 @@ impl NotebookWorkspace {
                             changes,
                         );
                     }
-                    if self.variables.get(&name).is_none() {
-                        ui.weak("No local value");
+                    if !self.data_status.variables.contains(&name) {
+                        ui.weak("No saved value");
                     }
                     if self.variables.writers.get(&name).is_some_and(|id| {
                         self.cells
@@ -660,7 +688,13 @@ impl NotebookWorkspace {
                     }) {
                         ui.weak("Also saved by cell");
                     }
-                    if ui.small_button("Clear saved value").clicked() {
+                    if ui
+                        .add_enabled(
+                            self.data_status.variables.contains(&name),
+                            Button::new("Clear saved value").small(),
+                        )
+                        .clicked()
+                    {
                         self.enqueue(
                             store,
                             None,
@@ -669,7 +703,13 @@ impl NotebookWorkspace {
                     }
                 });
             }
-            if ui.button("Clear all saved notebook data").clicked() {
+            if ui
+                .add_enabled(
+                    !self.data_status.is_empty(),
+                    Button::new("Clear all saved notebook data"),
+                )
+                .clicked()
+            {
                 self.enqueue(store, None, vec![NotebookDataChange::Clear]);
                 ui.close();
             }
@@ -682,46 +722,49 @@ impl NotebookWorkspace {
         kind: Option<NotebookEventKind>,
         changes: Vec<NotebookDataChange>,
     ) -> bool {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.writes.push_back(rx);
-        let queue = self.pending_events.clone();
-        let mut pending = queue.lock().unwrap_or_else(|e| e.into_inner());
-        pending.push_back((kind, Arc::new(changes), tx));
-        if pending.len() > 1 {
-            return true;
-        }
-        drop(pending);
-        let id = self.id;
-        let store = store.clone();
-        let ctx = self.ctx.clone();
-        tokio::task::spawn_blocking(move || {
-            loop {
-                // Keep the head queued until the append finishes. Only the first
-                // producer for an empty queue starts a writer.
-                let Some((kind, changes, tx)) = queue
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .front()
-                    .cloned()
-                else {
-                    break;
-                };
-                let result = match kind {
-                    Some(kind) => store
-                        .append_with_values(id, ExecutionOrigin::User, kind, &changes)
-                        .and_then(|_| store.snapshot(id, None)),
-                    None => store.save_changes(id, &changes),
-                };
-                let _ = tx.send(result);
-                ctx.request_repaint();
-                let mut pending = queue.lock().unwrap_or_else(|e| e.into_inner());
-                pending.pop_front();
-                if pending.is_empty() {
-                    break;
-                }
-            }
-        });
+        let observed = self.writes.is_empty().then_some(&self.data_status);
+        let receipt = NotebookWriteQueue::enqueue(
+            &self.pending_events,
+            store,
+            self.id,
+            &self.ctx,
+            observed,
+            kind,
+            changes,
+        );
+        self.writes.push_back(receipt);
         true
+    }
+
+    pub fn history_previews(&self) -> Arc<BTreeMap<NotebookRevision, String>> {
+        let queue = self
+            .pending_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(&queue.previews)
+    }
+
+    /// Wait for the same ordered worker that handles normal frames. A failed
+    /// edit must not stop later, already queued writes from reaching disk.
+    pub(crate) fn flush_on_exit(&mut self, deadline: Instant) -> Result<()> {
+        let mut first_failure = None;
+        while let Some(rx) = self.writes.front() {
+            let result = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(result) => result,
+                Err(RecvTimeoutError::Disconnected) => Err(eyre::eyre!("Notebook writer stopped")),
+                Err(RecvTimeoutError::Timeout) => {
+                    eyre::bail!(
+                        "Timed out waiting for {} notebook writes",
+                        self.writes.len()
+                    );
+                }
+            };
+            self.writes.pop_front();
+            if let Ok((_, _, Some(error))) | Err(error) = result {
+                first_failure.get_or_insert(error);
+            }
+        }
+        first_failure.map_or(Ok(()), Err)
     }
 
     pub(crate) fn poll_writes(&mut self) -> bool {
@@ -729,15 +772,22 @@ impl NotebookWorkspace {
         while let Some(rx) = self.writes.front() {
             let result = match rx.try_recv() {
                 Ok(result) => result,
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(TryRecvError::Empty) => break,
                 Err(_) => Err(eyre::eyre!("Notebook writer stopped")),
             };
             self.writes.pop_front();
             match result {
-                Ok(snapshot) => {
+                Ok((snapshot, status, failure)) => {
                     changed = true;
                     if self.writes.is_empty() {
+                        self.data_status = status;
                         self.apply_snapshot(snapshot);
+                    }
+                    if let Some(error) = failure {
+                        self.last_error = Some(capture_gui_failure(
+                            error,
+                            "Could not persist notebook data",
+                        ));
                     }
                 }
                 Err(error) => {

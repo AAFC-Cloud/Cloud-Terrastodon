@@ -4,6 +4,7 @@ use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookStore;
 use cloud_terrastodon_shell::ShellNotebookCell;
+use cloud_terrastodon_ui_shell::shell_checkbox::ShellCheckbox;
 use eframe::egui::Button;
 use eframe::egui::CursorIcon;
 use eframe::egui::Event;
@@ -189,9 +190,9 @@ impl NotebookCellSelection {
             ui.weak("Click the gutter to select or drag cells");
             ui.weak("Ctrl-click to toggle · Shift-click for a range");
             ui.separator();
-            select_all |= ui.button("Select all · Ctrl+A").clicked();
+            select_all |= ui.add(Button::new("Select all").shortcut_text("Ctrl+A")).clicked();
             if let Some((count, mut enabled, mixed)) = self.saving(workspace)
-                && ui.add(eframe::egui::Checkbox::new(&mut enabled,
+                && ui.add(ShellCheckbox::new(&mut enabled,
                     format!("Save execution results ({count} selected)"))
                     .indeterminate(mixed)).changed()
             {

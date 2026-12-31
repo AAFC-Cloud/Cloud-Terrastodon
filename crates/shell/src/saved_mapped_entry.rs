@@ -21,7 +21,10 @@ impl SavedMappedEntry {
             key: entry.key.clone(),
             value: entry.value.clone(),
             key_account: entry.key_account,
-            key_shape: entry.key_shape.map(RegisteredShape::from_shape),
+            key_shape: entry
+                .key_shape
+                .map(SavedPipelineShape::registered)
+                .transpose()?,
             value_shape: entry
                 .value_shape
                 .as_ref()

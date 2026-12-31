@@ -16,7 +16,9 @@ pub struct RelatedValueRegistrations<T>(PhantomData<fn() -> T>);
 
 impl<T: Facet<'static> + Send + Sync + 'static> RelatedValueRegistrations<T> {
     pub const THING: Thing = Thing::of_shared::<T>(RegistrationSite::new(file!(), line!()));
-    pub const THINGS: [Thing; 5] = [
+    pub const THINGS: [Thing; 7] = [
+        Thing::of_shared::<Option<T>>(RegistrationSite::new(file!(), line!())),
+        Thing::of_shared::<Vec<Option<T>>>(RegistrationSite::new(file!(), line!())),
         Thing::of_shared::<Vec<T>>(RegistrationSite::new(file!(), line!())),
         Thing::of_shared::<Arc<T>>(RegistrationSite::new(file!(), line!())),
         Thing::of_shared::<Vec<Arc<T>>>(RegistrationSite::new(file!(), line!())),
@@ -29,7 +31,9 @@ impl<T> RelatedValueRegistrations<T>
 where
     T: Facet<'static> + for<'a> Arbitrary<'a> + Send + Sync + 'static,
 {
-    pub const ARBITRARY: [ArbitraryRegistration; 5] = [
+    pub const ARBITRARY: [ArbitraryRegistration; 7] = [
+        ArbitraryRegistration::of::<Option<T>>(RegistrationSite::new(file!(), line!())),
+        ArbitraryRegistration::of::<Vec<Option<T>>>(RegistrationSite::new(file!(), line!())),
         ArbitraryRegistration::of::<Vec<T>>(RegistrationSite::new(file!(), line!())),
         ArbitraryRegistration::of::<Arc<T>>(RegistrationSite::new(file!(), line!())),
         ArbitraryRegistration::of::<Vec<Arc<T>>>(RegistrationSite::new(file!(), line!())),

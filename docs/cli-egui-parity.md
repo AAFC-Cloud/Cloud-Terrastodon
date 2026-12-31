@@ -837,11 +837,18 @@ stay under `config`. The app only reads the new paths and format. Values stay in
 `%LOCALAPPDATA%/cloud_terrastodon/notebooks/<id>.ctnb.data`. Demo accounts
 use `demo/<account-id>/` below each notebook directory.
 
-Saved data uses native JSON values in a local payload dictionary and may contain sensitive information. **Clear all
-saved notebook data** removes stored values while keeping preferences and
-current live results. Cache cleanup leaves saved data intact. Reopening loads
-available snapshots without running the cells. A snapshot can be stale.
-Rerun the cell to refresh it. Unsupported types and live streams may require
+History keeps up to 256 recent text previews in memory for this session.
+Hidden output is excluded. Output text stays out of the roaming journal.
+Nested cell runs and agent runs leave saved values unchanged. A standalone
+user run updates saved values and invalidates a previous result on failure.
+
+Saved data uses native JSON values in a local payload dictionary and may
+contain sensitive information. **Clear all saved notebook data** removes
+stored values while keeping preferences and live results. Removing a variable
+also preserves its save preference. Rename a temporary variable to a saved
+name to persist its current value. Cache cleanup leaves saved data intact.
+Reopening loads available snapshots without running the cells. Rerun a cell
+to refresh a stale snapshot. Unsupported types and live streams may require
 a fresh run. Custom Text renderers fall back to Facet Pretty after restart.
 
 Each notebook code cell has **Auto-evaluate** enabled by default. It runs
