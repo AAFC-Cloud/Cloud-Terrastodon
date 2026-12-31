@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
-/// A collection of Entra role definitions, indexed by their template ID.
+/// Entra role definitions indexed by the directory ID referenced by
+/// [roleDefinitionId](https://learn.microsoft.com/en-us/graph/api/resources/unifiedroleassignment?view=graph-rest-beta#properties).
 ///
 /// Not to be confused with Azure RBAC role definitions.
 #[derive(Debug, Clone, Arbitrary, Facet)]
@@ -22,7 +23,7 @@ impl Deref for UnifiedRoleDefinitionCollection {
 }
 impl UnifiedRoleDefinitionCollection {
     pub fn new(roles: impl IntoIterator<Item = Arc<UnifiedRoleDefinition>>) -> Self {
-        let lookup = roles.into_iter().map(|r| (r.template_id, r)).collect();
+        let lookup = roles.into_iter().map(|r| (r.id, r)).collect();
         Self {
             lookup,
             canonicalized: false,

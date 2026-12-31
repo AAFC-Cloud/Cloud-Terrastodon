@@ -32,17 +32,15 @@ impl AzureEntraRoleDefinitionBrowseArgs {
                     .into_iter()
                     .collect::<Vec<_>>();
                 role_definitions.sort_unstable_by(|left, right| {
-                    left.display_name.cmp(&right.display_name).then_with(|| {
-                        left.template_id
-                            .to_string()
-                            .cmp(&right.template_id.to_string())
-                    })
+                    left.display_name
+                        .cmp(&right.display_name)
+                        .then_with(|| left.id.to_string().cmp(&right.id.to_string()))
                 });
                 let choices = role_definitions.into_iter().map(|definition| Choice {
                     key: format!(
                         "{}\nrole definition id: {}\nbuilt in: {}\nprivileged: {}\nenabled: {}",
                         definition.display_name,
-                        definition.template_id,
+                        definition.id,
                         definition.is_built_in,
                         definition.is_privileged,
                         definition.is_enabled

@@ -1,17 +1,18 @@
 use crate::RolePermissionAction;
 use crate::UnifiedRoleDefinitionId;
+use crate::UnifiedRoleTemplateId;
 use arbitrary::Arbitrary;
 use facet::Facet;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::warn;
 
-/// An Entra role definition.
-///
-/// Not to be confused with an Azure RBAC role definition.
+/// An [Entra directory role definition](https://learn.microsoft.com/en-us/graph/api/resources/unifiedroledefinition?view=graph-rest-beta#properties).
 #[derive(Debug, Clone, PartialEq, Eq, Arbitrary, Facet)]
 #[facet(rename_all = "camelCase")]
 pub struct UnifiedRoleDefinition {
+    /// Directory key referenced by assignments and inherited permissions.
+    pub id: UnifiedRoleDefinitionId,
     // pub allowed_principal_types: Value, // is present in $metadata but the API isn't giving it :P
     pub description: String,
     pub display_name: String,
@@ -20,7 +21,7 @@ pub struct UnifiedRoleDefinition {
     pub is_privileged: bool,
     pub resource_scopes: Vec<String>,
     pub role_permissions: Vec<UnifiedRolePermission>,
-    pub template_id: UnifiedRoleDefinitionId,
+    pub template_id: Option<UnifiedRoleTemplateId>,
     pub version: Option<String>,
     pub inherits_permissions_from: Vec<UnifiedRoleDefinitionIdReference>,
     #[facet(skip)]
@@ -57,7 +58,7 @@ impl UnifiedRoleDefinition {
         if !self.canonicalized && !self.inherits_permissions_from.is_empty() {
             warn!(
                 "Checking if non-canonicalized role definition {} ({}) satisfies actions, this role definition has {} parents",
-                self.template_id,
+                self.id,
                 self.display_name,
                 self.inherits_permissions_from.len()
             );
@@ -120,6 +121,7 @@ mod tests {
     fn role_definition_json_round_trips_through_facet() -> eyre::Result<()> {
         let json = r#"
         {
+            "id": "00000000-0000-0000-0000-000000000003",
             "description": "Can read application registrations",
             "displayName": "Application Reader",
             "isBuiltIn": true,

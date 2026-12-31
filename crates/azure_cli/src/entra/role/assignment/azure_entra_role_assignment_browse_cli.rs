@@ -58,7 +58,7 @@ impl AzureEntraRoleAssignmentBrowseArgs {
                         "{}\nrole definition: {}\nrole definition id: {}\ndirectory scope: {}\nresource scope: {}\nprincipal id: {}\nrole assignment id: {}",
                         principal_name,
                         role_definition.display_name,
-                        role_definition.template_id,
+                        role_definition.id,
                         role_assignment.directory_scope_id,
                         role_assignment.resource_scope,
                         role_assignment.principal_id,

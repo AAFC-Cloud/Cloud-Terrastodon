@@ -43,7 +43,9 @@ impl UnifiedRoleDefinitionsAndAssignments {
         for ra in rtn.role_assignments.values() {
             if !rtn.role_definitions.contains_key(&ra.role_definition_id) {
                 bail!(
-                    "Role assignment references unknown role definition, {} entries didn't match: {ra:#?}",
+                    "Role assignment {} references unknown role definition {} ({} definitions loaded)",
+                    ra.id,
+                    ra.role_definition_id,
                     rtn.role_definitions.len()
                 );
             }
@@ -92,5 +94,51 @@ where
     ) -> impl Iterator<Item = (&'a UnifiedRoleAssignment, &'a UnifiedRoleDefinition)> {
         self.into_iter()
             .filter(move |(_, rd)| rd.satisfies(required_permissions))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::UnifiedRoleTemplateId;
+
+    #[test]
+    fn assignments_resolve_by_definition_id_with_or_without_a_template() -> eyre::Result<()> {
+        let id = UnifiedRoleDefinitionId::new(Uuid::from_u128(1));
+        let other_id = UnifiedRoleDefinitionId::new(Uuid::from_u128(2));
+        let assignment = Arc::new(UnifiedRoleAssignment {
+            id: UnifiedRoleAssignmentId::new("assignment"),
+            role_definition_id: id,
+            principal_id: Uuid::from_u128(3).into(),
+            principal_organization_id: "00000000-0000-0000-0000-000000000004".parse()?,
+            directory_scope_id: "/".into(),
+            resource_scope: "/".into(),
+        });
+        for template_id in [Some(UnifiedRoleTemplateId(other_id.to_string())), None] {
+            let definition = Arc::new(UnifiedRoleDefinition {
+                id,
+                template_id,
+                description: String::new(),
+                display_name: "Custom role".into(),
+                is_built_in: false,
+                is_enabled: true,
+                is_privileged: false,
+                resource_scopes: vec!["/".into()],
+                role_permissions: Vec::new(),
+                version: None,
+                inherits_permissions_from: Vec::new(),
+                canonicalized: false,
+            });
+            let roles = UnifiedRoleDefinitionsAndAssignments::try_new(
+                [definition.clone()],
+                [assignment.clone()],
+            )?;
+            assert_eq!(
+                roles.iter_role_assignments().next(),
+                Some((assignment.as_ref(), definition.as_ref()))
+            );
+            assert!(!roles.role_definitions.contains_key(&other_id));
+        }
+        Ok(())
     }
 }

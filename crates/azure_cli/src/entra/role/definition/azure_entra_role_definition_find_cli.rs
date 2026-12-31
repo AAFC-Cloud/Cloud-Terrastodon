@@ -233,7 +233,7 @@ fn evaluate_role_definition(
             }
 
             let candidate = RoleDefinitionMatch {
-                role_definition_id: role_definition.template_id,
+                role_definition_id: role_definition.id,
                 role_definition_name: role_definition.display_name.clone(),
                 role_definition: role_definition.clone(),
                 specificity_cost: action_specificity_cost(action),
