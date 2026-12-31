@@ -735,7 +735,15 @@ where
 
     /// Open a separate preview tab while preserving the current selection and split.
     pub fn open_background(&mut self, target: R) -> PortalTabId {
-        let tab = self.new_tab(target, true);
+        self.open_background_in_pane(target, self.active_pane())
+    }
+
+    /// Append to an existing pane without changing the foreground tab or window.
+    pub fn open_background_in_pane(&mut self, target: R, pane: PortalPaneId) -> PortalTabId {
+        let mut tab = self.new_tab(target, true);
+        if self.panes.contains_key(&pane) {
+            tab.pane = pane;
+        }
         let id = tab.id;
         self.tabs.push(tab);
         id
@@ -1019,7 +1027,23 @@ where
         }
     }
 
-    /// Start a group with this tab and a Home tab. Every group starts with two tabs.
+    /// Group a newly opened destination without adding a synthetic Home tab
+    /// or taking focus from the tab which launched the collection.
+    pub fn start_named_group(&mut self, id: PortalTabId, name: String) -> Option<PortalTabGroupId> {
+        let index = self.index_of(id)?;
+        if self.tabs[index].pinned || self.tabs[index].group.is_some() {
+            return None;
+        }
+        let group = self.create_group();
+        if let Some(entry) = self.group_mut(group) {
+            entry.name = name;
+            entry.keep_singleton = true;
+        }
+        self.tabs[index].group = Some(group);
+        Some(group)
+    }
+
+    /// Start an interactive group with this tab and a Home tab.
     pub fn create_group_for(&mut self, id: PortalTabId) {
         if self
             .index_of(id)
@@ -1199,7 +1223,7 @@ where
             self.tabs
                 .iter()
                 .filter(|tab| tab.group == Some(group.id))
-                .nth(1)
+                .nth(usize::from(!group.keep_singleton))
                 .is_some()
         });
         for tab in &mut self.tabs {

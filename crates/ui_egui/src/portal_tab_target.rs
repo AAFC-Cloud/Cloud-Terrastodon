@@ -18,6 +18,7 @@ use crate::portal_scope_view::PortalScopeView;
 use crate::registry_view::RegistryView;
 use crate::resource_output::format_label;
 use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure::AzureResourceGroupId;
 use cloud_terrastodon_azure::AzureStorageAccountBlobContainerId;
 use cloud_terrastodon_azure::AzureStorageAccountId;
@@ -96,6 +97,10 @@ pub enum PortalTabTarget {
     Resource(Box<ScopeImpl>),
     EntraUser(EntraUserId),
     EntraGroup(EntraGroupId),
+    EntraGroupSelection {
+        group_ids: Vec<EntraGroupId>,
+        authentication: AzureBearerAuthenticationSelection,
+    },
     ResourceOutput {
         resource: PortalResourceOutputTarget,
         format: OutputFormat,
@@ -251,6 +256,9 @@ impl PortalTabTarget {
                 Cow::Owned(format!("{} · {}", user.overview().title(), section.title()))
             }
             Self::AzureTenant(id) => Cow::Owned(id.to_string()),
+            Self::EntraGroupSelection { group_ids, .. } => {
+                Cow::Owned(format!("Review {} Entra group(s)", group_ids.len()))
+            }
             Self::EntraGroup(id) => Cow::Owned(format!("Group {id}")),
             Self::EntraGroupSection { group_id, section } => {
                 Cow::Owned(format!("Group {group_id} · {}", section.title()))
@@ -335,7 +343,9 @@ impl PortalTabTarget {
             Self::EntraUserSection { user, .. } => user.page(),
             Self::EntraServicePrincipal(_) => PortalPage::Entra,
             Self::AzureTenant(_) => PortalPage::AzureTenants,
-            Self::EntraGroup(_) | Self::EntraGroupSection { .. } => PortalPage::EntraGroups,
+            Self::EntraGroupSelection { .. }
+            | Self::EntraGroup(_)
+            | Self::EntraGroupSection { .. } => PortalPage::EntraGroups,
             Self::EntraAppRegistration(_) | Self::EntraAppRegistrationSection { .. } => {
                 PortalPage::EntraAppRegistrations
             }

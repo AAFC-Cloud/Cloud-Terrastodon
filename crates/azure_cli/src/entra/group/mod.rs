@@ -7,6 +7,8 @@ pub mod azure_entra_group_list_cli;
 mod azure_entra_group_owners_cli;
 mod azure_entra_group_role_assignments_cli;
 mod azure_entra_group_search_cli;
+mod azure_entra_group_selection_cli;
+pub use azure_entra_group_selection_cli::AzureEntraGroupSelectionArgs;
 pub mod azure_entra_group_show_cli;
 mod azure_entra_group_show_lookup;
 mod azure_entra_group_show_lookup_result;

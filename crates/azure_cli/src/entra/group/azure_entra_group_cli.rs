@@ -1,3 +1,4 @@
+use super::AzureEntraGroupSelectionArgs;
 use super::azure_entra_group_audit_log_cli::AzureEntraGroupAuditLogArgs;
 use super::azure_entra_group_azure_role_assignments_cli::AzureEntraGroupAzureRoleAssignmentsArgs;
 use super::azure_entra_group_list_cli::AzureEntraGroupListArgs;
@@ -20,6 +21,8 @@ pub enum AzureEntraGroupCommand {
     List(AzureEntraGroupListArgs),
     /// Show an Entra group by id.
     Show(AzureEntraGroupShowArgs),
+    /// Review a set of groups, including missing and denied items.
+    Selection(AzureEntraGroupSelectionArgs),
     /// Operations on group members.
     Member(AzureEntraGroupMemberArgs),
     /// Operations on group owners.
@@ -40,6 +43,7 @@ impl AzureEntraGroupCommand {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self {
             AzureEntraGroupCommand::List(args) => Box::pin(args.invoke(executor)).await,
+            AzureEntraGroupCommand::Selection(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraGroupCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraGroupCommand::Member(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraGroupCommand::Owner(args) => Box::pin(args.invoke(executor)).await,

@@ -55,7 +55,7 @@ impl CanvasTabDrop {
         // Keep unsupported links available to the normal pane split handler.
         let link = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx())
             .and_then(|drag| {
-                super::canvas_resource_link::address(drag.open.target())
+                super::canvas_resource_link::address(drag.open()?.target())
                     .map(|a| (drag.source_tab, a, Some(drag.title.clone())))
             })
             .or_else(|| {

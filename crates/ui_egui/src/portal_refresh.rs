@@ -96,6 +96,17 @@ impl MyApp {
                     })
                     && content.entra_directory.can_refresh(target)
             }
+            PortalTabTarget::EntraGroupSelection {
+                group_ids,
+                authentication,
+            } => {
+                has_azure_account
+                    && content.authentication == Some(*authentication)
+                    && !matches!(
+                        content.group_reviews.get(group_ids),
+                        Some(Loadable::Loading { .. })
+                    )
+            }
             PortalTabTarget::EntraGroupSection { group_id, section } => {
                 has_azure_account
                     && match section {
@@ -196,6 +207,7 @@ impl MyApp {
             | PortalTabTarget::EntraAppRegistration(_) => {
                 has_azure_account && content.entra_directory.can_refresh(target)
             }
+            PortalTabTarget::Page(PortalPage::Favorites) => !self.favorites.busy(),
             PortalTabTarget::Page(
                 PortalPage::Home
                 | PortalPage::Resources
@@ -452,6 +464,10 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::EntraMyUser) => {
                 self.load_entra_directory(target, true)
             }
+            PortalTabTarget::EntraGroupSelection {
+                group_ids,
+                authentication,
+            } => self.load_group_selection(group_ids, *authentication, true),
             PortalTabTarget::EntraGroupSection { group_id, section } => match section {
                 EntraGroupSection::Overview | EntraGroupSection::Properties => {
                     self.load_entra_directory(&PortalTabTarget::EntraGroup(*group_id), true);
@@ -523,6 +539,7 @@ impl MyApp {
             | PortalTabTarget::EntraGroup(_)
             | PortalTabTarget::EntraServicePrincipal(_)
             | PortalTabTarget::EntraAppRegistration(_) => self.load_entra_directory(target, true),
+            PortalTabTarget::Page(PortalPage::Favorites) => self.favorites.reload = true,
             PortalTabTarget::Page(
                 PortalPage::Home
                 | PortalPage::Resources

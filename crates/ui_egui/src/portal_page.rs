@@ -7,6 +7,7 @@ use facet::Facet;
 #[repr(u8)]
 pub enum PortalPage {
     Home,
+    Favorites,
     Resources,
     Subscriptions,
     ResourceGroups,
@@ -58,8 +59,9 @@ pub enum PortalPage {
 
 impl PortalPage {
     /// Pages available for canvas navigation and layout regression tests.
-    pub(crate) const ALL: [Self; 45] = [
+    pub(crate) const ALL: [Self; 46] = [
         Self::Home,
+        Self::Favorites,
         Self::Resources,
         Self::Subscriptions,
         Self::ResourceGroups,
@@ -109,6 +111,7 @@ impl PortalPage {
     pub fn title(self) -> &'static str {
         match self {
             Self::Home => "Home",
+            Self::Favorites => "Favorites",
             Self::Resources => "All resources",
             Self::Subscriptions => "Subscriptions",
             Self::ResourceGroups => "Resource groups",

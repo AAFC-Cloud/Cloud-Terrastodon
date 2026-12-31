@@ -10,6 +10,16 @@ use eframe::egui::Ui;
 /// (for example, lazy thumbnail textures or preview popups) or whole-row click,
 /// drag, and context-menu behavior spanning rich cells.
 pub trait ReflectedTableCellRenderer<'row, O = ()> {
+    /// Receive the displayed row order for keyboard navigation after applying
+    /// filters, sorting and grouping. A move relative to another row requires
+    /// source order and a complete view of the underlying collection.
+    fn row_order(
+        &mut self,
+        _rows: &mut dyn Iterator<Item = ReflectedValue<'row>>,
+        _source_order: bool,
+    ) {
+    }
+
     /// Render a custom cell for `column` on `row`.
     ///
     /// Return `Some(navigation)` when this renderer painted the cell (with `Some(open)`

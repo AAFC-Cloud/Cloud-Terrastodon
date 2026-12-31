@@ -45,6 +45,8 @@ navigation_icons! {
     ENTRA_GROUP, "EntraGroup", "Entra group", "identity", "entra-group.svg";
     ENTRA_USER, "EntraUser", "Entra user", "identity", "entra-user.svg";
     EXCALIDRAW, "Excalidraw", "Excalidraw", "portal", "excalidraw.svg";
+    FAVORITES, "Favorites", "Favorites", "portal", "favorites.svg";
+    FAVORITE_FOLDER, "FavoriteFolder", "Favorites folder", "portal", "favorite-folder.svg";
     HISTORY, "History", "History", "portal", "history.svg";
     HOME, "Home", "Home", "portal", "home.svg";
     IAM_SERVICE_PRINCIPAL, "IamServicePrincipal", "IAM service principal", "identity", "iam-service-principal.svg";

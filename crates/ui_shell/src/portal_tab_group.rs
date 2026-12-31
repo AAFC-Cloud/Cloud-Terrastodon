@@ -8,6 +8,9 @@ pub struct PortalTabGroup {
     pub name: String,
     pub color: Color32,
     pub collapsed: bool,
+    /// A named collection can start with just one available destination.
+    /// User-created pairs still dissolve when reduced to a single tab.
+    pub keep_singleton: bool,
 }
 
 impl PortalTabGroup {
@@ -29,6 +32,7 @@ impl PortalTabGroup {
             name: format!("Group {}", id.0 + 1),
             color: Self::COLORS[(id.0 % Self::COLORS.len() as u64) as usize],
             collapsed: false,
+            keep_singleton: false,
         }
     }
 

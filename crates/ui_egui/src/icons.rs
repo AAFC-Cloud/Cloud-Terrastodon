@@ -238,6 +238,7 @@ pub(crate) fn page_icon_clicked(ui: &mut Ui, page: PortalPage) -> bool {
 
 pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
     match page {
+        PortalPage::Favorites => navigation_icon(NavigationIcon::FAVORITES),
         PortalPage::Home => navigation_icon(NavigationIcon::HOME),
         PortalPage::Resources | PortalPage::PimAzureResources => svg_source(&AzureAllResourcesIcon),
         PortalPage::Subscriptions => svg_source(&AzureSubscriptionIcon),

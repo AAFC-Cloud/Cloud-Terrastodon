@@ -17,6 +17,7 @@ use crate::NotebookStartArgs;
 use crate::NotebookStatusArgs;
 use crate::NotebookStopArgs;
 use crate::NotebookSummary;
+use crate::NotebookViewArgs;
 use crate::NotebookWaitArgs;
 use crate::ShellVariables;
 use crate::shell_pipeline_shape::ShellPipelineShape;
@@ -41,6 +42,8 @@ pub enum NotebookCommand {
     List(NotebookListArgs),
     /// Show a Notebook snapshot at the latest or a historical revision.
     Show(NotebookShowArgs),
+    /// Inspect notebook variables, history or permission profiles.
+    View(NotebookViewArgs),
     /// Create a new persisted Notebook with an explicit title.
     Create(NotebookCreateArgs),
     /// Permanently delete a reviewed notebook and its history.
@@ -93,7 +96,7 @@ impl NotebookArgs {
             NotebookCommand::Show(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Create(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Delete(args) => AgentShellCommand::for_args(args),
-            NotebookCommand::Persistence(_) => {
+            NotebookCommand::View(_) | NotebookCommand::Persistence(_) => {
                 eyre::bail!("Manage saved data in the standalone CLI");
             }
             NotebookCommand::Profile(_) => {
@@ -122,7 +125,7 @@ impl NotebookArgs {
             NotebookCommand::Show(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }
-            NotebookCommand::Persistence(_) => None,
+            NotebookCommand::View(_) | NotebookCommand::Persistence(_) => None,
             NotebookCommand::Profile(_) => {
                 Some(ShellPipelineShape::reflected(NotebookSummary::SHAPE))
             }
@@ -174,6 +177,13 @@ impl NotebookArgs {
                 NotebookCommand::Show(args) => args.invoke(&store, executor),
                 NotebookCommand::Create(args) => args.invoke(&store, rule_store, executor),
                 NotebookCommand::Delete(args) => args.invoke(&store, executor.cancellation()),
+                NotebookCommand::View(args) => {
+                    eyre::ensure!(
+                        workspace.read().is_some_and(|vars| vars.standalone),
+                        "Use the standalone CLI"
+                    );
+                    args.invoke(&store, executor)
+                }
                 NotebookCommand::Persistence(args) => {
                     eyre::ensure!(
                         workspace.read().is_some_and(|vars| vars.standalone),

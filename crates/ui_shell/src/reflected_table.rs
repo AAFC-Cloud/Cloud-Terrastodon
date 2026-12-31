@@ -94,7 +94,7 @@ pub struct ReflectedTable<
     object_inspector: bool,
     result_count: bool,
     status: Option<&'a str>,
-    search_hint: &'static str,
+    search_hint: Option<&'static str>,
     inline_height: Option<f32>,
     reveal_row: Option<usize>,
     row_height: Option<f32>,
@@ -126,7 +126,7 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             object_inspector: false,
             result_count: false,
             status: None,
-            search_hint: "Search results",
+            search_hint: Some("Search results"),
             inline_height: None,
             reveal_row: None,
             row_height: None,
@@ -160,6 +160,13 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
     #[must_use]
     pub fn initially_unsorted(mut self) -> Self {
         self.initial_sort = ReflectedTableSort::UNSORTED;
+        self
+    }
+
+    /// Bring a displayed row into view on a keyboard selection change.
+    #[must_use]
+    pub fn reveal_row(mut self, index: usize) -> Self {
+        self.reveal_row = Some(index);
         self
     }
 
@@ -216,7 +223,14 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
 
     #[must_use]
     pub fn with_search_hint(mut self, hint: &'static str) -> Self {
-        self.search_hint = hint;
+        self.search_hint = Some(hint);
+        self
+    }
+
+    /// Use the owning page's search field while retaining column filters and grouping.
+    #[must_use]
+    pub fn without_search(mut self) -> Self {
+        self.search_hint = None;
         self
     }
 
@@ -1031,7 +1045,10 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         let table_id = ui.id().with(self.id);
         let search_id = table_id.with("search");
         let grouping_id = table_id.with("grouping");
-        let mut search = self.search_text(ui);
+        let mut search = self
+            .search_hint
+            .map(|_| self.search_text(ui))
+            .unwrap_or_default();
         let previous_grouping = if allow_grouping {
             ui.data(|data| data.get_temp::<Option<Cow<'static, str>>>(grouping_id))
                 .unwrap_or_else(|| self.initial_grouping.map(Cow::Borrowed))
@@ -1043,14 +1060,10 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
             .filter(|field| self.columns.iter().any(|column| column.field == *field));
         let (search_changed, filters, filters_changed) = ui
             .horizontal_wrapped(|ui| {
-                let changed = portal_search_with_id(
-                    ui,
-                    search_id.with("input"),
-                    &mut search,
-                    self.search_hint,
-                    270.0,
-                )
-                .changed();
+                let changed = self.search_hint.is_some_and(|hint| {
+                    portal_search_with_id(ui, search_id.with("input"), &mut search, hint, 270.0)
+                        .changed()
+                });
                 if !self.columns.is_empty() {
                     if allow_grouping {
                         let label = grouping
@@ -1193,7 +1206,15 @@ impl<'a, O: ReflectedTableLink, S: ReflectedTableSemantics<O>> ReflectedTable<'a
         if self.columns.is_empty() {
             return None;
         }
-        let headings = self.prepare_rows(ui, &mut rows, self.sort(ui), group, |row| *row);
+        let sort = self.sort(ui);
+        let headings = self.prepare_rows(ui, &mut rows, sort, group, |row| *row);
+        let mut cell_renderer = cell_renderer;
+        if let Some(renderer) = cell_renderer.as_mut() {
+            renderer.row_order(
+                &mut rows.iter().map(|(_, row)| (*row).into()),
+                sort == ReflectedTableSort::UNSORTED && group.is_none(),
+            );
+        }
         // Prevent bulk edits to hidden rows after filtering or collapsing a group.
         if details.is_some() && !checked_rows.is_empty() {
             let visible = rows.iter().map(|(id, _)| *id).collect::<HashSet<_>>();

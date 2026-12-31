@@ -152,6 +152,28 @@ impl ShellVariables {
         Ok(name)
     }
 
+    /// Stable across unrelated edits, unique for each assignment including
+    /// replacement by a value with the same name and shape.
+    pub fn binding_generation(&self, name: &str) -> Option<u64> {
+        self.frames
+            .iter()
+            .rev()
+            .find(|frame| frame.values.contains_key(name))?
+            .generations
+            .get(name)
+            .copied()
+    }
+
+    fn bind(&mut self, name: String, value: CliOutput) {
+        self.bindings_changed();
+        let index = self.depth();
+        let frame = &mut self.frames[index];
+        frame
+            .generations
+            .insert(name.clone(), self.bindings_revision);
+        frame.values.insert(name, value);
+    }
+
     /// Assign or replace one workspace binding while preserving its typed value.
     pub fn set(&mut self, name: &str, value: CliOutput) -> Result<()> {
         let name = Self::validate_name(name)?;
@@ -161,19 +183,24 @@ impl ShellVariables {
             self.changed_names.insert(name.to_owned());
             self.writers.remove(name);
         }
-        self.top().values.insert(name.to_owned(), value);
+        self.bind(name.to_owned(), value);
         Ok(())
     }
 
     pub fn store(&mut self, value: CliOutput) -> String {
+        self.store_avoiding(value, |_| false)
+    }
+
+    /// Prompt targets must remain unassigned until a user submits them.
+    pub fn store_avoiding(&mut self, value: CliOutput, reserved: impl Fn(&str) -> bool) -> String {
         loop {
             self.next_temporary += 1;
             let name = format!("temp{}", self.next_temporary);
-            if self.get(&name).is_none() {
+            if self.get(&name).is_none() && !reserved(&name) {
                 if self.depth() == 0 {
                     self.temporary_names.insert(name.clone());
                 }
-                self.top().values.insert(name.clone(), value);
+                self.bind(name.clone(), value);
                 return name;
             }
         }
@@ -214,12 +241,10 @@ impl ShellVariables {
             self.get(name).is_none(),
             "A variable named {name:?} already exists"
         );
-        let Some(value) = self
-            .frames
-            .iter_mut()
-            .rev()
-            .find_map(|f| f.values.remove(old_name.trim()))
-        else {
+        let Some(value) = self.frames.iter_mut().rev().find_map(|f| {
+            f.generations.remove(old_name.trim());
+            f.values.remove(old_name.trim())
+        }) else {
             eyre::bail!("Variable {old_name:?} does not exist");
         };
         if self.restored_bindings.remove(old_name) {
@@ -229,7 +254,7 @@ impl ShellVariables {
         if let Some(id) = self.writers.remove(old_name) {
             self.writers.insert(name.to_owned(), id);
         }
-        self.top().values.insert(name.to_owned(), value);
+        self.bind(name.to_owned(), value);
         Ok(())
     }
 
@@ -238,22 +263,45 @@ impl ShellVariables {
             self.changed_names.insert(name.trim().to_owned());
             self.writers.remove(name.trim());
         }
-        self.top().values.remove(name.trim()).is_some()
+        let frame = self.top();
+        frame.generations.remove(name.trim());
+        frame.values.remove(name.trim()).is_some()
     }
 
     pub fn remove(&mut self, name: &str) {
         self.writers.remove(name.trim());
         self.bindings_changed();
-        self.frames
-            .iter_mut()
-            .rev()
-            .find_map(|f| f.values.remove(name.trim()));
+        self.frames.iter_mut().rev().find_map(|f| {
+            f.generations.remove(name.trim());
+            f.values.remove(name.trim())
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favorites_temporary_variables_respect_prompts_and_individual_generations() -> Result<()> {
+        let mut vars = ShellVariables::default();
+        vars.set("temp2", CliOutput::facet(2_u64))?;
+        let name = vars.store_avoiding(CliOutput::facet(3_u64), |name| name == "temp1");
+        assert_eq!(name, "temp3");
+        let first = vars.binding_generation(&name).unwrap();
+        vars.store(CliOutput::facet(4_u64));
+        assert_eq!(vars.binding_generation(&name), Some(first));
+        vars.rename(&name, "saved")?;
+        assert_eq!(vars.binding_generation(&name), None);
+        vars.rename("saved", &name)?;
+        assert_ne!(vars.binding_generation(&name), Some(first));
+        let previous = vars.binding_generation(&name);
+        vars.set(&name, CliOutput::facet(5_u64))?;
+        assert_ne!(vars.binding_generation(&name), previous);
+        vars.remove(&name);
+        assert_eq!(vars.binding_generation(&name), None);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stream_cell_rerun_keeps_only_input_handles() -> Result<()> {

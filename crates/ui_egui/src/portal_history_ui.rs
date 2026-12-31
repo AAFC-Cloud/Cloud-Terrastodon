@@ -4,6 +4,7 @@ use crate::icons::navigation_icon;
 use crate::icons::page_icon;
 use crate::icons::portal_target_icon;
 use crate::icons::resource_icon;
+use crate::navigation_visit::NavigationVisit;
 use crate::portal_history_entry::PortalHistoryEntry;
 use crate::portal_page::PortalPage;
 use crate::portal_resource_output_target::PortalResourceOutputTarget;
@@ -59,6 +60,13 @@ impl MyApp {
             .azure_content_for_tab(tab)
             .and_then(|content| content.authentication)
             .filter(|_| PortalHistoryEntry::uses_azure_authentication(&target));
+        let devops_authentication = target.devops_organization().and_then(|organization| {
+            self.ready_azure_devops_authentication_in(
+                self.azure_content_for_tab(tab)?,
+                organization,
+            )
+        });
+        self.record_navigation_scope(tab, &target);
         self.portal_history.record(PortalHistoryEntry {
             tab: Some(tab),
             target,
@@ -66,6 +74,7 @@ impl MyApp {
             visited_at: Timestamp::now(),
             resource_kind,
             authentication,
+            devops_authentication,
         });
     }
 
@@ -177,7 +186,16 @@ impl MyApp {
                                 entry.target.clone()
                             })
                         {
-                            target = Some(action);
+                            target = Some((
+                                action,
+                                NavigationVisit {
+                                    target: entry.target.clone(),
+                                    authentication: entry
+                                        .devops_authentication
+                                        .or_else(|| entry.authentication.map(Into::into)),
+                                    origin: None,
+                                },
+                            ));
                         }
                     }
                     ui.add_space(12.0);
@@ -185,8 +203,8 @@ impl MyApp {
                 target
             })
             .inner;
-        if let Some(action) = target {
-            action.apply(self);
+        if let Some((action, visit)) = target {
+            visit.open(self, action, |_| true, |_, _| {});
         }
     }
 }

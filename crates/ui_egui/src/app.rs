@@ -11,6 +11,7 @@ use crate::canvas::CanvasAddress;
 use crate::canvas::CanvasLibrary;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::cross_window_tab_drag::CrossWindowTabDrag;
+use crate::favorites_preferences::FavoritesPreferences;
 #[cfg(windows)]
 use crate::file_drag_and_drop::track_file_drop_position;
 use crate::gui_work_cache::GuiWorkCache;
@@ -20,6 +21,7 @@ use crate::portal_address::PortalAddress;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_background_work::PortalBackgroundWorkLogs;
 use crate::portal_demo_workspace::PortalDemoWorkspace;
+use crate::portal_favorites::PortalFavorites;
 use crate::portal_helix_content::PortalHelixContent;
 use crate::portal_history::PortalHistory;
 use crate::portal_log_toast::PortalLogToast;
@@ -33,12 +35,14 @@ use crate::portal_tabs::PortalTabsCloudExt;
 use crate::portal_work_item_leave::PortalWorkItemLeave;
 use crate::sidebar_state::SidebarState;
 use crate::win32_window::MIN_WINDOW_INNER_SIZE;
+use crate::window_control::WindowControl;
 use crate::window_placement::WindowPlacement;
 use crate::window_placement_tracker::WindowPlacementTracker;
 #[cfg(windows)]
 use crate::windows_focus_sync::WindowsFocusSync;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_pathing::AppDir;
+use std::collections::BTreeMap;
 type DemoInventory = (
     Option<CloudTerrastodonAccountId>,
     CloudTerrastodonAccountCatalogue,
@@ -137,9 +141,11 @@ pub struct MyApp {
     pub(crate) cross_window_drag: Option<CrossWindowTabDrag>,
     pub(crate) portal_addresses: HashMap<PortalTabId, PortalAddress>,
     pub(crate) work_item_leave: Option<PortalWorkItemLeave>,
+    pub(crate) favorites: PortalFavorites,
+    pub(crate) favorites_preferences: BTreeMap<String, FavoritesPreferences>,
     pub(crate) portal_history: PortalHistory,
     demo_workspace: Option<Box<PortalDemoWorkspace>>,
-    demo_workspace_epoch: u64,
+    pub(crate) demo_workspace_epoch: u64,
     pub(crate) navigation: SidebarState,
     pub(crate) local_path_previews: HashMap<PathBuf, Loadable<LocalPathPreview>>,
     pub tx: UnboundedSender<AppboundWorkFinishedMessage<MyApp>>,
@@ -173,8 +179,41 @@ impl MyApp {
         app_info: String,
         executor: &CloudTerrastodonExecutor,
     ) -> eyre::Result<Self> {
+        Self::from_settings(
+            azure_devops_organization,
+            authentication,
+            account_store,
+            log_capture,
+            work_tracker,
+            shutdown_settings,
+            app_info,
+            executor,
+            EguiConfig::load().await?,
+            WorkDirsConfig::load().await?,
+            WindowControl::start(),
+        )
+    }
+
+    /// Construct a workspace with its own configuration and control channel.
+    /// Settings I/O and connecting a live window are owned by the caller.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "explicit GUI startup dependencies"
+    )]
+    fn from_settings(
+        azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
+        authentication: eyre::Result<Option<AzureBearerAuthenticationSelection>>,
+        account_store: CloudTerrastodonAccountStore,
+        log_capture: LogBuffer,
+        work_tracker: AppWorkTracker,
+        shutdown_settings: SyncSender<(EguiConfig, WorkDirsConfig)>,
+        app_info: String,
+        executor: &CloudTerrastodonExecutor,
+        egui_config: EguiConfig,
+        work_dirs_config: WorkDirsConfig,
+        window_control: WindowControl,
+    ) -> eyre::Result<Self> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AppboundWorkFinishedMessage<MyApp>>();
-        let egui_config = EguiConfig::load().await?;
         let demo_account = egui_config.demo_account;
         let mut account_picker = AzureAccountPicker::new(&account_store, demo_account);
         let authentication = match (demo_account, authentication) {
@@ -221,7 +260,7 @@ impl MyApp {
             },
             helix: PortalHelixContent::default(),
             agent_chat: AgentChat::default(),
-            window_control: crate::window_control::WindowControl::start(),
+            window_control,
             window_events: Default::default(),
             notebooks: NotebookRegistry::default(),
             canvases: CanvasLibrary::default(),
@@ -256,6 +295,8 @@ impl MyApp {
             cross_window_drag: None,
             portal_addresses: HashMap::new(),
             work_item_leave: None,
+            favorites: PortalFavorites::default(),
+            favorites_preferences: BTreeMap::new(),
             portal_history: PortalHistory::default(),
             demo_workspace: None,
             demo_inventory: None,
@@ -266,7 +307,7 @@ impl MyApp {
             rx,
             egui_config,
             egui_config_auto_save: Default::default(),
-            work_dirs_config: WorkDirsConfig::load().await?,
+            work_dirs_config,
             work_dirs_config_auto_save: Default::default(),
             work_tracker,
             shutdown_settings,
@@ -283,6 +324,33 @@ impl MyApp {
             app.set_demo_account(Some(account),catalogue)
                 .wrap_err("Starting the saved demo session. Use `ct egui demo-mode clear` to clear the saved selection")?;
         }
+        Ok(app)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated(
+        root: &std::path::Path,
+        executor: &CloudTerrastodonExecutor,
+    ) -> eyre::Result<Self> {
+        let mut app = Self::from_settings(
+            None,
+            Ok(None),
+            CloudTerrastodonAccountStore::new(root.join("accounts"))?,
+            LogBuffer::new(),
+            AppWorkTracker::new(),
+            std::sync::mpsc::sync_channel(1).0,
+            "Offline test".into(),
+            executor,
+            EguiConfig::default(),
+            WorkDirsConfig::default(),
+            WindowControl::channel().0,
+        )?;
+        app.executor = executor.clone();
+        app.notebooks = NotebookRegistry::with_store(cloud_terrastodon_shell::NotebookStore::new(
+            root.join("notebooks"),
+        ));
+        app.favorites.store = cloud_terrastodon_shell::FavoritesStore::new(root.join("favorites"));
+        app.favorites.ready = true;
         Ok(app)
     }
 
@@ -313,6 +381,9 @@ impl MyApp {
             "Finish saving or editing the drawing before changing demo mode."
         );
         self.sync_azure_content();
+        self.favorites.drain()?;
+        self.remember_favorites_preferences();
+        self.favorites.clear_transient();
 
         if let Some(account) = account {
             let profile = catalogue
@@ -336,6 +407,7 @@ impl MyApp {
             let mut tabs = PortalTabs::default();
             tabs.navigate_current(PortalTabTarget::Page(PortalPage::DemoMode));
             let workspace = PortalDemoWorkspace {
+                favorites: std::mem::take(&mut self.favorites),
                 executor: std::mem::replace(&mut self.executor, executor),
                 tabs: std::mem::replace(&mut self.tabs, tabs),
                 history: std::mem::take(&mut self.portal_history),
@@ -356,11 +428,12 @@ impl MyApp {
                 ),
                 helix: std::mem::take(&mut self.helix),
             };
+            self.favorites.store =
+                cloud_terrastodon_shell::FavoritesStore::for_demo_scope(Some(account));
             if self.demo_workspace.is_none() {
                 self.demo_workspace = Some(Box::new(workspace));
             }
             self.next_account_generation += 1;
-            self.demo_workspace_epoch += 1;
         } else if let Some(executor) = self
             .demo_workspace
             .as_ref()
@@ -376,6 +449,7 @@ impl MyApp {
             self.executor = executor;
             self.tabs = workspace.tabs;
             self.portal_history = workspace.history;
+            self.favorites = workspace.favorites;
             self.agent_chat = workspace.chat;
             self.notebooks = workspace.notebooks;
             self.canvases = workspace.canvases;
@@ -385,6 +459,9 @@ impl MyApp {
             self.helix = workspace.helix;
         }
 
+        self.demo_workspace_epoch += 1;
+        self.load_favorites_preferences();
+        self.favorites.reload = true;
         self.operation_pages.clear();
         self.egui_config.set_demo_account(account);
         self.azure_tab = self.tabs.active_id();
@@ -417,6 +494,7 @@ impl MyApp {
     }
 
     pub(crate) fn restore_portal_history(&mut self, storage: Option<&dyn Storage>) {
+        self.restore_favorites_preferences(storage);
         let history = PortalHistory::restore(storage);
         if let Some(workspace) = &mut self.demo_workspace {
             workspace.history = history;
@@ -543,7 +621,7 @@ impl MyApp {
         }
     }
 
-    fn navigate_tab_now(
+    pub(crate) fn navigate_tab_now(
         &mut self,
         target: PortalTabTarget,
         configure: impl FnOnce(&mut Self, PortalTabId),
@@ -553,12 +631,21 @@ impl MyApp {
             self.tabs.active(),
             PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
         );
+        // A new preview inherits just the previous target as its first visit,
+        // regardless of that target's position in the source tab's history.
+        let source = self.tabs.active().clone();
+        self.record_navigation_scope(previous, &source);
+        let previous_visit = self.navigation_visit(previous).cloned();
         if !self.tabs.open(target) {
             configure(self, previous);
             return;
         }
         self.sync_azure_content();
         if previous != self.tabs.active_id() {
+            self.azure.navigation_visits.clear();
+            if let Some(visit) = previous_visit {
+                self.azure.navigation_visits.insert(0, visit);
+            }
             self.seed_helix_content(self.tabs.active_id(), previous);
         }
         if previous == self.tabs.active_id() {
@@ -606,8 +693,17 @@ impl MyApp {
         target: PortalTabTarget,
         configure: impl FnOnce(&mut Self, PortalTabId),
     ) -> PortalTabId {
+        self.open_background_tab_in_pane_with(target, self.tabs.active_pane(), configure)
+    }
+
+    pub(crate) fn open_background_tab_in_pane_with(
+        &mut self,
+        target: PortalTabTarget,
+        pane: PortalPaneId,
+        configure: impl FnOnce(&mut Self, PortalTabId),
+    ) -> PortalTabId {
         let source = self.tabs.active_id();
-        let tab = self.tabs.open_background(target.clone());
+        let tab = self.tabs.open_background_in_pane(target.clone(), pane);
         self.seed_tab_content(tab, source);
         if matches!(
             self.tabs.active(),
@@ -778,6 +874,7 @@ impl MyApp {
 
 impl App for MyApp {
     fn save(&mut self, storage: &mut dyn Storage) {
+        self.save_favorites_preferences(storage);
         self.demo_workspace
             .as_ref()
             .map_or(&self.portal_history, |workspace| &workspace.history)
@@ -880,6 +977,9 @@ impl App for MyApp {
         });
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Err(error) = self.favorites.drain() {
+            error!(%error,"Favorites write failed on exit");
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         for ws in self.notebooks.open.values_mut() {
             if let Err(error) = ws.flush_on_exit(deadline) {

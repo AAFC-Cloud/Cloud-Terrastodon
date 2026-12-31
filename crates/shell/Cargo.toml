@@ -44,6 +44,7 @@ tempfile.workspace = true
 same-file.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+url.workspace = true
 
 tokio.workspace = true
 

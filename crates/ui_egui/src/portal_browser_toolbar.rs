@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::navigation_disposition::NavigationDisposition;
 use crate::portal_browser_control::PortalBrowserControl;
 use crate::portal_browser_control::PortalBrowserControlCloudExt;
 use crate::portal_navigation_preferences::PortalNavigationPreferences;
@@ -11,6 +12,7 @@ use crate::portal_tabs::PortalTabs;
 use crate::portal_window_id::PortalWindowId;
 use crate::ui_action_id::UiActionId;
 use crate::ui_appearance_preferences::UiAppearancePreferences;
+use cloud_terrastodon_shell::NavigationAddress;
 use cloud_terrastodon_ui_shell::shell_theme_resource::ShellThemeResource;
 use eframe::egui::Align;
 use eframe::egui::Frame;
@@ -101,6 +103,7 @@ impl MyApp {
         let tab = self.tabs.active_id();
         self.confirm_work_item_leave([tab], move |app| {
             if app.select_tab_for_navigation(tab) && navigate(&mut app.tabs) {
+                app.restore_navigation_scope();
                 app.record_portal_visit();
                 app.after_history_navigation();
             }
@@ -115,10 +118,18 @@ impl MyApp {
     pub(crate) fn portal_browser_toolbar(&mut self, ui: &mut Ui, focused: bool) -> Rect {
         let window_id = self.tabs.active_window();
         let tab_id = self.tabs.active_id();
-        let (rect, menu_open) = toolbar_panel(ui, window_id, Some(tab_id), |ui| {
+        let was_visible = self.favorites.preferences.bar_visible;
+        let mut show_bar = was_visible;
+        let (rect, menu_open) = toolbar_panel(ui, window_id, Some(tab_id), &mut show_bar, |ui| {
             let target = self.tabs.active().clone();
             self.show_portal_browser_toolbar(ui, &target, focused);
+            let address_bottom = ui.cursor().top();
+            self.show_favorites_bar(ui);
+            address_bottom
         });
+        if show_bar != was_visible {
+            self.favorites.preferences.bar_visible = show_bar;
+        }
         if let Some(open) = menu_open {
             open.apply(self);
         }
@@ -148,13 +159,33 @@ impl MyApp {
             omnibox.shortcuts(ui);
         }
         let (action, submit) = omnibox.with_toolbar(ui, id, |ui, omnibox| {
-            let (action, address) = browser_toolbar_row(
+            let matches = self.current_favorite_matches();
+            let (action, address, star) = browser_toolbar_row(
                 ui,
                 &self.tabs,
                 omnibox,
                 can_refresh,
                 self.account_manager.showing_details(),
+                !matches.is_empty(),
+                self.favorites.can_edit() && self.can_favorite_current(),
             );
+            if let Some(star) = star {
+                let anchor = Id::new((
+                    "favorite-anchor",
+                    self.tabs.active_window(),
+                    self.tabs.active_id(),
+                ));
+                let frame = ui.ctx().cumulative_frame_nr();
+                ui.data_mut(|data| data.insert_temp(anchor, (frame, star.rect.right_bottom())));
+                let tooltip = self.favorite_tooltip(&matches);
+                if star
+                    .on_disabled_hover_text(tooltip.clone())
+                    .on_hover_text(tooltip)
+                    .clicked()
+                {
+                    self.favorite_star(ui, false);
+                }
+            }
             let submit = address.is_some_and(|rect| {
                 let mut editor = ui.new_child(
                     UiBuilder::new()
@@ -166,6 +197,24 @@ impl MyApp {
             });
             (action, submit)
         });
+        if submit
+            && omnibox.command().is_none()
+            && let Some(text) = omnibox
+                .draft
+                .clone()
+                .filter(|text| NavigationAddress::recognizes(text))
+        {
+            match self.parse_location(&text) {
+                Ok(address) => {
+                    omnibox.error = None;
+                    self.submit_location(address, NavigationDisposition::Current, Some((id, text)));
+                }
+                Err(error) => omnibox.error = Some(error.to_string()),
+            }
+            ui.data_mut(|d| d.insert_temp(id, omnibox));
+            ui.ctx().request_repaint();
+            return;
+        }
         if let Some((target, search)) = omnibox.submission(ui, submit) {
             // Leave confirmation may run later. Retain the edit until navigation commits.
             ui.data_mut(|d| d.insert_temp(id, omnibox));
@@ -222,7 +271,8 @@ fn toolbar_panel(
     ui: &mut Ui,
     window_id: PortalWindowId,
     tab_id: Option<PortalTabId>,
-    controls: impl FnOnce(&mut Ui),
+    show_bar: &mut bool,
+    controls: impl FnOnce(&mut Ui) -> f32,
 ) -> (Rect, Option<PortalTabOpen>) {
     let fill = ShellThemeResource::active(ui).palette.chrome_bar_color();
     let toolbar = Panel::top(ui.make_persistent_id("portal_browser_toolbar"))
@@ -246,13 +296,24 @@ fn toolbar_panel(
         )
         .collect();
     let mut menu_open = None;
+    // The shared appearance menu listens to raw secondary clicks over its
+    // entire rectangle. Leave the favorites row to its own item menus.
+    let mut address_row = toolbar.response.clone();
+    address_row.rect.max.y = address_row.rect.max.y.min(toolbar.inner);
     PortalNavigationPreferences::toolbar_context_menu_with(
         ui,
-        &toolbar.response,
+        &address_row,
         window_id,
         tab_id,
         &actions,
         |ui| {
+            ui.checkbox(show_bar, "Show favorites bar    Ctrl+Shift+B");
+            if ui.button("Manage favorites").clicked() {
+                menu_open = Some(PortalTabOpen::Current(PortalTabTarget::Page(
+                    PortalPage::Favorites,
+                )));
+                ui.close();
+            }
             if let Some(link) =
                 crate::portal_theme_ui::show_appearance_menu_links(ui, window_id, tab_id, false)
             {
@@ -271,7 +332,13 @@ fn browser_toolbar_row(
     omnibox: &mut PortalOmnibox,
     can_refresh: bool,
     account_details: bool,
-) -> (Option<(PortalBrowserControl, Response)>, Option<Rect>) {
+    starred: bool,
+    favorite_enabled: bool,
+) -> (
+    Option<(PortalBrowserControl, Response)>,
+    Option<Rect>,
+    Option<Response>,
+) {
     let prefs = tabs.navigation;
     let appearance = UiAppearancePreferences::load(ui.ctx());
     let window_id = tabs.active_window();
@@ -287,6 +354,7 @@ fn browser_toolbar_row(
     let target = tabs.active();
     let mut action = None;
     let mut address = None;
+    let mut star = None;
     let height = PortalBrowserControl::SIZE;
     ui.horizontal_wrapped(|ui| {
         ui.set_min_height(height);
@@ -338,14 +406,20 @@ fn browser_toolbar_row(
         let show_address =
             !omnibox.studio && (show(UiActionId::ToolbarAddress) || omnibox.editing());
         let show_history = show(UiActionId::ToolbarHistory);
-        if show_address || show_history {
+        let show_star = show(UiActionId::ToolbarFavorite);
+        if show_address || show_history || show_star {
             let remaining = ui.available_size_before_wrap().x;
             let history_width = if show_history {
                 height + ui.spacing().item_spacing.x
             } else {
                 0.0
             };
-            let preferred = history_width + if show_address { 150.0 } else { 0.0 };
+            let star_width = if show_star {
+                height + ui.spacing().item_spacing.x
+            } else {
+                0.
+            };
+            let preferred = history_width + star_width + if show_address { 150.0 } else { 0.0 };
             let width = if remaining < preferred {
                 ui.available_width()
             } else {
@@ -365,6 +439,25 @@ fn browser_toolbar_row(
                             action = Some((PortalBrowserControl::History, response));
                         }
                     }
+                    if show_star {
+                        let label = if starred { "★" } else { "☆" };
+                        let response = ui.add_enabled(
+                            favorite_enabled,
+                            eframe::egui::Button::new(eframe::egui::RichText::new(label).size(20.))
+                                .frame_when_inactive(false)
+                                .selected(starred)
+                                .min_size(Vec2::splat(height)),
+                        );
+                        response.widget_info(|| {
+                            eframe::egui::WidgetInfo::selected(
+                                eframe::egui::WidgetType::Button,
+                                favorite_enabled,
+                                starred,
+                                strings.favorite,
+                            )
+                        });
+                        star = Some(response);
+                    }
                     if show_address && ui.available_width() > 0.0 {
                         address = Some(
                             ui.allocate_exact_size(
@@ -378,7 +471,7 @@ fn browser_toolbar_row(
             );
         }
     });
-    (action, address)
+    (action, address, star)
 }
 
 #[cfg(test)]
@@ -418,14 +511,20 @@ mod tests {
                     let bounds = Rect::from_min_size(pos2(x, 0.), vec2(width, 420.));
                     let mut pane = ui.new_child(UiBuilder::new().id_salt(tab).max_rect(bounds));
                     pane.shrink_clip_rect(bounds);
-                    let (rect, _) =
-                        toolbar_panel(&mut pane, PortalWindowId::ROOT, Some(tab), |ui| {
-                            let (_, address) = browser_toolbar_row(
+                    let (rect, _) = toolbar_panel(
+                        &mut pane,
+                        PortalWindowId::ROOT,
+                        Some(tab),
+                        &mut true,
+                        |ui| {
+                            let (_, address, _) = browser_toolbar_row(
                                 ui,
                                 &tabs,
                                 &mut PortalOmnibox::default(),
                                 true,
                                 false,
+                                false,
+                                true,
                             );
                             let address = address.unwrap();
                             assert!(
@@ -449,7 +548,9 @@ mod tests {
                                     Some(PortalTabTarget::Page(PortalPage::BackgroundWork))
                                 );
                             }
-                        });
+                            ui.cursor().top()
+                        },
+                    );
                     assert!(bounds.contains_rect(rect));
                     assert_eq!(rect.height() > 50., tab == right, "panel {rect:?}");
                 }
@@ -470,9 +571,10 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let _ = toolbar_panel(ui, PortalWindowId::ROOT, None, |ui| {
+                    let _ = toolbar_panel(ui, PortalWindowId::ROOT, None, &mut true, |ui| {
                         let mut address = "ct example".to_owned();
                         ui.add(TextEdit::singleline(&mut address).desired_width(f32::INFINITY));
+                        ui.cursor().top()
                     });
                 },
             );

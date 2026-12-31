@@ -267,7 +267,6 @@ mod resource_essentials;
 mod resource_essentials_format;
 mod resource_group_browser;
 mod resource_group_filters;
-mod resource_group_list_command;
 mod resource_inventory;
 mod resource_inventory_grouping;
 mod resource_inventory_row;
@@ -422,4 +421,29 @@ pub fn egui_main_with_shared_cache<'a>(
     )
 }
 
+mod favorite_batch;
+mod favorite_dialog;
+mod favorite_editor;
+mod favorite_folder_tree;
+mod favorite_open_mode;
+mod favorite_operation;
+mod favorite_preview;
+mod favorite_row_renderer;
+mod favorite_transfer;
+mod favorites_bar;
+mod favorites_manager;
+mod favorites_preferences;
+#[cfg(test)]
+mod favorites_tests;
+mod group_selection_review;
 mod nav_snapshot_worker;
+mod navigation_disposition;
+mod navigation_visit;
+mod notebook_favorite_picker;
+mod notebook_input_action;
+mod notebook_return;
+mod pending_navigation;
+mod portal_drag_destination;
+mod portal_favorites;
+mod portal_navigation_address;
+mod reviewed_favorites;

@@ -342,7 +342,7 @@ impl NotebookRegistry {
                 self.active_variable_notebook = Some(notebook_id);
                 self.refresh_summaries();
                 if let Some(workspace) = self.open.get_mut(&notebook_id) {
-                    let name = workspace.variables.store(value);
+                    let name = workspace.store_temporary(value);
                     ctx.data_mut(|data| data.insert_temp(id, (notebook_id, name.clone())));
                     return Some((notebook_id, name));
                 }
@@ -376,7 +376,7 @@ impl NotebookRegistry {
             if let Some(notebook_id) = self.active_variable_notebook
                 && let Some(workspace) = self.open.get_mut(&notebook_id)
             {
-                let name = workspace.variables.store(value);
+                let name = workspace.store_temporary(value);
                 ui.data_mut(|d| d.insert_temp(id, (notebook_id, name.clone())));
                 return Some((
                     PortalTabOpen::Current(NotebookView::Variables.target(notebook_id)),
@@ -417,6 +417,17 @@ impl NotebookRegistry {
             NotebookView::Variables.target(notebook_id)
         })?;
         Some((open, notebook_id, name))
+    }
+}
+
+impl NotebookWorkspace {
+    pub(crate) fn store_temporary(&mut self, value: CliOutput) -> String {
+        self.variables.store_avoiding(value, |name| {
+            self.cells
+                .iter()
+                .filter_map(|cell| cell.solicitation.as_ref())
+                .any(|input| input.waiting() && input.request.name == name)
+        })
     }
 }
 

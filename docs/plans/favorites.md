@@ -1,6 +1,16 @@
 # Favorites as saved omnibar locations
 
-**Status** — Proposed implementation plan. No implementation has started.
+**Status** — Both milestones implemented. See the milestone review records
+for offline evidence and remaining desktop checks. The design discussion
+below describes the baseline. For current commands and controls, see
+[Favorites and the location bar](../cli-egui-parity.md#favorites-and-the-location-bar).
+
+**Review decisions** — Reserve Ctrl+Shift+B for favorites in Cloud Terrastodon
+only. Other shell hosts keep their current shortcut. Read older history by
+defaulting missing DevOps scope to None and omit it when absent on write.
+Carry forward the lessons of `57161a249`. Validate revisions under the writer
+lock, retry only publication, reconcile state after successful writes and
+surface failures. Exercise cold reopen, scoped privacy and stale completions.
 
 **Baseline** — Cloud Terrastodon `ea27d7ef4` on `feature/ctmp`, 2026-12-31.
 
@@ -277,7 +287,7 @@ including one production type per file. Use existing `ShellCheckbox`,
 applicable. Show actionable failures at the point of interaction. Keep each
 checkbox open until the listed checks exist and have passed.
 
-### [ ] 1. Make the omnibar bidirectional and scope-safe
+### [x] 1. Make the omnibar bidirectional and scope-safe
 
 Implement the address contract for the milestone 1 routes. Start with the
 work item and resource group. Complete each parse → resolve → open → render
@@ -342,7 +352,7 @@ Retain the existing ordinary omnibar and canvas regressions. Cover selection
 review across a chunk boundary with reordered responses, a 403, a 404 and
 a successful retry. Prove Back and Forward work without the original link.
 
-### [ ] 2. Persist validated addresses and expose the CLI
+### [x] 2. Persist validated addresses and expose the CLI
 
 - Introduce `FavoritesLibrary`, `FavoriteId`, `FavoriteFolderId` and
   `FavoritesStore` alongside the shell contracts. Use generated typed IDs for
@@ -419,7 +429,7 @@ move, ordering, duplicate identity across accounts, cycle rejection, deletion,
 interrupted replacement, unknown versions, two writers, denied agent access
 and demo separation. Prove that a failed update preserves the previous bytes.
 
-### [ ] 3. Add the star, editors and favorites bar
+### [x] 3. Add the star, editors and favorites bar
 
 - In [`draw_app.rs`](../../crates/ui_egui/src/draw_app.rs) the Cloud host's
   `show_omnibar` calls [`portal_browser_toolbar.rs`](../../crates/ui_egui/src/portal_browser_toolbar.rs).
@@ -483,7 +493,7 @@ one ordinary visit and that rendering the collection makes zero service calls.
 Compare activation with a direct paste. Include the stored format, address
 copy, conversion, duplicate matching and original tab draft in the assertions.
 
-### [ ] 4. Complete the notebook round trip
+### [x] 4. Complete the notebook round trip
 
 [The existing input panel](../../crates/ui_egui/src/notebook_cell/notebook_input.rs)
 already lists compatible variables, accepts drops, offers Browse and owns a
@@ -586,9 +596,20 @@ walkthrough with fresh and reopened profiles. Record the milestone 1
 verification results below. Keep manager, import and bulk actions out of
 this review.
 
+### Milestone 1 review record
+
+The first isolated review passed 62 tests across Azure (1), shell (13),
+egui (46) and the shared UI shell (2). It exercised typed URL and CLI
+navigation under two accounts, history with a dirty work item, stale links,
+selection outcomes, prompt submission and nested group mappings. The CLI
+test also reopened the file after committing and rejected a stale writer.
+`./check-all.ps1` passed after formatting and Clippy fixes. No live account,
+browser or production profile was used. Keep desktop visual checks and
+a fresh-process walkthrough separate from this headless review.
+
 ## Milestone 2 — Organize and share saved locations
 
-### [ ] 5. Finish the manager, folders and portability
+### [x] 5. Finish the manager, folders and portability
 
 Add `PortalPage::Favorites` and update its enumeration, title, icons, routing
 in `draw_app.rs`, navigation key in `portal_navigation.rs`, page margins and
@@ -618,7 +639,7 @@ generated export into an empty and populated profile. Reject invalid addresses,
 cycles, inconsistent scope and stale confirmations without partial writes.
 Inspect serialized output for synthetic secret and payload sentinels.
 
-### [ ] 6. Add bulk navigation and expand route coverage
+### [x] 6. Add bulk navigation and expand route coverage
 
 Use the existing tab, window and group operations in
 [`PortalTabs`](../../crates/ui_shell/src/portal_tabs.rs) and
@@ -644,6 +665,30 @@ partial failures, folder counts, no accidental notebook execution and no
 cross-window duplicate input handling. Check that the optional live tab-group
 section follows renames and disappears when the group closes.
 
+### Milestone 2 review record
+
+`./check-all.ps1` passed, including the workspace, examples, tests,
+formatting and Clippy checks. Cargo reported existing unused dependencies
+in `azure_types`, `hcl_types` and `zombies`. The focused run below passed
+**123 tests** across Azure (2), pathing (1), shell (17), egui (62) and
+the shared UI shell (41).
+
+| Area | Offline evidence |
+| --- | --- |
+| Addresses | Direct paste and saved links reached the same work item and resource group under two accounts. A cached project name now requires the same unique match as a fresh lookup. Scope and view round trips covered bearer and PAT selections, older history without a PAT field and a dirty work item. |
+| Editors and organization | Input frames exercised the star, quick and full forms, two windows, cancellation, nested folders, overflow, filtering, keyboard reordering, bulk approval, canceled opens and missing notebooks. A window now closes only its own submitted draft. Reviewed imports retained the tree and intentional copies. |
+| Notebook return | Real egui clicks covered Favorites with a hidden bar and Browse followed by a work item link. The tests checked group completeness, an account change in the source tab, a dirty work item, explicit Submit, temporary binding identity and reverse-order responses. The group access example exercised typed nested projections. |
+| Durability and privacy | Tests covered independent writers, a blocked Windows replacement, a roamed library without a lock, a stale UI edit followed by reload, retry and undo, invalid trees, private data access, demo separation and discarded callbacks. The scale test used 10,000 entries and deep folders. |
+| Fresh processes | The built executable created a folder, added a portable work item, a scoped two-group selection and a notebook location, previewed sorting and export, then imported into a second isolated profile. A new process verified remapped IDs and unchanged addresses. All three command spellings worked. |
+| CLI changes | Separate invocations copied an entry, removed the chosen duplicate and converted a PAT-scoped work item to a portable link. A stale edit and an attempted pipeline were rejected without changing the library revision. |
+
+Reviewed rendered egui frames with synthetic data in light and dark themes,
+including narrow views and 175% scaling. These checks caught a competing
+folder popup ID and a full editor constrained to the quick editor's height.
+Both were fixed. The headless checks do not establish native screen-reader
+output, OS window focus across monitors, or live Azure and DevOps behavior.
+Those remain manual checks. No production profiles or services were used.
+
 ## Release checks for each milestone
 
 Use generated IDs, typed fixtures, `tempfile::tempdir()` and an isolated
@@ -653,15 +698,35 @@ from reading credentials or contacting services. Use the existing anonymous
 executor, temporary work cache and egui frame harnesses. No production
 profiles, browser files, accounts or network access are needed.
 
-Proposed focused runs once the new tests exist, followed by the repository
-checks for code changes.
+Run these checks from the worktree root in an isolated PowerShell session.
+Review any new tests matching the filters before running them.
 
 ```powershell
-cargo test --offline -p cloud_terrastodon_azure --lib -- group_selection
-cargo test --offline -p cloud_terrastodon_azure_cli --lib -- group_selection resource_group_show
-cargo test --offline -p cloud_terrastodon_shell --lib -- favorites navigation_address
-cargo test --offline -p cloud_terrastodon_ui_shell --lib -- sidebar_shortcuts favorites
-cargo test --offline -p cloud_terrastodon_ui_egui --lib -- portal_address portal_omnibox favorites group_access_notebook_compares_saved_work_item_and_group_snapshots run_shortcuts_are_consumed_once_by_the_focused_notebook_pane
+$env:CARGO_NET_OFFLINE = 'true'
+$env:CLOUD_TERRASTODON_PROFILE = Join-Path $PWD 'target/isolated-favorites-tests'
+$env:TEMP = Join-Path $PWD 'target/favorites-temp'
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+cargo test --offline -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui `
+  -p cloud_terrastodon_ui_shell -p cloud_terrastodon_azure -p cloud_terrastodon_pathing `
+  --lib --config profile.test.debug=0 --message-format short -- `
+  favorites_ favorite_native_addresses portal_history::tests `
+  portal_browser_toolbar::tests portal_omnibox::tests portal_address::tests `
+  sidebar_shortcuts_toggle_tabs_and_resource_nav_horizontal_and_vertical `
+  group_access_notebook_compares_saved_work_item_and_group_snapshots `
+  run_shortcuts_are_consumed_once_by_the_focused_notebook_pane `
+  portal_workspace::tests canvas_resource_link::tests `
+  custom_portal_nav_drag_retains navigation_context_menu_offers_split `
+  directory_drag_reorders_inside mapped_groups_expand_the_member_table `
+  every_resource_navigation_and_full_bleed selection_outcomes_survive `
+  navigation_address::tests `
+  command_round_trips_the_inventory_authentication_selection portal_tabs::tests `
+  shell_variables::tests `
+  batch_identity_is_independent_of_input_order_and_duplicates `
+  duplicate_resource_group_views_can_change_accounts_independently `
+  shell_keeps_the_earliest_saved_chat_or_notebook_position_including_mods `
+  reflected_table::tests history_evicts_oldest_visits_at_capacity `
+  notebook_persistence_and_chat_are_outside_cleanup_targets
 ./check-all.ps1
 ```
 

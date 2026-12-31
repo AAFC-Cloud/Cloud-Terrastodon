@@ -19,6 +19,7 @@ pub enum UiActionId {
     ToolbarAddress,
     ToolbarAddressFormat,
     ToolbarOpenInBrowser,
+    ToolbarFavorite,
     ToolbarHistory,
     // Status bar
     StatusBarWork,
@@ -34,7 +35,7 @@ pub enum UiActionId {
 }
 
 impl UiActionId {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::ToolbarBack,
         Self::ToolbarForward,
         Self::ToolbarRefresh,
@@ -43,6 +44,7 @@ impl UiActionId {
         Self::ToolbarAddress,
         Self::ToolbarAddressFormat,
         Self::ToolbarOpenInBrowser,
+        Self::ToolbarFavorite,
         Self::ToolbarHistory,
         Self::StatusBarWork,
         Self::StatusBarLogs,
@@ -66,6 +68,7 @@ impl UiActionId {
             | Self::ToolbarAddress
             | Self::ToolbarAddressFormat
             | Self::ToolbarOpenInBrowser
+            | Self::ToolbarFavorite
             | Self::ToolbarHistory => UiActionSurface::BrowserToolbar,
             Self::StatusBarWork | Self::StatusBarLogs => UiActionSurface::StatusBar,
             Self::ChatCopy
@@ -89,6 +92,7 @@ impl UiActionId {
             Self::ToolbarAddress => "toolbar.address",
             Self::ToolbarAddressFormat => "toolbar.address-format",
             Self::ToolbarOpenInBrowser => "toolbar.open-in-browser",
+            Self::ToolbarFavorite => "toolbar.favorite",
             Self::ToolbarHistory => "toolbar.history",
             Self::StatusBarWork => "status-bar.work",
             Self::StatusBarLogs => "status-bar.logs",
@@ -112,6 +116,7 @@ impl UiActionId {
             | Self::ToolbarAddress
             | Self::ToolbarAddressFormat
             | Self::ToolbarOpenInBrowser
+            | Self::ToolbarFavorite
             | Self::ToolbarHistory
             | Self::StatusBarWork
             | Self::StatusBarLogs
@@ -144,6 +149,7 @@ impl UiActionId {
             Self::ToolbarAddress => strings.address_bar,
             Self::ToolbarAddressFormat => strings.address_format,
             Self::ToolbarOpenInBrowser => strings.open_in_browser,
+            Self::ToolbarFavorite => strings.favorite,
             Self::ToolbarHistory => strings.history,
             Self::StatusBarWork => strings.background_work,
             Self::StatusBarLogs => strings.log_notices,

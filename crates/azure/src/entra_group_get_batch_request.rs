@@ -1,5 +1,6 @@
 use crate::MicrosoftGraphBatchRequest;
 use crate::MicrosoftGraphBatchRequestEntry;
+use crate::MicrosoftGraphBatchResponse;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure_types::EntraGroup;
@@ -50,6 +51,32 @@ impl HasCacheKey for EntraGroupGetBatchRequest {
     }
 }
 
+impl EntraGroupGetBatchRequest {
+    pub(crate) async fn responses(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+    ) -> eyre::Result<MicrosoftGraphBatchResponse<Arc<EntraGroup>>> {
+        let executor = executor.with_authentication_lease(&self.authentication.into())?;
+        if self.group_ids.is_empty() {
+            return Ok(MicrosoftGraphBatchResponse {
+                responses: Vec::new(),
+            });
+        }
+        let cache_key = self.cache_key()?;
+        let mut batch =
+            MicrosoftGraphBatchRequest::<EntraGroup>::new(self.authentication).cancellation_safe();
+        batch.cache(cache_key);
+        for (index, group_id) in self.group_ids.iter().enumerate() {
+            batch.add(MicrosoftGraphBatchRequestEntry::new_get(
+                format!("group-{group_id}-{index}"),
+                format!("https://graph.microsoft.com/v1.0/groups/{group_id}"),
+            ));
+        }
+
+        batch.send::<Arc<EntraGroup>>(&executor).await
+    }
+}
+
 impl Operation for EntraGroupGetBatchRequest {
     type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
@@ -81,24 +108,7 @@ impl Operation for EntraGroupGetBatchRequest {
         Self::Output: 'exec,
     {
         Box::pin(async move {
-            let executor = executor.with_authentication_lease(&self.authentication.into())?;
-            if self.group_ids.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            let cache_key = self.cache_key()?;
-            let mut batch = MicrosoftGraphBatchRequest::<EntraGroup>::new(self.authentication)
-                .cancellation_safe();
-            batch.cache(cache_key);
-            for (index, group_id) in self.group_ids.iter().enumerate() {
-                batch.add(MicrosoftGraphBatchRequestEntry::new_get(
-                    format!("group-{group_id}-{index}"),
-                    format!("https://graph.microsoft.com/v1.0/groups/{group_id}"),
-                ));
-            }
-
-            batch
-                .send::<Arc<EntraGroup>>(&executor)
+            self.responses(&executor)
                 .await?
                 .responses
                 .into_iter()

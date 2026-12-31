@@ -5,10 +5,12 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub struct ShellVariableFrame {
     pub values: BTreeMap<String, CliOutput>,
+    pub(crate) generations: BTreeMap<String, u64>,
 }
 impl Clone for ShellVariableFrame {
     fn clone(&self) -> Self {
         Self {
+            generations: self.generations.clone(),
             values: self
                 .values
                 .iter()

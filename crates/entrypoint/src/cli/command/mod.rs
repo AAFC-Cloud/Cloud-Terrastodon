@@ -64,6 +64,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama_cli::OllamaArgs;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::EchoCommand;
+use cloud_terrastodon_shell::FavoritesArgs;
 use cloud_terrastodon_shell::ModArgs;
 use cloud_terrastodon_shell::NotebookArgs;
 use cloud_terrastodon_shell::SafetyArgs;
@@ -127,6 +128,9 @@ pub enum CloudTerrastodonCommand {
     /// Inspect, curate, and run event-sourced Notebooks.
     #[facet(figue::alias = "nb")]
     Notebook(NotebookArgs),
+    /// Manage saved omnibar locations and folders.
+    #[facet(figue::alias = "favourites", figue::alias = "bookmarks")]
+    Favorites(FavoritesArgs),
     /// Inspect and customize Cloud Terrastodon's UI theme, locale, and action surfaces.
     Ui(UiArgs),
     /// Run a typed shell expression.
@@ -216,6 +220,9 @@ impl CloudTerrastodonCommand {
                     executor.account_scope().map(|scope| scope.account_id()),
                 );
                 return Box::pin(args.invoke(executor, &store)).await;
+            }
+            CloudTerrastodonCommand::Favorites(args) => {
+                return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Notebook(args) => {
                 return Box::pin(args.invoke(executor)).await;

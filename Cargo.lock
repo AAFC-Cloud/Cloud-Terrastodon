@@ -1921,6 +1921,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "uuid",
  "winapi-util",
  "windows 0.62.2",

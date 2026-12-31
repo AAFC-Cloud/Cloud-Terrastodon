@@ -24,6 +24,7 @@ use crate::reflected_table_column::ReflectedTableColumn;
 use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookDataChange;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookRevision;
@@ -627,6 +628,12 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let mut status = ui.data(|data| data.get_temp::<String>(document_status));
     let focus_id = ui.make_persistent_id(("notebook-focus-cell", id));
     let mut focus = ui.data_mut(|data| data.remove_temp::<u64>(focus_id));
+    let reveal_id = Id::new(("return-to-input", app.tabs.active_id(), id));
+    let reveal = ui.data_mut(|data| {
+        let cell = data.get_temp::<NotebookCellId>(reveal_id);
+        data.remove::<NotebookCellId>(reveal_id);
+        cell
+    });
 
     let mut mutated_store = false;
     let mut manage_profile = None;
@@ -903,8 +910,9 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 cell.poll_logs(&app.log_capture, app.log_toast_cursor);
                 let cell_top = ui.next_widget_position().y - content_origin_y;
                 let editor_id = ui.make_persistent_id("shell-cell-editor");
-                let has_focus =
-                    focus == Some(cell.id) || ui.memory(|memory| memory.has_focus(editor_id));
+                let has_focus = reveal == Some(cell.cell_uuid)
+                    || focus == Some(cell.id)
+                    || ui.memory(|memory| memory.has_focus(editor_id));
                 if let Some(height) =
                     cell.culled_height(available_width, app.egui_config.demo_mode, has_focus)
                     && (cell_top + height < visible_top || cell_top > visible_bottom)
@@ -1081,6 +1089,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         app.notebooks.refresh_summaries();
     }
 
+    app.handle_notebook_input_action(id, ui);
     if let Some(cell_id) = next_focus {
         ui.data_mut(|data| data.insert_temp(focus_id, cell_id));
         ui.ctx().request_repaint();

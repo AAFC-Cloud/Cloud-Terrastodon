@@ -53,7 +53,7 @@ fn directory_list(
     let source = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx())
         .filter(|drag| drag.reorder_list == Some(list))
         .and_then(|drag| {
-            let PortalTabTarget::LocalPath(path) = drag.open.target() else {
+            let PortalTabTarget::LocalPath(path) = drag.open()?.target() else {
                 return None;
             };
             config.work_dirs.get_index_of(path)
@@ -188,7 +188,7 @@ mod tests {
             draw(vec![Event::PointerMoved(to)]);
             let drag = DragAndDrop::payload::<PortalNavigationDrag>(&ctx).unwrap();
             assert_eq!(
-                drag.open.target(),
+                drag.open().unwrap().target(),
                 &PortalTabTarget::LocalPath("First".into())
             );
             assert_eq!(drag.origin.contains(to), to == second);

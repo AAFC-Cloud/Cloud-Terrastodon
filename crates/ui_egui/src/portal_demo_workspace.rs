@@ -3,6 +3,7 @@ use crate::azure_devops_organization_picker::AzureDevOpsOrganizationPicker;
 use crate::canvas::CanvasLibrary;
 use crate::notebook_registry::NotebookRegistry;
 use crate::portal_azure_content::PortalAzureContent;
+use crate::portal_favorites::PortalFavorites;
 use crate::portal_helix_content::PortalHelixContent;
 use crate::portal_history::PortalHistory;
 use crate::portal_tab_id::PortalTabId;
@@ -15,6 +16,7 @@ pub(crate) struct PortalDemoWorkspace {
     pub executor: CloudTerrastodonExecutor,
     pub tabs: PortalTabs,
     pub history: PortalHistory,
+    pub favorites: PortalFavorites,
     pub chat: AgentChat,
     pub notebooks: NotebookRegistry,
     pub canvases: CanvasLibrary,

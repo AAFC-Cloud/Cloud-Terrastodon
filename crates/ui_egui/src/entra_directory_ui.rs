@@ -568,6 +568,10 @@ fn show_groups(app: &mut MyApp, ui: &mut Ui) {
     };
     let has_selected_groups =
         checkboxes.values().any(|checked| *checked) && selected_groups().next().is_some();
+    let selected_account = app
+        .ready_azure_authentication()
+        .filter(|_| has_selected_groups);
+    let mut add_selection = false;
     let demo_mode = app.egui_config.demo_mode;
     let capture = app
         .azure
@@ -588,6 +592,13 @@ fn show_groups(app: &mut MyApp, ui: &mut Ui) {
         });
     let open_notebook = ui
         .horizontal(|ui| {
+            add_selection = ui
+                .add_enabled(
+                    app.favorites.can_edit() && selected_account.is_some(),
+                    Button::new("Favorite selection"),
+                )
+                .on_disabled_hover_text("Check one or more groups under a single account.")
+                .clicked();
             app.notebooks.show_store_variable(
                 ui,
                 variable_id,
@@ -597,6 +608,17 @@ fn show_groups(app: &mut MyApp, ui: &mut Ui) {
             )
         })
         .inner;
+    if add_selection && let Some(auth) = selected_account {
+        let address = cloud_terrastodon_shell::NavigationAddress::selection(
+            selected_groups().map(|group| group.id),
+            auth,
+        );
+        match address {
+            Ok(address) => app.new_favorite("Review groups".into(), Some(address), None, None),
+            Err(error) => app.favorites.error = Some(error.to_string()),
+        }
+        return;
+    }
     let target = table.show_explorable_matching(
         ui,
         inventory.rows(|group| group.id),

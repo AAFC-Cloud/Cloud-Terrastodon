@@ -873,7 +873,7 @@ pub(crate) mod tests {
             assert!(open.is_none(), "dragging {label} must not follow the link");
             let drag = DragAndDrop::payload::<PortalNavigationDrag>(&ctx)
                 .unwrap_or_else(|| panic!("no navigation drag for {label}"));
-            assert_eq!(drag.open.target(), &expected);
+            assert_eq!(drag.open().unwrap().target(), &expected);
             assert_eq!(drag.title, expected.title());
             assert_eq!(drag.source_tab, Some(tab));
             assert_eq!(drag.reorder_list, None);

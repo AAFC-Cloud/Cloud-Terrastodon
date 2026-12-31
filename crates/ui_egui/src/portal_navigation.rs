@@ -25,8 +25,9 @@ use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 20] = [
+pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 21] = [
     (PortalPage::Home, "home"),
+    (PortalPage::Favorites, "favorites"),
     (PortalPage::Resources, "resources"),
     (PortalPage::Subscriptions, "subscriptions"),
     (PortalPage::ResourceGroups, "resource-groups"),
@@ -293,7 +294,8 @@ impl MyApp {
         let mut moved = None;
         if let Some(drag) = response.dnd_hover_payload::<PortalNavigationDrag>()
             && drag.reorder_list == Some(list)
-            && let PortalTabTarget::Page(source) = *drag.open.target()
+            && let Some(PortalTabTarget::Page(source)) =
+                drag.open().map(PortalTabOpen::target).cloned()
             && source != page
             && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
         {

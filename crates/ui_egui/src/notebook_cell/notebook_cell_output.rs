@@ -1094,7 +1094,7 @@ mod tests {
             let (_, action) = draw(vec![Event::PointerMoved(Pos2::new(1170., 310.))]);
             assert!(action.is_none());
             let drag = DragAndDrop::payload::<PortalNavigationDrag>(&context).unwrap();
-            assert_eq!(drag.open, PortalTabOpen::DirectoryLink {
+            assert_eq!(drag.open().unwrap(), &PortalTabOpen::DirectoryLink {
                 target: member_target,
                 background: false,
                 account,

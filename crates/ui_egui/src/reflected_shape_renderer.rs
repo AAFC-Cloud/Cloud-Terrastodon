@@ -148,7 +148,28 @@ impl ReflectedShapeRenderer {
             .inner
         }
         .tooltip_above(&full_text);
+        let link = || {
+            let target = (self.target)(row, value)?;
+            let tenant_id = value.get::<AzureTenantId>().copied().or_else(|| {
+                row.column("tenant_id")?
+                    .table_value()?
+                    .get::<AzureTenantId>()
+                    .copied()
+            });
+            let subscription_search = (target == PortalTabTarget::Page(PortalPage::Subscriptions))
+                .then(|| value.get::<SubscriptionName>().cloned())
+                .flatten();
+            Some(PortalTabOpen::AzureLink {
+                target,
+                background: false,
+                tenant_id,
+                subscription_search,
+            })
+        };
         response.context_menu(|ui| {
+            if let Some(open) = link() {
+                open.favorite_menu(ui);
+            }
             if ui.selectable_label(!expanded, "Linked value").clicked() {
                 ui.data_mut(|data| data.remove::<bool>(preference));
                 ui.close();
@@ -166,24 +187,7 @@ impl ReflectedShapeRenderer {
         if expanded {
             return None;
         }
-        PortalTabOpen::from_link_response(&response, || {
-            let target = (self.target)(row, value)?;
-            let tenant_id = value.get::<AzureTenantId>().copied().or_else(|| {
-                row.column("tenant_id")?
-                    .table_value()?
-                    .get::<AzureTenantId>()
-                    .copied()
-            });
-            let subscription_search = (target == PortalTabTarget::Page(PortalPage::Subscriptions))
-                .then(|| value.get::<SubscriptionName>().cloned())
-                .flatten();
-            Some(PortalTabOpen::AzureLink {
-                target,
-                background: false,
-                tenant_id,
-                subscription_search,
-            })
-        })
+        PortalTabOpen::from_link_response(&response, link)
     }
 
     fn matches_type<T: Facet<'static>>(value: ReflectedValue<'_>) -> bool {

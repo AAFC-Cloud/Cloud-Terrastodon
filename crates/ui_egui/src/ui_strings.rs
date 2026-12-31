@@ -19,6 +19,7 @@ pub struct UiStrings {
     pub address_bar: &'static str,
     pub address_format: &'static str,
     pub open_in_browser: &'static str,
+    pub favorite: &'static str,
     pub history: &'static str,
     pub status_bar: &'static str,
     pub background_work: &'static str,
@@ -104,6 +105,7 @@ const EN_STRINGS: UiStrings = UiStrings {
     address_bar: "Address bar",
     address_format: "Address format",
     open_in_browser: "Open in browser",
+    favorite: "Favorite",
     history: "History",
     status_bar: "Status bar",
     background_work: "Background work",
@@ -186,6 +188,7 @@ const FR_STRINGS: UiStrings = UiStrings {
     address_bar: "Barre d'adresse",
     address_format: "Format d'adresse",
     open_in_browser: "Ouvrir dans le navigateur",
+    favorite: "Favori",
     history: "Historique",
     status_bar: "Barre d'état",
     background_work: "Tâches en arrière-plan",
@@ -272,6 +275,7 @@ impl UiStrings {
     #[must_use]
     pub fn page_title(&self, page: PortalPage) -> &'static str {
         match (self.locale, page) {
+            (Locale::Fr, PortalPage::Favorites) => "Favoris",
             (Locale::Fr, PortalPage::Home) => "Accueil",
             (Locale::Fr, PortalPage::About) => "À propos",
             (Locale::Fr, PortalPage::Theme) => "Thème",

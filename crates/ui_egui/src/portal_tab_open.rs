@@ -13,11 +13,13 @@ use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_azure::SubscriptionName;
 use cloud_terrastodon_ui_shell::reflected_table_link::ReflectedTableLink;
 use cloud_terrastodon_ui_shell::shell_tab_open::ShellTabOpen;
+use eframe::egui::Id;
 use eframe::egui::PointerButton;
 use eframe::egui::Response;
+use eframe::egui::Ui;
 
 /// Open a destination using the current tab policy, in a background tab, or in a split pane.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PortalTabOpen {
     Current(PortalTabTarget),
     Background(PortalTabTarget),
@@ -176,30 +178,55 @@ impl PortalTabOpen {
         target: impl FnOnce() -> PortalTabTarget,
         configure: impl FnOnce(&mut PortalNavigationDrag),
     ) -> Option<Self> {
-        let mut background = false;
-        let mut split = None;
+        let mut build = Some(target);
+        let mut action = None;
         response.context_menu(|ui| {
-            background = menu_item(ui, "Open in new tab", None);
+            let Some(build) = build.take() else { return };
+            let target = build();
+            if menu_item(ui, "Open in new tab", None) {
+                action = Some(Self::Background(target.clone()));
+            }
             ui.separator();
-            if menu_item(ui, "Split right", None) {
-                split = Some(PortalSplitSide::Right);
+            for (label, side) in [
+                ("Split right", PortalSplitSide::Right),
+                ("Split down", PortalSplitSide::Bottom),
+            ] {
+                if menu_item(ui, label, None) {
+                    action = Some(Self::Split {
+                        target: target.clone(),
+                        side,
+                    });
+                }
             }
-            if menu_item(ui, "Split down", None) {
-                split = Some(PortalSplitSide::Bottom);
-            }
+            Self::Current(target).favorite_menu(ui);
             ui.separator();
             PortalNavigationPreferences::split_menu(ui);
         });
-        if background {
-            return Some(Self::Background(target()));
-        }
-        if let Some(side) = split {
-            return Some(Self::Split {
-                target: target(),
-                side,
+        action.or_else(|| {
+            Self::from_link_with_drag(
+                response,
+                || build.map(|target| Self::Current(target())),
+                configure,
+            )
+        })
+    }
+
+    pub(crate) fn favorite_menu(&self, ui: &mut Ui) {
+        if self.target().can_favorite()
+            && !matches!(
+                self,
+                Self::AzureLink {
+                    subscription_search: Some(_),
+                    ..
+                }
+            )
+            && menu_item(ui, "Add to favorites", None)
+        {
+            ui.data_mut(|d| {
+                let tab = d.get_temp::<PortalTabId>(PortalNavigationDrag::rendering_tab_id());
+                d.insert_temp(Id::new("favorite-resource-link"), (tab, self.clone()));
             });
         }
-        Self::from_link_with_drag(response, || Some(Self::Current(target())), configure)
     }
 
     /// Apply the navigation and report whether the current view should stop drawing.
@@ -285,8 +312,15 @@ impl PortalTabOpen {
         {
             return;
         }
-        let selection = app
-            .account_picker
+        let selection = Self::tenant_account(app, tenant_id);
+        Self::seed_authentication(app, tab, selection);
+    }
+
+    fn tenant_account(
+        app: &MyApp,
+        tenant_id: AzureTenantId,
+    ) -> Option<AzureBearerAuthenticationSelection> {
+        app.account_picker
             .catalogue
             .as_ref()
             .ok()
@@ -298,8 +332,7 @@ impl PortalTabOpen {
                     )
                     .ok()
             })
-            .and_then(|profile| profile.azure_bearer_selection(AuthSource::Auto).ok());
-        Self::seed_authentication(app, tab, selection);
+            .and_then(|profile| profile.azure_bearer_selection(AuthSource::Auto).ok())
     }
 
     fn seed_authentication(
@@ -313,6 +346,52 @@ impl PortalTabOpen {
             content.authentication = selection;
             app.account_picker.set_selection_error(tab, None);
             app.reset_azure_content_for_tab(tab);
+        }
+    }
+}
+
+impl MyApp {
+    pub(crate) fn handle_link_favorite(&mut self, ui: &Ui) {
+        if let Some(tab) = ui.data_mut(|d| {
+            let id = Id::new("favorite-tab");
+            let tab = d.get_temp::<PortalTabId>(id);
+            d.remove::<PortalTabId>(id);
+            tab
+        }) {
+            self.favorite_tab(tab, None);
+        }
+        let Some((tab, open)) = ui.data_mut(|d| {
+            let id = Id::new("favorite-resource-link");
+            let open = d.get_temp::<(Option<PortalTabId>, PortalTabOpen)>(id);
+            d.remove::<(Option<PortalTabId>, PortalTabOpen)>(id);
+            open
+        }) else {
+            return;
+        };
+        let tab = tab.unwrap_or_else(|| self.tabs.active_id());
+        let Some(content) = self.azure_content_for_tab(tab) else {
+            return;
+        };
+        let authentication = match &open {
+            PortalTabOpen::DirectoryLink { account, .. } => Some(*account),
+            PortalTabOpen::AzureLink {
+                tenant_id: Some(id),
+                ..
+            } if content.authentication.is_none_or(|a| a.tenant_id != *id) => {
+                PortalTabOpen::tenant_account(self, *id)
+            }
+            _ => content.authentication,
+        };
+        let target = open.target();
+        let devops = target
+            .devops_organization()
+            .and_then(|org| self.ready_azure_devops_authentication_in(content, org));
+        if let Some(address) =
+            target.navigation_address(self.ready_azure_authentication_for(authentication), devops)
+        {
+            self.new_favorite(target.title().into_owned(), Some(address), None, None);
+        } else {
+            self.favorites.error = Some("Choose an available account for this link first.".into());
         }
     }
 }
@@ -335,7 +414,10 @@ impl ReflectedTableLink for PortalTabOpen {
     ) -> Option<Self> {
         Self::from_link_with_drag(response, build, |drag| {
             if matches!(field, "name" | "subscription_name" | "display_name")
-                && matches!(drag.open.target(), PortalTabTarget::Subscription(_))
+                && matches!(
+                    drag.open().map(PortalTabOpen::target),
+                    Some(PortalTabTarget::Subscription(_))
+                )
                 && !matches!(text.trim(), "" | "—")
             {
                 drag.title = text.to_owned();

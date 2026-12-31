@@ -168,6 +168,8 @@ mod entra_directory_object_service_principal;
 mod entra_directory_object_type;
 mod entra_directory_object_user;
 mod entra_group;
+mod entra_group_lookup;
+pub use entra_group_lookup::EntraGroupLookup;
 mod entra_group_display_name;
 mod entra_group_id;
 mod entra_oauth_scope;

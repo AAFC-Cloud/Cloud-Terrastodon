@@ -96,7 +96,7 @@ mod notebook_cell_preflight_outcome;
 mod notebook_cell_preview;
 mod notebook_cell_run;
 mod notebook_cell_trust;
-mod notebook_input;
+pub(crate) mod notebook_input;
 #[cfg(test)]
 mod notebook_interaction_tests;
 mod notebook_mapped_table;
@@ -1051,9 +1051,13 @@ impl NotebookCell {
             let mut review_navigation = None;
             self.show_pause(ui);
             if let Some(input) = &mut self.solicitation {
-                let (open,cancel) = input.show(ui,variables);
-                if let Some(open)=open {review_navigation=Some(open);}
-                if cancel {self.cancel_execution("Input cancelled");}
+                let (open, cancel) = input.show(ui, variables, notebook_id.parse().ok());
+                if let Some(open) = open {
+                    review_navigation = Some(open);
+                }
+                if cancel {
+                    self.cancel_execution("Input cancelled");
+                }
             }
             if let Some(picker) = &mut self.picker {
                 ui.separator();
@@ -2833,7 +2837,9 @@ mod tests {
 
     #[tokio::test]
     async fn group_access_notebook_compares_saved_work_item_and_group_snapshots() -> Result<()> {
+        use crate::notebook_return::NotebookReturn;
         use crate::notebook_ui::GROUP_ACCESS_REVIEW_NOTEBOOK;
+        use crate::portal_tab_id::PortalTabId;
         use crate::reflected_value::tests::selected_entra_group_fixture;
         use cloud_terrastodon_azure::EntraDirectoryObjectUser;
         use cloud_terrastodon_azure::EntraUserAddressResolution;
@@ -2841,6 +2847,7 @@ mod tests {
         use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
         use cloud_terrastodon_azure_devops::AzureDevOpsWorkItem;
         use cloud_terrastodon_azure_devops::TrackedAzureDevOpsOrganization;
+        use cloud_terrastodon_shell::NotebookStore;
         use cloud_terrastodon_shell::ShellEntraGroupSelection;
         use cloud_terrastodon_shell::ShellMappedEntry;
 
@@ -2897,8 +2904,38 @@ mod tests {
                 let item=CliOutput::facet(Arc::new(work_item));
                 let groups=CliOutput::facet(ShellEntraGroupSelection::new(account,vec![group]));
                 assert!(!cells[0].solicitation.as_mut().unwrap().submit(&groups));
-                for (i,value) in [(1,&groups),(0,&item)] {
-                    assert!(cells[i].solicitation.as_mut().unwrap().submit(value));
+                let directory = tempfile::tempdir()?;
+                let store = NotebookStore::new(directory.path().join("notebooks"));
+                let notebook = store.create("Group access", ExecutionOrigin::User)?.id;
+                let mut review = NotebookWorkspace::from_snapshot(
+                    &ctx, store.snapshot(notebook, None)?,
+                );
+                review.cells = cells;
+                review.variables = workspace;
+                let links = review.cells.iter().take(2).map(|cell| {
+                    NotebookReturn::new(
+                        notebook,
+                        cell.cell_uuid,
+                        cell.solicitation.as_ref().unwrap(),
+                        PortalTabId(7),
+                        0, 0, 0,
+                    )
+                }).collect::<Vec<_>>();
+                assert!(links[0].store(&mut review, groups.clone_value()).is_err());
+                let first = links[1].store(&mut review, groups.clone_value())?;
+                assert!(links[1].store(&mut review, groups.clone_value()).is_err());
+                let second = links[0].store(&mut review, item.clone_value())?;
+                assert_ne!(first, second);
+                assert!(review.variables.get("work-item").is_none());
+                assert!(review.variables.get("checked-groups").is_none());
+                assert!(review.saved_variables.is_empty());
+                let mut cells = std::mem::take(&mut review.cells);
+                let mut workspace = std::mem::take(&mut review.variables);
+                for i in [1, 0] {
+                    let input = cells[i].solicitation.as_mut().unwrap();
+                    input.validate_selection(&workspace);
+                    let value = input.selected_value(&workspace).unwrap();
+                    assert!(input.submit(value));
                     tokio::time::timeout(Duration::from_secs(10),async {
                         while cells[i].has_task() {
                             cells[i].poll_run(&mut workspace);

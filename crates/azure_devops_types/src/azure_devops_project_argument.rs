@@ -76,6 +76,22 @@ impl AzureDevOpsProjectArgument<'_> {
         }
     }
 
+    /// Resolve a selector in a single organization's project inventory.
+    /// A second identity with the same name makes pinning a destination unsafe.
+    pub fn matching_id<'p>(
+        &self,
+        projects: impl IntoIterator<Item = &'p AzureDevOpsProject>,
+    ) -> eyre::Result<Option<AzureDevOpsProjectId>> {
+        let mut matches = projects.into_iter().filter(|project| self.matches(project));
+        let Some(first) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.any(|other| other.id != first.id) {
+            bail!("Several projects matched this name. Specify the project ID.");
+        }
+        Ok(Some(first.id))
+    }
+
     /// Returns true if this argument matches the supplied project.
     pub fn matches(&self, project: &AzureDevOpsProject) -> bool {
         match self {

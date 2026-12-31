@@ -11,6 +11,101 @@ The address bar should offer the equivalent typed command for a reproducible
 page. The GUI retains its own tabs, splits, focus, local table state, and
 notifications. Logs and background work are scoped to the running application.
 
+## Favorites and the location bar
+
+**Ctrl+D** adds the current location. Press it again to remove a unique match,
+or click the filled star to edit the saved name, folder or address. When several
+copies match, choose one by format and path. **Ctrl+Shift+B** shows or hides
+the bar across Cloud Terrastodon windows. Vertical tabs use **Ctrl+Alt+Shift+B**
+here. Other hosts of the shared shell keep their own shortcuts.
+
+A **CLI** favorite records the effective account UUID, authentication source
+and tenant where applicable. A DevOps PAT selection records an account ID,
+never a token. **Portal URL** keeps the HTTPS resource identity and any tenant
+hint. It chooses an eligible account on each open. A project name resolves to
+an exact project ID before opening the native work item. A Server collection
+must already be tracked. Changing the address dropdown leaves saved entries
+alone. Paste a supported location into the omnibar to open the same page.
+
+| Destination | Copyable command |
+| --- | --- |
+| DevOps work item | `ct az devops work-item show <id> --org <org> --project <uuid> …` |
+| ARM resource group overview | `ct az resource-group show --resource-group <arm-id> …` |
+| Entra group, members or owners | `ct az entra group show --group-id <id> …`, `ct az entra group member list --group-id <id> …` or `ct az entra group owner list --group-id <id> …` |
+| Checked groups | `ct az entra group selection --group-id <id> --group-id <id> …` |
+| Notebook editor and related views | `ct notebook show --notebook <id>` and `ct notebook view --notebook <id> --view variables`, `history` or `permissions` |
+| Inventories | `ct az devops org list`, `ct az entra group list …`, `ct notebook list` |
+| Favorites manager | `ct favorites list` |
+| ARM inventories | `ct az subscription list …`, `ct az resource list …`, `ct az resource-group list …`, `ct az storage account list …` |
+| Storage account | `ct az storage account show --storage-account <arm-id> …` |
+| Entra group sections | `ct az entra group role-assignments --group-id <id> …` and the corresponding `azure-role-assignments` and `audit-log` commands |
+| Entra users | `ct az entra user list …`, `show <id> …` and `show <id> --deep …`. For `owned-groups`, `owned-applications`, `application-assignments` and `azure-role-assignments`, specify `--user-id <id>`. |
+| DevOps projects | `ct az devops project list --org <org> …` and `ct az devops project show <uuid> --org <org> …` |
+| Project inventories | Use `ct az devops` with `repo list`, `project group list`, `project team list`, `service-endpoint list`, `agent pool entitlement list`, `build definition list --include-latest-builds` or `test plan list`. Each takes `--org <org> --project <uuid> …`. |
+| Chat inventory and views | `ct agent chat list`, `ct agent chat show <chat-id>`, `ct agent chat draft list <chat-id>`, `ct agent chat transcript <chat-id>` and `ct agent chat limits show <chat-id>` |
+
+The ellipsis stands for explicit authentication flags. For example, use
+`--account <uuid> --auth-source browser --tenant <uuid>` for a bearer account
+or `--account <uuid> --auth-source pat` for a DevOps PAT. The URL alternative
+covers work item edit links and Azure portal resource group overview links.
+A bare ID is useful for copying but cannot identify the account and page.
+
+At a notebook `solicit` input, choose **Favorites** and review the saved
+work item revision or the complete group selection. **Store as variable and
+return** creates a temporary typed variable in the waiting notebook. The
+prompt remains open until **Submit**. An unsaved edit, a partial group result,
+or an unrelated notebook cannot replace the reviewed value. Existing notebook
+save policies continue to govern persistence. On the CLI, use
+`ct favorites resolve <favorite-id>` for those typed reads. Supply an account
+when resolving a portable link. Add `--no-cache` to refresh the read.
+
+Favorites are private to the interactive user and standalone CLI. The app
+stores them under roaming application data in `favorites/library.json` and
+`favorites/demo/<account-id>/library.json`. The file contains names and
+validated destinations. It excludes credentials, downloaded records and
+notebook results. A name, URL or ID can still be sensitive. Deleting a link
+leaves the resource, captured variables and saved notebook results intact.
+
+### Organize and share favorites
+
+Open **Manage favorites** from the toolbar context menu, the navigation list
+or the bar. Search covers both roots. Clearing the search returns to the
+previous folder. Drag a handle to a folder or before another handle. Drag
+the name of a saved location to open it in a pane. Use **Ctrl+X**, **Ctrl+C**
+and **Ctrl+V** for the internal clipboard, **Ctrl+Up/Down** for reordering,
+**F2** to rename and **Delete** to remove. **Copy address** writes the saved
+representation to the system clipboard. **Undo** restores the prior library
+when no other writer has changed it. If a CLI edit races with an open draft,
+choose **Reload favorites**, check the current entry, then choose **Use the
+current revision** before saving the draft.
+
+**Open all** considers only the folder's direct links. It can open background
+tabs, one new window or one named tab group. Review any unavailable links or
+batches larger than ten before proceeding. Canceling leaves opened tabs intact.
+**Show tab groups** lists live groups separately from the saved folders.
+
+Use `ct favorites` (aliases `favourites` and `bookmarks`) from a standalone CLI.
+Both roots have stable selectors, `bar` and `other`. Use the IDs from `list`
+for other folders and entries.
+
+```powershell
+ct favorites folder add --folder bar --name Reviews
+ct favorites add --folder bar --name "Access request" --address "https://dev.azure.com/example/Platform/_workitems/edit/42"
+ct favorites list --search "Access request"
+ct favorites export --file .\reviews.json --folder bar
+```
+
+The last command previews an export. To write a new file, repeat the command
+with `--confirm --revision <preview-revision>`. Review copies, sorting, imports,
+nonempty folder deletion and changes of account policy the same way.
+Use `duplicates` to review matches and repeated `--remove <id>` to pick copies
+to remove. At least one copy of each location must remain. Import validates a
+native export, assigns fresh IDs and retains the saved account choices.
+Open a pinned entry once with **Repair account**, or save a replacement in
+**More → Change account**. Changing a CLI address to `--format portal-url`
+requires a supported HTTPS representation. Converting a portable entry with
+`--format cli` requires an explicit account.
+
 ## Shell and notebook integration
 
 Reuse the existing typed CLI leaf and its `invoke` implementation when exposing
@@ -975,9 +1070,14 @@ $heard | ? | map --stable { $_ | ollama run MODEL }
 
 ### Review group access against a work item
 
-Open the work item and choose **Store as variable**. The variable captures the
-saved revision with its custom fields. Inspect it in **Variables**.
-The equivalent source for CLI use is the typed result from:
+To reuse locations across reviews, open the work item and press **Ctrl+D**.
+Save it as **CLI** to keep its account or **Portal URL** to choose an account
+on each open. In **Entra groups**, check the groups and choose **Favorite
+selection**. The toolbar star on the inventory saves the inventory page.
+
+To capture a work item directly, choose **Store as variable**. Inspect the
+saved revision and its custom fields in **Variables**. This CLI command
+returns the corresponding typed record.
 
 ```text
 ct az devops work-item show 123 --org example --project Example --account devops --tenant example --no-cache
@@ -995,11 +1095,21 @@ solicit checked-groups as ShellEntraGroupSelection<EntraGroup>
 declared inputs and assignments, checking later projections when the output
 shape is known. It cannot verify service responses or actual field values.
 
-**Run all** lets you answer consecutive input prompts in either order. Choose
-**Browse** to find a work item or groups. Store the saved work item and the
-group selection as variables in this notebook. Return to the editor, choose
-one matching variable per prompt and select **Submit**. Each submission
-copies the value to the requested name. The original variable remains available.
+**Run all** lets you answer consecutive input prompts in either order.
+
+1. Choose **Favorites** at either prompt, even if the bar is hidden.
+   Open a compatible destination and check its account. For groups, resolve
+   any missing or denied IDs before continuing.
+2. Choose **Store as variable and return** or **Store selection as variable
+   and return**. The original cell preselects the temporary variable. Work
+   items use the last saved revision. Edits in progress stay in the editor.
+3. Select **Submit** to copy the value to the requested name. Repeat for the
+   second prompt. The original temporary variables remain available.
+
+You can also choose **Browse** and follow a compatible link in the favorites
+bar. Without a favorite, find the item, store it as a variable in the waiting
+notebook and select it manually when you return to the editor.
+
 Later cells wait until both assignments finish. For your own prompts, use a
 unique short type name or the qualified name copied from **Registry → Types**.
 

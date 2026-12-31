@@ -29,7 +29,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(crate) struct AzureDevOpsOrganizationPicker {
     entered_organizations: Vec<AzureDevOpsOrganizationUrl>,
-    tracked_organizations: Loadable<Vec<TrackedAzureDevOpsOrganization>>,
+    pub(crate) tracked_organizations: Loadable<Vec<TrackedAzureDevOpsOrganization>>,
 }
 
 impl AzureDevOpsOrganizationPicker {
@@ -241,7 +241,7 @@ impl AzureDevOpsOrganizationPicker {
         }
     }
 
-    fn has_active_pat(
+    pub(crate) fn has_active_pat(
         account: &CloudTerrastodonAccountProfile,
         organization: &AzureDevOpsOrganizationUrl,
     ) -> bool {

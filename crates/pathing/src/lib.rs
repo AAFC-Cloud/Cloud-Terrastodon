@@ -36,6 +36,7 @@ fn profile_path(name: &str, default: &Path) -> PathBuf {
 #[test]
 fn notebook_persistence_and_chat_are_outside_cleanup_targets() {
     let durable = [
+        roaming_data_directory().join("favorites"),
         roaming_data_directory().join("notebooks"),
         local_notebook_directory(),
         roaming_data_directory().join("agent-chat"),

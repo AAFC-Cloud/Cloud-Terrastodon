@@ -6,6 +6,7 @@ use crate::diagnostic_page::DiagnosticPage;
 use crate::entra_directory_ui::show_entra_directory;
 use crate::file_drag_and_drop::ui_file_drag_and_drop;
 use crate::icons::portal_target_icon_in;
+use crate::navigation_disposition::NavigationDisposition;
 use crate::notebook_ui::show_notebook;
 use crate::notebook_ui::show_notebooks_section;
 use crate::portal_about::show_portal_about;
@@ -63,6 +64,7 @@ use eframe::egui::DragAndDrop;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Image;
+use eframe::egui::KeyboardShortcut;
 use eframe::egui::Margin;
 use eframe::egui::Order;
 use eframe::egui::Pos2;
@@ -167,6 +169,45 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
 
     fn shortcuts_enabled(&self) -> bool {
         self.work_item_leave.is_none()
+            && !self
+                .favorites
+                .dialogs
+                .contains_key(&self.tabs.active_window())
+            && !self
+                .favorites
+                .navigation
+                .contains_key(&self.tabs.active_id())
+    }
+
+    fn handle_application_shortcuts(&mut self, ui: &Ui) {
+        self.favorite_shortcuts(ui);
+        self.favorite_manager_shortcuts(ui);
+    }
+
+    fn vertical_tabs_shortcut(&self) -> KeyboardShortcut {
+        crate::favorites_bar::vertical_tabs_shortcut()
+    }
+
+    fn show_tab_context_actions(&self, ui: &mut Ui, tab: PortalTabId, route: &PortalTabTarget) {
+        if route.can_favorite() {
+            ui.separator();
+            if ui
+                .add_enabled(
+                    self.favorites.can_edit(),
+                    eframe::egui::Button::new("Add to favorites"),
+                )
+                .clicked()
+            {
+                ui.data_mut(|d| d.insert_temp(Id::new("favorite-tab"), tab));
+                ui.close();
+            }
+        }
+    }
+
+    fn show_window_overlays(&mut self, ui: &mut Ui, window: PortalWindowId) {
+        self.handle_link_favorite(ui);
+        self.show_pending_navigation(ui);
+        self.show_favorites_dialog(ui, window);
     }
 
     fn middle_press_activates_pane(
@@ -179,6 +220,7 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
     }
 
     fn on_frame_begin(&mut self, ui: &mut Ui) {
+        self.poll_favorites(ui);
         self.poll_agent_chat(ui.ctx());
         crate::canvas::poll(self, ui.ctx());
         crate::notebook_ui::poll_notebook_runs(self, ui.ctx());
@@ -344,7 +386,14 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         else {
             return false;
         };
-        let target = drag.open.target().clone();
+        if drag.drop_favorite(self, NavigationDisposition::Pane(destination, split)) {
+            ui.ctx().request_repaint();
+            return true;
+        }
+        let Some(open) = drag.open() else {
+            return false;
+        };
+        let target = open.target().clone();
         let configure = |app: &mut MyApp, tab| drag.seed_tab(app, tab);
         if let Some(side) = split {
             self.open_split_tab_with(target, destination, side, drag.source_tab, configure);
@@ -372,7 +421,23 @@ impl PortalShellHost<PortalTabTarget, PortalTabUiState> for MyApp {
         let Some(drag) = take_portal_navigation_drag(ctx) else {
             return false;
         };
-        let route = drag.open.target().clone();
+        let disposition = target.as_ref().map_or(
+            NavigationDisposition::Window(position, size),
+            |destination| {
+                NavigationDisposition::Pane(
+                    destination.pane,
+                    (!destination.join).then_some(destination.side),
+                )
+            },
+        );
+        if drag.drop_favorite(self, disposition) {
+            ctx.request_repaint();
+            return true;
+        }
+        let Some(open) = drag.open() else {
+            return false;
+        };
+        let route = open.target().clone();
         let configure = |app: &mut MyApp, tab| drag.seed_tab(app, tab);
         if let Some(drop_target) = target {
             if drop_target.join {
@@ -440,7 +505,7 @@ impl MyApp {
         let show_picker = !matches!(
             target,
             PortalTabTarget::AuthorizationRequest { .. } | PortalTabTarget::RuleHistory(None)
-        ) && target.page() != PortalPage::Home
+        ) && !matches!(target.page(), PortalPage::Home | PortalPage::Favorites)
             && show_account_in_tab_header(&target);
         let has_resource_nav = target_has_resource_navigation(&target);
         let tabs_collapsed = self.tabs.pane_tabs_rail(pane).collapsed_vertically;
@@ -511,6 +576,9 @@ impl MyApp {
         standard_heading: bool,
         show_picker: bool,
     ) {
+        if self.show_notebook_return(ui, tab, &target) {
+            return;
+        }
         if standard_heading {
             let title = |app: &mut MyApp, ui: &mut Ui| {
                 let title = app.portal_tab_title(&target);
@@ -543,6 +611,10 @@ impl MyApp {
             return;
         }
         match target {
+            PortalTabTarget::EntraGroupSelection {
+                group_ids,
+                authentication,
+            } => self.show_group_selection_review(ui, group_ids, authentication),
             PortalTabTarget::Page(
                 PortalPage::Entra
                 | PortalPage::EntraUsers
@@ -592,6 +664,7 @@ impl MyApp {
             | PortalTabTarget::CanvasFolders
             | PortalTabTarget::Canvas { .. }) => crate::canvas::show(self, ui, &target),
             PortalTabTarget::Page(PortalPage::Home) => portal_home(self, ui),
+            PortalTabTarget::Page(PortalPage::Favorites) => self.show_favorites_manager(ui),
             target @ (PortalTabTarget::Page(PortalPage::History)
             | PortalTabTarget::TabHistory
             | PortalTabTarget::RuleHistory(None)
@@ -779,6 +852,7 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
             | PortalPage::Excalidraw
             | PortalPage::History => true,
             PortalPage::Home
+            | PortalPage::Favorites
             | PortalPage::Resources
             | PortalPage::Subscriptions
             | PortalPage::ResourceGroups
@@ -809,6 +883,7 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
         | PortalTabTarget::Resource(_)
         | PortalTabTarget::EntraUser(_)
         | PortalTabTarget::EntraUserSection { .. }
+        | PortalTabTarget::EntraGroupSelection { .. }
         | PortalTabTarget::EntraGroup(_)
         | PortalTabTarget::EntraGroupSection { .. }
         | PortalTabTarget::EntraAppRegistration(_)
@@ -848,7 +923,7 @@ pub(crate) fn target_body_margin(target: &PortalTabTarget) -> Margin {
         return Margin::ZERO;
     }
     match target {
-        PortalTabTarget::Page(PortalPage::Home)
+        PortalTabTarget::Page(PortalPage::Home | PortalPage::Favorites)
         | PortalTabTarget::ResourceOutput { .. }
         | PortalTabTarget::StorageContainer(_)
         | PortalTabTarget::EntraServicePrincipal(_)
@@ -873,6 +948,7 @@ pub(crate) fn target_body_margin(target: &PortalTabTarget) -> Margin {
         | PortalTabTarget::Resource(_)
         | PortalTabTarget::EntraUser(_)
         | PortalTabTarget::EntraUserSection { .. }
+        | PortalTabTarget::EntraGroupSelection { .. }
         | PortalTabTarget::EntraGroup(_)
         | PortalTabTarget::EntraGroupSection { .. }
         | PortalTabTarget::EntraAppRegistration(_)
@@ -898,7 +974,7 @@ pub(crate) fn target_has_standard_heading(target: &PortalTabTarget) -> bool {
     !target_has_resource_navigation(target)
         && !matches!(
             target,
-            PortalTabTarget::Page(PortalPage::Home)
+            PortalTabTarget::Page(PortalPage::Home | PortalPage::Favorites)
                 | PortalTabTarget::StorageContainer(_)
                 | PortalTabTarget::EntraServicePrincipal(_)
                 | PortalTabTarget::AzureDevOpsPipelineRun(_)
@@ -1012,7 +1088,10 @@ mod tests {
             }
             if matches!(
                 page,
-                PortalPage::Home | PortalPage::History | PortalPage::Excalidraw
+                PortalPage::Home
+                    | PortalPage::Favorites
+                    | PortalPage::History
+                    | PortalPage::Excalidraw
             ) {
                 assert_eq!(margin, Margin::ZERO, "Page {page:?} must have Margin::ZERO");
             }
@@ -1237,7 +1316,7 @@ mod tests {
         let recovered = take_portal_navigation_drag(&ctx)
             .expect("retained PortalNavigationDrag should survive DnD clear");
         assert_eq!(
-            recovered.open.target(),
+            recovered.open().unwrap().target(),
             &PortalTabTarget::Page(PortalPage::Subscriptions)
         );
         assert_eq!(recovered.source_tab, Some(secondary_tab));

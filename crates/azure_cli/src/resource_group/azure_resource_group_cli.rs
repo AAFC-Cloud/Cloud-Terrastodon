@@ -1,5 +1,6 @@
 use super::AzureResourceGroupBrowseArgs;
 use super::AzureResourceGroupListArgs;
+use super::AzureResourceGroupShowArgs;
 use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -25,6 +26,8 @@ impl AzureResourceGroupArgs {
 pub enum AzureResourceGroupCommand {
     /// List all Azure resource groups accessible to the account.
     List(AzureResourceGroupListArgs),
+    /// Show a group by full resource ID.
+    Show(AzureResourceGroupShowArgs),
     /// Browse Azure resource groups in an interactive manner.
     Browse(AzureResourceGroupBrowseArgs),
 }
@@ -32,6 +35,7 @@ pub enum AzureResourceGroupCommand {
 impl AzureResourceGroupCommand {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self {
+            AzureResourceGroupCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             AzureResourceGroupCommand::List(args) => args.invoke(executor).await,
             AzureResourceGroupCommand::Browse(args) => Box::pin(args.invoke(executor)).await,
         }

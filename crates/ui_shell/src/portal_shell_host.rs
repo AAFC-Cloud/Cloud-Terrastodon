@@ -19,6 +19,7 @@ use crate::shell_theme_resource::ShellThemeResource;
 use crate::shell_theme_store::ShellThemeStore;
 use crate::sidebar_state::SidebarState;
 use eframe::egui::Context;
+use eframe::egui::KeyboardShortcut;
 use eframe::egui::Margin;
 use eframe::egui::Pos2;
 use eframe::egui::Rect;
@@ -209,6 +210,17 @@ where
         true
     }
 
+    /// Application commands run once in the focused viewport before sidebar keys.
+    fn handle_application_shortcuts(&mut self, _ui: &Ui) {}
+
+    /// Hosts that reserve the vertical-tabs chord can supply an alternative.
+    fn vertical_tabs_shortcut(&self) -> KeyboardShortcut {
+        PortalShell::TOGGLE_TABS_VERTICAL_SHORTCUT
+    }
+
+    /// Render host dialogs even when the omnibar is hidden.
+    fn show_window_overlays(&mut self, _ui: &mut Ui, _window: PortalWindowId) {}
+
     /// Invoked once at the beginning of [`PortalShell::draw`] before loading preferences or drawing windows.
     fn on_frame_begin(&mut self, _ui: &mut Ui) {}
 
@@ -313,6 +325,9 @@ where
     }
 
     /// Optional context menu rendered on empty CentralPanel background right-clicks.
+    /// Host actions on the clicked tab, which may be in an inactive pane.
+    fn show_tab_context_actions(&self, _ui: &mut Ui, _tab: PortalTabId, _route: &R) {}
+
     fn show_background_context_menu(&mut self, _ui: &mut Ui, _window: PortalWindowId) {}
 
     /// Optional custom drag-preview tooltip when the host uses a domain-specific drag payload.

@@ -204,6 +204,7 @@ impl PortalShell {
         host.on_active_context_changed();
         let focused = ui.input(|input| input.focused);
         if focused && host.shortcuts_enabled() {
+            host.handle_application_shortcuts(ui);
             host.handle_history_input(ui);
             Self::handle_tab_shortcuts(host, ui);
             Self::handle_sidebar_shortcuts(host, ui);
@@ -241,6 +242,7 @@ impl PortalShell {
             if prefs.status_bar == StatusBarPresentation::Floating && window_id.is_root() {
                 host.show_floating_status(ui);
             }
+            host.show_window_overlays(ui, window_id);
         });
     }
 
@@ -958,7 +960,7 @@ impl PortalShell {
         let (tabs_vertical, tabs_horizontal, resource_vertical, resource_horizontal) = ui
             .input_mut(|input| {
                 (
-                    consume_exact_shortcut(input, &Self::TOGGLE_TABS_VERTICAL_SHORTCUT),
+                    consume_exact_shortcut(input, &host.vertical_tabs_shortcut()),
                     consume_exact_shortcut(input, &Self::TOGGLE_TABS_HORIZONTAL_SHORTCUT),
                     consume_exact_shortcut(input, &Self::TOGGLE_RESOURCE_NAV_VERTICAL_SHORTCUT),
                     consume_exact_shortcut(input, &Self::TOGGLE_RESOURCE_NAV_HORIZONTAL_SHORTCUT),
@@ -1303,6 +1305,7 @@ impl PortalShell {
             let can_refresh = host.can_refresh(tab.id, tab.target());
             response.context_menu(|ui| {
                 show_portal_tab_menu(ui, tabs, tab, can_refresh, action);
+                host.show_tab_context_actions(ui,tab.id,tab.target());
             });
         });
     }
@@ -2350,7 +2353,7 @@ impl PortalShell {
     }
 }
 
-fn consume_exact_shortcut(input: &mut InputState, shortcut: &KeyboardShortcut) -> bool {
+pub fn consume_exact_shortcut(input: &mut InputState, shortcut: &KeyboardShortcut) -> bool {
     let mut triggered = false;
     input.events.retain(|event| {
         if let Event::Key {

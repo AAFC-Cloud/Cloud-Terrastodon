@@ -1,4 +1,4 @@
-use crate::portal_address::format_shell_command;
+use crate::format_shell_command;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure_cli::AzureArgs;
 use cloud_terrastodon_azure_cli::AzureCommand;
@@ -23,8 +23,8 @@ pub(crate) fn resource_group_list_command(
 mod tests {
     use super::*;
     use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
     use cloud_terrastodon_azure::AzureTenantId;
-    use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 
     #[test]
     fn command_round_trips_the_inventory_authentication_selection() -> Result<()> {

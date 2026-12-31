@@ -85,6 +85,8 @@ mod entra_directory_objects_by_ids_request;
 mod entra_directory_objects_by_ids_request_body;
 mod entra_group_audit_log_list_request;
 mod entra_group_get_batch_request;
+mod entra_group_selection_request;
+pub use entra_group_selection_request::EntraGroupSelectionRequest;
 mod entra_group_get_request;
 mod entra_group_list_by_member_request;
 mod entra_group_list_by_owner_request;

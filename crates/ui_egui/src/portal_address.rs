@@ -23,7 +23,6 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_window_id::PortalWindowId;
 use crate::registry_view::RegistryView;
-use crate::resource_group_list_command::resource_group_list_command;
 use crate::response_tooltip::ResponseTooltip;
 use crate::scope_cost::CostAnalysisState;
 use crate::scope_cost::cost_alert_list_cli_command;
@@ -44,7 +43,6 @@ use cloud_terrastodon_auth_types::CloudTerrastodonAccountAlias;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_azure::EntraApplicationClientId;
-use cloud_terrastodon_azure::EntraUserId;
 use cloud_terrastodon_azure::PercentEncodeExt;
 use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_azure_cli::audit_cli::AzureAuditArgs;
@@ -53,33 +51,21 @@ use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraAppl
 use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraApplicationRegistrationListArgs;
 use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraApplicationRegistrationOwnersArgs;
 use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraApplicationRegistrationShowArgs;
-use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupAuditLogArgs;
-use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupAzureRoleAssignmentsArgs;
 use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupListArgs;
-use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupRoleAssignmentsArgs;
 use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupSearchArgs;
-use cloud_terrastodon_azure_cli::entra::group::member::AzureEntraGroupMemberListArgs;
-use cloud_terrastodon_azure_cli::entra::group::owner::AzureEntraGroupOwnerListArgs;
 use cloud_terrastodon_azure_cli::entra::service_principal::AzureEntraServicePrincipalApiPermissionCatalogueArgs;
-use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserApplicationAssignmentsArgs;
-use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserAzureRoleAssignmentsArgs;
-use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserListArgs;
 use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserMeArgs;
-use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserOwnedApplicationsArgs;
-use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserOwnedGroupsArgs;
-use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserShowArgs;
 use cloud_terrastodon_azure_cli::resource::AzureResourceShowArgs;
 use cloud_terrastodon_azure_cli::storage::account::AzureStorageAccountAuditArgs;
 use cloud_terrastodon_azure_cli::storage::blob::container::AzureStorageBlobContainerListArgs;
 use cloud_terrastodon_azure_cli::storage::blob::container::AzureStorageBlobContainerShowArgs;
 use cloud_terrastodon_azure_cli::tenant::AzureTenantShowArgs;
-use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemExpand;
+use cloud_terrastodon_azure_devops::AzureDevOpsProjectWorkItemListRequest;
 use cloud_terrastodon_azure_devops_cli::AzureDevOpsAuditArgs;
 use cloud_terrastodon_azure_devops_cli::AzureDevOpsEntraPermissionsArgs;
 use cloud_terrastodon_azure_devops_cli::license_entitlement::user::AzureDevOpsLicenseEntitlementUserListArgs;
 use cloud_terrastodon_azure_devops_cli::organization::AzureDevOpsOrganizationShowArgs;
-use cloud_terrastodon_azure_devops_cli::project::list::AzureDevOpsProjectListArgs;
-use cloud_terrastodon_azure_devops_cli::work_item::show::AzureDevOpsWorkItemShowArgs;
+use cloud_terrastodon_azure_devops_cli::work_item::recent::AzureDevOpsWorkItemRecentArgs;
 use cloud_terrastodon_bmc_helix::BmcHelixTicketListRequest;
 use cloud_terrastodon_bmc_helix::BmcHelixWorkOrderListRequest;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixServerShowArgs;
@@ -91,12 +77,12 @@ use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_shell::SafetyHistoryArgs;
 use cloud_terrastodon_shell::SafetyProfileShowArgs;
 use cloud_terrastodon_shell::SafetyRuleShowArgs;
-use cloud_terrastodon_shell::agent_chat::AgentChatListArgs;
 use cloud_terrastodon_shell::agent_chat::AgentChatShowArgs;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
+use eframe::egui::Id;
 use eframe::egui::Layout;
 use eframe::egui::OpenUrl;
 use eframe::egui::Response;
@@ -137,6 +123,9 @@ impl PortalAddress {
         account_alias: Option<&CloudTerrastodonAccountAlias>,
         inventory: Option<&AzureDevOpsProjectInventory>,
     ) -> Result<Option<String>> {
+        if let Some(address) = target.navigation_address(None, Some(selection)) {
+            return address.text().map(Some);
+        }
         let authentication = match selection {
             AzureDevOpsAuthSelection::Bearer(selection) => AzureDevOpsAuthenticationArgs {
                 tenant: Some(selection.tenant_id.into()),
@@ -167,18 +156,6 @@ impl PortalAddress {
         match target {
             PortalTabTarget::AzureDevOpsOrganization {
                 organization,
-                view: PortalAzureDevOpsOrganizationView::Projects,
-            } => format_shell_command(
-                "ct az devops project list".to_owned(),
-                &AzureDevOpsProjectListArgs {
-                    no_cache: false,
-                    organization: organization.as_ref().clone(),
-                    authentication,
-                },
-            )
-            .map(Some),
-            PortalTabTarget::AzureDevOpsOrganization {
-                organization,
                 view: PortalAzureDevOpsOrganizationView::Users,
             } if organization.organization_name().is_ok() => format_shell_command(
                 "ct az devops license-entitlement user list".to_owned(),
@@ -192,8 +169,18 @@ impl PortalAddress {
             PortalTabTarget::AzureDevOpsProject {
                 organization,
                 project,
-                view,
-            } => view.cli_command(organization, *project, authentication),
+                view: PortalAzureDevOpsProjectView::WorkItems,
+            } => format_shell_command(
+                "ct az devops work-item recent".to_owned(),
+                &AzureDevOpsWorkItemRecentArgs {
+                    organization: organization.as_ref().clone(),
+                    project: (*project).into(),
+                    authentication,
+                    limit: AzureDevOpsProjectWorkItemListRequest::DEFAULT_LIMIT,
+                    no_cache: false,
+                },
+            )
+            .map(Some),
             PortalTabTarget::AzureDevOpsPipeline {
                 organization,
                 project,
@@ -203,24 +190,6 @@ impl PortalAddress {
             PortalTabTarget::AzureDevOpsPipelineRun(run) => {
                 run.cli_command(authentication).map(Some)
             }
-            PortalTabTarget::AzureDevOpsWorkItem {
-                organization,
-                project,
-                id,
-            } => format_shell_command(
-                "ct az devops work-item show".to_owned(),
-                &AzureDevOpsWorkItemShowArgs {
-                    organization: organization.as_ref().clone(),
-                    project: (*project).into(),
-                    authentication,
-                    id: *id,
-                    expand: AzureDevOpsWorkItemExpand::All,
-                    fields: None,
-                    as_of: None,
-                    no_cache: false,
-                },
-            )
-            .map(Some),
             _ => Ok(None),
         }
     }
@@ -230,6 +199,9 @@ impl PortalAddress {
         authentication: Option<AzureBearerAuthenticationSelection>,
         account_alias: Option<&CloudTerrastodonAccountAlias>,
     ) -> Result<Option<String>> {
+        if let Some(address) = target.navigation_address(authentication, None) {
+            return address.text().map(Some);
+        }
         match target {
             PortalTabTarget::Page(PortalPage::Registry) => {
                 return RegistryView::Types.command().map(Some);
@@ -239,10 +211,6 @@ impl PortalAddress {
             PortalTabTarget::ModVersion(key) => return Ok(Some(format!("ct mod inspect {key}"))),
             PortalTabTarget::Operation { address, .. } => return Ok(Some(address.to_string())),
             PortalTabTarget::Page(PortalPage::Mods) => return Ok(Some("ct mod list".into())),
-            PortalTabTarget::Page(PortalPage::AgentChat) => {
-                return format_shell_command("ct agent chat list".into(), &AgentChatListArgs {})
-                    .map(Some);
-            }
             PortalTabTarget::Chat { id, .. } => {
                 return format_shell_command(
                     "ct agent chat show".into(),
@@ -263,12 +231,6 @@ impl PortalAddress {
                     crate::canvas::CanvasView::History => "history",
                 };
                 return Ok(Some(format!("ct excalidraw {verb} {id}")));
-            }
-            PortalTabTarget::Page(PortalPage::Notebooks) => {
-                return Ok(Some("ct notebook list".into()));
-            }
-            PortalTabTarget::Notebook { id, .. } => {
-                return Ok(Some(format!("ct notebook show {id}")));
             }
             PortalTabTarget::Page(PortalPage::ShellCommands) => {
                 return Ok(Some("ct shell \"help list --short\"".into()));
@@ -370,9 +332,6 @@ impl PortalAddress {
         };
         let authentication = authentication_args(selection, account_alias);
         let command = match target {
-            PortalTabTarget::Page(PortalPage::ResourceGroups) => {
-                resource_group_list_command(authentication)?
-            }
             PortalTabTarget::Page(PortalPage::Auditing) => format_cli_command(
                 "audit",
                 &AzureAuditArgs {
@@ -385,33 +344,6 @@ impl PortalAddress {
                 &AzureStorageAccountAuditArgs {
                     authentication,
                     clean: false,
-                },
-            )?,
-            PortalTabTarget::Page(
-                page @ (PortalPage::Resources
-                | PortalPage::Subscriptions
-                | PortalPage::StorageAccounts),
-            ) => {
-                let operation = match page {
-                    PortalPage::Resources => "resource list",
-                    PortalPage::Subscriptions => "subscription list",
-                    _ => "storage account list",
-                };
-                format_cli_command(operation, &authentication)?
-            }
-            PortalTabTarget::Page(PortalPage::EntraUsers) => format_cli_command(
-                "entra user list",
-                &AzureEntraUserListArgs {
-                    authentication,
-                    no_cache: false,
-                },
-            )?,
-            PortalTabTarget::Page(PortalPage::EntraGroups) => format_cli_command(
-                "entra group list",
-                &AzureEntraGroupListArgs {
-                    authentication,
-                    for_member: None,
-                    no_cache: false,
                 },
             )?,
             PortalTabTarget::Page(PortalPage::EntraAppRegistrations) => format_cli_command(
@@ -440,83 +372,42 @@ impl PortalAddress {
                     no_cache: false,
                 },
             )?,
-            PortalTabTarget::EntraUser(id) => format_cli_command(
-                "entra user show",
-                &AzureEntraUserShowArgs {
+            PortalTabTarget::EntraUserSection {
+                user: EntraUserSubject::Directory(id),
+                section: EntraUserSection::GroupMemberships,
+            } => format_cli_command(
+                "entra group list",
+                &AzureEntraGroupListArgs {
                     authentication,
-                    user: (*id).into(),
-                    deep: false,
+                    for_member: Some((*id).into()),
                     no_cache: false,
                 },
             )?,
             PortalTabTarget::EntraUserSection {
                 user: EntraUserSubject::Directory(id),
-                section,
-            } => entra_user_section_command(authentication, *id, *section)?,
-            PortalTabTarget::EntraGroup(id)
-            | PortalTabTarget::EntraGroupSection {
+                section: EntraUserSection::AzureDevOpsPermissions,
+            } => format_cli_command(
+                "devops entra-permissions",
+                &AzureDevOpsEntraPermissionsArgs {
+                    user: Some(*id),
+                    group: None,
+                    application: None,
+                    organization: Vec::new(),
+                    authentication: AzureAuthenticationArgs {
+                        tenant: authentication.tenant,
+                        ..Default::default()
+                    },
+                    no_cache: false,
+                },
+            )?,
+            PortalTabTarget::EntraGroupSection {
                 group_id: id,
-                section: EntraGroupSection::Overview | EntraGroupSection::Properties,
+                section: EntraGroupSection::Properties,
             } => format_cli_command(
                 "entra group search",
                 &AzureEntraGroupSearchArgs {
                     authentication,
                     search_term: id.to_string(),
-                    no_cache: false,
-                },
-            )?,
-            PortalTabTarget::EntraGroupSection {
-                group_id,
-                section: EntraGroupSection::Owners,
-            } => format_cli_command(
-                "entra group owner list",
-                &AzureEntraGroupOwnerListArgs {
-                    authentication,
-                    group_id: *group_id,
-                    no_cache: false,
-                },
-            )?,
-            PortalTabTarget::EntraGroupSection {
-                group_id,
-                section: EntraGroupSection::RoleAssignments,
-            } => format_cli_command(
-                "entra group role-assignments",
-                &AzureEntraGroupRoleAssignmentsArgs {
-                    authentication,
-                    group_id: *group_id,
-                    no_cache: false,
-                },
-            )?,
-            PortalTabTarget::EntraGroupSection {
-                group_id,
-                section: EntraGroupSection::AzureRoleAssignments,
-            } => format_cli_command(
-                "entra group azure-role-assignments",
-                &AzureEntraGroupAzureRoleAssignmentsArgs {
-                    authentication,
-                    group_id: *group_id,
-                    no_cache: false,
-                },
-            )?,
-            PortalTabTarget::EntraGroupSection {
-                group_id,
-                section: EntraGroupSection::AuditLog,
-            } => format_cli_command(
-                "entra group audit-log",
-                &AzureEntraGroupAuditLogArgs {
-                    authentication,
-                    group_id: *group_id,
-                    no_cache: false,
-                },
-            )?,
-            PortalTabTarget::EntraGroupSection {
-                group_id,
-                section: EntraGroupSection::Members,
-            } => format_cli_command(
-                "entra group member list",
-                &AzureEntraGroupMemberListArgs {
-                    authentication,
-                    group_id: *group_id,
                     no_cache: false,
                 },
             )?,
@@ -610,8 +501,7 @@ impl PortalAddress {
                     no_cache: false,
                 },
             )?,
-            PortalTabTarget::StorageAccount(id)
-            | PortalTabTarget::ScopeView {
+            PortalTabTarget::ScopeView {
                 scope: PortalResourceScope::StorageAccount(id),
                 view: PortalScopeView::Networking,
             } => storage_account_show_command(authentication, id, false, None)?,
@@ -691,6 +581,7 @@ impl PortalAddress {
                 user: EntraUserSubject::SignedIn,
                 ..
             } => return None,
+            PortalTabTarget::EntraGroupSelection { .. } => return None,
             PortalTabTarget::EntraGroup(id) => id.to_string(),
             PortalTabTarget::EntraGroupSection { group_id, .. } => group_id.to_string(),
             PortalTabTarget::EntraServicePrincipal(id) => id.to_string(),
@@ -934,6 +825,13 @@ impl PortalAddress {
     ) -> bool {
         let appearance = UiAppearancePreferences::load(ui.ctx());
         let format_id = ui.make_persistent_id("portal-address-format");
+        if let Some(tab) = tab_id
+            && let Some(format) = ui.data_mut(|data| {
+                data.remove_temp::<PortalAddressFormat>(Id::new(("open-address-format", tab)))
+            })
+        {
+            ui.data_mut(|data| data.insert_temp(format_id, format));
+        }
         let selected = ui.data(|data| data.get_temp::<PortalAddressFormat>(format_id));
         let mut format = selected
             .filter(|&format| self.value(format).is_some())
@@ -1164,78 +1062,6 @@ fn format_cli_command(operation: &str, args: &impl ToArgs) -> Result<String> {
     format_shell_command(format!("ct az {operation}"), args)
 }
 
-fn entra_user_section_command(
-    authentication: AzureAuthenticationArgs,
-    user_id: EntraUserId,
-    section: EntraUserSection,
-) -> Result<String> {
-    match section {
-        EntraUserSection::Overview | EntraUserSection::DirectoryAttributes => format_cli_command(
-            "entra user show",
-            &AzureEntraUserShowArgs {
-                authentication,
-                user: user_id.into(),
-                deep: section == EntraUserSection::DirectoryAttributes,
-                no_cache: false,
-            },
-        ),
-        EntraUserSection::GroupMemberships => format_cli_command(
-            "entra group list",
-            &AzureEntraGroupListArgs {
-                authentication,
-                for_member: Some(user_id.into()),
-                no_cache: false,
-            },
-        ),
-        EntraUserSection::GroupOwnerships => format_cli_command(
-            "entra user owned-groups",
-            &AzureEntraUserOwnedGroupsArgs {
-                authentication,
-                user_id,
-                no_cache: false,
-            },
-        ),
-        EntraUserSection::ApplicationOwnership => format_cli_command(
-            "entra user owned-applications",
-            &AzureEntraUserOwnedApplicationsArgs {
-                authentication,
-                user_id,
-                no_cache: false,
-            },
-        ),
-        EntraUserSection::ApplicationAssignments => format_cli_command(
-            "entra user application-assignments",
-            &AzureEntraUserApplicationAssignmentsArgs {
-                authentication,
-                user_id,
-                no_cache: false,
-            },
-        ),
-        EntraUserSection::AzureRoleAssignments => format_cli_command(
-            "entra user azure-role-assignments",
-            &AzureEntraUserAzureRoleAssignmentsArgs {
-                authentication,
-                user_id,
-                no_cache: false,
-            },
-        ),
-        EntraUserSection::AzureDevOpsPermissions => format_cli_command(
-            "devops entra-permissions",
-            &AzureDevOpsEntraPermissionsArgs {
-                user: Some(user_id),
-                group: None,
-                application: None,
-                organization: Vec::new(),
-                authentication: AzureAuthenticationArgs {
-                    tenant: authentication.tenant,
-                    ..Default::default()
-                },
-                no_cache: false,
-            },
-        ),
-    }
-}
-
 fn resource_show_command(
     authentication: AzureAuthenticationArgs,
     resource: String,
@@ -1256,33 +1082,7 @@ fn resource_show_command(
     format_shell_command(format!("ct{format_flag} az resource show"), &args)
 }
 
-pub fn format_shell_command(mut command: String, args: &impl ToArgs) -> Result<String> {
-    for arg in args.to_args()? {
-        let arg = arg.to_string_lossy();
-        command.push(' ');
-        if arg
-            .chars()
-            .all(|c| c.is_alphanumeric() || "/-_.".contains(c))
-        {
-            command.push_str(&arg);
-        } else {
-            // The display command is copied into PowerShell on Windows and a POSIX shell elsewhere.
-            command.push('\'');
-            #[cfg(windows)]
-            for c in arg.chars() {
-                // PowerShell treats curly single quotes as string delimiters too.
-                if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') {
-                    command.push(c);
-                }
-                command.push(c);
-            }
-            #[cfg(not(windows))]
-            command.push_str(&arg.replace('\'', "'\\''"));
-            command.push('\'');
-        }
-    }
-    Ok(command)
-}
+pub use cloud_terrastodon_shell::format_shell_command;
 
 impl MyApp {
     fn helix_cli_command(&self, target: &PortalTabTarget) -> Result<Option<String>> {
@@ -1362,7 +1162,7 @@ impl MyApp {
         .map(Some)
     }
 
-    fn portal_account_alias(
+    pub(crate) fn portal_account_alias(
         &self,
         account_id: CloudTerrastodonAccountId,
     ) -> Option<&CloudTerrastodonAccountAlias> {
@@ -1579,7 +1379,7 @@ impl MyApp {
                     && address.cli_command.as_ref().ok().and_then(Option::as_deref)
                         != active_cost_cli_text)
         }) {
-            let address = PortalAddress {
+            let mut address = PortalAddress {
                 target: target.clone(),
                 authentication,
                 devops_authentication,
@@ -1617,6 +1417,14 @@ impl MyApp {
                     ),
                 },
             };
+            if let Some(location) = target.navigation_address(authentication, devops_authentication)
+            {
+                address.azure_portal_url = self
+                    .navigation_visit(tab)
+                    .and_then(|visit| visit.origin.clone())
+                    .or_else(|| location.portable())
+                    .map(|url| url.to_string());
+            }
             self.portal_addresses.insert(tab, address);
         }
         self.portal_addresses.get(&tab).is_some_and(|address| {
@@ -1791,10 +1599,8 @@ mod tests {
         assert!(command.starts_with("ct az devops agent pool entitlement list "));
         assert!(command.contains(&organization.expanded_form()));
         assert!(command.contains(&format!("--project {project_id}")));
-        #[cfg(windows)]
-        assert!(command.contains("--account 'automation’’s pat'"));
-        #[cfg(not(windows))]
-        assert!(command.contains("--account 'automation’s pat'"));
+        assert!(command.contains(&format!("--account {account_id}")));
+        assert!(!command.contains("automation"));
         assert!(command.contains("--auth-source pat"));
         assert_eq!(
             PortalAddress::identifier(&target).as_deref(),
@@ -2030,7 +1836,7 @@ mod tests {
             (PortalTabTarget::EntraUser(object_id.parse()?), "user show"),
             (
                 PortalTabTarget::EntraGroup(object_id.parse()?),
-                "group search",
+                "group show",
             ),
             (
                 PortalTabTarget::EntraAppRegistration(object_id.parse()?),
@@ -2044,6 +1850,11 @@ mod tests {
         ] {
             let command = PortalAddress::cli_command(&target, Some(authentication), None)?.unwrap();
             assert!(command.starts_with(&format!("ct az entra {operation} ")));
+            if target.can_favorite() {
+                let saved = command.parse::<cloud_terrastodon_shell::NavigationAddress>()?;
+                assert_eq!(saved.authentication(), Some(authentication.into()));
+                assert_eq!(PortalTabTarget::from_navigation_address(&saved)?, target);
+            }
             assert!(command.contains(object_id));
             assert!(command.contains(account_id));
             assert_eq!(

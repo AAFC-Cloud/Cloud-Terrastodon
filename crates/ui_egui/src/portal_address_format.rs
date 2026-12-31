@@ -1,7 +1,8 @@
 /// The representations of a desktop destination shown in the address bar.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Default)]
 pub(crate) enum PortalAddressFormat {
     PortalUrl,
+    #[default]
     Cli,
     Id,
 }

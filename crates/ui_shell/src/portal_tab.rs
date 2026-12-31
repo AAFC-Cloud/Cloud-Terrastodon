@@ -12,6 +12,7 @@ pub struct PortalTab<R, M = ()> {
     pub meta: M,
     visits: Vec<R>,
     position: usize,
+    evicted_visits: usize,
     pub id: PortalTabId,
     pub pane: PortalPaneId,
     pub preview: bool,
@@ -30,6 +31,7 @@ where
             meta: M::default(),
             visits: vec![target],
             position: 0,
+            evicted_visits: 0,
             id,
             pane: PortalPaneId::default(),
             preview,
@@ -55,6 +57,13 @@ where
         (&self.visits, self.position)
     }
 
+    /// Position for host-owned visit metadata. Evicting earlier history
+    /// leaves the surviving entries at their original positions.
+    #[must_use]
+    pub fn history_position(&self) -> usize {
+        self.evicted_visits + self.position
+    }
+
     pub fn navigate(&mut self, target: R) -> bool {
         if self.target() == &target {
             return false;
@@ -62,6 +71,7 @@ where
         self.visits.truncate(self.position + 1);
         if self.visits.len() == MAX_VISITS {
             self.visits.remove(0);
+            self.evicted_visits += 1;
         }
         self.visits.push(target);
         self.position = self.visits.len() - 1;
@@ -126,5 +136,10 @@ mod tests {
         assert_eq!(visits.len(), MAX_VISITS);
         assert_eq!(position, MAX_VISITS - 1);
         assert_eq!(visits.first(), Some(&TestRoute::Item("0".to_owned())));
+        assert_eq!(tab.history_position(), MAX_VISITS);
+        assert!(tab.go_to(0));
+        assert_eq!(tab.history_position(), 1);
+        assert!(tab.navigate(TestRoute::Home));
+        assert_eq!(tab.history_position(), 2);
     }
 }

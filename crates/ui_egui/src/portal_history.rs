@@ -105,6 +105,7 @@ mod tests {
             visited_at: Timestamp::UNIX_EPOCH,
             resource_kind: None,
             authentication: None,
+            devops_authentication: None,
         });
         let mut storage = TestStorage::default();
         history.save(&mut storage);
@@ -136,6 +137,7 @@ mod tests {
             visited_at: Timestamp::UNIX_EPOCH,
             resource_kind: None,
             authentication: None,
+            devops_authentication: None,
         });
         let mut storage = TestStorage::default();
         history.save(&mut storage);
@@ -177,6 +179,7 @@ mod tests {
                 visited_at: Timestamp::from_second(seconds).unwrap(),
                 resource_kind: None,
                 authentication: Some(first_account),
+                devops_authentication: None,
             });
         }
         assert_eq!(
@@ -215,6 +218,45 @@ mod tests {
         assert_eq!(
             other.iter().map(|entry| &entry.target).collect::<Vec<_>>(),
             [&about, &path]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn favorites_history_keeps_pat_scope_and_omits_absent_scope() -> eyre::Result<()> {
+        use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
+        let scope = AzureDevOpsAuthSelection::PersonalAccessToken {
+            account_id: "00000000-0000-0000-0000-000000000001".parse()?,
+        };
+        let mut visit = PortalHistoryEntry {
+            target: PortalTabTarget::AzureDevOpsWorkItem {
+                organization: Box::new("https://dev.azure.com/example".parse()?),
+                project: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".parse()?,
+                id: "42".parse()?,
+            },
+            tab: Some(PortalTabId(7)),
+            title: "Review".into(),
+            visited_at: Timestamp::from_second(34)?,
+            resource_kind: None,
+            authentication: None,
+            devops_authentication: None,
+        };
+        let previous = facet_json::to_string(&visit)?;
+        assert!(!previous.contains("devops_authentication"));
+        assert!(
+            facet_json::from_str::<PortalHistoryEntry>(&previous)?
+                .devops_authentication
+                .is_none()
+        );
+        visit.devops_authentication = Some(scope);
+        let mut history = PortalHistory::default();
+        history.record(visit);
+        let mut storage = TestStorage::default();
+        history.save(&mut storage);
+        let history = PortalHistory::restore(Some(&storage));
+        assert_eq!(
+            history.visible(None, None)[0].devops_authentication,
+            Some(scope)
         );
         Ok(())
     }

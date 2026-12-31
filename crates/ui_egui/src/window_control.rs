@@ -35,10 +35,23 @@ pub(crate) struct WindowControl {
 }
 
 impl WindowControl {
-    pub(crate) fn start() -> Self {
+    pub(crate) fn channel() -> (Self, mpsc::Sender<WindowRequest>) {
         let (queue, requests) = mpsc::channel(8);
-        let ctx = Arc::new(OnceLock::<Context>::new());
-        let wake = ctx.clone();
+        let (deliver, completed) = mpsc::unbounded_channel();
+        (
+            Self {
+                ctx: Arc::default(),
+                requests,
+                deliver,
+                completed,
+            },
+            queue,
+        )
+    }
+
+    pub(crate) fn start() -> Self {
+        let (control, queue) = Self::channel();
+        let wake = control.ctx.clone();
         tokio::spawn(async move {
             let repaint = Arc::new(move || {
                 if let Some(ctx) = wake.get() {
@@ -49,13 +62,7 @@ impl WindowControl {
                 tracing::warn!(%error, "Window control unavailable");
             }
         });
-        let (deliver, completed) = mpsc::unbounded_channel();
-        Self {
-            ctx,
-            requests,
-            deliver,
-            completed,
-        }
+        control
     }
 }
 
@@ -223,6 +230,12 @@ impl MyApp {
                     .tabs
                     .tab_mut(id)
                     .ok_or_else(|| eyre::eyre!("tab closed"))?;
+                ensure!(
+                    matches!(caller, CallerPrincipal::Human)
+                        || matches!(action, WindowAction::TabShow { .. })
+                        || !matches!(tab.target(), PortalTabTarget::Page(PortalPage::Favorites)),
+                    "Tab action unavailable"
+                );
                 match action {
                     WindowAction::TabPatch { patch_json, .. } => {
                         let patch: PortalTabUiPatch = facet_json::from_str(&patch_json)?;

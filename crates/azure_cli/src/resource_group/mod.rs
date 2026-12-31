@@ -1,9 +1,10 @@
 pub mod azure_resource_group_browse_cli;
 pub mod azure_resource_group_cli;
 pub mod azure_resource_group_list_cli;
-
+mod azure_resource_group_show_cli;
 pub use azure_resource_group_browse_cli::AzureResourceGroupBrowseArgs;
 pub use azure_resource_group_browse_cli::browse_resource_groups;
 pub use azure_resource_group_cli::AzureResourceGroupArgs;
 pub use azure_resource_group_cli::AzureResourceGroupCommand;
 pub use azure_resource_group_list_cli::AzureResourceGroupListArgs;
+pub use azure_resource_group_show_cli::AzureResourceGroupShowArgs;

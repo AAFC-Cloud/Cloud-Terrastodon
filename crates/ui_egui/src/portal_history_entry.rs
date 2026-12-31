@@ -2,6 +2,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_azure::ResourceType;
 use facet::Facet;
 use jiff::Timestamp;
@@ -19,6 +20,8 @@ pub(crate) struct PortalHistoryEntry {
     pub visited_at: Timestamp,
     pub resource_kind: Option<ResourceType>,
     pub authentication: Option<AzureBearerAuthenticationSelection>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub devops_authentication: Option<AzureDevOpsAuthSelection>,
 }
 
 impl PortalHistoryEntry {

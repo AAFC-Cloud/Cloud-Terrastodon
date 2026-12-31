@@ -67,6 +67,17 @@ pub(crate) trait PortalTabCloudExt {
 
 impl PortalTabCloudExt for PortalTab {
     fn inspect(&self, active: bool, caller: &CallerPrincipal) -> PortalTabUiState {
+        if !matches!(caller, CallerPrincipal::Human)
+            && matches!(self.target(), PortalTabTarget::Page(PortalPage::Favorites))
+        {
+            // The library, search, selection and any pending edit are private.
+            // A tab grant must never project the manager's semantic controls.
+            return PortalTabUiState {
+                tab_id: self.id.0,
+                is_active: active,
+                ..Default::default()
+            };
+        }
         let mut state = self.meta.clone();
         state.is_active = active;
         let mut root = SemanticNode::guest("pane", SemanticRole::Pane, &state.title);
@@ -93,5 +104,49 @@ impl PortalTabCloudExt for PortalTab {
             state.expanded_action_cells.clear();
         }
         state
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+
+    #[test]
+    fn favorites_manager_keeps_even_guest_nodes_out_of_window_grants() {
+        let mut tab = PortalTab::new(
+            PortalTabId(17),
+            PortalTabTarget::Page(PortalPage::Favorites),
+            false,
+        );
+        tab.meta.selected_ids.push("private-selection".to_owned());
+        let mut tree = tab
+            .inspect(true, &CallerPrincipal::Human)
+            .semantics
+            .unwrap();
+        tree.nodes.push(SemanticNode::guest(
+            "label",
+            SemanticRole::Pane,
+            "private-name",
+        ));
+        tab.meta.semantics = Some(tree);
+        for caller in [
+            CallerPrincipal::AnonymousAgent,
+            CallerPrincipal::NotebookCell {
+                notebook_id: "book".into(),
+                cell_id: "cell".into(),
+                origin: ExecutionOrigin::User,
+                chat_id: None,
+            },
+        ] {
+            let inspected = tab.inspect(true, &caller);
+            assert!(inspected.semantics.is_none());
+            assert!(inspected.selected_ids.is_empty());
+            assert!(inspected.title.is_empty());
+            assert_eq!(inspected.tab_id, 17);
+        }
+        assert_eq!(
+            tab.inspect(true, &CallerPrincipal::Human).selected_ids,
+            ["private-selection"]
+        );
     }
 }

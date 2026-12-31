@@ -9,6 +9,7 @@ use crate::entra_group_data::EntraGroupData;
 use crate::entra_user_application_data::EntraUserApplicationData;
 use crate::entra_user_groups::EntraUserGroups;
 use crate::entra_user_permissions::EntraUserPermissions;
+use crate::navigation_visit::NavigationVisit;
 use crate::pim_activation::PimActivation;
 use crate::pim_role_inventory::PimRoleInventory;
 use crate::portal_pane_id::PortalPaneId;
@@ -30,6 +31,7 @@ use cloud_terrastodon_azure::AzureResourceGroupMap;
 use cloud_terrastodon_azure::EntraApplicationObjectId;
 use cloud_terrastodon_azure::EntraDirectoryObject;
 use cloud_terrastodon_azure::EntraGroupId;
+use cloud_terrastodon_azure::EntraGroupLookup;
 use cloud_terrastodon_azure::ManagementGroup;
 use cloud_terrastodon_azure::Resource;
 use cloud_terrastodon_azure::ResourceId;
@@ -40,6 +42,7 @@ use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::Id;
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -49,6 +52,9 @@ use std::sync::Arc;
 /// is independent of this state and can host pages with other credential choices.
 #[derive(Default)]
 pub(crate) struct PortalAzureContent {
+    /// Scoped credentials and optional original portal links for each visit in this tab.
+    pub navigation_visits: BTreeMap<usize, NavigationVisit>,
+    pub group_reviews: HashMap<Vec<EntraGroupId>, Loadable<Vec<EntraGroupLookup>>>,
     pub authentication: Option<AzureBearerAuthenticationSelection>,
     /// Unique within the window so late replies can find their issuing view.
     pub account_generation: u64,
@@ -142,6 +148,10 @@ impl PortalAzureContent {
                 .any(|lookup| matches!(lookup, Loadable::Loading { .. }))
             || self.storage_account_browser.is_loading()
             || self.storage_explorer.is_loading()
+            || self
+                .group_reviews
+                .values()
+                .any(|review| matches!(review, Loadable::Loading { .. }))
             || self.entra_directory.is_loading()
             || self.entra_user_groups.is_loading()
             || self.entra_user_applications.is_loading()
@@ -167,6 +177,7 @@ impl PortalAzureContent {
         let mut work_items = std::mem::take(&mut self.azure_devops_work_items);
         work_items.retain_edits_and_saves();
         *self = Self {
+            navigation_visits: std::mem::take(&mut self.navigation_visits),
             azure_devops_organization: self.azure_devops_organization.take(),
             devops_pat_accounts: std::mem::take(&mut self.devops_pat_accounts),
             devops_organization_generation: self.devops_organization_generation,
@@ -178,6 +189,7 @@ impl PortalAzureContent {
     /// Share initial choices with a newly opened page while giving it independent data.
     pub fn fork(&self, generation: u64) -> Self {
         Self {
+            navigation_visits: self.navigation_visits.clone(),
             azure_devops_organization: self.azure_devops_organization.clone(),
             devops_pat_accounts: self.devops_pat_accounts.clone(),
             ..Self::new(self.authentication, generation)
