@@ -1,3 +1,4 @@
+use crate::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
@@ -5,6 +6,7 @@ use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
+use facet::Shape;
 use facet_value::Value;
 use teamy_cancellation::CancellationScope;
 
@@ -19,6 +21,12 @@ pub struct ShellMappedEntry {
     /// The directory account captured by the selection that supplied this key.
     #[facet(skip)]
     pub key_account: Option<AzureBearerAuthenticationSelection>,
+    /// Facet identity before the key was materialized as a dynamic value.
+    #[facet(skip, opaque, default)]
+    pub key_shape: Option<&'static Shape>,
+    /// The bound row pipeline can describe projected lists even when empty.
+    #[facet(skip, opaque, default)]
+    pub value_shape: Option<ShellPipelineShape>,
 }
 
 impl ShellMappedEntry {

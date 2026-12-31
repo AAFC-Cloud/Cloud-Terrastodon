@@ -1,4 +1,5 @@
 use crate::AgentApprovalStore;
+use crate::ShellPipelineShape;
 use crate::ShellVariables;
 use crate::shell_row_expression::ShellRowExpression;
 use crate::shell_row_scope::ShellRowScope;
@@ -125,7 +126,7 @@ impl ShellRowProgram {
         variables: Option<&ShellVariables>,
         rule_store: Option<&AgentApprovalStore>,
         read_only: bool,
-    ) -> Result<CliOutput> {
+    ) -> Result<(CliOutput, Option<ShellPipelineShape>)> {
         match self {
             Self::Expression(expression) => {
                 expression
@@ -136,7 +137,7 @@ impl ShellRowProgram {
                 let (value, p) = self
                     .evaluate(scope, executor, variables, rule_store, read_only)
                     .await?;
-                Ok(CliOutput::facet(value).with_provenance(p))
+                Ok((CliOutput::facet(value).with_provenance(p), None))
             }
         }
     }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
 use uuid::Uuid;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ForeignShape {
     root: String,
     things: Arc<BTreeMap<String, Thing>>,

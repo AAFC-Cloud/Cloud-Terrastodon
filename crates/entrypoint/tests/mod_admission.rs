@@ -807,6 +807,8 @@ async fn admitted_companion_calls() -> Result<()> {
                     key: facet_value::Value::from(transcript),
                     value: facet_json::from_str(r#"{"Ok":"hello"}"#)?,
                     key_account: None,
+                    key_shape: None,
+                    value_shape: None,
                 };
                 demo_variables.set(key, cloud_terrastodon_app::CliOutput::facet(vec![entry]))?;
             }

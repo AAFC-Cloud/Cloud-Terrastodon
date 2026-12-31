@@ -1,3 +1,4 @@
+use crate::reflected_field_shape::ReflectedFieldShape;
 use crate::reflected_object_inspector_column::ReflectedObjectInspectorColumn;
 use crate::reflected_object_inspector_row::ReflectedObjectInspectorRow;
 use crate::reflected_object_inspector_sort::ReflectedObjectInspectorSort;
@@ -37,6 +38,11 @@ impl<'a> ReflectedObjectInspectorNode<'a> {
         let needle = filter.trim().to_lowercase();
         let filtering = !needle.is_empty();
         let mut roots = Self::collect_root_nodes(value, expanded, filtering);
+        for node in &mut roots {
+            if let Some(shape) = value.field_shape(&node.name) {
+                node.apply_shape(shape);
+            }
+        }
         if filtering {
             roots = Self::filter_nodes(roots, &needle);
         }
@@ -44,6 +50,17 @@ impl<'a> ReflectedObjectInspectorNode<'a> {
         let mut out = Vec::new();
         Self::flatten_nodes(roots, expanded, filtering, &mut out);
         out
+    }
+
+    fn apply_shape(&mut self, shape: ReflectedFieldShape) {
+        if let Some(name) = shape.display() {
+            self.type_name = name;
+        }
+        for child in &mut self.children {
+            if let Some(child_shape) = shape.child(&child.name) {
+                child.apply_shape(child_shape);
+            }
+        }
     }
 
     fn collect_root_nodes(
@@ -238,6 +255,9 @@ impl<'a> ReflectedObjectInspectorNode<'a> {
         }
         if let Ok(record) = peek.into_struct() {
             for (index, field) in record.ty().fields.iter().enumerate() {
+                if field.should_skip_serializing_unconditional() {
+                    continue;
+                }
                 let name = field.effective_name();
                 if field.is_sensitive() {
                     let path = join_path(prefix, name);
@@ -268,6 +288,9 @@ impl<'a> ReflectedObjectInspectorNode<'a> {
             && !variant.data.fields.is_empty()
         {
             for (index, field) in variant.data.fields.iter().enumerate() {
+                if field.should_skip_serializing_unconditional() {
+                    continue;
+                }
                 let name = field.effective_name();
                 if field.is_sensitive() {
                     let path = join_path(prefix, name);

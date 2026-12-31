@@ -11,6 +11,8 @@ pub enum ReflectedObjectFormat {
     Rich,
     /// Pretty-printed redacted JSON representation of the reflected object.
     Json,
+    /// The selected row rendered by Facet Pretty.
+    FacetPretty,
 }
 
 impl ReflectedObjectFormat {
@@ -20,6 +22,7 @@ impl ReflectedObjectFormat {
             Self::Summary => "Summary",
             Self::Rich => "Rich",
             Self::Json => "JSON",
+            Self::FacetPretty => "Facet Pretty",
         }
     }
 }

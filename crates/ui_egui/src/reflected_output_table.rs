@@ -7,6 +7,7 @@ use crate::windows::resource_groups_window::resource_group_columns;
 use cloud_terrastodon_azure::AzureResourceGroup;
 use cloud_terrastodon_shell::ShellPipelineShape;
 use cloud_terrastodon_shell::ShellShapeType;
+use cloud_terrastodon_ui_shell::reflected_field_shape::ReflectedFieldShape;
 use eframe::egui::Id;
 use eframe::egui::Ui;
 use facet::Def;
@@ -21,6 +22,7 @@ use std::collections::HashSet;
 pub(crate) struct ReflectedOutputTable<'a> {
     rows: ReflectedOutputRows<'a>,
     columns: Vec<ReflectedTableColumn>,
+    projected_fields: &'a [(String, &'static Shape)],
 }
 
 impl<'a> ReflectedOutputTable<'a> {
@@ -30,9 +32,23 @@ impl<'a> ReflectedOutputTable<'a> {
 
     pub(crate) fn new_with_shape(
         value: Peek<'a, 'static>,
-        pipeline_shape: Option<&ShellPipelineShape>,
+        pipeline_shape: Option<&'a ShellPipelineShape>,
     ) -> Option<Self> {
         let value = value.innermost_peek();
+        if let Some(shape @ ShellPipelineShape::Projection { fields, list }) = pipeline_shape {
+            let rows = if !list {
+                ReflectedOutputRows::Record(value)
+            } else if let Ok(rows) = value.into_list_like() {
+                ReflectedOutputRows::List(rows)
+            } else {
+                ReflectedOutputRows::DynamicArray(value.into_dynamic_value().ok()?)
+            };
+            return Some(Self {
+                rows,
+                columns: Self::columns_for_pipeline_shape(shape),
+                projected_fields: fields,
+            });
+        }
         if let Some(row) = match value.shape().def {
             Def::List(list) => Some(list.t),
             Def::Array(array) => Some(array.t),
@@ -58,6 +74,7 @@ impl<'a> ReflectedOutputTable<'a> {
             return Some(Self {
                 rows: ReflectedOutputRows::List(list),
                 columns,
+                projected_fields: &[],
             });
         }
 
@@ -82,6 +99,7 @@ impl<'a> ReflectedOutputTable<'a> {
             return Some(Self {
                 rows: ReflectedOutputRows::DynamicArray(dynamic),
                 columns,
+                projected_fields: &[],
             });
         }
 
@@ -89,6 +107,12 @@ impl<'a> ReflectedOutputTable<'a> {
     }
 
     pub(crate) fn show(&self, ui: &mut Ui, id: Id, height: f32) -> Option<PortalTabOpen> {
+        let resolve = |_: Peek<'_, 'static>, name: &str| {
+            self.projected_fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, shape)| ReflectedFieldShape::Value(shape))
+        };
         ReflectedTable::new(id, &self.columns)
             .without_selection()
             .with_object_inspector()
@@ -96,7 +120,11 @@ impl<'a> ReflectedOutputTable<'a> {
                 ui,
                 height,
                 self.rows.len(),
-                |index| self.rows.get(index).map(ReflectedValue::from_peek),
+                |index| {
+                    self.rows
+                        .get(index)
+                        .map(|row| ReflectedValue::from_peek(row).with_field_shapes(&resolve))
+                },
                 None,
             )
     }

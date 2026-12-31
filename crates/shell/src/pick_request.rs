@@ -1,5 +1,6 @@
 use crate::SelectCommand;
 use crate::shell_list_view::ShellListView;
+use crate::shell_projection::ShellProjection;
 use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -40,6 +41,12 @@ impl PickRequest {
         );
         if self.input.renderer::<ShellRowSelection>().is_some() {
             return ShellRowSelection::view(self.input.clone_value(), index);
+        }
+        if let Some(projection) = self.input.renderer::<ShellProjection>() {
+            return self
+                .input
+                .clone_value()
+                .project_facet_output(projection.row(index)?);
         }
         self.input
             .clone_value()

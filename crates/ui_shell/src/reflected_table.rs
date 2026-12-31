@@ -3180,7 +3180,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(texts.iter().any(|t| t == "Column"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Field"), "{texts:?}");
         assert!(texts.iter().any(|t| t == "Data type"), "{texts:?}");
         assert!(texts.iter().any(|t| t == "ChildSpec"), "{texts:?}");
         assert!(

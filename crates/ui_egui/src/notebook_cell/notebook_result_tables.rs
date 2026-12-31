@@ -87,7 +87,7 @@ impl<'a> NotebookResultTables<'a> {
                         columns.push(ReflectedTableColumn::new("Value", "").groupable());
                     }
                     StreamArrival::prepend_columns(&mut columns, arrivals);
-                    ReflectedTable::new("results", &columns)
+                    ReflectedTable::new(ui.make_persistent_id("results"), &columns)
                         .without_selection()
                         .with_row_expansion_controls()
                         .with_object_inspector()
@@ -259,7 +259,7 @@ mod tests {
         let expanded = draw(vec![]);
         let expanded_texts = texts(&expanded);
         assert!(
-            expanded_texts.iter().any(|t| t == "Column"),
+            expanded_texts.iter().any(|t| t == "Field"),
             "{expanded_texts:?}"
         );
         assert!(

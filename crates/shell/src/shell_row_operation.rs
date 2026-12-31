@@ -1,5 +1,6 @@
 use crate::AgentApprovalStore;
 use crate::ShellMappedEntry;
+use crate::ShellPipelineShape;
 use crate::ShellPipelineTrace;
 use crate::ShellVariables;
 use crate::shell_list_view::ShellListView;
@@ -103,7 +104,7 @@ impl ShellRowOperation {
                 index: None,
             };
             let scope = ShellRowScope::new(original, original, parent);
-            let output = program
+            let (output, _) = program
                 .evaluate_output(scope, executor, variables, rule_store, read_only)
                 .await?;
             return input.project_facet_output(output);
@@ -163,15 +164,19 @@ impl ShellRowOperation {
                 }
             };
             let scope = ShellRowScope::new(source, current, parent);
-            let key_account = match self {
-                Self::Associate { .. } => scope.group_key_account(),
+            let (key_account, key_shape) = match self {
+                Self::Associate { .. } => (
+                    scope.group_key_account(),
+                    current.peek().map(|peek| peek.shape()),
+                ),
                 Self::MapValues { .. } => input
                     .peek_facet_rows()
                     .and_then(ShellListView::new)
                     .and_then(|rows| rows.get(index))
                     .and_then(|entry| entry.get::<ShellMappedEntry>().ok())
-                    .and_then(|entry| entry.key_account),
-                _ => None,
+                    .map(|entry| (entry.key_account, entry.key_shape))
+                    .unwrap_or_default(),
+                _ => (None, None),
             };
             if matches!(self, Self::Extend) {
                 ensure!(
@@ -179,12 +184,15 @@ impl ShellRowOperation {
                     "extend requires record rows. Use select {{ item = $_ }} to wrap scalar rows."
                 );
             }
+            let mut value_shape = None;
             let (value, provenance) =
                 if matches!(self, Self::Associate { .. } | Self::MapValues { .. }) {
                     program
                         .evaluate_output(scope, executor, variables, rule_store, read_only)
                         .await
-                        .and_then(|output| {
+                        .and_then(|(output, planned)| {
+                            value_shape =
+                                planned.or_else(|| ShellPipelineShape::from_output(&output));
                             ShellMappedEntry::materialize_result(output, executor.cancellation())
                         })
                 } else {
@@ -200,6 +208,8 @@ impl ShellRowOperation {
                         key: key.clone(),
                         value,
                         key_account,
+                        key_shape,
+                        value_shape,
                     }))
                 }
                 Self::Filter => {

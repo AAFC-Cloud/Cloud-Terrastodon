@@ -64,7 +64,14 @@ impl CloudTerrastodonPreparedShellExpression {
     #[must_use]
     pub fn output_shape(&self) -> Option<&ShellPipelineShape> {
         match &self.execution {
-            ShellExecutionPlan::Pipeline { output_shape, .. } => output_shape.as_ref(),
+            ShellExecutionPlan::Pipeline {
+                output_shape,
+                following,
+                ..
+            } => match following.last() {
+                Some(last) => last.output_shape(),
+                None => output_shape.as_ref(),
+            },
             _ => None,
         }
     }

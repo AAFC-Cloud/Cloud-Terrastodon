@@ -1,6 +1,7 @@
 use crate::SelectCommand;
 use crate::ShellMappedEntry;
 use crate::ShellShapeType;
+use crate::shell_projection::ShellProjection;
 use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -17,7 +18,7 @@ use std::fmt::Display;
 use teamy_cancellation::CancellationScope;
 
 /// The logical type flowing through a pipeline that is only inspecting a schema.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum ShellPipelineShape {
     Foreign(crate::foreign_shape::ForeignShape),
     Reflected {
@@ -46,6 +47,9 @@ impl ShellPipelineShape {
 
     /// Inspect the same shape a shell pipeline would see, without reading a live stream.
     pub fn from_output(output: &CliOutput) -> Option<Self> {
+        if let Some(projection) = output.renderer::<ShellProjection>() {
+            return Some(projection.shape.clone());
+        }
         if let Some(selection) = output.renderer::<ShellRowSelection>() {
             return Some(Self::List(selection.item));
         }

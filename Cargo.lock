@@ -2103,6 +2103,7 @@ dependencies = [
  "raw-window-handle",
  "teamy-facet",
  "teamy-facet-json",
+ "teamy-facet-pretty",
  "teamy-facet-reflect",
  "tempfile",
  "tracing",

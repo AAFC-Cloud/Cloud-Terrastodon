@@ -3,9 +3,11 @@ use crate::PipelineInput;
 use crate::PipelinePlanner;
 use crate::PipelineStagePlan;
 use crate::PlannedRows;
+use crate::ShellPipelineShape;
 use crate::ShellVariables;
 use crate::flatten_command::FlattenCommand;
 use crate::shell_list_view::ShellListView;
+use crate::shell_projection::ShellProjection;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_program::ShellRowProgram;
 use crate::shell_row_selection::ShellRowSelection;
@@ -79,7 +81,14 @@ impl SelectCommand {
         }
         self.selection_text()?;
         if self.is_list_selector() {
-            return Ok(PipelineStagePlan::Invoke { output_shape: None });
+            let output_shape = match shape {
+                Some(
+                    shape @ ShellPipelineShape::Projection { list: true, .. }
+                    | shape @ ShellPipelineShape::List(_),
+                ) if self.fields[0].parse::<usize>().is_ok() => shape.picked_item()?,
+                _ => None,
+            };
+            return Ok(PipelineStagePlan::Invoke { output_shape });
         }
         let output_shape = match shape {
             Some(shape) => shape.selected(self)?,
@@ -198,6 +207,10 @@ impl SelectCommand {
                         if input.renderer::<ShellRowSelection>().is_some() {
                             return ShellRowSelection::view(input, index);
                         }
+                        if let Some(projection) = input.renderer::<ShellProjection>() {
+                            let row = projection.row(index)?;
+                            return input.project_facet_output(row);
+                        }
                         return input
                             .view_facet(move |value| ShellListView::new(value)?.get(index));
                     }
@@ -235,6 +248,12 @@ impl SelectCommand {
         }
         let fields = self.selected_fields()?;
         if let [key] = fields.as_slice()
+            && let Some(projection) = input.renderer::<ShellProjection>()
+            && let Some(field) = projection.view_field(None, key)?
+        {
+            return input.project_facet_output(field);
+        }
+        if let [key] = fields.as_slice()
             && let Some(value) = value.map(Peek::innermost_peek)
             && !matches!(value.shape().def, Def::DynamicValue(_))
             && value.into_list_like().is_err()
@@ -243,18 +262,27 @@ impl SelectCommand {
             let key = key.clone();
             return input.view_facet(move |value| Self::field(value.innermost_peek(), &key).ok());
         }
-        input.project_facet(|value| {
-            let value = value.innermost_peek();
-            if let Ok(rows) = value.into_list_like() {
-                return Self::select_rows(rows.iter(), &fields, scope);
-            }
-            if let Ok(value) = value.get::<Value>()
-                && let Some(rows) = value.as_array()
-            {
-                return Self::select_rows(rows.iter().map(Peek::new), &fields, scope);
-            }
-            Self::select_record(value, &fields)
-        })
+        let value = value
+            .ok_or_else(|| eyre::eyre!("select requires structured input"))?
+            .innermost_peek();
+        let selected = if let Ok(rows) = value.into_list_like() {
+            Self::select_rows(rows.iter(), &fields, scope)?
+        } else if let Ok(value) = value.get::<Value>()
+            && let Some(rows) = value.as_array()
+        {
+            Self::select_rows(rows.iter().map(Peek::new), &fields, scope)?
+        } else {
+            Self::select_record(value, &fields)?
+        };
+        if input.live_handle().is_none()
+            && let Some(shape) = ShellPipelineShape::from_output(&input)
+            && let Some(
+                shape @ (ShellPipelineShape::Projection { .. } | ShellPipelineShape::List(_)),
+            ) = shape.selected(&self)?
+        {
+            return ShellProjection::project(input, selected, shape, &fields);
+        }
+        input.project_facet_output(CliOutput::facet(selected))
     }
 
     fn selects_proxy_fields(&self, value: Peek<'_, 'static>) -> bool {
@@ -333,7 +361,7 @@ impl SelectCommand {
         peek_to_value(field).wrap_err("projecting the selected field")
     }
 
-    fn field<'a>(value: Peek<'a, 'static>, selector: &str) -> Result<Peek<'a, 'static>> {
+    pub(crate) fn field<'a>(value: Peek<'a, 'static>, selector: &str) -> Result<Peek<'a, 'static>> {
         // A literal key wins over traversal for records such as work item fields.
         if selector.contains('.') {
             if let Some(child) = Self::named_field(value, selector) {
@@ -703,6 +731,9 @@ mod tests {
                 ["count", "displayName"]
             );
             assert_eq!(record.get("count"), Some(&Value::from(9_u64)));
+            let typed_count = select(&["count"], output.clone_value())?;
+            assert_eq!(*typed_count.peek_facet().unwrap().get::<u64>()?, 9);
+            assert!(select(&["ignored"], output).is_err());
 
             let rows = select(&fields, CliOutput::facet([row(), row()]))?;
             let output = select(&["displayName"], rows)?;

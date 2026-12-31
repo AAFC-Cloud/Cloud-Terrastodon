@@ -1228,7 +1228,7 @@ impl NotebookCell {
         if !self.has_result() {
             return None;
         }
-        CollapsingHeader::new("Result")
+        let action = CollapsingHeader::new("Result")
             .default_open(true)
             .open(expanded)
             .show(ui, |ui| {
@@ -1300,7 +1300,15 @@ impl NotebookCell {
                 .inner
             })
             .body_returned
-            .flatten()
+            .flatten();
+        if let Some(output) = self.output.as_ref().filter(|output| output.is_visible()) {
+            CollapsingHeader::new("Result shape").show(ui, |ui| {
+                ui.push_id(self.output_revision, |ui| {
+                    output.show_shape(ui, resize_id.with("shape"), demo_mode, scope);
+                });
+            });
+        }
+        action
     }
 
     fn show_disclosure(&mut self, ui: &mut Ui) -> Option<NotebookCellDisclosure> {
@@ -1964,6 +1972,8 @@ impl NotebookCell {
                     if background && names.len() > 1 {
                         bail!("Use a separate cell for each background assignment");
                     }
+                    // Row projections can materialize as Vec<Value>, losing their field types.
+                    let planned_shape = prepared.output_shape().cloned();
                     let invocation = async {
                         if !job_executor.caller().is_human() {
                             eyre::ensure!(
@@ -2039,7 +2049,8 @@ impl NotebookCell {
                         invocation.await?
                     };
                     job_executor.cancellation().bail_if_cancelled()?;
-                    let output = NotebookCellOutput::new(output, job_executor.cancellation())?;
+                    let mut output = NotebookCellOutput::new(output, job_executor.cancellation())?;
+                    output.planned_shape = planned_shape;
                     tracing::debug!(
                         elapsed_ms = run_started.elapsed().as_millis() as u64,
                         "Completed notebook cell execution"
@@ -2529,6 +2540,78 @@ mod tests {
             NotebookCellTrust::UntrustedImported
         );
         Ok(())
+    }
+
+    #[test]
+    fn notebook_result_shape_opens_independently_of_the_result() -> Result<()> {
+        use eframe::egui::PointerButton;
+        CancellationToken::new().with_scope(|scope| {
+            let mut cell =
+                NotebookCell::new(1, false, "echo example".into(), NotebookCellTrust::Trusted);
+            cell.output = Some(NotebookCellOutput::new(
+                CliOutput::facet(String::from("example")),
+                &scope,
+            )?);
+            cell.result_expansion = Some(false);
+            let context = Context::default();
+            context.global_style_mut(|style| style.animation_time = 0.0);
+            let mut draw = |events| {
+                let mut frame = context.run_ui(
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let id = ui.make_persistent_id("height");
+                        cell.show_result(ui, id, false, &scope, |_, _| {});
+                    },
+                );
+                frame.textures_delta.clear();
+                frame
+                    .shapes
+                    .into_iter()
+                    .filter_map(|s| match s.shape {
+                        Shape::Text(text) => Some((
+                            text.galley.text().to_owned(),
+                            text.visual_bounding_rect().center(),
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let collapsed = draw(vec![]);
+            assert!(!collapsed.iter().any(|(label, _)| label.contains("String")));
+            let pos = collapsed
+                .iter()
+                .find(|(label, _)| label == "Result shape")
+                .unwrap()
+                .1;
+            for pressed in [true, false] {
+                draw(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            let expanded = draw(vec![]);
+            for tab in ["Rich", "Tree", "JSON", "Facet Pretty", "Text"] {
+                assert!(
+                    expanded.iter().any(|(label, _)| label == tab),
+                    "{expanded:?}"
+                );
+            }
+            assert!(
+                expanded.iter().any(|(label, _)| label.contains("String")),
+                "{expanded:?}"
+            );
+            assert!(!expanded.iter().any(|(label, _)| label == "example"));
+            assert_eq!(cell.source, "echo example");
+            Ok(())
+        })
     }
 
     #[test]

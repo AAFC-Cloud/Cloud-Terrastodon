@@ -43,6 +43,7 @@ pub mod portal_typography;
 pub mod portal_window;
 pub mod portal_window_id;
 pub mod portal_window_pane_geometry;
+pub mod reflected_field_shape;
 pub mod reflected_object_format;
 pub mod reflected_object_inspector;
 pub mod reflected_object_inspector_column;

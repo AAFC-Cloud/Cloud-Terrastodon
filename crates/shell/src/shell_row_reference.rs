@@ -1,9 +1,11 @@
 use crate::SelectCommand;
 use crate::shell_list_view::ShellListView;
 use crate::shell_pipeline_shape::ShellPipelineShape;
+use crate::shell_projection::ShellProjection;
 use crate::shell_row_binding::ShellRowBinding;
 use crate::shell_row_scope::ShellRowScope;
 use crate::shell_row_scope::ShellRowShapeScope;
+use crate::shell_row_value::ShellRowValue;
 use crate::shell_row_value_expression::ShellRowValueExpression;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -111,16 +113,37 @@ impl ShellRowReference {
         &self,
         scope: ShellRowScope<'value>,
     ) -> Result<Peek<'value, 'static>> {
-        self.scoped_value(scope)?
-            .peek()
+        let row = self.scoped_value(scope)?;
+        if let ShellRowValue::Reflected { source, index, .. } = row
+            && let Some(projection) = source.renderer::<ShellProjection>()
+            && let Some(field) = projection.field(index, &self.path)
+        {
+            return Ok(field);
+        }
+        row.peek()
             .and_then(|value| Self::reflect_path(value, &self.path))
             .ok_or_else(|| eyre!("splat {} requires a typed Facet value", self.description()))
     }
 
     pub(crate) fn view(&self, scope: ShellRowScope<'_>) -> Result<Option<CliOutput>> {
         let source = self.scoped_value(scope)?;
+        if let ShellRowValue::Reflected { source, index, .. } = source
+            && let Some(projection) = source.renderer::<ShellProjection>()
+        {
+            let view = if self.path.is_empty() {
+                match index {
+                    Some(index) => projection.row(index)?,
+                    None => return Ok(Some(source.clone_value())),
+                }
+            } else if let Some(field) = projection.view_field(index, &self.path)? {
+                field
+            } else {
+                return Ok(None);
+            };
+            return source.clone_value().project_facet_output(view).map(Some);
+        }
         if self.path.is_empty()
-            && let crate::shell_row_value::ShellRowValue::Stream { source, .. } = source
+            && let ShellRowValue::Stream { source, .. } = source
         {
             return Ok(Some(source.as_input()));
         }

@@ -13,6 +13,8 @@ use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
 use cloud_terrastodon_azure::EntraUserId;
 use cloud_terrastodon_shell::ShellMappedEntry;
+use cloud_terrastodon_shell::ShellPipelineShape;
+use cloud_terrastodon_ui_shell::reflected_field_shape::ReflectedFieldShape;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use facet_reflect::PeekListLike;
@@ -194,7 +196,8 @@ impl NotebookMappedTable {
             columns.push(ReflectedTableColumn::new("Result", "value"));
         }
         StreamArrival::prepend_columns(&mut columns, arrivals);
-        ReflectedTable::new(("mapped-results", self.demo_mode), &columns)
+        let id = ui.make_persistent_id(("mapped-results", self.demo_mode));
+        ReflectedTable::new(id, &columns)
             .with_search_hint(if group_key.is_some() {
                 "Search groups"
             } else {
@@ -276,7 +279,8 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable
         let account = row
             .get::<ShellMappedEntry>()
             .and_then(|entry| entry.key_account);
-        ReflectedTable::new(("mapped-value-entries", self.demo_mode), &columns)
+        let id = ui.make_persistent_id(("mapped-value-entries", self.demo_mode));
+        ReflectedTable::new(id, &columns)
             .scope_links(&|link| link.with_directory_account(account))
             .with_search_hint(if directory_objects {
                 "Search directory objects"
@@ -295,6 +299,23 @@ impl<'row> ReflectedTableRowDetails<'row, PortalTabOpen> for NotebookMappedTable
     }
 
     fn inspectable_value(&self, row: ReflectedValue<'row>) -> Option<ReflectedValue<'row>> {
-        (!self.demo_mode).then_some(row)
+        if self.demo_mode {
+            return None;
+        }
+        Some(row.with_field_shapes(&|peek, name| {
+            let entry = peek.get::<ShellMappedEntry>().ok()?;
+            match name {
+                "key" => entry.key_shape.map(ReflectedFieldShape::Value),
+                "value" => match entry.value_shape.as_ref()? {
+                    ShellPipelineShape::List(item) => Some(ReflectedFieldShape::List(item)),
+                    ShellPipelineShape::Reflected { value, .. }
+                    | ShellPipelineShape::Serialized(value) => {
+                        Some(ReflectedFieldShape::Value(value))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }))
     }
 }

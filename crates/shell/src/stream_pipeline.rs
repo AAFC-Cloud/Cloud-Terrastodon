@@ -168,7 +168,8 @@ impl StreamPipeline {
             let output = turn_result(
                 program
                     .evaluate_output(scope, executor, variables, Some(rule_store), read_only)
-                    .await,
+                    .await
+                    .map(|(output, _)| output),
                 executor,
             )?;
             let (mapped, p) =

@@ -625,7 +625,7 @@ impl ShellRowPipeline {
         variables: Option<&'a ShellVariables>,
         rule_store: Option<&'a AgentApprovalStore>,
         read_only: bool,
-    ) -> ExecutionFuture<'a, CliOutput> {
+    ) -> ExecutionFuture<'a, (CliOutput, Option<ShellPipelineShape>)> {
         Box::pin(async move {
             ensure!(
                 executor.origin() != ExecutionOrigin::Agent,
@@ -640,6 +640,7 @@ impl ShellRowPipeline {
                 .as_ref()
                 .map(|source| source.evaluate_input(scope))
                 .transpose()?;
+            let mut output_shape = None;
             for stage in &self.stages {
                 executor.cancellation().bail_if_cancelled()?;
                 // A row pipeline is split into independently bound command runs.
@@ -654,6 +655,7 @@ impl ShellRowPipeline {
                             .with_input(output)
                             .prepare_read_only_in(executor, None, Some(&row), rule_store)
                             .await?;
+                        output_shape = prepared.output_shape().cloned();
                         crate::shell_stream::in_row(prepared.invoke_in(
                             executor,
                             rule_store,
@@ -723,6 +725,7 @@ impl ShellRowPipeline {
                         } else {
                             ShellVariableAccess::ReadOnly(&row)
                         };
+                        output_shape = prepared.output_shape().cloned();
                         let result = crate::shell_stream::in_row(
                             prepared.invoke_in(executor, rule_store, access, None, None),
                         )
@@ -750,6 +753,7 @@ impl ShellRowPipeline {
                         parallelism,
                         ..
                     } => {
+                        output_shape = None;
                         operation
                             .invoke_scoped(
                                 output,
@@ -770,7 +774,10 @@ impl ShellRowPipeline {
                 }
                 output = Some(next);
             }
-            output.ok_or_else(|| eyre!("row pipeline did not produce output"))
+            Ok((
+                output.ok_or_else(|| eyre!("row pipeline did not produce output"))?,
+                output_shape,
+            ))
         })
     }
 }

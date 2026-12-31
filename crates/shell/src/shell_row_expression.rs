@@ -1,4 +1,5 @@
 use crate::AgentApprovalStore;
+use crate::ShellPipelineShape;
 use crate::ShellVariables;
 use crate::shell_row_pipeline::ShellRowPipeline;
 use crate::shell_row_scope::ShellRowScope;
@@ -114,7 +115,7 @@ impl ShellRowExpression {
                 Ok((Value::from(true), provenance))
             }
             Self::Pipeline(pipeline) => {
-                let output = pipeline
+                let (output, _) = pipeline
                     .invoke(scope, executor, variables, rule_store, read_only)
                     .await?;
                 let value = output.peek_facet().map(peek_to_value).transpose()?;
@@ -134,14 +135,14 @@ impl ShellRowExpression {
         variables: Option<&ShellVariables>,
         rule_store: Option<&AgentApprovalStore>,
         read_only: bool,
-    ) -> Result<CliOutput> {
+    ) -> Result<(CliOutput, Option<ShellPipelineShape>)> {
         match self {
-            Self::Value(expression) => expression.evaluate_input(scope),
+            Self::Value(expression) => Ok((expression.evaluate_input(scope)?, None)),
             Self::All(_) => {
                 let (value, provenance) = self
                     .evaluate(scope, executor, variables, rule_store, read_only)
                     .await?;
-                Ok(CliOutput::facet(value).with_provenance(provenance))
+                Ok((CliOutput::facet(value).with_provenance(provenance), None))
             }
             Self::Pipeline(pipeline) => {
                 pipeline

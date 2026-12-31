@@ -456,6 +456,7 @@ mod shell_pipeline_source;
 mod shell_pipeline_stage;
 mod shell_pipeline_step;
 mod shell_pipeline_trace;
+mod shell_projection;
 mod shell_row_binding;
 mod shell_row_command;
 mod shell_row_expression;

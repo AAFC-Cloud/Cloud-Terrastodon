@@ -1,4 +1,5 @@
 use crate::shell_list_view::ShellListView;
+use crate::shell_projection::ShellProjection;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::CliOutputValue;
 use cloud_terrastodon_app::OutputFormat;
@@ -40,6 +41,10 @@ impl ShellRowSelection {
             positions.len() == rows.len(),
             "each selected row needs one source index"
         );
+        if let Some(projection) = input.renderer::<ShellProjection>() {
+            let output = projection.reorder(positions, rows, scope)?;
+            return input.project_facet_output(output);
+        }
         let (source, item) = if let Some(previous) = input.renderer::<Self>() {
             // Flatten the mapping, retaining only the original source and the
             // latest selection even after a long series of filters and sorts.

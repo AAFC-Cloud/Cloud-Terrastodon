@@ -1,3 +1,4 @@
+use crate::reflected_field_shape::ReflectedFieldShape;
 use crate::reflected_value_kind::ReflectedValueKind;
 use crate::stream_arrival::StreamArrival;
 use eframe::egui::CollapsingHeader;
@@ -14,9 +15,16 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+type FieldShapeResolver<'a> =
+    dyn Fn(Peek<'_, 'static>, &str) -> Option<ReflectedFieldShape> + Sync + 'a;
+
 /// A read-only view of a Facet value for inventory columns and object details.
 #[derive(Clone, Copy)]
-pub struct ReflectedValue<'a>(Peek<'a, 'static>, Option<&'a StreamArrival>);
+pub struct ReflectedValue<'a>(
+    Peek<'a, 'static>,
+    Option<&'a StreamArrival>,
+    Option<&'a FieldShapeResolver<'a>>,
+);
 
 impl<'a, T: Facet<'static>> From<&'a T> for ReflectedValue<'a> {
     fn from(value: &'a T) -> Self {
@@ -32,7 +40,18 @@ impl<'a> ReflectedValue<'a> {
 
     #[must_use]
     pub fn from_peek(value: Peek<'a, 'static>) -> Self {
-        Self(value, None)
+        Self(value, None, None)
+    }
+
+    /// Recover field types from the original schema of a materialized row.
+    #[must_use]
+    pub fn with_field_shapes(mut self, resolve: &'a FieldShapeResolver<'a>) -> Self {
+        self.2 = Some(resolve);
+        self
+    }
+
+    pub(crate) fn field_shape(self, name: &str) -> Option<ReflectedFieldShape> {
+        self.2?(self.0, name)
     }
 
     #[must_use]
@@ -816,6 +835,9 @@ fn write_redacted_json(
             return;
         }
         let entries = record.ty().fields.iter().enumerate().filter_map(|(i, f)| {
+            if f.should_skip_serializing_unconditional() {
+                return None;
+            }
             if f.is_sensitive() {
                 Some((Cow::Borrowed(f.effective_name()), None))
             } else {
@@ -835,6 +857,9 @@ fn write_redacted_json(
             write_json_string(out, variant.effective_name(), &mut remaining);
         } else {
             let entries = variant.data.fields.iter().enumerate().filter_map(|(i, f)| {
+                if f.should_skip_serializing_unconditional() {
+                    return None;
+                }
                 if f.is_sensitive() {
                     Some((Cow::Borrowed(f.effective_name()), None))
                 } else {

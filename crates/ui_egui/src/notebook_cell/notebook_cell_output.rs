@@ -54,6 +54,7 @@ use teamy_tracing::DiagnosticReport;
 pub(crate) struct NotebookCellOutput {
     pub value: CliOutput,
     pub(super) result_items: bool,
+    pub(super) planned_shape: Option<ShellPipelineShape>,
     pub(super) stream_shape: Option<ShellPipelineShape>,
     pub(super) arrivals: Vec<StreamArrival>,
     rendered: Option<(OutputFormat, Arc<RenderedCellText>)>,
@@ -66,6 +67,7 @@ impl NotebookCellOutput {
         Self {
             value,
             result_items,
+            planned_shape: None,
             stream_shape: None,
             arrivals: Vec::new(),
             rendered: None,
@@ -84,6 +86,7 @@ impl NotebookCellOutput {
         };
         Ok(Self {
             value,
+            planned_shape: None,
             stream_shape: None,
             arrivals: Vec::new(),
             rendered,
@@ -109,6 +112,40 @@ impl NotebookCellOutput {
 
     pub fn is_visible(&self) -> bool {
         self.value.has_value()
+    }
+
+    fn result_shape(&self) -> Option<ShellPipelineShape> {
+        self.planned_shape
+            .clone()
+            .or_else(|| self.stream_shape.clone())
+            .or_else(|| ShellPipelineShape::from_output(&self.value))
+    }
+
+    pub(super) fn show_shape(
+        &self,
+        ui: &mut Ui,
+        resize_id: Id,
+        demo_mode: bool,
+        scope: &CancellationScope,
+    ) {
+        let Some(shape) = self.result_shape() else {
+            ui.weak("No type information available for this result.");
+            return;
+        };
+        match shape.describe(2, scope) {
+            Ok(types) => {
+                Self::preview(CliOutput::facet(types), false).show(
+                    ui,
+                    resize_id,
+                    demo_mode,
+                    scope,
+                    |_, _| {},
+                );
+            }
+            Err(error) => {
+                ui.weak(format!("Could not describe result shape. {error}"));
+            }
+        }
     }
 
     pub fn show(
@@ -434,6 +471,13 @@ impl NotebookCellOutput {
                     .inner;
                 return navigation.map(NotebookOutputAction::Open);
             }
+            if let Some(shape @ ShellPipelineShape::Projection { .. }) =
+                ShellPipelineShape::from_output(&self.value)
+                && let Some(table) = ReflectedOutputTable::new_with_shape(value, Some(&shape))
+            {
+                let id = ui.make_persistent_id("result-table");
+                return table.show(ui, id, height).map(NotebookOutputAction::Open);
+            }
             if let Ok(rows) = inner.into_list_like() {
                 if (self.result_items || matches!(rows.def().t().def, Def::Result(_)))
                     && let Some(results) = NotebookResultTables::split(rows, demo_mode)
@@ -474,7 +518,8 @@ impl NotebookCellOutput {
                     .and_then(|row| NotebookMappedTable::directory_columns(row, demo_mode))
                 {
                     StreamArrival::prepend_columns(&mut columns, &self.arrivals);
-                    return ReflectedTable::new("shell-directory-objects", &columns)
+                    let id = ui.make_persistent_id("shell-directory-objects");
+                    return ReflectedTable::new(id, &columns)
                         .with_search_hint("Search directory objects")
                         .without_selection()
                         .with_object_inspector()
@@ -506,7 +551,7 @@ impl NotebookCellOutput {
                         columns.push(ReflectedTableColumn::new("Value", ""));
                     }
                     StreamArrival::prepend_columns(&mut columns, &self.arrivals);
-                    return ReflectedTable::new("stream-results", &columns)
+                    return ReflectedTable::new(ui.make_persistent_id("stream-results"), &columns)
                         .without_selection()
                         .with_object_inspector()
                         .show_inline_rows(
@@ -661,7 +706,7 @@ impl NotebookCellOutput {
     ) -> Option<NotebookOutputAction> {
         let mut columns = entra_group_columns(demo_mode);
         StreamArrival::prepend_columns(&mut columns, arrivals);
-        ReflectedTable::new("shell-entra-groups", &columns)
+        ReflectedTable::new(ui.make_persistent_id("shell-entra-groups"), &columns)
             .scope_links(&|link| link.with_directory_account(account))
             .with_search_hint("Search groups by name or ID")
             .without_selection()
@@ -704,6 +749,55 @@ mod tests {
     use eframe::egui::Shape;
     use std::sync::Arc;
     use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn directory_previews_in_separate_cells_have_independent_widgets() -> Result<()> {
+        use cloud_terrastodon_azure::EntraDirectoryObjectUser;
+        CancellationToken::new().with_scope(|scope| {
+            let output = NotebookCellOutput::preview(
+                CliOutput::facet(vec![EntraDirectoryObjectUser {
+                    id: "00000000-0000-0000-0000-000000000001".parse()?,
+                    display_name: Some("Example".into()),
+                    user_principal_name: None,
+                    mail: None,
+                }]),
+                false,
+            );
+            let ctx = Context::default();
+            ctx.options_mut(|o| o.warn_on_id_clash = true);
+            for count in [1, 2] {
+                let mut frame = ctx.run_ui(RawInput::default(), |ui| {
+                    for cell in 0..count {
+                        ui.push_id(cell, |ui| {
+                            let id = ui.make_persistent_id("height");
+                            output.show(ui, id, false, &scope, |_, _| {});
+                        });
+                    }
+                });
+                frame.textures_delta.clear();
+                let labels = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Text(text) => Some(text.galley.text()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    labels
+                        .iter()
+                        .filter(|s| s.starts_with("Display name"))
+                        .count(),
+                    count
+                );
+                assert!(
+                    !labels.iter().any(|s| s.contains("use of widget ID")),
+                    "{labels:?}"
+                );
+            }
+            Ok(())
+        })
+    }
 
     #[test]
     fn notebook_failure_switches_between_diagnostic_and_structured_views() -> Result<()> {
@@ -866,6 +960,8 @@ mod tests {
                         r##"[{"id":"member-z","displayName":"Zulu member","@odata.type":"#microsoft.graph.user"}]"##,
                     )?,
                     key_account: None,
+                    key_shape: None,
+                    value_shape: None,
                 },
                 ShellMappedEntry {
                     key: facet_json::from_str(&format!(
@@ -875,6 +971,8 @@ mod tests {
                         r#"[{{"id":"{member_id}","displayName":"Alpha member","userPrincipalName":"alpha@example.test"}}]"#,
                     ))?,
                     key_account: Some(account),
+                    key_shape: None,
+                    value_shape: None,
                 },
             ];
             let cell = NotebookCellOutput::new(CliOutput::facet(result), &scope)?;
@@ -976,6 +1074,54 @@ mod tests {
             });
             Ok(())
         })
+    }
+
+    #[tokio::test]
+    async fn mapped_group_inspector_retains_group_and_variant_payload_types() -> Result<()> {
+        use crate::reflected_table_row_details::ReflectedTableRowDetails;
+        use cloud_terrastodon_azure::EntraDirectoryObject;
+        use cloud_terrastodon_azure::EntraDirectoryObjectUser;
+        use cloud_terrastodon_ui_shell::reflected_object_format::ReflectedObjectFormat;
+        use cloud_terrastodon_ui_shell::reflected_object_inspector::ReflectedObjectInspector;
+        use std::collections::HashSet;
+        CancellationToken::new().with_async_scope(async |scope| {
+            let (account, group) = selected_entra_group_fixture()?;
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?, Arc::new(AnonymousAuthenticationProvider), scope,
+            );
+            let mut variables = ShellVariables::default();
+            variables.store(CliOutput::facet(ShellEntraGroupSelection::new(account, vec![group])));
+            variables.store(CliOutput::facet(vec![EntraDirectoryObject::User(EntraDirectoryObjectUser {
+                id: "00000000-0000-0000-0000-000000000001".parse()?,
+                display_name: None, mail: None, user_principal_name: None,
+            })]));
+            let output = "var show temp1 | map { $0.groups | map { var show temp2 | where-variant User } } | var set actual-members"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare_notebook_with_variables(&executor, Some(&variables), false).await?
+                .invoke_with_variables_mut(&executor, &mut variables).await?;
+            let entries = output.peek_facet().unwrap().get::<Vec<ShellMappedEntry>>()?;
+            let row = NotebookMappedTable { demo_mode: false }
+                .inspectable_value(ReflectedValue::new(&entries[0])).unwrap();
+            let ctx = Context::default();
+            let id = Id::new("mapped-inspector");
+            ctx.data_mut(|data| data.insert_temp(ReflectedObjectInspector::expanded_paths_id(id),
+                HashSet::from(["key".to_owned(), "value".to_owned(), "value[0]".to_owned()])));
+            let mut frame = ctx.run_ui(RawInput::default(), |ui| {
+                ReflectedObjectInspector::show_body(ui, id, row, ReflectedObjectFormat::Rich, 2000.0);
+            });
+            frame.textures_delta.clear();
+            let labels = frame.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text()), _ => None,
+            }).collect::<Vec<_>>();
+            for expected in ["EntraGroup", "EntraGroupId", "Vec<EntraDirectoryObjectUser>", "EntraUserId"] {
+                assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
+            }
+            for hidden in ["key_account", "key_shape", "value_shape"] {
+                assert!(!labels.contains(&hidden));
+                assert!(!row.redacted_json_pretty().contains(hidden));
+            }
+            Ok(())
+        }).await
     }
 
     #[tokio::test]
@@ -1106,6 +1252,112 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[tokio::test]
+    async fn selected_fields_stay_typed_in_saved_and_reordered_projections() -> Result<()> {
+        use cloud_terrastodon_azure::EntraGroupId;
+        use cloud_terrastodon_shell::ShellShapeType;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let (_, group) = selected_entra_group_fixture()?;
+                let mut other = (*group).clone();
+                other.id = "00000000-0000-0000-0000-000000000002".parse()?;
+                let expected = other.id;
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let mut variables = ShellVariables::default();
+                variables.store(CliOutput::facet(vec![group, Arc::new(other)]));
+                let run = async |source: &str, variables: &mut ShellVariables| {
+                    source
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook_with_variables(&executor, Some(variables), false)
+                        .await?
+                        .invoke_with_variables_mut(&executor, variables)
+                        .await
+                };
+                run(
+                    "$temp1 | select id, displayName, mailEnabled | var set projected",
+                    &mut variables,
+                )
+                .await?;
+                let schema = run("$projected | shape", &mut variables).await?;
+                let types = schema.peek_facet().unwrap().get::<Vec<ShellShapeType>>()?;
+                assert_eq!(
+                    types[1]
+                        .members
+                        .iter()
+                        .map(|field| field.type_name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["EntraGroupId", "EntraGroupDisplayName", "Option<bool>"]
+                );
+                run(
+                    "$projected | reverse | limit 1 | select displayName, id | var set subset",
+                    &mut variables,
+                )
+                .await?;
+                let record = run("$subset | select 0 | var set first", &mut variables).await?;
+                let json = record
+                    .render(Some(OutputFormat::Json), false, executor.cancellation())?
+                    .unwrap();
+                assert!(json.contains("displayName"));
+                assert!(!json.contains("mail"));
+                for source in ["$first | select id", "$subset | select id | select 0"] {
+                    let id = run(source, &mut variables).await?;
+                    assert_eq!(*id.peek_facet().unwrap().get::<EntraGroupId>()?, expected);
+                }
+                for source in [
+                    "$first | select mail",
+                    "$first | select mailEnabled",
+                    "$subset | select 1",
+                ] {
+                    assert!(run(source, &mut variables).await.is_err(), "{source}");
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn notebook_result_shape_keeps_projected_fields_across_presentations() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let (_, group) = selected_entra_group_fixture()?;
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let mut variables = ShellVariables::default();
+                variables.store(CliOutput::facet(vec![group]));
+                for source in [
+                    "$temp1 | select id, displayName | limit 1",
+                    "$temp1 | select id, displayName | limit 1 | as json",
+                    "1; $temp1 | select id, displayName | limit 1",
+                ] {
+                    let plan = source
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                        .await?;
+                    let planned_shape = plan.output_shape().cloned();
+                    let value = plan.invoke_with_variables(&executor, &variables).await?;
+                    let mut cell = NotebookCellOutput::new(value, executor.cancellation())?;
+                    cell.planned_shape = planned_shape;
+                    let types = cell
+                        .result_shape()
+                        .unwrap()
+                        .describe(2, executor.cancellation())?;
+                    assert_eq!(types[0].type_name, "Vec<Record>", "{source}");
+                    assert_eq!(types[1].members[0].type_name, "EntraGroupId");
+                    assert_eq!(types[1].members[1].name, "displayName");
+                }
+                Ok(())
+            })
+            .await
     }
 
     #[tokio::test]
@@ -1647,7 +1899,7 @@ mod tests {
             let expanded = draw(vec![]);
             let expanded_texts = texts(&expanded);
             assert!(
-                expanded_texts.iter().any(|t| t == "Column"),
+            expanded_texts.iter().any(|t| t == "Field"),
                 "{expanded_texts:?}"
             );
             assert!(

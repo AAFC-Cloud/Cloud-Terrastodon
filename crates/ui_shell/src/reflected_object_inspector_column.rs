@@ -10,7 +10,7 @@ impl ReflectedObjectInspectorColumn {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Column => "Column",
+            Self::Column => "Field",
             Self::DataType => "Data type",
             Self::Value => "Value",
         }
