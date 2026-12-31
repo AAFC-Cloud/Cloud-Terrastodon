@@ -16,6 +16,10 @@ use crate::resource_essentials::resource_essentials_ui;
 use crate::resource_essentials_format::ResourceEssentialsFormat;
 use crate::resource_snapshot::ResourceSnapshot;
 use crate::scope_activity::scope_activity_ui;
+use crate::scope_cost::scope_budgets_ui;
+use crate::scope_cost::scope_cost_alerts_ui;
+use crate::scope_cost::scope_cost_analysis_ui;
+use crate::scope_cost::scope_invoices_ui;
 use crate::scope_iam::scope_iam_ui;
 use crate::scope_navigation::scope_navigation;
 use crate::scope_tags_ui::scope_tags_ui;
@@ -98,6 +102,31 @@ pub(crate) fn scope_detail_ui(
                     }
                     (PortalScopeView::StorageExplorer | PortalScopeView::Networking, _) => {
                         ui.label("Select a storage account to use this view.");
+                    }
+                    (PortalScopeView::CostAnalysis, scope) if view.supports_scope(scope) => {
+                        scope_cost_analysis_ui(app, ui, scope);
+                    }
+                    (PortalScopeView::CostAlerts, scope) if view.supports_scope(scope) => {
+                        scope_cost_alerts_ui(app, ui, scope);
+                    }
+                    (PortalScopeView::Budgets, scope) if view.supports_scope(scope) => {
+                        scope_budgets_ui(app, ui, scope);
+                    }
+                    (
+                        PortalScopeView::CostAnalysis
+                        | PortalScopeView::CostAlerts
+                        | PortalScopeView::Budgets,
+                        _,
+                    ) => {
+                        ui.label(
+                            "Select a management group, subscription, or resource group to view Cost Management data.",
+                        );
+                    }
+                    (PortalScopeView::Invoices, PortalResourceScope::Subscription(id)) => {
+                        scope_invoices_ui(app, ui, *id);
+                    }
+                    (PortalScopeView::Invoices, _) => {
+                        ui.label("Select a subscription to view Azure Billing invoices.");
                     }
                 }
             } else {

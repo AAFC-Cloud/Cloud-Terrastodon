@@ -2,6 +2,8 @@ use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationV
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_value_tree::ReflectedValueTree;
+use crate::scope_cost::BudgetProgressDisplay;
+use crate::scope_cost::CostAmountDisplay;
 use crate::scope_role_assignment_principal_link::ScopeRoleAssignmentPrincipalLink;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_azure::AzureActivityLogEventLevel;
@@ -62,6 +64,12 @@ impl<'a> ReflectedValueCloudExt<'a> for ReflectedValue<'a> {
         };
         if let Some(id) = value.get::<AzureDevOpsWorkItemId>() {
             return (Some(i128::from(id.get())), String::new());
+        }
+        if let Some(cost) = value.get::<CostAmountDisplay>() {
+            return (Some(cost.sort_micro_units()), String::new());
+        }
+        if let Some(progress) = value.get::<BudgetProgressDisplay>() {
+            return (progress.sort_basis_points(), String::new());
         }
         let (number, _) = value.table_sort_key();
         if number.is_some() {
@@ -200,6 +208,12 @@ impl<'a> ReflectedValueCloudExt<'a> for ReflectedValue<'a> {
 }
 
 fn cloud_domain_text(value: ReflectedValue<'_>) -> Option<String> {
+    if let Some(cost) = value.get::<CostAmountDisplay>() {
+        return Some(cost.formatted());
+    }
+    if let Some(progress) = value.get::<BudgetProgressDisplay>() {
+        return Some(progress.formatted());
+    }
     if let Some(level) = value.get::<AzureActivityLogEventLevel>() {
         return Some(level.as_str().to_owned());
     }

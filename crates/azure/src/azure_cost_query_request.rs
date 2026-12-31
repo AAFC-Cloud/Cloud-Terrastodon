@@ -1,7 +1,19 @@
-use crate::cost_management_response::CostManagementResponse;
+use crate::cost_management_http::COST_MANAGEMENT_API_VERSION;
+use crate::cost_management_http::COST_MANAGEMENT_CACHE_TTL;
+use crate::cost_management_http::cost_scope_cache_path;
+use crate::cost_management_http::receive_cost_management_cached;
+use crate::cost_management_http::validate_arm_collection_url;
+use arbitrary::Arbitrary;
+use arbitrary::Unstructured;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_azure_types::AzureCostScope;
 use cloud_terrastodon_azure_types::CostManagementQueryDefinition;
 use cloud_terrastodon_azure_types::CostManagementQueryResult;
+use cloud_terrastodon_azure_types::ManagementGroupId;
+use cloud_terrastodon_azure_types::NameValidatable;
+use cloud_terrastodon_cache::CacheKey;
+use cloud_terrastodon_cache::HasCacheKey;
+use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
@@ -10,26 +22,73 @@ use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
-use cloud_terrastodon_rest::RestResponseBody;
-use cloud_terrastodon_rest::SerializableRestResponse;
 use eyre::Context;
+use eyre::ensure;
+use eyre::eyre;
 use facet::Facet;
 use facet::Shape;
-use http::StatusCode;
+use http::Method;
 use std::borrow::Cow;
-use std::time::Duration;
-use tracing::warn;
+use std::collections::HashSet;
+use url::Url;
 
-const COST_MANAGEMENT_RETRY_BUFFER: Duration = Duration::from_secs(1);
-const COST_MANAGEMENT_MAX_THROTTLE_RETRIES: usize = 3;
-
-/// Query costs under the selected tenant's root management group.
-/// [Cost Management query](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?view=rest-cost-management-2021-10-01).
-#[derive(Debug, Facet)]
+/// Query costs under an explicit ARM scope or the selected tenant's root management group.
+///
+/// Official reference:
+/// [Query - Usage (2023-11-01)](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?view=rest-cost-management-2023-11-01).
+///
+/// Follows `properties.nextLink` continuation pages by re-POSTing the query body,
+/// retries throttled `429` / `retry-after` responses, and caches pages under the
+/// selected scope so `--no-cache` or `.invalidate()` refreshes all cached queries
+/// for that scope.
+#[must_use = "This is a future request, you must .execute it"]
+#[derive(Debug, Clone, Facet)]
+#[facet(traits(Clone))]
 pub struct AzureCostQueryRequest<'a> {
     pub authentication: AzureBearerAuthenticationSelection,
+    /// Target ARM scope. When `None`, defaults to the authenticated tenant's root management group.
+    #[facet(default)]
+    pub scope: Option<AzureCostScope>,
     pub query: Cow<'a, CostManagementQueryDefinition>,
 }
+
+impl AzureCostQueryRequest<'_> {
+    /// Resolve the explicit scope, or fall back to the tenant root management group.
+    ///
+    /// The tenant root management group ID equals the tenant ID:
+    /// <https://learn.microsoft.com/en-us/azure/governance/management-groups/overview#root-management-group-for-each-directory>.
+    #[must_use]
+    pub fn resolved_scope(&self) -> AzureCostScope {
+        self.scope
+            .clone()
+            .unwrap_or(AzureCostScope::TenantRootManagementGroup(
+                self.authentication.tenant_id,
+            ))
+    }
+}
+
+impl<'a> Arbitrary<'a> for AzureCostQueryRequest<'static> {
+    fn arbitrary(u: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
+        Ok(Self {
+            authentication: u.arbitrary()?,
+            scope: u.arbitrary()?,
+            query: Cow::Owned(u.arbitrary()?),
+        })
+    }
+}
+
+impl HasCacheKey for AzureCostQueryRequest<'_> {
+    fn cache_key(&self) -> eyre::Result<CacheKey> {
+        let scope = self.resolved_scope();
+        let mut key = CacheKey::from_relative_path(
+            cost_scope_cache_path(self.authentication.tenant_id, &scope).join("query"),
+        )?;
+        key.valid_for = COST_MANAGEMENT_CACHE_TTL;
+        Ok(key)
+    }
+}
+
+impl InvalidatesOwnCacheKey for AzureCostQueryRequest<'_> {}
 
 impl Operation for AzureCostQueryRequest<'_> {
     type Subspace = SingleActionSubspace;
@@ -63,151 +122,135 @@ impl Operation for AzureCostQueryRequest<'_> {
     {
         Box::pin(async move {
             let executor = executor.with_authentication_lease(&self.authentication.into())?;
-            // The tenant root management-group ID is the explicit tenant ID:
-            // https://learn.microsoft.com/en-us/azure/governance/management-groups/overview
-            let url = format!(
-                "https://management.azure.com/providers/Microsoft.Management/managementGroups/{}/providers/Microsoft.CostManagement/query?api-version=2021-10-01",
-                self.authentication.tenant_id
-            );
-            let request = RestRequest::new(http::Method::POST, url.as_str())?
-                .cancellation_safe()
-                .authentication(self.authentication.into())
-                .body(
-                    facet_json::to_string_pretty(self.query.as_ref())
-                        .wrap_err("Serializing Azure cost query request")?,
-                );
-            receive_cost_management_response(request, &executor).await
-        })
-    }
-}
-async fn receive_cost_management_response(
-    request: RestRequest,
-    executor: &CloudTerrastodonExecutor,
-) -> eyre::Result<CostManagementQueryResult> {
-    let cancellation = executor.cancellation();
-    let mut retries = 0usize;
-
-    loop {
-        cancellation.bail_if_cancelled()?;
-        let cache_key = request.cache_key.clone();
-        let outcome = request
-            .clone()
-            .receive_raw_with_decoder(
-                |response| {
-                    if response.ok {
-                        let parsed = facet_json::from_str::<CostManagementQueryResult>(
-                            response.into_json_body()?.as_str(),
-                        )
-                        .wrap_err_with(|| {
-                            format!(
-                                "Deserializing REST response into {}",
-                                std::any::type_name::<CostManagementQueryResult>()
-                            )
-                        })?;
-                        Ok(CostManagementResponse::Parsed(parsed))
-                    } else {
-                        Ok(CostManagementResponse::Raw(response))
-                    }
-                },
-                executor,
-            )
-            .await?;
-
-        let response = match outcome {
-            CostManagementResponse::Parsed(parsed) => return Ok(parsed),
-            CostManagementResponse::Raw(response) => response,
-        };
-
-        if is_cost_management_throttled(&response) && retries < COST_MANAGEMENT_MAX_THROTTLE_RETRIES
-        {
-            retries += 1;
-            if let Some(cache_key) = cache_key {
-                executor
-                    .cache()?
-                    .invalidate(&cache_key.scope, executor.cancellation())
-                    .await?;
+            let scope = self.resolved_scope();
+            if let AzureCostScope::ManagementGroup(group) = &scope {
+                ManagementGroupId::validate_name(group.name())?;
             }
-            let delay = response
-                .headers
-                .retry_after()
-                .unwrap_or(COST_MANAGEMENT_RETRY_BUFFER)
-                + COST_MANAGEMENT_RETRY_BUFFER;
-            warn!(
-                attempt = retries,
-                max_attempts = COST_MANAGEMENT_MAX_THROTTLE_RETRIES,
-                reset_in = %humantime::format_duration(delay),
-                "Retrying throttled Cost Management request"
-            );
-            cancellation
-                .cancellable_scope(|_| async {
-                    tokio::time::sleep(delay).await;
-                    eyre::Ok(())
-                })
+
+            let body = facet_json::to_string_pretty(self.query.as_ref())
+                .wrap_err("Serializing Azure Cost Management query request")?;
+            let query_hash = blake3::hash(body.as_bytes()).to_hex();
+
+            let mut url = Url::parse("https://management.azure.com")
+                .wrap_err("constructing Cost Management query endpoint")?;
+            url.path_segments_mut()
+                .map_err(|_| eyre!("ARM endpoint cannot contain path segments"))?
+                .extend(scope.arm_path_segments())
+                .extend(["providers", "Microsoft.CostManagement", "query"]);
+            url.query_pairs_mut()
+                .append_pair("api-version", COST_MANAGEMENT_API_VERSION);
+
+            let collection_path = url.path().to_owned();
+            let page_cache = self
+                .cache_key()?
+                .join("rest/api-version")?
+                .join(COST_MANAGEMENT_API_VERSION)?
+                .join(query_hash.as_str())?
+                .join("pages")?;
+
+            let mut next_url = Some(url);
+            let mut visited = HashSet::new();
+            let mut combined: Option<CostManagementQueryResult> = None;
+
+            while let Some(url) = next_url {
+                executor.cancellation().bail_if_cancelled()?;
+                validate_arm_collection_url(&url, &collection_path, "Cost Management query")?;
+                ensure!(
+                    visited.insert(url.clone()),
+                    "Cost Management query pagination repeated a previously requested URL"
+                );
+                let page_key =
+                    page_cache.join(blake3::hash(url.as_str().as_bytes()).to_hex().as_str())?;
+                let request = RestRequest::from_method_and_url(Method::POST, url)?
+                    .cancellation_safe()
+                    .authentication(self.authentication.into())
+                    .body(body.clone())
+                    .cache(page_key);
+                let page = receive_cost_management_cached::<
+                    CostManagementQueryResult,
+                    AzureCostQueryRequest<'static>,
+                >(request, &executor)
                 .await?;
-            continue;
-        }
+                executor.cancellation().bail_if_cancelled()?;
 
-        eyre::bail!(
-            "REST call failed with status {}: {}{}",
-            response.status.as_u16(),
-            response.reason_phrase.as_deref().unwrap_or("Unknown error"),
-            format_rest_error_body(&response.body)
-        );
-    }
-}
+                next_url = page
+                    .properties
+                    .next_link
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|link| !link.is_empty())
+                    .map(|link| {
+                        Url::parse(link).wrap_err("parsing Cost Management query nextLink URL")
+                    })
+                    .transpose()?;
 
-fn is_cost_management_throttled(response: &SerializableRestResponse) -> bool {
-    response.status == StatusCode::TOO_MANY_REQUESTS || response.headers.retry_after().is_some()
-}
+                match &mut combined {
+                    Some(existing) => {
+                        existing
+                            .properties
+                            .rows
+                            .extend(page.properties.rows.iter().cloned());
+                    }
+                    None => {
+                        combined = Some((*page).clone());
+                    }
+                }
+            }
 
-fn format_rest_error_body(body: &RestResponseBody) -> String {
-    match body {
-        RestResponseBody::Json(value) => format!("\nBody: {}", value.as_str()),
-        RestResponseBody::Text(text) if text.trim().is_empty() => String::new(),
-        RestResponseBody::Text(text) => format!("\nBody: {}", text.trim()),
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use http::HeaderMap;
-    use http::HeaderValue;
-    use http::StatusCode;
-
-    #[test]
-    fn identifies_cost_management_throttle_responses() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after",
-            HeaderValue::from_static("2"),
-        );
-
-        let throttled_by_status = SerializableRestResponse::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            &HeaderMap::new(),
-            "{}".to_string(),
-        );
-        let throttled_by_header = SerializableRestResponse::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &headers,
-            "{}".to_string(),
-        );
-        let not_throttled = SerializableRestResponse::new(
-            StatusCode::BAD_REQUEST,
-            &HeaderMap::new(),
-            "{}".to_string(),
-        );
-
-        assert!(is_cost_management_throttled(&throttled_by_status));
-        assert!(is_cost_management_throttled(&throttled_by_header));
-        assert!(!is_cost_management_throttled(&not_throttled));
+            let mut result = combined.ok_or_else(|| {
+                eyre!("Cost Management query completed without returning a response page")
+            })?;
+            result.properties.next_link = None;
+            Ok(result)
+        })
     }
 }
 
 cloud_terrastodon_registry::register_thing!(AzureCostQueryRequest<'static>);
+cloud_terrastodon_registry::register_arbitrary!(AzureCostQueryRequest<'static>);
 cloud_terrastodon_registry::register_operation!(AzureCostQueryRequest<'static>);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureCostQueryRequest<'static>,
     name = "cost-query",
-    uncached
+    cached
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_authentication::test_authentication;
+    use cloud_terrastodon_azure_types::SubscriptionId;
+    use cloud_terrastodon_azure_types::uuid::Uuid;
+
+    #[test]
+    fn cache_keys_separate_scopes_and_default_to_tenant_root_mg() -> eyre::Result<()> {
+        let authentication = test_authentication();
+        let query = CostManagementQueryDefinition::new_cost_total_this_month()?;
+        let default_req = AzureCostQueryRequest {
+            authentication,
+            scope: None,
+            query: Cow::Borrowed(&query),
+        };
+        let explicit_root_req = AzureCostQueryRequest {
+            authentication,
+            scope: Some(AzureCostScope::TenantRootManagementGroup(
+                authentication.tenant_id,
+            )),
+            query: Cow::Borrowed(&query),
+        };
+        let sub_req = AzureCostQueryRequest {
+            authentication,
+            scope: Some(AzureCostScope::Subscription(SubscriptionId::new(
+                Uuid::nil(),
+            ))),
+            query: Cow::Borrowed(&query),
+        };
+
+        assert_eq!(
+            default_req.cache_key()?.scope,
+            explicit_root_req.cache_key()?.scope
+        );
+        assert_ne!(default_req.cache_key()?.scope, sub_req.cache_key()?.scope);
+        Ok(())
+    }
+}

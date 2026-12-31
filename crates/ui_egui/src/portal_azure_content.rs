@@ -17,6 +17,7 @@ use crate::resource_group_browser::ResourceGroupBrowser;
 use crate::resource_inventory::ResourceInventory;
 use crate::resource_output::ResourceOutput;
 use crate::scope_activity_log::ScopeActivityLog;
+use crate::scope_cost::ScopeCostBrowser;
 use crate::scope_iam_browser::ScopeIamBrowser;
 use crate::scope_tags_browser::ScopeTagsBrowser;
 use crate::storage_account_browser::StorageAccountBrowser;
@@ -74,6 +75,7 @@ pub(crate) struct PortalAzureContent {
     pub network_security_groups: HashMap<ResourceId, Loadable<Arc<AzureNetworkSecurityGroup>>>,
     pub resource_inventories: HashMap<PortalPaneId, Option<ResourceInventory>>,
     pub scope_activity: HashMap<PortalResourceScope, ScopeActivityLog>,
+    pub scope_cost: ScopeCostBrowser,
     pub scope_iam: ScopeIamBrowser,
     pub scope_tags: ScopeTagsBrowser,
     pub entra_directory: EntraDirectory,
@@ -124,6 +126,7 @@ impl PortalAzureContent {
                 .scope_activity
                 .values()
                 .any(ScopeActivityLog::is_loading)
+            || self.scope_cost.is_loading()
             || self.scope_iam.is_loading()
             || self.scope_tags.is_loading()
             || matches!(self.subscriptions, Loadable::Loading { .. })

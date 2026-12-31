@@ -288,6 +288,7 @@ mod scope_activity_filters;
 mod scope_activity_log;
 mod scope_activity_period;
 mod scope_activity_results;
+mod scope_cost;
 mod scope_deny_assignment_row;
 mod scope_detail;
 mod scope_iam;

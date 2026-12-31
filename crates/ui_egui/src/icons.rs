@@ -85,6 +85,38 @@ pub(crate) const ACTIVITY_LOG_ICON: ImageSource = navigation_icon(NavigationIcon
 pub(crate) const AGENT_CHAT_ICON: ImageSource = navigation_icon(NavigationIcon::AGENT_CHAT);
 pub(crate) const STORAGE_EXPLORER_ICON: ImageSource =
     navigation_icon(NavigationIcon::WORK_DIRECTORIES);
+pub(crate) const BUDGETS_ICON: ImageSource = navigation_icon(NavigationIcon::LIMITS);
+pub(crate) const COST_ANALYSIS_ICON: ImageSource = ImageSource::Bytes {
+    uri: Cow::Borrowed("bytes://ct-ui/cost-analysis.svg"),
+    bytes: Bytes::Static(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <rect x="3" y="13" width="4" height="8" rx="1" fill="#54aef0"/>
+  <rect x="10" y="9" width="4" height="12" rx="1" fill="#0078d4"/>
+  <rect x="17" y="4" width="4" height="17" rx="1" fill="#008272"/>
+  <path d="M3 10.5 9.5 6.5 14.5 8 20.5 2.5" stroke="#005ba1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##,
+    ),
+};
+pub(crate) const COST_ALERTS_ICON: ImageSource = ImageSource::Bytes {
+    uri: Cow::Borrowed("bytes://ct-ui/cost-alerts.svg"),
+    bytes: Bytes::Static(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <path d="M12 3a6 6 0 0 0-6 6v4.2L4.2 16a1 1 0 0 0 .8 1.6h14a1 1 0 0 0 .8-1.6L18 13.2V9a6 6 0 0 0-6-6Z" fill="#0078d4"/>
+  <path d="M9.6 19a2.6 2.6 0 0 0 4.8 0" stroke="#005ba1" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="18" cy="6" r="3.2" fill="#d83b01"/>
+</svg>"##,
+    ),
+};
+pub(crate) const INVOICES_ICON: ImageSource = ImageSource::Bytes {
+    uri: Cow::Borrowed("bytes://ct-ui/invoices.svg"),
+    bytes: Bytes::Static(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <path d="M5 2.5h10l4 4V21.5l-2.3-1.4-2.3 1.4-2.4-1.4-2.4 1.4-2.3-1.4L5 21.5V2.5Z" fill="#0078d4"/>
+  <path d="M15 2.5v4h4" fill="#54aef0"/>
+  <path d="M8.5 10h7M8.5 13.5h7M8.5 17h4.5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
+</svg>"##,
+    ),
+};
 
 /// Adapt the shared embedded SVG catalogue to egui's image cache. Packaged SVG
 /// bytes stay borrowed; egui rasterizes each URI at the requested display size.
@@ -140,6 +172,22 @@ pub(crate) fn portal_target_icon_in(
             view: PortalScopeView::Networking,
             ..
         } => networking_icon(),
+        PortalTabTarget::ScopeView {
+            view: PortalScopeView::CostAnalysis,
+            ..
+        } => COST_ANALYSIS_ICON,
+        PortalTabTarget::ScopeView {
+            view: PortalScopeView::CostAlerts,
+            ..
+        } => COST_ALERTS_ICON,
+        PortalTabTarget::ScopeView {
+            view: PortalScopeView::Budgets,
+            ..
+        } => BUDGETS_ICON,
+        PortalTabTarget::ScopeView {
+            view: PortalScopeView::Invoices,
+            ..
+        } => INVOICES_ICON,
         PortalTabTarget::ScopeView { scope, .. } => portal_target_icon_in(azure, &scope.overview()),
         PortalTabTarget::ResourceOutput { resource, .. } => {
             portal_target_icon_in(azure, &resource.overview())

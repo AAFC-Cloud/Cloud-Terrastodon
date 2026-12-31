@@ -6,6 +6,7 @@ pub mod audit_cli;
 pub mod azure_command_cli;
 pub mod cognitive_services;
 pub mod container_instance;
+pub mod cost;
 pub mod entra;
 pub mod find_cli;
 pub mod network_interface;

@@ -25,6 +25,11 @@ use crate::portal_window_id::PortalWindowId;
 use crate::registry_view::RegistryView;
 use crate::resource_group_list_command::resource_group_list_command;
 use crate::response_tooltip::ResponseTooltip;
+use crate::scope_cost::CostAnalysisState;
+use crate::scope_cost::cost_alert_list_cli_command;
+use crate::scope_cost::cost_budget_list_cli_command;
+use crate::scope_cost::cost_invoice_list_cli_command;
+use crate::scope_cost::cost_query_cli_command;
 use crate::storage_account_show_command::storage_account_show_command;
 use crate::ui_action_id::UiActionId;
 use crate::ui_appearance_preferences::UiAppearancePreferences;
@@ -610,6 +615,35 @@ impl PortalAddress {
                 scope: PortalResourceScope::StorageAccount(id),
                 view: PortalScopeView::Networking,
             } => storage_account_show_command(authentication, id, false, None)?,
+            PortalTabTarget::ScopeView {
+                scope,
+                view: PortalScopeView::CostAnalysis,
+            } => {
+                return cost_query_cli_command(
+                    scope,
+                    &CostAnalysisState::default(),
+                    Some(selection),
+                    account_alias,
+                );
+            }
+            PortalTabTarget::ScopeView {
+                scope,
+                view: PortalScopeView::Budgets,
+            } => {
+                return cost_budget_list_cli_command(scope, Some(selection), account_alias);
+            }
+            PortalTabTarget::ScopeView {
+                scope,
+                view: PortalScopeView::CostAlerts,
+            } => {
+                return cost_alert_list_cli_command(scope, Some(selection), account_alias);
+            }
+            PortalTabTarget::ScopeView {
+                scope,
+                view: PortalScopeView::Invoices,
+            } => {
+                return cost_invoice_list_cli_command(scope, Some(selection), account_alias);
+            }
             PortalTabTarget::StorageContainer(id) => format_shell_command(
                 "ct az storage blob container show".to_owned(),
                 &AzureStorageBlobContainerShowArgs {
@@ -798,8 +832,27 @@ impl PortalAddress {
             .map(PercentEncodeExt::percent_encode)
             .collect::<Vec<_>>()
             .join("/");
+        let blade = match target {
+            PortalTabTarget::ScopeView {
+                view: PortalScopeView::CostAnalysis,
+                ..
+            } => "costAnalysis",
+            PortalTabTarget::ScopeView {
+                view: PortalScopeView::CostAlerts,
+                ..
+            } => "costAlerts",
+            PortalTabTarget::ScopeView {
+                view: PortalScopeView::Budgets,
+                ..
+            } => "budgets",
+            PortalTabTarget::ScopeView {
+                view: PortalScopeView::Invoices,
+                ..
+            } => "invoices",
+            _ => "overview",
+        };
         Some(format!(
-            "https://portal.azure.com/#@{tenant_id}/resource{path}/overview"
+            "https://portal.azure.com/#@{tenant_id}/resource{path}/{blade}"
         ))
     }
 
@@ -1497,6 +1550,21 @@ impl MyApp {
                 .map(|principal| principal.app_id),
             _ => None,
         };
+        let active_cost_cli = match target {
+            PortalTabTarget::ScopeView {
+                scope,
+                view: PortalScopeView::CostAnalysis,
+            } if authentication.is_some() => {
+                self.azure.scope_cost.analysis_state(scope).map(|state| {
+                    cost_query_cli_command(scope, state, authentication, account_alias)
+                })
+            }
+            _ => None,
+        };
+        let active_cost_cli_text = active_cost_cli
+            .as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .and_then(Option::as_deref);
         let tab = self.tabs.active_id();
         let canvas = self.canvases.address(target);
         if self.portal_addresses.get(&tab).is_none_or(|address| {
@@ -1507,6 +1575,9 @@ impl MyApp {
                 || address.devops_project_name.as_deref() != devops_project_name
                 || address.application_client_id != application_client_id
                 || address.canvas != canvas
+                || (active_cost_cli.is_some()
+                    && address.cli_command.as_ref().ok().and_then(Option::as_deref)
+                        != active_cost_cli_text)
         }) {
             let address = PortalAddress {
                 target: target.clone(),
@@ -1515,15 +1586,21 @@ impl MyApp {
                 account_alias: account_alias.cloned(),
                 devops_project_name: devops_project_name.map(str::to_owned),
                 application_client_id,
-                cli_command: match (canvas.as_ref(), self.canvas_command, devops_authentication) {
-                    (Some(address), Some(format), _) => format(address.clone()).map(Some),
-                    (_, _, Some(selection)) => PortalAddress::devops_cli_command(
+                cli_command: match (
+                    canvas.as_ref(),
+                    self.canvas_command,
+                    devops_authentication,
+                    active_cost_cli,
+                ) {
+                    (Some(address), Some(format), _, _) => format(address.clone()).map(Some),
+                    (_, _, Some(selection), _) => PortalAddress::devops_cli_command(
                         target,
                         selection,
                         account_alias,
                         Some(&self.azure.azure_devops_projects),
                     ),
-                    (_, _, None) => {
+                    (_, _, None, Some(cost_cli)) => cost_cli,
+                    (_, _, None, None) => {
                         PortalAddress::cli_command(target, authentication, account_alias)
                     }
                 },
@@ -2029,6 +2106,62 @@ mod tests {
             parsed.authentication.to_args()?,
             authentication_args(authentication, None).to_args()?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cost_management_scope_views_format_cli_and_portal_blade_addresses() -> Result<()> {
+        let subscription: SubscriptionId = "00000000-0000-0000-0000-000000000001".parse()?;
+        let authentication = AzureBearerAuthenticationSelection {
+            account_id: "00000000-0000-0000-0000-000000000002".parse()?,
+            tenant_id: "00000000-0000-0000-0000-000000000003".parse()?,
+            auth_source: AzureBearerAuthSource::AzureCli,
+        };
+        let scope = PortalResourceScope::Subscription(subscription);
+        for (view, expected_cmd, expected_blade) in [
+            (
+                PortalScopeView::CostAnalysis,
+                "ct az cost query ",
+                "/costAnalysis",
+            ),
+            (
+                PortalScopeView::Budgets,
+                "ct az cost budget list ",
+                "/budgets",
+            ),
+            (
+                PortalScopeView::CostAlerts,
+                "ct az cost alert list ",
+                "/costAlerts",
+            ),
+            (
+                PortalScopeView::Invoices,
+                "ct az cost invoice list ",
+                "/invoices",
+            ),
+        ] {
+            let target = PortalTabTarget::ScopeView {
+                scope: scope.clone(),
+                view,
+            };
+            let command = PortalAddress::cli_command(&target, Some(authentication), None)?.unwrap();
+            assert!(
+                command.starts_with(expected_cmd),
+                "unexpected command for {view:?}: {command}"
+            );
+            assert!(command.contains(&subscription.to_string()));
+            let url =
+                PortalAddress::azure_portal_url(&target, Some(authentication.tenant_id), None)
+                    .unwrap();
+            assert!(
+                url.ends_with(expected_blade),
+                "unexpected portal URL for {view:?}: {url}"
+            );
+            assert_eq!(
+                PortalAddress::identifier(&target).as_deref(),
+                Some(subscription.expanded_form().as_str())
+            );
+        }
         Ok(())
     }
 }

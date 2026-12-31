@@ -16,6 +16,10 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::resource_snapshot::load_network_security_group;
 use crate::scope_activity::load_scope_activity;
+use crate::scope_cost::ensure_cost_analysis_loaded;
+use crate::scope_cost::load_scope_budgets;
+use crate::scope_cost::load_scope_cost_alerts;
+use crate::scope_cost::load_subscription_invoices;
 use crate::scope_iam::load_scope_iam;
 use crate::scope_tags_browser::load_scope_tags;
 use crate::storage_account_browser::load_storage_account;
@@ -255,6 +259,12 @@ impl MyApp {
                             PortalResourceScope::StorageAccount(id) if !content.storage_account_browser.entries.get(id)
                                 .is_some_and(|entry| matches!(entry.response, Loadable::Loading { .. }))
                         ),
+                        PortalScopeView::CostAnalysis
+                        | PortalScopeView::CostAlerts
+                        | PortalScopeView::Budgets
+                        | PortalScopeView::Invoices => {
+                            content.scope_cost.can_refresh_view(scope, *view)
+                        }
                     }
             }
             PortalTabTarget::ResourceOutput {
@@ -559,6 +569,14 @@ impl MyApp {
                 PortalScopeView::Networking => {
                     if let PortalResourceScope::StorageAccount(id) = scope {
                         load_storage_account(self, id, true);
+                    }
+                }
+                PortalScopeView::CostAnalysis => ensure_cost_analysis_loaded(self, scope, true),
+                PortalScopeView::CostAlerts => load_scope_cost_alerts(self, scope, true),
+                PortalScopeView::Budgets => load_scope_budgets(self, scope, true),
+                PortalScopeView::Invoices => {
+                    if let PortalResourceScope::Subscription(id) = scope {
+                        load_subscription_invoices(self, *id, true);
                     }
                 }
             },

@@ -3,6 +3,7 @@ use super::application_gateway::AzureApplicationGatewayArgs;
 use super::audit_cli::AzureAuditArgs;
 use super::cognitive_services::AzureCognitiveServicesArgs;
 use super::container_instance::AzureContainerInstanceArgs;
+use super::cost::AzureCostArgs;
 use super::find_cli::AzureFindArgs;
 use super::network_interface::AzureNetworkInterfaceArgs;
 use super::pim::AzurePimArgs;
@@ -67,6 +68,9 @@ pub enum AzureCommand {
     /// Manage Azure Container Instances.
     #[facet(figue::alias = "aci")]
     ContainerInstance(AzureContainerInstanceArgs),
+    /// Analyze Azure Cost Management spend, forecasts, budgets, alerts, and billing invoices.
+    #[facet(figue::alias = "billing", figue::alias = "costs")]
+    Cost(AzureCostArgs),
     /// Find resources where resource JSON contains the given text.
     Find(AzureFindArgs),
     /// Manage Azure network interfaces.
@@ -122,6 +126,7 @@ impl AzureCommand {
             AzureCommand::ApplicationGateway(args) => Box::pin(args.invoke(executor)).await,
             AzureCommand::CognitiveServices(args) => Box::pin(args.invoke(executor)).await,
             AzureCommand::ContainerInstance(args) => Box::pin(args.invoke(executor)).await,
+            AzureCommand::Cost(args) => Box::pin(args.invoke(executor)).await,
             AzureCommand::Find(args) => Box::pin(args.invoke(executor)).await,
             AzureCommand::NetworkInterface(args) => Box::pin(args.invoke(executor)).await,
             AzureCommand::VirtualNetwork(args) => Box::pin(args.invoke(executor)).await,

@@ -1,5 +1,9 @@
 use crate::icons::ACCESS_CONTROL_ICON;
 use crate::icons::ACTIVITY_LOG_ICON;
+use crate::icons::BUDGETS_ICON;
+use crate::icons::COST_ALERTS_ICON;
+use crate::icons::COST_ANALYSIS_ICON;
+use crate::icons::INVOICES_ICON;
 use crate::icons::STORAGE_EXPLORER_ICON;
 use crate::icons::TAG_ICON;
 use crate::icons::networking_icon;
@@ -8,7 +12,6 @@ use crate::portal_scope_view::PortalScopeView;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
-use crate::scope_tags_browser::supports_tags;
 use crate::sidebar_state::SidebarState;
 use crate::ui_theme_colors::UiThemeColors;
 use eframe::egui::Align2;
@@ -19,6 +22,7 @@ use eframe::egui::Frame;
 use eframe::egui::Image;
 use eframe::egui::ImageSource;
 use eframe::egui::Rect;
+use eframe::egui::RichText;
 use eframe::egui::Sense;
 use eframe::egui::Stroke;
 use eframe::egui::StrokeKind;
@@ -56,14 +60,8 @@ pub(crate) fn scope_navigation(
                 (PortalScopeView::StorageExplorer, STORAGE_EXPLORER_ICON),
                 (PortalScopeView::Networking, networking_icon()),
             ] {
-                match view {
-                    PortalScopeView::Tags if !supports_tags(scope) => continue,
-                    PortalScopeView::StorageExplorer | PortalScopeView::Networking
-                        if !matches!(scope, PortalResourceScope::StorageAccount(_)) =>
-                    {
-                        continue;
-                    }
-                    _ => {}
+                if !view.supports_scope(scope) {
+                    continue;
                 }
                 if let Some(open) = navigation_tile(
                     ui,
@@ -77,6 +75,53 @@ pub(crate) fn scope_navigation(
                     },
                 ) {
                     destination = Some(open);
+                }
+            }
+
+            let cost_views = [
+                (PortalScopeView::CostAnalysis, COST_ANALYSIS_ICON),
+                (PortalScopeView::CostAlerts, COST_ALERTS_ICON),
+                (PortalScopeView::Budgets, BUDGETS_ICON),
+                (PortalScopeView::Invoices, INVOICES_ICON),
+            ];
+            let has_cost_views = cost_views
+                .iter()
+                .any(|(view, _)| view.supports_scope(scope));
+            if has_cost_views {
+                ui.add_space(6.0);
+                let (_, divider_rect) = ui.allocate_space(Vec2::new(ui.available_width(), 2.0));
+                ui.painter().hline(
+                    divider_rect.x_range(),
+                    divider_rect.center().y,
+                    Stroke::new(1.0, UiThemeColors::subtle_border_color(ui.visuals())),
+                );
+                if show_labels {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("Cost Management").small().strong().weak());
+                    });
+                    ui.add_space(2.0);
+                } else {
+                    ui.add_space(4.0);
+                }
+                for (view, icon) in cost_views {
+                    if !view.supports_scope(scope) {
+                        continue;
+                    }
+                    if let Some(open) = navigation_tile(
+                        ui,
+                        view.label(),
+                        icon,
+                        current == Some(view),
+                        show_labels,
+                        || PortalTabTarget::ScopeView {
+                            scope: scope.clone(),
+                            view,
+                        },
+                    ) {
+                        destination = Some(open);
+                    }
                 }
             }
             destination
